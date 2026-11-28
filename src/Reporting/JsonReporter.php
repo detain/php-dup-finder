@@ -623,8 +623,9 @@ final class JsonReporter
      *                       unification before any base-class claim.
      *
      * @return array{shape_exact:bool,class_names:list<string>,shared_methods:array<string,array{members_with_method:int,distinct_strict_hashes:int,distinct_fold_hashes:int,verdict:string}>}
+     *               @internal — promoted to public for AuditMdReporter (item 6.1); zero behavior change.
      */
-    private static function classShapePayload(Cluster $c): array
+    public static function classShapePayload(Cluster $c): array
     {
         $hashes = [];
         $names  = [];

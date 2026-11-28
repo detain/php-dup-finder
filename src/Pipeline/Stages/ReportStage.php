@@ -13,6 +13,7 @@ use Phpdup\Pipeline\CooperativeStageInterface;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\Stage;
 use Phpdup\Refactor\FunctionNameRegistry;
+use Phpdup\Reporting\AuditMdReporter;
 use Phpdup\Reporting\BaselineFilter;
 use Phpdup\Reporting\BaselineStore;
 use Phpdup\Reporting\CheckstyleReporter;
@@ -127,6 +128,7 @@ final class ReportStage implements CooperativeStageInterface
         private readonly ?string $refactorPatchDir = null,
         private readonly ?string $refactorTestsDir = null,
         private readonly ?string $evidencePacksDir = null,
+        private readonly ?string $auditMdFile = null,
         ?\Closure $pumpClock = null,
     ) {
         $this->pumpClock = $pumpClock ?? static fn(): float => microtime(true);
@@ -943,6 +945,22 @@ final class ReportStage implements CooperativeStageInterface
                 ->writeTo($report, $this->evidencePacksDir);
             $output->writeln("<info>phpdup</info> evidence packs → {$this->evidencePacksDir}/");
         }
+        if ($this->auditMdFile !== null) {
+            // Item 6.1: the whole-analysis markdown digest. Rides the shared
+            // per-run SourceTextStore (output-038 single-read law) and the
+            // SAME 3.2 adoption rows the pack sink above consumed — one join
+            // source, never a re-mine. File sink only: the JSON report and
+            // every default output stay byte-identical.
+            $state->currentTask = 'writing audit markdown';
+            if ($pump() >= $pumpDue) {
+                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
+                yield Stage::Reporting;
+                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
+            }
+            (new AuditMdReporter($sourceText, $state->sequenceIndex?->helperAdoption()?->rows()))
+                ->writeTo($report, $this->auditMdFile);
+            $output->writeln("<info>phpdup</info> audit markdown → {$this->auditMdFile}");
+        }
     }
 
     /**
@@ -967,6 +985,7 @@ final class ReportStage implements CooperativeStageInterface
             $this->refactorPatchDir,
             $this->refactorTestsDir,
             $this->evidencePacksDir,
+            $this->auditMdFile,
         ];
         $active = 0;
         foreach ($sinks as $sink) {

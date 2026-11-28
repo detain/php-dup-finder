@@ -1,0 +1,498 @@
+<?php
+declare(strict_types=1);
+
+namespace Phpdup\Tests\Unit\Reporting;
+
+use Phpdup\Architecture\Finding;
+use Phpdup\Census\CallSequenceCensus;
+use Phpdup\Census\HelperCopy;
+use Phpdup\Census\LiteralCensus;
+use Phpdup\Census\SubtreeCensus;
+use Phpdup\Clustering\Cluster;
+use Phpdup\Cli\Config;
+use Phpdup\Extraction\Block;
+use Phpdup\Extraction\BlockExtractor;
+use Phpdup\Git\ClusterHistory;
+use Phpdup\Parsing\AstParser;
+use Phpdup\Refactor\AntiUnifier;
+use Phpdup\Reporting\AuditMdReporter;
+use Phpdup\Reporting\Report;
+use Phpdup\Reporting\SourceTextStore;
+use Phpdup\Util\LineRange;
+use PhpParser\Node\Stmt\Nop;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Item 6.1 unit pins for the markdown audit reporter. Synthetic Reports
+ * only (AGENTS.md reporter recipe: never run the pipeline here): the doc
+ * must carry the letter's nine sections, the §2.2 four-part entries, honest
+ * Pending postures for every unarmed producer, and refuse to forge — a
+ * control-byte path stops the sink before any byte lands.
+ */
+final class AuditMdReporterTest extends TestCase
+{
+    private string $tmp;
+
+    protected function setUp(): void
+    {
+        $this->tmp = (string) sys_get_temp_dir() . '/phpdup-auditmd-' . uniqid('', true);
+        mkdir($this->tmp, 0o775, true);
+    }
+
+    protected function tearDown(): void
+    {
+        foreach (array_reverse(glob($this->tmp . '/{,*/}*', GLOB_BRACE) ?: []) as $f) {
+            if (is_dir($f)) {
+                @rmdir($f);
+            } else {
+                @unlink($f);
+            }
+        }
+        @rmdir($this->tmp);
+    }
+
+    // ----------------------------------------------------------------
+    // structure and doc-letter headings
+    // ----------------------------------------------------------------
+
+    public function testNineDocLetterHeadingsAlwaysPresent(): void
+    {
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report([]));
+        foreach ([
+            '## Scope and method',
+            '## Summary',
+            '## Top findings',
+            '## Mirrored directories and files',
+            '## Skeleton families',
+            '## Fragments and idioms with adoption counts',
+            '## Literal census',
+            '## Divergence register',
+            '## Accepted divergences',
+        ] as $heading) {
+            $this->assertStringContainsString($heading . "\n", $md, 'doc-letter section heading missing: ' . $heading);
+        }
+        $this->assertStringContainsString('doc-schema: phpdup-audit-md v1', $md);
+        $this->assertStringContainsString('phpdup audit --audit', $md, 'the 8.2 cross-reference must be honest about where LLM verdicts live');
+    }
+
+    public function testUnarmedProducersRenderHonestPendingPostures(): void
+    {
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report([$this->bareCluster('C1', 2)]));
+        $this->assertStringContainsString('Pending — corpus rollups (2.2) unarmed', $md);
+        $this->assertStringContainsString('Pending — idiom mining unarmed', $md);
+        $this->assertStringContainsString('Pending — literal census (3.3) unarmed', $md);
+        $this->assertStringContainsString('Pending — history sidecar unarmed', $md);
+        $this->assertStringContainsString('Pending — call-sequence census unarmed', $md);
+        $this->assertStringContainsString('Pending — scope labels unarmed', $md);
+        $this->assertStringContainsString('_No declarations', $md);
+        $this->assertStringContainsString('_None — no baseline acceptances', $md);
+        $this->assertStringNotContainsString('adoption ledger (3.2): Pending for this document', $md,
+            'the 3.2 ledger posture line belongs only next to an ARMED idiom census');
+    }
+
+    // ----------------------------------------------------------------
+    // top-N table + four-part §2.2 entries
+    // ----------------------------------------------------------------
+
+    public function testTopNTableAndFourPartEntries(): void
+    {
+        $pair = $this->pairCluster();
+        $pair->impact = 30;
+        $pair->safety = 0.62;
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report([$pair]));
+
+        $this->assertStringContainsString('| # | finding | kind | instances | lines | risk | proposed SSOT |', $md);
+        $this->assertStringContainsString('| 1 | F', $md, 'ranked table row with the durable finding key');
+        $this->assertStringContainsString('| 30 |', $md, 'impact IS the lines column (owner ruling)');
+        $this->assertStringContainsString('Low · safety 0.62', $md, 'risk cell: Severity::forImpact(30) = Low band + safety');
+
+        $this->assertStringContainsString('- **Locations**:', $md);
+        $this->assertStringContainsString('- **Evidence**:', $md);
+        $this->assertStringContainsString('- **Proposal**:', $md);
+        $this->assertStringContainsString('- **Risk / divergence**:', $md);
+        $this->assertStringContainsString('```php', $md, 'template/anchor excerpts fence as php');
+        $this->assertStringContainsString('sites in 2 files', $md, 'pairCluster spans two planted files');
+    }
+
+    public function testEvidenceShowsVaryingHoles(): void
+    {
+        $pair = $this->pairCluster(); // AntiUnifier ran: real holes
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report([$pair]));
+        $this->assertStringContainsString('generalized template', $md);
+        $this->assertMatchesRegularExpression('/what varies|all single-valued/', $md,
+            'the Evidence part must state what varies across members (improve_logic §2.2)');
+    }
+
+    public function testProposalPlacementWithoutProbe(): void
+    {
+        // Un-armed static adoption probe (unit context is always un-armed):
+        // no canonical key, so the doc says HOST + anchor, never a fake SSOT.
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report([$this->pairCluster()]));
+        $this->assertStringContainsString('host at', $md);
+        $this->assertStringContainsString('is the starting point', $md);
+        $this->assertStringNotContainsString('SSOT already exists outside', $md);
+    }
+
+    public function testRiskCellNamesDriftAndOutliers(): void
+    {
+        $cl = $this->bareCluster('C1', 3);
+        $cl->impact = 120;
+        $cl->outlierMemberIds = [2];
+        $cl->architecturalFindings = [new Finding('DriftAnalyzer', 'drift-guard-shape', 'guard differs', 'warning')];
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report([$cl]));
+        $this->assertStringContainsString('High risk', $md, 'Severity::forImpact(120) = High');
+        $this->assertStringContainsString('drift: drift-guard-shape (warning)', $md);
+        $this->assertStringContainsString('1 outlier member(s)', $md);
+    }
+
+    // ----------------------------------------------------------------
+    // rollups (2.2)
+    // ----------------------------------------------------------------
+
+    public function testMirroredSectionTablesFromRollups(): void
+    {
+        $report = $this->report([], rollups: [
+            'totals' => ['files' => 9, 'twin_file_pairs' => 2, 'mirrored_directories' => 1,
+                'declarations' => 30, 'distinct_calls' => 7],
+            'top_files' => [
+                ['id' => 'a', 'root' => $this->tmp, 'path' => 'lib/Alpha.php', 'blocks' => 12,
+                    'comparable_lines' => 300, 'file_lines' => 410, 'declarations' => [],
+                    'distinct_declarations' => 4, 'expressions' => 55, 'call_sites' => 3,
+                    'distinct_calls' => 2, 'sql_refs' => 0, 'distinct_sql_tables' => 0],
+            ],
+            'files_truncated' => 3,
+            'twin_pairs' => [
+                ['a_root' => $this->tmp, 'a_path' => 'lib1/A.php', 'b_root' => $this->tmp,
+                    'b_path' => 'lib2/A.php', 'a_to_b' => 10, 'b_to_a' => 8, 'seed_best' => 10,
+                    'coverage' => 0.9, 'linked_cluster_ids' => ['abc123def4567890aaaa'], 'seed_direct' => true],
+            ],
+            'pairs_truncated' => 1,
+            'mirrored_directories' => [
+                ['dir_a' => 'lib1', 'dir_b' => 'lib2', 'file_pairs' => 4, 'coverage' => 0.83],
+            ],
+            'dirs_truncated' => 0,
+            'declared_only_pairs' => [
+                ['a_root' => $this->tmp, 'a_path' => 'x/A.php', 'b_root' => $this->tmp,
+                    'b_path' => 'y/A.php', 'shared' => 5],
+            ],
+            'declared_only_truncated' => 0,
+        ]);
+        $md = (new AuditMdReporter($this->quietStore()))->build($report);
+        $this->assertStringContainsString('lib1 ↔ lib2', $md);
+        $this->assertStringContainsString('| 4 | 83% |', $md, 'coverage float renders as percent');
+        $this->assertStringContainsString('lib1/A.php ↔ lib2/A.php', $md);
+        $this->assertStringContainsString('abc123def4567890', $md, 'linked cluster ids cross-ref');
+    }
+
+    public function testMirroredTruncationOnlyWhenPositive(): void
+    {
+        $report = $this->report([], rollups: [
+            'totals' => [], 'top_files' => [], 'files_truncated' => 0, 'twin_pairs' => [],
+            'pairs_truncated' => 0, 'mirrored_directories' => [
+                ['dir_a' => 'd1', 'dir_b' => 'd2', 'file_pairs' => 2, 'coverage' => 0.5],
+            ], 'dirs_truncated' => 2, 'declared_only_pairs' => [], 'declared_only_truncated' => 0,
+        ]);
+        $md = (new AuditMdReporter($this->quietStore()))->build($report);
+        $this->assertStringContainsString('_Dirs truncated: 2 more mirrored pairs not shown._', $md);
+        $this->assertStringNotContainsString('Twin rows truncated: 0', $md);
+        $this->assertStringContainsString('No twin file pairs at the rollup bar.', $md);
+    }
+
+    // ----------------------------------------------------------------
+    // themes + scope ladder in Summary
+    // ----------------------------------------------------------------
+
+    public function testSummaryScopeLadderAndThemes(): void
+    {
+        $report = $this->report([$this->bareCluster('C1', 2)],
+            scopeCounts: ['intra-file' => 1, 'cross-package' => 4],
+            themes: ['basis' => ['call_census' => true],
+                'totals' => ['clusters' => 5, 'themed_clusters' => 3, 'themeless_clusters' => 2, 'themes' => 2],
+                'themes' => [], 'themes_truncated' => 0]);
+        $md = (new AuditMdReporter($this->quietStore()))->build($report);
+        $this->assertStringContainsString('intra-file 1 · cross-package 4', $md);
+        $this->assertStringContainsString('themes (6.4): 2 named, 3 of 5 clusters themed (2 themeless)', $md);
+    }
+
+    // ----------------------------------------------------------------
+    // skeleton families (2.3)
+    // ----------------------------------------------------------------
+
+    public function testSkeletonFamiliesRenderFourPart(): void
+    {
+        $a = $this->bareBlock('A.php', 'class', 'Alpha');
+        $a->structuralHash = 'sh1';
+        $a->shapeMethods = ['go' => ['s' => 'm1', 'd' => 'm1']];
+        $b = $this->bareBlock('B.php', 'class', 'Bravo');
+        $b->structuralHash = 'sh1';
+        $b->shapeMethods = ['go' => ['s' => 'm1', 'd' => 'm1']];
+        $cl = new Cluster('CLS', [$a, $b], 1.0, true);
+        $cl->impact = 40;
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report([$cl]));
+        $this->assertStringContainsString('skeleton classes (identical structural shape)', $md);
+        $this->assertStringContainsString('go [identical-in-all, 2 members]', $md);
+        $this->assertStringContainsString('- **Proposal**: candidates: Alpha, Bravo', $md);
+    }
+
+    public function testNoSkeletonsHonestLine(): void
+    {
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report([$this->bareCluster('C1', 2)]));
+        $this->assertStringContainsString('_No cluster carries two or more class-kind members', $md);
+    }
+
+    // ----------------------------------------------------------------
+    // idioms / adoption / calls
+    // ----------------------------------------------------------------
+
+    public function testIdiomAdoptionJoinAndCallProtocols(): void
+    {
+        $census = new SubtreeCensus();
+        $h1 = hash('sha256', 'exact-a');
+        $h2 = hash('sha256', 'abstract-a');
+        $census->recordFile($this->tmp . '/p/A.php', ['sites' => [[$h1, $h2, 6, 'If_', 2, [10]]], 'edges' => []]);
+        $census->recordFile($this->tmp . '/p/B.php', ['sites' => [[$h1, $h2, 6, 'If_', 1, [7]]], 'edges' => []]);
+
+        $helper = new HelperCopy(
+            helperLabel: 'Env::bool', defFile: $this->tmp . '/lib/Env.php', defStart: 12, defEnd: 20,
+            helperKind: 'method', defStatements: 3, patternExact: $h1, patternAbstract: $h2,
+            nodes: 6, rootType: 'If_', sitesTotal: 7, defSites: 1, inlineSites: 6,
+            inlineFiles: [$this->tmp . '/p/A.php' => 4, $this->tmp . '/p/B.php' => 2],
+            copyLocations: [], callers: 6
+        );
+
+        $calls = new CallSequenceCensus();
+        $calls->recordFile($this->tmp . '/p/A.php', [[
+            'names' => ['strlen', 'trim'], 'lines' => [3, 5], 'args' => [["'a'"], ['"$s"']],
+        ]]);
+        $calls->recordFile($this->tmp . '/p/B.php', [[
+            'names' => ['strlen', 'trim'], 'lines' => [2, 4], 'args' => [["'b'"], ['"$s"']],
+        ]]);
+
+        $report = $this->report([], idiomCensus: $census, callSequences: $calls);
+        $md = (new AuditMdReporter($this->quietStore(), [$helper]))->build($report);
+
+        $this->assertStringContainsString(substr($h2, 0, 12), $md, 'idiom row keyed by abstract hash');
+        $this->assertStringContainsString('Env::bool @ Env.php:12 — 6 inline copies remain', $md,
+            'the 3.2 join lands in the adoption column');
+        $this->assertStringContainsString('| Env::bool |', $md);
+        $this->assertStringContainsString('strlen → trim', $md);
+        $this->assertStringContainsString("↳ arg 1 of `strlen` diverges", $md, 'per-slot argDiff foot-note');
+        $this->assertStringNotContainsString('Pending — idiom mining unarmed', $md);
+    }
+
+    public function testUnadoptedIdiomColumn(): void
+    {
+        $census = new SubtreeCensus();
+        $h1 = hash('sha256', 'e1');
+        $h2 = hash('sha256', 'a1');
+        $census->recordFile($this->tmp . '/A.php', ['sites' => [[$h1, $h2, 3, 'For_', 1, [2]]], 'edges' => []]);
+        $census->recordFile($this->tmp . '/B.php', ['sites' => [[$h1, $h2, 3, 'For_', 1, [9]]], 'edges' => []]);
+        $report = $this->report([], idiomCensus: $census);
+        $md = (new AuditMdReporter($this->quietStore()))->build($report);
+        $this->assertStringContainsString('not adopted', $md);
+        $this->assertStringContainsString('Pending for this document', $md,
+            'armless adoption ledger says so separately from the join');
+    }
+
+    // ----------------------------------------------------------------
+    // literal census (3.3)
+    // ----------------------------------------------------------------
+
+    public function testLiteralCensusBucketsRowsFamilies(): void
+    {
+        $lit = new LiteralCensus();
+        $lh = hash('sha256', "'pay'");
+        $lit->recordFile($this->tmp . '/A.php', [['string', $lh, "'pay'", 'arg', 2, [4, 9]]]);
+        $lit->recordFile($this->tmp . '/B.php', [['string', $lh, "'pay'", '', 1, [6]]]);
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report([], literalCensus: $lit));
+        $this->assertStringContainsString('| string | 1 | 3 |', $md, 'bucket totals: one entry, three sites');
+        $this->assertStringContainsString("`'pay'`", $md, 'sample renders as inline code');
+        $this->assertStringContainsString('non-const ×1, arg ×2', $md);
+        $this->assertStringContainsString('verbatim', $md, 'the source-equivalent honesty line');
+    }
+
+    public function testLiteralSampleCannotForgeOutItsFence(): void
+    {
+        $lit = new LiteralCensus();
+        $lh = hash('sha256', 'forging');
+        $lit->recordFile($this->tmp . '/A.php', [['string', $lh, '``x``', 'arg', 2, [1]]]);
+        $lit->recordFile($this->tmp . '/B.php', [['string', $lh, '``x``', 'arg', 1, [1]]]);
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report([], literalCensus: $lit));
+        $this->assertStringContainsString('``` ``x`` ```', $md, 'backtick run fences one longer');
+    }
+
+    // ----------------------------------------------------------------
+    // divergence register (4.1-4.3) + accepted (4.4)
+    // ----------------------------------------------------------------
+
+    public function testDivergenceRegisterSections(): void
+    {
+        $cl = $this->bareCluster('C1', 2);
+        $cl->impact = 25;
+        $cl->architecturalFindings = [
+            new Finding('DriftAnalyzer', 'drift-guard-shape', 'guard differs', 'warning', 'align or split'),
+            new Finding('OtherAnalyzer', 'srp-smell', 'not drift, must not appear in 4.1 table', 'note'),
+        ];
+        $history = new ClusterHistory(
+            rows: [[
+                'cluster' => 'C1', 'verdict' => 'co-evolving', 'reason' => 'both files touched together',
+                'members' => [['file' => 'A.php', 'last_sha' => 'dead', 'last_date' => '2026-03-01', 'lone' => null]],
+                'co_change' => [],
+            ]],
+            windowMonths: 12, omitted: 3, notes: ['window skipped 2 files']
+        );
+        $report = $this->report([$cl], clusterHistory: $history, declaredTwins: [[
+            'kind' => 'claim', 'keyword' => '@phpdup-twin', 'reference' => 'Foo::bar',
+            'file' => $this->tmp . '/A.php', 'line' => 7, 'verdict' => 'unresolved',
+        ]]);
+        $md = (new AuditMdReporter($this->quietStore()))->build($report);
+
+        $this->assertStringContainsString('### Clone drift (4.1)', $md);
+        $this->assertStringContainsString('guard differs — align or split', $md);
+        $this->assertStringNotContainsString('srp-smell', $md, 'non-drift findings stay out of the register');
+        $this->assertStringContainsString('co-evolving', $md);
+        $this->assertStringContainsString('3 rows omitted beyond the sidecar cap', $md);
+        $this->assertStringContainsString('- note: window skipped 2 files', $md);
+        $this->assertStringContainsString('| claim | @phpdup-twin | `Foo::bar` |', $md);
+    }
+
+    public function testAcceptedDivergencesTable(): void
+    {
+        $report = $this->report([], baselineAppendix: [
+            ['finding_id' => 'Faaaa', 'status' => 'accepted', 'source' => 'registry',
+                'resurfaced' => false, 'git_sha' => str_repeat('a', 40), 'accepted_at' => '2026-01-02T03:04:05+00:00'],
+            ['finding_id' => 'Fbbbb', 'status' => 'unresolved', 'source' => 'directive',
+                'resurfaced' => true, 'note' => 'intentional fork'],
+        ]);
+        $md = (new AuditMdReporter($this->quietStore()))->build($report);
+        $this->assertStringContainsString('| Faaaa | accepted | registry | accepted at aaaaaaaaaa; 2026-01-02 |', $md);
+        $this->assertStringContainsString('intentional fork; RESURFACED', $md);
+    }
+
+    // ----------------------------------------------------------------
+    // stream-safety, purity, sinks
+    // ----------------------------------------------------------------
+
+    public function testMemberControlBytePathRefusesBeforeAnythingLands(): void
+    {
+        $cl = $this->bareCluster('C1', 2);
+        $cl->members[1]->file .= "\n--- /dev/null";
+        $out = $this->tmp . '/out.md';
+        try {
+            (new AuditMdReporter($this->quietStore()))->writeTo($this->report([$cl]), $out);
+            $this->fail('expected refusal');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('newline (0x0A)', $e->getMessage());
+        }
+        $this->assertFileDoesNotExist($out);
+    }
+
+    public function testOutputPathControlByteRefuses(): void
+    {
+        $cl = $this->bareCluster('C1', 2);
+        try {
+            (new AuditMdReporter($this->quietStore()))->writeTo($this->report([$cl]), $this->tmp . "/bad\n.md");
+            $this->fail('expected refusal');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('output path', $e->getMessage());
+        }
+        $this->assertFileDoesNotExist($this->tmp . '/bad');
+    }
+
+    public function testWriteLandsByteIdenticalToBuild(): void
+    {
+        $cl = $this->bareCluster('C1', 2);
+        $report = $this->report([$cl]);
+        $out = $this->tmp . '/out.md';
+        $r = new AuditMdReporter($this->quietStore());
+        $r->writeTo($report, $out);
+        $this->assertSame($r->build($report), file_get_contents($out), 'sink = render, byte for byte');
+    }
+
+    public function testBuildIsDeterministic(): void
+    {
+        $report = $this->report([$this->pairCluster(), $this->bareCluster('C1', 3)]);
+        $r = new AuditMdReporter($this->quietStore());
+        $this->assertSame($r->build($report), $r->build($report));
+    }
+
+    public function testScanWindowCarriesThroughNotTheClock(): void
+    {
+        $window = new \Phpdup\Reporting\ScanWindow(1_700_000_000.0, 1_700_000_006.5);
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report([], scanWindow: $window));
+        $this->assertStringContainsString('2023-11-14T22:13:20 -> 2023-11-14T22:13:26 UTC (6.500s)', $md);
+    }
+
+    // ----------------------------------------------------------------
+    // fixtures
+    // ----------------------------------------------------------------
+
+    private function quietStore(): SourceTextStore
+    {
+        return new SourceTextStore([$this->tmp], warnOnSkip: false);
+    }
+
+    /**
+     * @param mixed ...$named named Report ctor overrides
+     */
+    private function report(array $clusters, mixed ...$named): Report
+    {
+        return new Report(...[
+            'files' => 2,
+            'blocks' => max(2, array_sum(array_map(static fn (Cluster $c): int => $c->size(), $clusters))),
+            'parseErrors' => 0,
+            'clusters' => $clusters,
+            'config' => new Config(paths: [$this->tmp], exclude: []),
+        ] + $named);
+    }
+
+    private function bareBlock(string $relFile, string $kind = 'function', ?string $name = null): Block
+    {
+        $block = new Block($this->tmp . '/' . $relFile, new LineRange(5, 12), $kind, null, null, $name, new Nop());
+        $block->id = $relFile . ':5';
+        $block->size = 8;
+
+        return $block;
+    }
+
+    private function bareCluster(string $id, int $n): Cluster
+    {
+        $members = [];
+        for ($i = 0; $i < $n; $i++) {
+            $members[] = $this->bareBlock('F' . $i . '.php');
+        }
+        $cl = new Cluster($id, $members, 0.85, false);
+        $cl->impact = 12;
+        $cl->safety = 0.5;
+
+        return $cl;
+    }
+
+    /**
+     * Real parse + extract + unify: the pair cluster carries a genuine
+     * generalizedAst and holes so the Evidence fences exercise the printer.
+     */
+    private function pairCluster(): Cluster
+    {
+        $body = "<?php\nfunction f( \$x ) {\n  \$y = strlen( %s );\n  return trim( \$y );\n}\n";
+        file_put_contents($this->tmp . '/p1.php', sprintf($body, '$x'));
+        file_put_contents($this->tmp . '/p2.php', sprintf($body, "'lit'"));
+        $parser = new AstParser();
+        $extractor = new BlockExtractor(1);
+        $blocks = [];
+        foreach (['p1.php', 'p2.php'] as $f) {
+            $stmts = $parser->parseCode((string) file_get_contents($this->tmp . '/' . $f));
+            $this->assertNotNull($stmts);
+            $found = $extractor->extract($this->tmp . '/' . $f, $stmts);
+            $blocks[] = $found[0];
+        }
+        $blocks[0]->repo = 'alpha';
+        $blocks[1]->repo = 'alpha';
+        $cl = new Cluster('PAIR', $blocks, 0.9, false);
+        $cl->pairs = [['blockA' => $blocks[0], 'blockB' => $blocks[1], 'matchTier' => 'ngram', 'matchScore' => 0.9]];
+        (new AntiUnifier())->unify($cl);
+        $cl->medoidId = $blocks[0]->id;
+
+        return $cl;
+    }
+}

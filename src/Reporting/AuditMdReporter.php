@@ -1,0 +1,1223 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Phpdup\Reporting;
+
+use Phpdup\Census\CallSequenceCensus;
+use Phpdup\Census\HelperCopy;
+use Phpdup\Census\LiteralCensus;
+use Phpdup\Census\SubtreeCensus;
+use Phpdup\Clustering\Cluster;
+use Phpdup\Extraction\Block;
+use Phpdup\Extraction\BlockExtractor;
+use Phpdup\Refactor\PlacementAdvisor;
+use Phpdup\Util\ControlText;
+use Phpdup\Util\Version;
+
+/**
+ * Markdown audit report (improve_logic item 6.1): a human/agent-readable
+ * digest of the WHOLE analysis, mirroring the agent reports the doc names —
+ * scope and method; summary; top-N table (instances, lines, risk, proposed
+ * SSOT); mirrored directories and files (2.2); skeleton families (2.3);
+ * fragments and idioms with adoption counts (2.1, 3.1, 3.2, 3.5); literal
+ * census (3.3); divergence register (4.1-4.3); accepted divergences (4.4).
+ * Finding-style entries use the four-part shape of improve_logic §2.2:
+ * Locations / Evidence / Proposal / Risk-divergence.
+ *
+ * FILE SINK on `analyze` (item-8.1 admission pattern; letter-exact flag
+ * `--audit-md FILE`): it never changes the JSON report, the schema, or any
+ * default output — zero Config keys, the path rides $reportArgs like every
+ * other report path. OFF means zero writes byte-proven.
+ *
+ * Purity law (f13 design): build() never reads the clock — wall-clock data
+ * rides the Report (ScanWindow), and source excerpts come from the store the
+ * sink is constructed with (same posture as EvidencePackBuilder).
+ *
+ * Monotonic rendering law (f13 risk #6): every producer-gated section
+ * renders an honest 'Pending' posture when its input is null, so the
+ * document improves as passes are armed and never looks broken when they
+ * are not. Null means 'the pass never ran', never 'zero findings'.
+ *
+ * Data-egress posture: this sink SENDS nothing anywhere. It embeds
+ * source-code excerpts (like --evidence-packs and --json do), so the
+ * artifact carries source-level confidentiality — store it as you store the
+ * repository. No LLM verdicts appear here: the `llm_*` consent boundary and
+ * the CLI.md data-egress prose govern the separate `phpdup audit --audit`
+ * document (item 8.2), which this file deliberately does not read — the
+ * analyze path never contacts a model.
+ */
+final class AuditMdReporter
+{
+    use WritesReportFile;
+
+    public const SCHEMA = 'phpdup-audit-md';
+    public const DOC_VERSION = '1';
+
+    /** Cap for the Top-N table rows (doc letter: top-N). */
+    private const TOP_N = 50;
+    /** Cap for the per-entry four-part detail blocks. */
+    private const TOP_DETAIL = 25;
+    /** Cap for generalized-template lines/bytes inside Evidence. */
+    private const TEMPLATE_MAX_LINES = 80;
+    private const TEMPLATE_MAX_BYTES = 4000;
+    /** Cap for the anchor (medoid) source excerpt lines/bytes. */
+    private const EXCERPT_MAX_LINES = 40;
+    private const EXCERPT_MAX_BYTES = 2000;
+    /** Row caps for the ledger tables. */
+    private const IDIOM_MAX_ROWS = 15;
+    private const ADOPTION_MAX_ROWS = 50;
+    private const CALL_MAX_ROWS = 12;
+    private const LITERAL_MAX_ROWS = 20;
+    private const FAMILY_MAX_ROWS = 10;
+    private const DRIFT_MAX_ROWS = 200;
+    private const HISTORY_MAX_ROWS = 60;
+    private const TWIN_MAX_ROWS = 60;
+    private const BASELINE_MAX_ROWS = 100;
+    private const ROLLUP_MAX_ROWS = 20;
+    /** Distinct files shown inline inside one Locations bullet. */
+    private const LOCATIONS_MAX = 12;
+
+    /**
+     * @param SourceTextStore|null        $sourceText   Store for member excerpts; when
+     *                                                  omitted, build() opens a read-only
+     *                                                  store over the Report's scan roots
+     *                                                  (same posture as EvidencePackBuilder).
+     * @param list<HelperCopy>|null       $adoptionRows 3.2 ledger rows for the idiom-adoption
+     *                                                  join (the same rows ReportStage uses
+     *                                                  to arm the placement probe).
+     */
+    public function __construct(
+        private readonly ?SourceTextStore $sourceText = null,
+        private readonly ?array $adoptionRows = null,
+    ) {
+    }
+
+    public function writeTo(Report $report, string $file): void
+    {
+        ControlText::reject($file, 'AuditMdReporter', 'output path');
+        $this->requireStreamSafe($report);
+        $this->writeFile($file, $this->build($report));
+    }
+
+    /**
+     * Pure render seam: one Markdown document for the whole Report.
+     */
+    public function build(Report $report): string
+    {
+        $store = $this->sourceText ?? new SourceTextStore($report->config->paths);
+
+        $out = [];
+        $out[] = '# phpdup audit — markdown report';
+        $out[] = '';
+        $out[] = 'doc-schema: ' . self::SCHEMA . ' v' . self::DOC_VERSION
+            . ' · generated by phpdup ' . Version::STRING
+            . ' · this render never reads the clock; the scan window below is Report metadata.';
+        $out[] = '';
+        $out[] = 'LLM verdicts (title/proposal/risk/effort/intent per pack) live in the separate';
+        $out[] = 'agent-side `phpdup audit --audit` JSON document (item 8.2); they are not read';
+        $out[] = 'or rendered here. This sink sends nothing anywhere; it embeds source excerpts';
+        $out[] = 'like --evidence-packs, so store the file with source-level confidentiality.';
+        $out[] = '';
+        $out[] = $this->scopeSection($report);
+        $out[] = $this->summarySection($report);
+        $out[] = $this->topFindingsSection($report, $store);
+        $out[] = $this->mirroredSection($report);
+        $out[] = $this->skeletonSection($report);
+        $out[] = $this->fragmentsSection($report);
+        $out[] = $this->literalSection($report);
+        $out[] = $this->divergenceSection($report);
+        $out[] = $this->acceptedSection($report);
+
+        return implode("\n", $out) . "\n";
+    }
+
+    // ------------------------------------------------------------------
+    // §1 Scope and method
+    // ------------------------------------------------------------------
+
+    private function scopeSection(Report $report): string
+    {
+        $c = $report->config;
+        $out = [];
+        $out[] = '## Scope and method';
+        $out[] = '';
+        $out[] = '- roots: ' . implode(', ', array_map(fn (string $p): string => $this->inline($p), $c->paths));
+        if ($c->exclude !== []) {
+            $out[] = '- exclude: ' . implode(', ', array_map(fn (string $p): string => $this->inline($p), $c->exclude));
+        }
+        $out[] = '- kinds: ' . ($c->allowedKinds === []
+            ? implode(', ', BlockExtractor::ALL_KINDS) . ' (default list)'
+            : implode(', ', array_map(fn (string $k): string => $this->inline($k), $c->allowedKinds)));
+        $out[] = sprintf(
+            '- method: normalization %s, similarity >= %.2f (tree tier >= %.2f), block size %d..%d, min cluster impact %d, n-gram %d, scorer %s%s%s.',
+            $this->inline($c->normalizationMode),
+            $c->similarityThreshold,
+            $c->treeThreshold,
+            $c->minBlockSize,
+            $c->maxBlockSize,
+            $c->minClusterImpact,
+            $c->ngramSize,
+            $this->inline($c->scorer),
+            $c->dbAware ? ', db-aware canonicalization ON' : '',
+            $c->trinityCollapse ? ', trinity collapse ON' : ''
+        );
+        $out[] = sprintf(
+            '- corpus: %d files, %d blocks extracted, %d parse errors%s.',
+            $report->files,
+            $report->blocks,
+            $report->parseErrors,
+            $this->counterSuffix($report)
+        );
+        $replay = $report->clustersReplayed;
+        $out[] = '- clustering: ' . ($replay === true
+            ? 'replayed from the cluster cache (pair scoring skipped; cached verdicts).'
+            : ($replay === false ? 'recomputed this run.' : 'mode not reported by the pipeline.'));
+        $ml = $report->mlStatus;
+        if ($ml !== null) {
+            $out[] = '- ml-pair tier: ' . $this->inline($ml) . '.';
+        }
+        if ($report->scanWindow !== null) {
+            $w = $report->scanWindow;
+            $out[] = sprintf(
+                '- scan window: %s -> %s UTC (%.3fs).',
+                gmdate('Y-m-d\TH:i:s', (int) floor($w->startedAt)),
+                gmdate('Y-m-d\TH:i:s', (int) floor($w->endedAt)),
+                $w->durationSeconds()
+            );
+        }
+        foreach ($report->scanNotes as $note) {
+            $out[] = '- note: ' . $this->inline((string) $note);
+        }
+        foreach ($report->parseFailures as $failure) {
+            $out[] = '- parse failure: ' . $this->inline((string) $failure['file'])
+                . ' — ' . $this->inline((string) $failure['message']);
+        }
+
+        return implode("\n", $out);
+    }
+
+    private function counterSuffix(Report $report): string
+    {
+        $parts = [];
+        if ($report->processedFiles !== null) {
+            $parts[] = sprintf('%d files processed this run', $report->processedFiles);
+        }
+        if ($report->reusedFiles !== null) {
+            $parts[] = sprintf('%d reused from cache', $report->reusedFiles);
+        }
+        if ($report->skippedFiles !== null) {
+            $parts[] = sprintf('%d skipped (unreadable)', $report->skippedFiles);
+        }
+        if ($report->oversizedBlocks !== null) {
+            $parts[] = sprintf('%d oversized blocks windowed', $report->oversizedBlocks);
+        }
+
+        return $parts === [] ? '' : ', ' . implode(', ', $parts);
+    }
+
+    // ------------------------------------------------------------------
+    // §2 Summary
+    // ------------------------------------------------------------------
+
+    private function summarySection(Report $report): string
+    {
+        $clusters = $report->clusters;
+        $out = [];
+        $out[] = '## Summary';
+        $out[] = '';
+        if ($clusters === []) {
+            $out[] = '- no duplicate clusters at the current thresholds.';
+
+            return implode("\n", $out);
+        }
+
+        $exact = 0;
+        $impactSum = 0;
+        $simSum = 0.0;
+        $safetySum = 0.0;
+        $kinds = [];
+        foreach ($clusters as $cl) {
+            $exact += $cl->exact ? 1 : 0;
+            $impactSum += $cl->impact;
+            $simSum += $cl->similarity;
+            $safetySum += $cl->safety;
+            foreach ($cl->members as $m) {
+                $kinds[$m->kind] = ($kinds[$m->kind] ?? 0) + 1;
+            }
+        }
+        ksort($kinds);
+        $n = count($clusters);
+        $out[] = sprintf(
+            '- %d clusters (%d exact-tier), %d duplicated lines total (impact sum %d), mean similarity %.3f, mean safety %.2f.',
+            $n,
+            $exact,
+            $report->totalDuplicatedLines(),
+            $impactSum,
+            $simSum / $n,
+            $safetySum / $n
+        );
+        $out[] = '- members by kind: ' . implode(', ', array_map(
+            static fn (string $k): string => $k . ' ×' . (string) $kinds[$k],
+            array_keys($kinds)
+        )) . '.';
+
+        if ($report->scopeCounts !== null && $report->scopeCounts !== []) {
+            $ladder = [];
+            foreach (['intra-file', 'intra-package', 'cross-package', 'cross-repo'] as $rung) {
+                if (isset($report->scopeCounts[$rung])) {
+                    $ladder[] = $rung . ' ' . (string) $report->scopeCounts[$rung];
+                }
+            }
+            $out[] = '- scope ladder (5.1): ' . implode(' · ', $ladder) . '.';
+        } else {
+            $out[] = '- scope ladder (5.1): Pending — scope labels unarmed, pairs carry no ladder counts.';
+        }
+
+        $themed = $report->themes;
+        if (is_array($themed) && isset($themed['totals']['themes'])) {
+            $out[] = sprintf(
+                '- themes (6.4): %d named, %d of %d clusters themed (%d themeless).',
+                (int) $themed['totals']['themes'],
+                (int) $themed['totals']['themed_clusters'],
+                (int) $themed['totals']['clusters'],
+                (int) $themed['totals']['themeless_clusters']
+            );
+        }
+
+        if ($report->vendoredDuplicates !== null) {
+            $out[] = '- vendored tier (5.2): third-party clones were demoted out of the first-party findings above.';
+        }
+
+        return implode("\n", $out);
+    }
+
+    // ------------------------------------------------------------------
+    // §3 Top findings (top-N table + per-entry four-part §2.2 blocks)
+    // ------------------------------------------------------------------
+
+    private function topFindingsSection(Report $report, SourceTextStore $store): string
+    {
+        $clusters = $report->clusters;
+        $out = [];
+        $out[] = '## Top findings';
+        $out[] = '';
+        if ($clusters === []) {
+            $out[] = 'Nothing to list — no clusters at the current thresholds.';
+
+            return implode("\n", $out);
+        }
+
+        $advisor = new PlacementAdvisor($report->config->paths);
+        $ids = [];
+        foreach ($clusters as $i => $cl) {
+            $ids[$i] = FindingId::for($cl, $report->config->paths);
+        }
+
+        $n = count($clusters);
+        $shown = min(self::TOP_N, $n);
+        $out[] = '| # | finding | kind | instances | lines | risk | proposed SSOT |';
+        $out[] = '| --- | --- | --- | ---: | ---: | --- | --- |';
+        for ($i = 0; $i < $shown; $i++) {
+            $cl = $clusters[$i];
+            $out[] = sprintf(
+                '| %d | %s | %s | %d | %d | %s | %s |',
+                $i + 1,
+                $this->inline($ids[$i]),
+                $this->inline($this->kindSummary($cl)),
+                $cl->size(),
+                $cl->impact,
+                $this->inline(Severity::forImpact($cl->impact) . ' · safety ' . number_format($cl->safety, 2)),
+                $this->inline($this->ssotLabel($advisor->advise($cl)))
+            );
+        }
+        if ($shown < $n) {
+            $out[] = '';
+            $out[] = sprintf('_Truncated: showing %d of %d findings._', $shown, $n);
+        }
+
+        $out[] = '';
+        $out[] = 'Detail entries use the four-part shape of improve_logic §2.2 — Locations, Evidence,';
+        $out[] = 'Proposal, Risk / divergence. Template text is printer-normalized AST output (not';
+        $out[] = 'source bytes); per-placeholder distinct-value counts come from the 2.1 hole census.';
+        $out[] = '';
+
+        $detailed = min(self::TOP_DETAIL, $n);
+        for ($i = 0; $i < $detailed; $i++) {
+            $out[] = $this->findingEntry($report, $clusters[$i], $ids[$i], $i + 1, $advisor, $store);
+        }
+        if ($detailed < $n) {
+            $out[] = sprintf('_Detail entries truncated at %d; remaining findings appear in the table only._', self::TOP_DETAIL);
+        }
+
+        return rtrim(implode("\n", $out), "\n");
+    }
+
+    private function findingEntry(
+        Report $report,
+        Cluster $cl,
+        string $fid,
+        int $rank,
+        PlacementAdvisor $advisor,
+        SourceTextStore $store,
+    ): string {
+        $out = [];
+        $out[] = sprintf('### %d. %s — %s', $rank, $fid, $this->inline($this->kindSummary($cl)));
+        $out[] = '';
+        $out[] = '- **Locations**: ' . $this->locationsLine($cl);
+
+        [$evidence, $blocks] = $this->evidenceParts($cl, $store);
+        $out[] = '- **Evidence**: ' . $evidence;
+        foreach ($blocks as $block) {
+            $out[] = '';
+            $out[] = $block;
+        }
+
+        $out[] = '';
+        $out[] = '- **Proposal**: ' . $this->proposalText($cl, $advisor->advise($cl));
+        $out[] = '- **Risk / divergence**: ' . $this->riskText($cl);
+        $out[] = '';
+
+        return implode("\n", $out);
+    }
+
+    /**
+     * Locations (all sites, grouped): every member file with its lines.
+     */
+    private function locationsLine(Cluster $cl): string
+    {
+        $byFile = [];
+        foreach ($cl->members as $m) {
+            $byFile[$m->file][] = $m->range->start;
+        }
+        ksort($byFile);
+        $files = array_keys($byFile);
+        $groups = [];
+        foreach ($files as $index => $file) {
+            if ($index >= self::LOCATIONS_MAX) {
+                $groups[] = '… ' . (string) (count($files) - $index) . ' more file(s)';
+                break;
+            }
+            $lines = $byFile[$file];
+            sort($lines);
+            $groups[] = $this->inline($file) . ': ' . implode(', ', array_map('strval', $lines));
+        }
+
+        return sprintf('%d sites in %d files — %s.', $cl->size(), count($byFile), implode('; ', $groups));
+    }
+
+    /**
+     * Evidence (shared code + what varies): the generalized template as a
+     * fenced block (with the anchor source excerpt as fallback when the
+     * template is absent), plus the varying-hole summary.
+     *
+     * @return array{0:string,1:list<string>} lead sentence + indented fence blocks
+     */
+    private function evidenceParts(Cluster $cl, SourceTextStore $store): array
+    {
+        $blocks = [];
+        $varying = [];
+        foreach ($cl->holes as $hole) {
+            $count = $hole->uniqueValueCount();
+            if ($count > 1) {
+                $varying[] = $hole->placeholder . ' ×' . (string) $count;
+            }
+        }
+        if ($cl->generalizedAst !== null) {
+            $printer = new \PhpParser\PrettyPrinter\Standard();
+            $text = $cl->generalizedAst instanceof \PhpParser\Node\Expr
+                ? $printer->prettyPrintExpr($cl->generalizedAst)
+                : $printer->prettyPrint([$cl->generalizedAst]);
+            [$capped, $trunc] = $this->cap($text, self::TEMPLATE_MAX_LINES, self::TEMPLATE_MAX_BYTES);
+            $lead = sprintf(
+                'shared body as a generalized template (%d hole(s), printer-normalized AST text, %s)%s:',
+                count($cl->holes),
+                $varying === [] ? 'all single-valued at sampled sites' : 'what varies: ' . implode(', ', $varying),
+                $trunc ? ', truncated' : ''
+            );
+            $blocks[] = $this->fenced($capped, 'php');
+
+            return [$lead, $blocks];
+        }
+
+        $anchor = $this->anchorOf($cl);
+        if ($anchor !== null) {
+            [$excerpt, $etrunc] = $this->sourceExcerpt($anchor, $store);
+            if ($excerpt !== null) {
+                $blocks[] = $this->fenced($excerpt, 'php', 'anchor ' . $anchor->location() . ($etrunc ? ' (excerpt truncated)' : ''));
+                $lead = sprintf(
+                    'generalized template unavailable (lazy-AST run or cache-stripped cluster); anchor source instead%s.',
+                    $varying === [] ? '' : ' — holes vary: ' . implode(', ', $varying)
+                );
+
+                return [$lead, $blocks];
+            }
+        }
+        $lead = 'generalized template unavailable (lazy-AST run or cache-stripped cluster) and the anchor source is not readable — nothing to quote';
+
+        return [$lead, []];
+    }
+
+    private function anchorOf(Cluster $cl): ?Block
+    {
+        foreach ($cl->members as $m) {
+            if ($m->id === $cl->medoidId) {
+                return $m;
+            }
+        }
+
+        return $cl->members[0] ?? null;
+    }
+
+    /**
+     * @return array{0:?string,1:bool} excerpt text + truncated flag
+     */
+    private function sourceExcerpt(Block $anchor, SourceTextStore $store): array
+    {
+        $lines = $store->lines($anchor->file);
+        if ($lines === null) {
+            return [null, false];
+        }
+        $total = count($lines);
+        $slice = array_slice($lines, $anchor->range->start - 1, self::EXCERPT_MAX_LINES);
+        [$kept, $trunc] = $this->cap(implode("\n", $slice), self::EXCERPT_MAX_LINES, self::EXCERPT_MAX_BYTES);
+
+        return [$kept, $trunc || $anchor->range->start - 1 + count($slice) < $total];
+    }
+
+    /**
+     * Proposal (named target, where it lives, does it exist, keep which copy).
+     *
+     * @param array{shape:string, rationale:string, same_host:bool, lca_namespace:string, host_packages:list<string>|null, canonical?:array{label:string,file:string,line:int,inline_copies:int,is_member:bool}, lca_directory?:string} $advice
+     */
+    private function proposalText(Cluster $cl, array $advice): string
+    {
+        $bits = [$this->inline($advice['shape'])];
+        if (isset($advice['canonical'])) {
+            $canon = $advice['canonical'];
+            $bits[] = $canon['is_member']
+                ? sprintf(
+                    'SSOT already inside this cluster: %s at %s:%d — keep that copy, drop the clones',
+                    $this->inline($canon['label']),
+                    $this->inline($canon['file']),
+                    $canon['line']
+                )
+                : sprintf(
+                    'SSOT already exists outside: %s at %s:%d (%d inline copies remain) — call it instead of extracting a new one',
+                    $this->inline($canon['label']),
+                    $this->inline($canon['file']),
+                    $canon['line'],
+                    $canon['inline_copies']
+                );
+        } else {
+            $bits[] = sprintf(
+                'host at %s%s; the anchor copy at %s is the starting point',
+                $this->inline($advice['lca_namespace'] === '' ? '(global)' : $advice['lca_namespace']),
+                isset($advice['lca_directory']) ? ', directory ' . $this->inline($advice['lca_directory']) : '',
+                $this->inline($this->anchorOf($cl)?->location() ?? 'unknown')
+            );
+        }
+        $bits[] = $this->inline($advice['rationale']);
+
+        return implode('; ', $bits) . '.';
+    }
+
+    /**
+     * Risk / divergence: impact severity, safety numeric, drift flags,
+     * outliers, and the exact/parameterizable tier.
+     */
+    private function riskText(Cluster $cl): string
+    {
+        $bits = [];
+        $bits[] = sprintf(
+            '%s risk (Severity::forImpact over %d lines), safety %.2f',
+            $this->inline(Severity::forImpact($cl->impact)),
+            $cl->impact,
+            $cl->safety
+        );
+        $drift = [];
+        foreach ($cl->architecturalFindings as $f) {
+            if (str_starts_with($f->code, 'drift-')) {
+                $drift[] = $f->code . ' (' . $f->severity . ')';
+            }
+        }
+        $bits[] = $drift === []
+            ? 'no drift flags'
+            : 'drift: ' . implode(', ', array_map(fn (string $s): string => $this->inline($s), $drift));
+        if ($cl->outlierMemberIds !== []) {
+            $bits[] = count($cl->outlierMemberIds) . ' outlier member(s)';
+        }
+        $bits[] = $cl->exact
+            ? 'exact-tier clone (normalized bodies byte-identical)'
+            : sprintf('%.1f%% structural similarity — parameterizable divergence expected', $cl->similarity * 100);
+
+        return implode('; ', $bits) . '.';
+    }
+
+    // ------------------------------------------------------------------
+    // §4 Mirrored directories and files (2.2 rollups)
+    // ------------------------------------------------------------------
+
+    private function mirroredSection(Report $report): string
+    {
+        $out = [];
+        $out[] = '## Mirrored directories and files';
+        $out[] = '';
+        $roll = $report->rollups;
+        if (!is_array($roll)) {
+            $out[] = '_Pending — corpus rollups (2.2) unarmed. No mirrored-directory or twin-file evidence to report._';
+
+            return implode("\n", $out);
+        }
+
+        $dirs = (array) ($roll['mirrored_directories'] ?? []);
+        if ($dirs !== []) {
+            $out[] = '| directory pair | mirrored files | coverage |';
+            $out[] = '| --- | ---: | ---: |';
+            foreach ($dirs as $row) {
+                $out[] = sprintf(
+                    '| %s ↔ %s | %d | %d%% |',
+                    $this->inline((string) $row['dir_a']),
+                    $this->inline((string) $row['dir_b']),
+                    (int) $row['file_pairs'],
+                    (int) round(100 * (float) $row['coverage'])
+                );
+            }
+            if ((int) ($roll['dirs_truncated'] ?? 0) > 0) {
+                $out[] = sprintf('_Dirs truncated: %d more mirrored pairs not shown._', (int) $roll['dirs_truncated']);
+            }
+        } else {
+            $out[] = 'No mirrored directory pairs at the rollup bar.';
+        }
+        $out[] = '';
+
+        $twins = (array) ($roll['twin_pairs'] ?? []);
+        if ($twins !== []) {
+            $out[] = '| twin file pair | a→b shared lines | b→a shared lines | linked clusters |';
+            $out[] = '| --- | ---: | ---: | --- |';
+            foreach ($twins as $row) {
+                $links = array_map(
+                    static fn ($id): string => substr((string) $id, 0, 16),
+                    array_slice((array) ($row['linked_cluster_ids'] ?? []), 0, 4)
+                );
+                $out[] = sprintf(
+                    '| %s ↔ %s | %d | %d | %s |',
+                    $this->inline((string) $row['a_path']),
+                    $this->inline((string) $row['b_path']),
+                    (int) $row['a_to_b'],
+                    (int) $row['b_to_a'],
+                    $links === [] ? '—' : $this->inline(implode(', ', $links))
+                );
+            }
+            if ((int) ($roll['pairs_truncated'] ?? 0) > 0) {
+                $out[] = sprintf('_Twin rows truncated: %d more pairs not shown._', (int) $roll['pairs_truncated']);
+            }
+        } else {
+            $out[] = 'No twin file pairs at the rollup bar.';
+        }
+        $out[] = '';
+
+        $decl = (array) ($roll['declared_only_pairs'] ?? []);
+        if ($decl !== []) {
+            $bits = array_map(
+                static fn (array $r): string => ((string) $r['a_path']) . ' ↔ ' . ((string) $r['b_path'])
+                    . ' (' . (string) (int) $r['shared'] . ' shared declarations)',
+                array_slice($decl, 0, self::ROLLUP_MAX_ROWS)
+            );
+            $out[] = '- declared-only pairs (' . (string) count($decl) . ', mirrored by declaration signatures but not by comparable statements): '
+                . $this->inline(implode('; ', $bits)) . '.';
+            if ((int) ($roll['declared_only_truncated'] ?? 0) > 0) {
+                $out[] = sprintf('_Declared-only rows truncated at %d._', self::ROLLUP_MAX_ROWS);
+            }
+            $out[] = '';
+        }
+
+        $topFiles = (array) ($roll['top_files'] ?? []);
+        if ($topFiles !== []) {
+            $out[] = '| highest-density files | blocks | comparable lines | expressions |';
+            $out[] = '| --- | ---: | ---: | ---: |';
+            foreach ($topFiles as $row) {
+                $out[] = sprintf(
+                    '| %s | %d | %d | %d |',
+                    $this->inline((string) $row['path']),
+                    (int) $row['blocks'],
+                    (int) $row['comparable_lines'],
+                    (int) $row['expressions']
+                );
+            }
+            if ((int) ($roll['files_truncated'] ?? 0) > 0) {
+                $out[] = sprintf('_Files truncated: %d more high-density files not shown._', (int) $roll['files_truncated']);
+            }
+            $out[] = '';
+        }
+
+        $totals = (array) ($roll['totals'] ?? []);
+        if ($totals !== []) {
+            $out[] = 'Rollup totals — files ' . (string) ($totals['files'] ?? '?')
+                . ', twin pairs ' . (string) ($totals['twin_file_pairs'] ?? '?')
+                . ', mirrored dirs ' . (string) ($totals['mirrored_directories'] ?? '?')
+                . ', declarations ' . (string) ($totals['declarations'] ?? '?')
+                . ', distinct calls ' . (string) ($totals['distinct_calls'] ?? '?') . '.';
+        }
+
+        return rtrim(implode("\n", $out), "\n");
+    }
+
+    // ------------------------------------------------------------------
+    // §5 Skeleton families (2.3 class-shape lanes)
+    // ------------------------------------------------------------------
+
+    private function skeletonSection(Report $report): string
+    {
+        $out = [];
+        $out[] = '## Skeleton families';
+        $out[] = '';
+        $any = false;
+        foreach ($report->clusters as $rank => $cl) {
+            $classMembers = [];
+            foreach ($cl->members as $m) {
+                if ($m->kind === BlockExtractor::CLASS_KIND) {
+                    $classMembers[] = $m;
+                }
+            }
+            if (count($classMembers) < 2) {
+                continue;
+            }
+            $any = true;
+            if ($rank >= self::TOP_DETAIL) {
+                break;
+            }
+            $shape = JsonReporter::classShapePayload($cl);
+            $fid = FindingId::for($cl, $report->config->paths);
+            $out[] = sprintf(
+                '### %s — %d skeleton classes (%s)',
+                $fid,
+                count($classMembers),
+                $shape['shape_exact'] ? 'identical structural shape' : 'diverged shapes'
+            );
+            $out[] = '';
+            $out[] = '- **Locations**: ' . implode(', ', array_map(
+                fn (Block $m): string => $m->name === null || $m->name === ''
+                    ? $this->inline($m->location())
+                    : $this->inline($m->name) . ' @ ' . $this->inline($m->location()),
+                $classMembers
+            )) . '.';
+            $out[] = '- **Evidence**: shared methods ' . ($shape['shared_methods'] === []
+                ? '— none above the two-member bar; the families share only the class skeleton.'
+                : implode(', ', array_map(
+                    static fn (string $method, array $row): string => $method . ' [' . (string) $row['verdict']
+                        . ', ' . (string) (int) $row['members_with_method'] . ' members]',
+                    array_keys($shape['shared_methods']),
+                    array_values($shape['shared_methods'])
+                ))) . '.';
+            $names = array_values(array_filter((array) $shape['class_names'], static fn ($s): bool => (string) $s !== ''));
+            $out[] = '- **Proposal**: ' . ($names === []
+                ? 'name the base from the anchor skeleton (class names not carried on the blocks).'
+                : 'candidates: ' . $this->inline(implode(', ', array_slice($names, 0, 6))) . '.')
+                . ' Keep the exact-tier copy as the base; fold the rest as subclasses or deletes.';
+            $out[] = '- **Risk / divergence**: ' . ($shape['shape_exact']
+                ? 'all class bodies share one structural hash — a base-class extraction is mechanical.'
+                : 'shapes diverged; verdicts above grade each method (identical-in-all: pull up as-is; parameterizable: template method; divergent: unify bodies first).');
+            $out[] = '';
+        }
+        if (!$any) {
+            $out[] = '_No cluster carries two or more class-kind members (class extraction unarmed, no class-kind clusters, or blocks below the kind floor)._';
+        }
+
+        return rtrim(implode("\n", $out), "\n");
+    }
+
+    // ------------------------------------------------------------------
+    // §6 Fragments and idioms with adoption counts (2.1, 3.1, 3.2, 3.5)
+    // ------------------------------------------------------------------
+
+    private function fragmentsSection(Report $report): string
+    {
+        $out = [];
+        $out[] = '## Fragments and idioms with adoption counts';
+        $out[] = '';
+
+        $fragments = [];
+        foreach ($report->clusters as $cl) {
+            foreach ($cl->members as $m) {
+                if ($m->kind === BlockExtractor::FRAGMENT_KIND) {
+                    $fragments[$cl->id][] = $m;
+                }
+            }
+        }
+        if ($fragments !== []) {
+            $out[] = sprintf(
+                '- fragment-tier clusters: %d (the extractor mined bare statement runs; %d fragment blocks affected).',
+                count($fragments),
+                array_sum(array_map('count', $fragments))
+            );
+        } else {
+            $out[] = '- fragment-tier clusters: none at the current kind list.';
+        }
+
+        $helpers = $this->adoptionRows;
+        $census = $report->idiomCensus;
+        if ($census instanceof SubtreeCensus) {
+            $rows = $census->maximalRows();
+            if ($rows === []) {
+                $out[] = sprintf(
+                    '- mined idioms (3.1): nothing in the maximal set (census ran; %d sites, %d distinct subtrees).',
+                    $census->sitesTotal(),
+                    $census->hashCount()
+                );
+            } else {
+                $out[] = sprintf(
+                    '- mined idioms (3.1, nested-family suppressed): %d shown of %d distinct repeated subtrees.',
+                    min(self::IDIOM_MAX_ROWS, count($rows)),
+                    $census->hashCount()
+                );
+                $adopt = [];
+                foreach ($helpers ?? [] as $row) {
+                    $adopt[$row->patternAbstract] = $row;
+                }
+                $out[] = '';
+                $out[] = '| idiom (abstract hash) | root | nodes | sites | files | adoption (3.2) |';
+                $out[] = '| --- | --- | ---: | ---: | ---: | --- |';
+                foreach (array_slice($rows, 0, self::IDIOM_MAX_ROWS) as $row) {
+                    $a = $adopt[$row->abstractHash] ?? null;
+                    $out[] = sprintf(
+                        '| %s | %s | %d | %d | %d | %s |',
+                        $this->inline(substr($row->abstractHash, 0, 12)),
+                        $this->inline($row->rootType),
+                        $row->nodes,
+                        $row->sites,
+                        $row->files,
+                        $a === null
+                            ? 'not adopted'
+                            : $this->inline($a->helperLabel . ' @ ' . basename($a->defFile) . ':' . (string) $a->defStart
+                                . ' — ' . (string) $a->inlineSites . ' inline copies remain')
+                    );
+                }
+                if (count($rows) > self::IDIOM_MAX_ROWS) {
+                    $out[] = sprintf('_Idiom rows truncated at %d._', self::IDIOM_MAX_ROWS);
+                }
+                $out[] = '';
+            }
+        } else {
+            $out[] = '- mined idioms (3.1): Pending — idiom mining unarmed; no per-subtree locations to report.';
+        }
+
+        if ($helpers !== null) {
+            if ($helpers === []) {
+                $out[] = '- adoption ledger (3.2): empty — no mined idiom matches an extracted helper.';
+            } else {
+                $out[] = '';
+                $out[] = 'Adoption ledger (3.2) — ' . (string) count($helpers) . ' helper(s):';
+                $out[] = '';
+                $out[] = '| helper | defined at | kind | def stmts | sites total | inline copies | callers |';
+                $out[] = '| --- | --- | --- | ---: | ---: | ---: | ---: |';
+                foreach (array_slice($helpers, 0, self::ADOPTION_MAX_ROWS) as $row) {
+                    $out[] = sprintf(
+                        '| %s | %s:%d | %s | %d | %d | %d | %s |',
+                        $this->inline($row->helperLabel),
+                        $this->inline($row->defFile),
+                        $row->defStart,
+                        $this->inline($row->helperKind),
+                        $row->defStatements,
+                        $row->sitesTotal,
+                        $row->inlineSites,
+                        $row->callers === null ? '—' : (string) $row->callers
+                    );
+                }
+                if (count($helpers) > self::ADOPTION_MAX_ROWS) {
+                    $out[] = sprintf('_Adoption rows truncated at %d._', self::ADOPTION_MAX_ROWS);
+                }
+            }
+        } elseif ($census instanceof SubtreeCensus) {
+            $out[] = '- adoption ledger (3.2): Pending for this document (pass unarmed, or no helper matched a mined pattern).';
+        }
+
+        $calls = $report->callSequences;
+        if ($calls instanceof CallSequenceCensus) {
+            $rows = $calls->maximalRows();
+            if ($rows === []) {
+                $out[] = '- call protocols (3.5): nothing in the maximal set (census ran).';
+            } else {
+                $out[] = '';
+                $out[] = 'Call protocols (3.5): ' . (string) min(self::CALL_MAX_ROWS, count($rows)) . ' shown of '
+                    . (string) $calls->sitesTotal() . ' window sites total.';
+                $out[] = '';
+                $out[] = '| chain | sites | files |';
+                $out[] = '| --- | ---: | ---: |';
+                foreach (array_slice($rows, 0, self::CALL_MAX_ROWS) as $row) {
+                    $out[] = sprintf(
+                        '| %s | %d | %d |',
+                        $this->inline(implode(' → ', $row->names)),
+                        $row->sites,
+                        $row->files
+                    );
+                    foreach ($row->argDiff as $slot) {
+                        $vals = array_map(
+                            static fn (array $v): string => ((string) $v['token']) . ' ×' . (string) (int) $v['sites'],
+                            array_slice((array) $slot['values'], 0, 4)
+                        );
+                        $out[] = sprintf(
+                            '| ↳ arg %d of %s diverges: %s | | |',
+                            (int) $slot['slot'] + 1,
+                            $this->code((string) $slot['call']),
+                            $this->inline(implode(', ', $vals))
+                        );
+                    }
+                }
+                if (count($rows) > self::CALL_MAX_ROWS) {
+                    $out[] = sprintf('_Protocol rows truncated at %d._', self::CALL_MAX_ROWS);
+                }
+            }
+        } else {
+            $out[] = '- call protocols (3.5): Pending — call-sequence census unarmed.';
+        }
+
+        return rtrim(implode("\n", $out), "\n");
+    }
+
+    // ------------------------------------------------------------------
+    // §7 Literal census (3.3)
+    // ------------------------------------------------------------------
+
+    private function literalSection(Report $report): string
+    {
+        $out = [];
+        $out[] = '## Literal census';
+        $out[] = '';
+        $census = $report->literalCensus;
+        if (!$census instanceof LiteralCensus) {
+            $out[] = '_Pending — literal census (3.3) unarmed; no shared-literal evidence to report._';
+
+            return implode("\n", $out);
+        }
+
+        $buckets = $census->bucketTotals();
+        if ($buckets === []) {
+            $out[] = 'No literals recorded at all (census ran over the whole corpus).';
+
+            return implode("\n", $out);
+        }
+        $out[] = 'Samples are embedded verbatim (redacting a literal destroys its value as a merge candidate);';
+        $out[] = 'treat this file as source-equivalent — see the data-egress note at the top.';
+        $out[] = '';
+        $out[] = '| kind | entries | sites |';
+        $out[] = '| --- | ---: | ---: |';
+        ksort($buckets);
+        foreach ($buckets as $kind => $tot) {
+            $out[] = sprintf('| %s | %d | %d |', $this->inline((string) $kind), (int) $tot['entries'], (int) $tot['sites']);
+        }
+        $out[] = '';
+        $out[] = '| kind | literal | role mix | sites | files |';
+        $out[] = '| --- | --- | --- | ---: | ---: |';
+        $rows = $census->rows();
+        foreach (array_slice($rows, 0, self::LITERAL_MAX_ROWS) as $row) {
+            $roles = $row->roles;
+            ksort($roles);
+            $mix = implode(', ', array_map(
+                static fn (string $r): string => ($r === '' ? 'non-const' : $r) . ' ×' . (string) $roles[$r],
+                array_keys($roles)
+            ));
+            $out[] = sprintf(
+                '| %s | %s | %s | %d | %d |',
+                $this->inline($row->kind),
+                $this->code($row->sample),
+                $this->inline($mix),
+                $row->sites,
+                $row->files
+            );
+        }
+        if (count($rows) > self::LITERAL_MAX_ROWS) {
+            $out[] = sprintf('_Census rows truncated: %d more not shown._', count($rows) - self::LITERAL_MAX_ROWS);
+        }
+        $families = $census->families();
+        if ($families !== []) {
+            $out[] = sprintf(
+                '- literal families (shared roots): %d — %s.',
+                count($families),
+                $this->inline(implode('; ', array_map(
+                    static fn (array $f): string => count((array) $f['members']) . ' members ×' . (string) (int) $f['sites'] . ' sites',
+                    array_slice($families, 0, self::FAMILY_MAX_ROWS)
+                )))
+            );
+        }
+
+        return rtrim(implode("\n", $out), "\n");
+    }
+
+    // ------------------------------------------------------------------
+    // §8 Divergence register (4.1-4.3)
+    // ------------------------------------------------------------------
+
+    private function divergenceSection(Report $report): string
+    {
+        $out = [];
+        $out[] = '## Divergence register';
+        $out[] = '';
+
+        $drift = [];
+        foreach ($report->clusters as $cl) {
+            foreach ($cl->architecturalFindings as $f) {
+                if (str_starts_with($f->code, 'drift-')) {
+                    $drift[] = [$cl, $f];
+                }
+            }
+        }
+        $out[] = '### Clone drift (4.1)';
+        $out[] = '';
+        if ($drift === []) {
+            $out[] = '_None — the drift vocabulary (4.1) is armed with no findings here, or unarmed (see Scope and method)._';
+        } else {
+            $out[] = '| finding | code | severity | detail |';
+            $out[] = '| --- | --- | --- | --- |';
+            foreach (array_slice($drift, 0, self::DRIFT_MAX_ROWS) as $pair) {
+                [$cl, $f] = $pair;
+                $out[] = sprintf(
+                    '| %s | %s | %s | %s |',
+                    $this->inline(FindingId::for($cl, $report->config->paths)),
+                    $this->inline($f->code),
+                    $this->inline($f->severity),
+                    $this->inline($f->message . ($f->suggestion === null ? '' : ' — ' . $f->suggestion))
+                );
+            }
+            if (count($drift) > self::DRIFT_MAX_ROWS) {
+                $out[] = sprintf('_Drift rows truncated at %d._', self::DRIFT_MAX_ROWS);
+            }
+        }
+        $out[] = '';
+
+        $out[] = '### Co-change history (4.2)';
+        $out[] = '';
+        $history = $report->clusterHistory;
+        if ($history === null) {
+            $out[] = '_Pending — history sidecar unarmed. Divergence cannot be classified intentional-vs-neglect without git co-change evidence._';
+        } else {
+            $out[] = sprintf('_Window: last %d months%s._', $history->windowMonths, $history->omitted > 0
+                ? sprintf(', %d rows omitted beyond the sidecar cap', $history->omitted)
+                : '');
+            foreach ($history->notes as $note) {
+                $out[] = '- note: ' . $this->inline((string) $note);
+            }
+            $rows = $history->rows;
+            if ($rows !== []) {
+                $out[] = '';
+                $out[] = '| cluster | verdict | why | last touched |';
+                $out[] = '| --- | --- | --- | --- |';
+                foreach (array_slice($rows, 0, self::HISTORY_MAX_ROWS) as $row) {
+                    $last = '';
+                    foreach ((array) $row['members'] as $member) {
+                        $date = (string) ($member['last_date'] ?? '');
+                        if ($date > $last) {
+                            $last = $date;
+                        }
+                    }
+                    $out[] = sprintf(
+                        '| %s | %s | %s | %s |',
+                        $this->inline((string) $row['cluster']),
+                        $this->inline((string) $row['verdict']),
+                        $this->inline((string) $row['reason']),
+                        $this->inline($last === '' ? 'never in window' : $last)
+                    );
+                }
+                if (count($rows) > self::HISTORY_MAX_ROWS) {
+                    $out[] = sprintf('_History rows truncated at %d._', self::HISTORY_MAX_ROWS);
+                }
+            }
+        }
+        $out[] = '';
+
+        $out[] = '### Declared twins (4.3)';
+        $out[] = '';
+        $twins = $report->declaredTwins;
+        if ($twins === []) {
+            $out[] = '_No declarations — no @phpdup-twin / @phpdup-ignore claims carried by the analysis._';
+        } else {
+            $out[] = '| kind | keyword | reference | location | verdict |';
+            $out[] = '| --- | --- | --- | --- | --- |';
+            foreach (array_slice($twins, 0, self::TWIN_MAX_ROWS) as $row) {
+                $out[] = sprintf(
+                    '| %s | %s | %s | %s | %s |',
+                    $this->inline((string) ($row['kind'] ?? '')),
+                    $this->inline((string) ($row['keyword'] ?? '')),
+                    $this->code((string) ($row['reference'] ?? '')),
+                    $this->inline((string) ($row['file'] ?? '') . ':' . (string) ($row['line'] ?? '')),
+                    $this->inline((string) ($row['verdict'] ?? ''))
+                );
+            }
+            if (count($twins) > self::TWIN_MAX_ROWS) {
+                $out[] = sprintf('_Declaration rows truncated at %d._', self::TWIN_MAX_ROWS);
+            }
+        }
+
+        return rtrim(implode("\n", $out), "\n");
+    }
+
+    // ------------------------------------------------------------------
+    // §9 Accepted divergences (4.4)
+    // ------------------------------------------------------------------
+
+    private function acceptedSection(Report $report): string
+    {
+        $out = [];
+        $out[] = '## Accepted divergences';
+        $out[] = '';
+        $appendix = $report->baselineAppendix;
+        if ($appendix === []) {
+            $out[] = '_None — no baseline acceptances or directives in play this run._';
+
+            return implode("\n", $out);
+        }
+        $out[] = (string) count($appendix) . ' dispositioned item(s) (baseline registry + directive notes):';
+        $out[] = '';
+        $out[] = '| item | status | source | detail |';
+        $out[] = '| --- | --- | --- | --- |';
+        foreach (array_slice($appendix, 0, self::BASELINE_MAX_ROWS) as $row) {
+            $detail = [];
+            if (isset($row['git_sha'])) {
+                $detail[] = 'accepted at ' . substr((string) $row['git_sha'], 0, 10);
+            }
+            if (isset($row['accepted_at'])) {
+                $detail[] = gmdate('Y-m-d', strtotime((string) $row['accepted_at']) ?: 0);
+            }
+            if (isset($row['note'])) {
+                $detail[] = (string) $row['note'];
+            }
+            if (!empty($row['resurfaced'])) {
+                $detail[] = 'RESURFACED';
+            }
+            $out[] = sprintf(
+                '| %s | %s | %s | %s |',
+                $this->inline((string) ($row['finding_id'] ?? $row['accepted_id'] ?? '?')),
+                $this->inline((string) ($row['status'] ?? '')),
+                $this->inline((string) ($row['source'] ?? '')),
+                $detail === [] ? '—' : $this->inline(implode('; ', $detail))
+            );
+        }
+        if (count($appendix) > self::BASELINE_MAX_ROWS) {
+            $out[] = sprintf('_Appendix rows truncated at %d._', self::BASELINE_MAX_ROWS);
+        }
+
+        return rtrim(implode("\n", $out), "\n");
+    }
+
+    // ------------------------------------------------------------------
+    // helpers
+    // ------------------------------------------------------------------
+
+    /**
+     * Refuse to embed forge-bearing member paths anywhere in the document —
+     * the same stream-safe law as the evidence-pack sink (a newline in a
+     * path could forge a heading, a bullet, or a fence line).
+     */
+    private function requireStreamSafe(Report $report): void
+    {
+        foreach ($report->clusters as $cl) {
+            foreach ($cl->members as $m) {
+                ControlText::reject($m->file, 'AuditMdReporter', 'member file path');
+            }
+        }
+    }
+
+    /**
+     * Single-line rendering for table cells and inline text: control bytes
+     * scrubbed, markdown pipes/backticks/backslashes escaped.
+     */
+    private function inline(string $text): string
+    {
+        $clean = ControlText::substitute($text);
+
+        return str_replace(['\\', '|', '`'], ['\\\\', '\\|', '\\`'], $clean);
+    }
+
+    /**
+     * Inline code: a run of N backticks inside the text is fenced by a
+     * strictly longer run, so nothing can forge out of the span.
+     */
+    private function code(string $text): string
+    {
+        $clean = ControlText::substitute($text);
+        $run = preg_match_all('/`+/', $clean, $m) === false || $m[0] === []
+            ? 0
+            : max(array_map('strlen', $m[0]));
+        $fence = str_repeat('`', $run + 1);
+        $pad = ($clean !== '' && str_starts_with($clean, '`')) || ($clean !== '' && str_ends_with($clean, '`')) ? ' ' : '';
+
+        return $fence . $pad . $clean . $pad . $fence;
+    }
+
+    /**
+     * Fenced code block, indented for list continuation, with a fence
+     * strictly longer than any backtick run inside (same refusal-to-forge
+     * law as code()).
+     */
+    private function fenced(string $text, string $lang, string $label = ''): string
+    {
+        // Newlines are content here (a fence IS multi-line); only the OTHER
+        // forge bytes — NUL, CR, ESC — are scrubbed so no embedded sequence
+        // can close the fence or fake a terminal line break.
+        $clean = str_replace(["\0", "\r", "\x1b"], "\u{FFFD}", $text);
+        $run = preg_match_all('/`+/', $clean, $m) === false || $m[0] === []
+            ? 0
+            : max(array_map('strlen', $m[0]));
+        $fence = str_repeat('`', max(3, $run + 1));
+        $lines = $label === '' ? [] : ['  ' . ControlText::substitute($label) . ':'];
+        $lines[] = '  ' . $fence . $lang;
+        foreach (explode("\n", rtrim($clean, "\n")) as $line) {
+            $lines[] = '  ' . $line;
+        }
+        $lines[] = '  ' . $fence;
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Line/byte cap with an honest truncation note (EvidencePackBuilder
+     * idiom). Returns [capped-text, truncated?].
+     *
+     * @return array{0:string,1:bool}
+     */
+    private function cap(string $text, int $maxLines, int $maxBytes): array
+    {
+        $lines = explode("\n", rtrim($text, "\n"));
+        if (count($lines) <= $maxLines && strlen($text) <= $maxBytes) {
+            return [$text, false];
+        }
+        $kept = implode("\n", array_slice($lines, 0, $maxLines));
+        if (strlen($kept) > $maxBytes) {
+            $kept = substr($kept, 0, $maxBytes);
+        }
+
+        return [$kept . "\n", true];
+    }
+
+    /**
+     * Member-kind histogram as a compact summary: 'function ×2, method ×1'.
+     */
+    private function kindSummary(Cluster $cl): string
+    {
+        $kinds = [];
+        foreach ($cl->members as $m) {
+            $kinds[$m->kind] = ($kinds[$m->kind] ?? 0) + 1;
+        }
+        ksort($kinds);
+
+        return implode(', ', array_map(
+            static fn (string $k): string => $k . ' ×' . (string) $kinds[$k],
+            array_keys($kinds)
+        ));
+    }
+
+    /**
+     * Short SSOT label for the top-N table cell (the full text lives in the
+     * Proposal part of the detail entry).
+     *
+     * @param array{shape:string, rationale:string, same_host:bool, lca_namespace:string, host_packages:list<string>|null, canonical?:array{label:string,file:string,line:int,inline_copies:int,is_member:bool}, lca_directory?:string} $advice
+     */
+    private function ssotLabel(array $advice): string
+    {
+        if (isset($advice['canonical'])) {
+            return $advice['canonical']['label'] . ($advice['canonical']['is_member'] ? ' (in-cluster)' : ' (external)');
+        }
+
+        return $advice['shape'] . ' @ ' . ($advice['lca_namespace'] === '' ? '(global)' : $advice['lca_namespace']);
+    }
+}
