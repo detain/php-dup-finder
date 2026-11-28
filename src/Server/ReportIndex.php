@@ -231,10 +231,13 @@ final class ReportIndex
 
     /**
      * Clusters containing a member whose qualified name matches
-     * `name`. Matching is case-insensitive on the full qualified name
-     * built from namespace + class + member name; a bare `name` also
-     * matches the trailing member segment (so "getFoo" finds
-     * "App\\Bar::getFoo").
+     * `name`. Matching is case-insensitive and PRECISE-FIRST: the full
+     * qualified name (namespace + class + member name) is tried exactly
+     * before anything broadens; only when no member carries the needle
+     * verbatim does the search fall back to the trailing member segment
+     * (so "getFoo" — or an unknown "App\\Whatever::getFoo" — finds
+     * "App\\Bar::getFoo"). An exact-qualified query therefore never
+     * over-recalls onto same-named members of other classes (r1 m-1).
      *
      * @return list<array<string, mixed>>
      */
@@ -245,34 +248,51 @@ final class ReportIndex
             return [];
         }
 
-        $needle = strtolower($name);
+        $full = strtolower($name);
         $bare = strtolower((string)preg_replace('/^.*(::|\\\\)/', '', $name));
-        $needle = $bare !== '' ? $bare : $needle;
+        if ($bare === '') {
+            $bare = $full;
+        }
 
-        $hits = [];
-        foreach ($projection['clusters'] as $cluster) {
-            if (!is_array($cluster)) {
-                continue;
-            }
-
-            $anchor = null;
-            foreach ($cluster['members'] ?? [] as $member) {
-                if (!is_array($member)) {
+        $passes = $full === $bare
+            ? [[$full, false]]                    // bare query: trailing-segment match
+            : [[$full, true], [$bare, false]];    // qualified: precise first, disclosed fallback
+        foreach ($passes as [$needle, $precise]) {
+            $hits = [];
+            foreach ($projection['clusters'] as $cluster) {
+                if (!is_array($cluster)) {
                     continue;
                 }
 
-                $qualified = self::qualifiedName($member);
-                if (strtolower($qualified) === $needle || strtolower((string)($member['name'] ?? '')) === $needle) {
-                    $anchor = $anchor ?? $member;
+                $anchor = null;
+                foreach ($cluster['members'] ?? [] as $member) {
+                    if (!is_array($member)) {
+                        continue;
+                    }
+
+                    $qualified = strtolower(self::qualifiedName($member));
+                    $memberName = strtolower((string)($member['name'] ?? ''));
+                    $match = $precise
+                        ? $qualified === $needle
+                        : $qualified === $needle
+                            || str_ends_with($qualified, '::' . $needle)
+                            || $memberName === $needle;
+                    if ($match) {
+                        $anchor = $anchor ?? $member;
+                    }
+                }
+
+                if ($anchor !== null) {
+                    $hits[] = ['cluster' => $cluster, 'anchor' => $anchor];
                 }
             }
 
-            if ($anchor !== null) {
-                $hits[] = ['cluster' => $cluster, 'anchor' => $anchor];
+            if ($hits !== []) {
+                return $hits;
             }
         }
 
-        return $hits;
+        return [];
     }
 
     /**
@@ -323,10 +343,15 @@ final class ReportIndex
                 foreach (array_keys($outside) as $b) {
                     $key = $a . '|' . $b;
                     if (isset($seen[$key])) {
+                        // r1 n-2: a pair spanning several clusters must
+                        // list them all — the first cluster seen was
+                        // previously recorded alone, under-reporting
+                        // linkage.
+                        $pairs[$seen[$key]]['shared_cluster_ids'][] = (string) ($cluster['id'] ?? '');
                         continue;
                     }
 
-                    $seen[$key] = true;
+                    $seen[$key] = count($pairs);
                     $pairs[] = [
                         'dir_file' => $a,
                         'partner_file' => $b,
@@ -400,8 +425,12 @@ final class ReportIndex
     /**
      * Fallback helper re-implementations: clusters where two+ members
      * carry the helper name (exact, case-insensitive member name, or a
-     * trailing-segment match against a qualified name). Used only when
-     * the run did not arm the symbol producers.
+     * trailing-segment match against a qualified name) AND those members
+     * live in at least two DISTINCT FILES — item 3.2's letter counts an
+     * inline copy "outside the helper" as the re-implementation, so two
+     * same-file members are one implementation and its twin, not a
+     * re-implementation. Used only when the run did not arm the symbol
+     * producers.
      *
      * @return list<array<string, mixed>>
      */
@@ -437,7 +466,11 @@ final class ReportIndex
                 }
             }
 
-            if (count($members) < 2) {
+            $files = array_unique(array_map(
+                static fn(array $m): string => (string)($m['file'] ?? ''),
+                $members
+            ));
+            if (count($files) < 2) {
                 continue;
             }
 

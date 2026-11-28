@@ -488,15 +488,16 @@ final class Application
             try {
                 $rpc = $this->jsonBody($body);
             } catch (JsonException $e) {
-                return $this->json(400, ['error' => 'invalid JSON body: ' . $e->getMessage()]);
+                return $this->json(400, ['error' => 'invalid JSON body: ' . self::redactMessagePaths($e->getMessage())]);
             }
 
             $response = $this->toolServer->request($rpc);
             if ($response['body'] === null) {
-                // Notification: acknowledged without content (HTTP 204).
+                // Notification: 202 Accepted, no body, no content-type
+                // claim (Streamable-HTTP binding; r1 m-3/n-1 posture).
                 return [
                     'status' => $response['status'],
-                    'headers' => ['Content-Type' => 'application/json'],
+                    'headers' => [],
                     'body' => '',
                 ];
             }

@@ -22,7 +22,7 @@ use Phpdup\Util\Version;
  *  - reimplementations_of_helper   — re-implementations of this helper
  *
  * Transport decisions (all recorded in the ADR): stateless — no session
- * lifecycle; notifications are acknowledged with 204 and carry no state;
+ * lifecycle; notifications are acknowledged with 202 and carry no state;
  * `initialized` is accepted as a no-op. Bearer/trust gating is inherited
  * from Application (the route sits behind both gates), and every tool
  * result is read-only report data — no mutation tools exist here (apply
@@ -96,7 +96,9 @@ final class ToolServer
         if ($isNotification) {
             // accepted-and-dropped (stateless surface): initialize/
             // cancelled/call-on-cancelled notifications carry no response
-            return ['status' => 204, 'body' => null];
+            // body; the Streamable-HTTP binding mandates 202 Accepted
+            // (r1 m-3 — earlier 204 corrected to spec).
+            return ['status' => 202, 'body' => null];
         }
 
         $typedId = is_int($id) || is_string($id) ? $id : null;
@@ -420,7 +422,15 @@ final class ToolServer
                     'pairs' => array_slice($pairs, 0, $limit),
                     'mirrored_directories_total' => count($mirrored),
                     'mirrored_directories' => array_slice($mirrored, 0, $limit),
-                    'truncated' => count($pairs) > $limit || count($mirrored) > $limit || (bool)($rollups['twin_pairs_truncated'] ?? false) || (bool)($rollups['mirrored_directories_truncated'] ?? false),
+                    // Producer row caps (RollupAnalyzer TOP_PAIRS/TOP_DIRS) surface under the
+                    // SHIPPED key names pairs_truncated/dirs_truncated — the count trimmed past
+                    // the cap, visible so the tool never under-reports completeness (r1 M-1).
+                    'producer_pairs_truncated' => (int) ($rollups['pairs_truncated'] ?? 0),
+                    'producer_dirs_truncated' => (int) ($rollups['dirs_truncated'] ?? 0),
+                    'truncated' => count($pairs) > $limit
+                        || count($mirrored) > $limit
+                        || (int) ($rollups['pairs_truncated'] ?? 0) > 0
+                        || (int) ($rollups['dirs_truncated'] ?? 0) > 0,
                     'missing_producers' => [],
                 ],
                 'isError' => false,
@@ -665,7 +675,7 @@ final class ToolServer
                         'job_id' => $jobIdProp,
                         'file' => ['type' => 'string', 'description' => 'Report-relative file path of the queried function.'],
                         'line' => ['type' => 'integer', 'description' => 'A line inside the queried block (omit to match any block in the file).'],
-                        'qualified_name' => ['type' => 'string', 'description' => 'Namespace\\Class::method or bare member name; matches the queried anchor cohort.'],
+                        'qualified_name' => ['type' => 'string', 'description' => 'Namespace\\Class::method or bare member name. A fully-qualified needle matches exactly; only when no member carries the full name does the query broaden to the trailing segment (disclosed fallback).'],
                         'anchor_only' => ['type' => 'boolean', 'description' => 'Return only the anchor member rows (default false: full member cohort).'],
                         'limit' => $limitProp,
                     ],

@@ -89,7 +89,7 @@ final class ToolServerTest extends TestCase
     public function testNotificationsAcceptedWithoutContent(): void
     {
         $response = $this->rpc(['jsonrpc' => '2.0', 'method' => 'notifications/initialized']);
-        $this->assertSame(204, $response['status']);
+        $this->assertSame(202, $response['status']);
         $this->assertNull($response['body']);
     }
 
@@ -263,6 +263,10 @@ final class ToolServerTest extends TestCase
             ],
             'mirrored_directories' => [['dir_a' => 'src/payment', 'dir_b' => 'tests/payment', 'pairs' => 2, 'coverage' => 0.8]],
             'totals' => ['mirrored_directories' => 1],
+            // The producer's SHIPPED row-cap key names (RollupAnalyzer) — a rename-vs-rename
+            // drift (r1 M-1 read keys the producer never emits) went blind exactly here.
+            'pairs_truncated' => 0,
+            'dirs_truncated' => 0,
         ]], 'clusters' => []]);
 
         $result = $this->tool('twins_of_directory', ['arguments' => ['job_id' => self::JOB, 'directory' => 'src/payment']]);
@@ -272,9 +276,46 @@ final class ToolServerTest extends TestCase
         $this->assertCount(1, $result['pairs']);
         $this->assertSame('src/payment', $result['pairs'][0]['a_path']);
         $this->assertCount(1, $result['mirrored_directories']);
+        $this->assertFalse($result['truncated']);
 
         $root = $this->tool('twins_of_directory', ['arguments' => ['job_id' => self::JOB, 'directory' => 'src/other']]);
         $this->assertCount(1, $root['pairs']);
+    }
+
+    public function testTwinsSurfacesProducerRowCapCounts(): void
+    {
+        // r1 M-1: when RollupAnalyzer trimmed rows at TOP_PAIRS/TOP_DIRS the authoritative
+        // arm must report truncated:true and surface the counts — never a completeness lie.
+        $this->index->retain(self::JOB, ['summary' => ['rollups' => [
+            'twin_pairs' => [
+                ['a_root' => '', 'a_path' => 'src/payment', 'b_root' => '', 'b_path' => 'tests/payment', 'a_to_b' => 0.9, 'b_to_a' => 0.7, 'seed_best' => null, 'coverage' => 0.8, 'linked_cluster_ids' => ['c-1'], 'seed_direct' => true],
+            ],
+            'pairs_truncated' => 40,
+            'mirrored_directories' => [],
+            'dirs_truncated' => 7,
+        ]], 'clusters' => []]);
+
+        $result = $this->tool('twins_of_directory', ['arguments' => ['job_id' => self::JOB, 'directory' => 'src/payment']]);
+        $this->assertSame('corpus_rollups', $result['source']);
+        $this->assertTrue($result['truncated']);
+        $this->assertSame(40, $result['producer_pairs_truncated']);
+        $this->assertSame(7, $result['producer_dirs_truncated']);
+    }
+
+    public function testRollupTruncationKeyPairingBelt(): void
+    {
+        // Static belt (8.2 fold-pin precedent): the consumer must read the producer's real
+        // keys and must never resurrect the invented pair. rename-vs-rename drift fails red.
+        $producer = (string) file_get_contents(dirname(__DIR__, 3) . '/src/Reporting/RollupAnalyzer.php');
+        $consumer = (string) file_get_contents(dirname(__DIR__, 3) . '/src/Server/ToolServer.php');
+        $this->assertStringContainsString("'pairs_truncated'", $producer);
+        $this->assertStringContainsString("'dirs_truncated'", $producer);
+        $this->assertStringNotContainsString("'twin_pairs_truncated'", $producer);
+        $this->assertStringNotContainsString("'mirrored_directories_truncated'", $producer);
+        $this->assertStringContainsString("\$rollups['pairs_truncated']", $consumer);
+        $this->assertStringContainsString("\$rollups['dirs_truncated']", $consumer);
+        $this->assertStringNotContainsString("\$rollups['twin_pairs_truncated']", $consumer);
+        $this->assertStringNotContainsString("\$rollups['mirrored_directories_truncated']", $consumer);
     }
 
     public function testTwinsFallsBackWithHonestLabel(): void

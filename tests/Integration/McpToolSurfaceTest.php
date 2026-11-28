@@ -175,8 +175,9 @@ final class McpToolSurfaceTest extends TestCase
         $this->assertCount(6, $envelope['result']['tools']);
 
         $notification = $this->post($app, ['jsonrpc' => '2.0', 'method' => 'notifications/initialized']);
-        $this->assertSame(204, $notification['status']);
+        $this->assertSame(202, $notification['status'], 'Streamable-HTTP binding: notifications answer 202 (r1 m-3)');
         $this->assertSame('', $notification['body']);
+        $this->assertArrayNotHasKey('Content-Type', $notification['headers'], '202 carries no content-type claim');
     }
 
     public function testFullRecallLoopOverRealPipeline(): void

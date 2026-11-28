@@ -203,6 +203,65 @@ final class ReportIndexTest extends TestCase
         $this->assertCount(0, $index->findClonesByName('j1', 'nope'));
     }
 
+    public function testQualifiedNameIsPreciseFirstWithDisclosedFallback(): void
+    {
+        // r1 m-1: a fully-qualified query must NOT fold onto same-named
+        // members of other classes; only an exact miss broadens to the
+        // trailing segment (disclosed in the docblock).
+        $index = $this->indexed();
+        $run = static fn(string $class, string $file): array => [
+            'file' => $file, 'start' => 1, 'end' => 9, 'kind' => 'function',
+            'namespace' => 'App', 'class' => $class, 'name' => 'run', 'size' => 8,
+        ];
+        $index->retain('j1', self::report([
+            self::cluster('cAlpha', [$run('Alpha', 'src/alpha.php'), $run('Alpha', 'src/alpha2.php')]),
+            self::cluster('cBeta', [$run('Beta', 'src/beta.php'), $run('Beta', 'src/beta2.php')]),
+        ]));
+
+        $exact = $index->findClonesByName('j1', 'App\\Alpha::run');
+        $this->assertSame(['cAlpha'], array_column(array_column($exact, 'cluster'), 'id'), 'qualified needle stays precise');
+
+        $bare = $index->findClonesByName('j1', 'run');
+        $this->assertCount(2, $bare, 'bare needle finds every trailing-segment match');
+
+        $miss = $index->findClonesByName('j1', 'App\\Gamma::run');
+        $this->assertCount(2, $miss, 'an unknown-qualified needle falls back to the trailing segment');
+    }
+
+    public function testHelperCohortRequiresDistinctFiles(): void
+    {
+        // r1 m-2: item 3.2 counts copies OUTSIDE the helper, so two
+        // same-file members are one implementation and its twin.
+        $index = $this->indexed();
+        $index->retain('j1', self::report([
+            self::cluster('c-samefile', [
+                self::member('src/Repo.php', 1, 9, 'save'),
+                self::member('src/Repo.php', 20, 30, 'save'),
+            ]),
+            self::cluster('c-crossfile', [
+                self::member('src/A.php', 1, 9, 'save'),
+                self::member('src/B.php', 1, 9, 'save'),
+            ]),
+        ]));
+
+        $cohorts = $index->helperNameMatches('j1', 'save');
+        $this->assertSame(['c-crossfile'], array_column($cohorts, 'cluster_id'));
+    }
+
+    public function testDirectoryPairsRecordEverySharedCluster(): void
+    {
+        // r1 n-2: a pair spanning multiple clusters lists them all.
+        $index = $this->indexed();
+        $index->retain('j1', self::report([
+            self::cluster('c-1', [self::member('src/p/a.php', 1, 9), self::member('src/q/b.php', 1, 9)]),
+            self::cluster('c-2', [self::member('src/p/a.php', 20, 29), self::member('src/q/b.php', 20, 29)]),
+        ]));
+
+        $pairs = $index->directoryPairsFromClusters('j1', 'src/p');
+        $this->assertCount(1, $pairs, 'deduplicated pair key');
+        $this->assertSame(['c-1', 'c-2'], $pairs[0]['shared_cluster_ids']);
+    }
+
     public function testSuffixMatchingForAbsoluteStoredPaths(): void
     {
         $index = $this->indexed();

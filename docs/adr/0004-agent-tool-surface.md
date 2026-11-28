@@ -28,7 +28,7 @@ bytes are simply not kept in memory.
 **HTTP JSON-RPC on the existing serve, armed by `--mcp`.** A new
 `POST /mcp` route on `Application` speaks minimal MCP: `initialize`,
 `ping`, `tools/list`, `tools/call`, and `notifications/*` (answered
-`204`). The four letter-tools ship as `find_clones`,
+`202`). The four letter-tools ship as `find_clones`,
 `twins_of_directory`, `census_idiom`, `reimplementations_of_helper`,
 plus `analyze` and `job_status` passthroughs so a session is
 self-contained. Two adjudications frame the shape:
@@ -108,8 +108,11 @@ Recorded here because the letter is silent:
   (`isError: true`) whose text tells the caller to re-run
   `analyze` — protocol-level recovery, not a JSON-RPC fault.
 - **Protocol version.** `initialize` pins `2025-06-18`, `tools.list
-  Changed: false`, `serverInfo.name: phpdup-serve`. Notifications
-  never receive a body (204), per the transport binding.
+  Changed: false`, `serverInfo.name: phpdup-serve`. Notifications are
+  answered `202 Accepted` with no body and no content-type header, as
+  the Streamable-HTTP binding mandates (amended r1: the first shipping
+  cut answered `204`; the binding prescribes `202` and strict clients
+  may check it — corrected rather than documented around).
 
 ## Consequences
 

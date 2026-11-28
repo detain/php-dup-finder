@@ -31,7 +31,7 @@ exposure command.
 | GET    | `/api/jobs`             | —                                 | `application/json` (all jobs, status list) |
 | GET    | `/api/jobs/{id}`        | —                                 | `application/json` (status only) |
 | GET    | `/api/jobs/{id}/result` | —                                 | `application/json` (result file bytes) |
-| POST   | `/mcp`                  | JSON-RPC 2.0 (MCP `initialize` / `ping` / `tools/list` / `tools/call` / notifications) | `application/json` (MCP responses; `204` for notifications) — **armed only**, see [Agent tool surface](#agent-tool-surface-mcp) |
+| POST   | `/mcp`                  | JSON-RPC 2.0 (MCP `initialize` / `ping` / `tools/list` / `tools/call` / notifications) | `application/json` (MCP responses; `202` empty for notifications) — **armed only**, see [Agent tool surface](#agent-tool-surface-mcp) |
 
 These seven method+path pairs are the **fixed allow-list** enforced at
 the HTTP layer (`ServeCommand::ROUTE_ALLOW_LIST`); `{id}` is a hex job
@@ -534,7 +534,7 @@ loopback/trusted-authority posture are inherited untouched.
 
 **Methods**: `initialize` (pins protocol `2025-06-18`,
 `serverInfo.name: phpdup-serve`), `ping`, `tools/list`, `tools/call`;
-`notifications/*` are accepted and answered `204`. Unknown methods
+`notifications/*` are accepted and answered `202` (empty body). Unknown methods
 and unknown tools answer JSON-RPC errors (`-32601`, `-32602`) — an
 MCP `tools/call` failure (bad arguments, gone job) is a normal
 `result` with `isError: true`, never a transport fault.
