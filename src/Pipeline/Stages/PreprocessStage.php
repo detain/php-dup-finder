@@ -138,8 +138,8 @@ final class PreprocessStage implements CooperativeStageInterface
         // excluded broken entries and handed their notes here. ScanningStage
         // snapshotted $state->scanNotes BEFORE this stage runs, so these are
         // appends onto the once-S37 channel — ReportStage threads the full
-        // list into the report payload (summary.scan_notes rides the
-        // owner-gated 1.8 emit window; the carriage itself is live).
+        // list into the report payload (summary.scan_notes has shipped with
+        // 1.8 in the E2 emit; the carriage was live from once-S37).
         foreach ($this->pluginExclusionNotes as $note) {
             $state->scanNotes[] = $note;
         }

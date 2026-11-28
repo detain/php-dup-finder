@@ -34,7 +34,7 @@
 # Idempotent. Safe to run repeatedly.
 set -euo pipefail
 
-# r1 n-1 (item 8.2 review): answer --help BEFORE any bootstrap work — a
+# item 8.2 review §5 note: answer --help BEFORE any bootstrap work — a
 # reviewer or operator probing the script must not trigger tool downloads,
 # corpus materialization or result writes from a usage question.
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then

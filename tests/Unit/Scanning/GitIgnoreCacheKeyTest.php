@@ -24,8 +24,8 @@ use Phpdup\Pipeline\Stages\PreprocessStage;
  * and the ON/OFF keys are distinct, which is exactly why a store opened
  * under one posture arithmetically misses on the other — no separate
  * replay legs are minted for this knob (the window_oversized precedent
- * at tests/Unit/Cli/CacheKeyKnobReplayTest.php is a reference, not an
- * ownership pointer).
+ * at tests/Unit/Cli/WindowOversizedCacheKeyReplayTest.php is a reference,
+ * not an ownership pointer).
  */
 final class GitIgnoreCacheKeyTest extends TestCase
 {

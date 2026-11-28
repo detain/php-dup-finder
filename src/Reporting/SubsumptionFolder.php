@@ -66,8 +66,9 @@ final class SubsumptionFolder
      * @return array{maximal: list<Cluster>, subsumed: list<Cluster>}
      *         maximal keeps the input order minus the folded families;
      *         subsumed lists every folded cluster (annotated) in input
-     *         order — dropped from the rank/report payload, reachable
-     *         for follow-on surfaces (audit-md, evidence packs).
+     *         order — dropped from the rank/report payload and returned
+     *         for follow-on surfaces (audit-md, evidence packs); no
+     *         consumer reads it at this tip.
      */
     public function fold(array $clusters): array
     {
@@ -230,7 +231,6 @@ final class SubsumptionFolder
             if ($this->augment($child, $parent, $ci, $matchParent, $seen)) {
                 $total++;
             }
-            unset($seen);
         }
         return $total;
     }

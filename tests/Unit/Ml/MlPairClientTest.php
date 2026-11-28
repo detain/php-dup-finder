@@ -1945,8 +1945,8 @@ final class MlPairClientTest extends TestCase
 
     public function testConnectionStatusVocabularyOffIdleReachableUnreachable(): void
     {
-        // The four-state surface the owner-gated schema-1.8 carrier
-        // will later read; 'no dups' (a clean reachable run) and a
+        // The four-state surface the shipped schema-1.8 `summary.ml_status`
+        // carrier reads; 'no dups' (a clean reachable run) and a
         // degraded run must never share a status value.
         self::assertSame('off', (new MlPairClient('', timeoutSec: 1))->connectionStatus());
         self::assertSame('idle', (new MlPairClient('http://127.0.0.1:1', timeoutSec: 1))->connectionStatus());

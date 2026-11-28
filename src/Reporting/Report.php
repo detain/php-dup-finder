@@ -58,9 +58,9 @@ final class Report
         // the real PipelineState values. The JSON emit of
         // summary.scan_notes[] / summary.parse_failures[] /
         // summary.clusters_replayed (plan §37 acceptance) is a schema-1.8
-        // event: it lands only in the same commit that moves SCHEMA_VERSION
-        // 1.7→1.8, so until that owner-gated window the carrier is read by
-        // no reporter and the payload stays exactly 1.7. The skipNotes
+        // event: it landed in the same commit that moved SCHEMA_VERSION
+        // 1.7→1.8 (the E2 emit), and from that window on the carriers are
+        // read by the reporter and the payload is 1.8. The skipNotes
         // channel contract is reused by once-S41/S66/S71.
         public readonly array $scanNotes = [],
         public readonly array $parseFailures = [],

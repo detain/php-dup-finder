@@ -148,9 +148,10 @@ use Symfony\Component\Console\Output\NullOutput;
  *   never scanned. The skip count therefore surfaces on the `scan_notes`
  *   channel — {@see self::buildServeReport()} threads the run's notes
  *   onto the once-S37 Report carrier for both transports; the JSON
- *   summary key is the owner-gated schema-1.8 emit (once-S37 shared-
- *   resources row) and the frozen 1.7 payload carries no such key yet.
- *   Either tier, content outside the serve root cannot enter a result.
+ *   `summary.scan_notes` key shipped with the schema-1.8 emit (E2),
+ *   so both transports surface the count in the result body too
+ *   (once-S37 shared-
+ *   resources row). Either tier, content outside the serve root cannot enter a result.
  */
 final class Application
 {
@@ -1031,10 +1032,10 @@ final class Application
      * once-S37 `scan_notes` channel — {@see PipelineState::$scanNotes}
      * (ScanningStage's drain of `FileScanner::skipNotes()`) rides the
      * Report carrier, so the count of skipped escapes is readable at the
-     * report layer on both transports. At the frozen schema 1.7 the
-     * JsonReporter payload gains no key from it (the `summary.scan_notes`
-     * emission is the owner-gated 1.8 window — same event as once-S37's
-     * stopped leg); the operator voice stays the per-note
+     * report layer on both transports. Since the schema-1.8 emit shipped
+     * (E2), the JsonReporter payload carries the `summary.scan_notes`
+     * key on both transports — the once-S37 owner-gated window opened;
+     * the operator voice stays the per-note
      * `phpdup: warning:` stderr line the scanner itself writes.
      * `parseFailures`/`clustersReplayed` are deliberately NOT threaded
      * here: their serve-side legs are the sibling reuse windows the

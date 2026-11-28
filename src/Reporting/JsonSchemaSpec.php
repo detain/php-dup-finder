@@ -679,8 +679,16 @@ final class JsonSchemaSpec
 
     /**
      * Item 5.3 — the placement sub-object every cluster carries since 1.6.
-     * shape is one of: 'move' | 'expression_function' | 'data_table' |
-     * 'defaulted_function' | 'parameterized_function'. host_packages is a
+     * Unarmed runs keep the byte-frozen core: shape is one of 'move' |
+     * 'expression_function' | 'data_table' | 'defaulted_function' |
+     * 'parameterized_function', five keys total. An idiom-mining-ARMED run
+     * (helper-adoption census rows present — ReportStage arms every such
+     * run) grows two armed-only host forms, 'trait' (same-host trait
+     * pull-up) and 'base_class' (sibling same-named method pull-up), and
+     * two conditional keys: 'canonical' ({label,file,line,inline_copies,
+     * is_member}, when the 3.2 canonical-copy probe hits) and
+     * 'lca_directory' (when armed and the ladder needs the LCA fallback).
+     * Unarmed payloads never carry any of them. host_packages is a
      * sorted list only when members span >=2 scan roots with readable
      * composer manifests; null means conservative mode (reason folded
      * into rationale).

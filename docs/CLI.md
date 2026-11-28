@@ -301,6 +301,11 @@ law the vendored lock-leg follows):
   usable name degrades to the repo label; an unreadable or corrupt one
   prints one skip-with-note per directory on the scan-notes channel and
   degrades the same way, never failing the run.
+- `text`-tier folds (kind `text`, item 7.1) are labeled by the same bounded
+  file walk — a token-tier body still lives in a directory, so `repo` and
+  `package` degrade exactly as above, real labels from the containing tree,
+  never a second dialect; the scope ladder over them reads the same
+  member facts and stays sensible.
 
 Labels are run context: every member of every cluster is re-stamped from
 THIS run's roots on both consumption funnels (preprocess and the report
@@ -1057,6 +1062,7 @@ with the offending field path on the first violation.
 | `min_cluster_impact`                   | integer          | `20`             | `>= 0`.                                                                  |
 | `max_df`                               | number           | `0.01`           | `0.0 ≤ x ≤ 1.0`.                                                         |
 | `candidate_budget`                     | integer          | `60000000`       | `>= 0`; `0` = unlimited pair generation (guard opted out).               |
+| `candidate_mass_filter`                | boolean          | `true`           | Item 0.5 F3: multiset upper-bound pre-test inside candidate generation — `Sum_v min(A(v),B(v))` bounds the bag intersection, so provably-dead pairs are skipped WITHOUT the intersection scoring walk (42–46x fewer pairs on storm corpora, zero true-edge loss). Root config only — per-directory `.phpdup.json` files carrying this key fail the load; no CLI flag in v1 (`max_ted_size` precedent). |
 | `ngram_size`                           | integer          | `5`              | `2 ≤ n ≤ 10`.                                                            |
 | `fingerprint_id_mode`                  | string           | `"numbered"`     | One of `numbered`, `un-numbered`. Root config only — per-directory `.phpdup.json` files carrying this key fail the load; no CLI flag in v1. `un-numbered` strips the `__V`/`__CALL`/`__PROP`/`__CLASS` occurrence counters from the n-gram bag AND the tree-edit labels together; Jaccard/containment/TED are monotone under the coarsening (no today-accepted edge is lost). |
 | `max_ted_size`                         | integer          | `800`            | `>= 1`. Node-count cap for APTED judgment: a pair whose LARGER member exceeds it skips the TED call — accepted on Jaccard alone with edge tier `jaccard-unverified` (weight = Jaccard score), else falls through to containment/IR/ML unchanged. Default equals the `max_block_size` extraction ceiling, so the gate is inert out of the box and every golden stays byte-identical. Root config only — per-directory `.phpdup.json` files carrying this key fail the load (a pair spans two directories); no CLI flag in v1. |
@@ -1095,8 +1101,9 @@ Unknown top-level keys and unknown nested keys under `optional_blocks`,
 
 Discovery walks every scan root (pruned by the exclude layers above) and
 reads each `.phpdup.json` it meets. Admission is **total** (once-S67,
-php-dup-finder-once-077): of the 46 top-level keys above, **11 are
-honored per subtree and 34 are refused at load** — there is no third
+php-dup-finder-once-077): the loader admits 63 top-level keys in all and
+**11 are honored per subtree while the other 52 are refused at load** —
+there is no third
 state of "admitted but inert". The third state used to be the file's own
 lie: the seven clustering/gate stances (`similarity_threshold`,
 `tree_threshold`, `min_cluster_impact`, `max_df`, `candidate_budget`,
@@ -1128,15 +1135,17 @@ subtree file invalidates exactly that subtree's warm cache):
 
 **Refused at load** — a subtree file carrying any of these fails the run
 with `"<key> is not a per-directory key (root phpdup.json only): <file>"`
-(exit 2, naming key and file). The 44-key roster in four families (four
-more refused keys — `candidate_mass_filter`, `corpus_rollups`,
-`drift_flags`, `themes` — ride `ConfigLoader::REFUSED_PER_DIRECTORY` but
-were never listed here; closeout rider to fold them in):
+(exit 2, naming key and file). The 52-key roster in four families
+(42 `ConfigLoader::REFUSED_PER_DIRECTORY` members plus the 10 keys with
+dedicated era-arm refusals above the roster check — `fingerprint_id_mode`,
+`scope`, `score_mode`, `max_ted_size`, `max_hole_coverage`,
+`ml_pair_allow_private`, `baseline`, `baseline_out`, `diff_base`,
+`debug_log`, all of which also fail a root `phpdup.json` load):
 
 | Family | Keys | Why root-only |
 |--------|------|---------------|
-| Fingerprint / pair / report stance | `fingerprint_id_mode`, `scope`, `score_mode`, `max_ted_size`, `window_oversized`, `honor_gitignore`, `idiom_mining`, `symbols_forced`, `helper_adoption`, `history`, `history_window_months`, `call_sequence`, `literal_census`, `scope_labels`, `max_hole_coverage`, `ted_weights`, `scorer`, `ir_threshold` | Pairs and clusters span directories; the stance is chosen once per run (a per-directory value would be ambiguous even if it were read). |
-| Write / ref / code / sidecar | `report`, `apply`, `normalization`, `baseline`, `baseline_out`, `accepted`, `diff_base`, `debug_log`, `ml_pair_allow_private`, `ml_pair_url`, `ml_pair_threshold` | They name files the run reads or WRITES, argv for git, plugin class loaders, or a network sidecar — the shell-S22 family posture: no scanned subtree may choose them (a planted `ml_pair_url` must fail loudly, once-S54; the old silent inertness was the once-076 exploit's vehicle). |
+| Fingerprint / pair / report stance | `fingerprint_id_mode`, `scope`, `score_mode`, `max_ted_size`, `window_oversized`, `honor_gitignore`, `idiom_mining`, `symbols_forced`, `helper_adoption`, `history`, `history_window_months`, `call_sequence`, `literal_census`, `scope_labels`, `max_hole_coverage`, `ted_weights`, `scorer`, `ir_threshold`, `candidate_mass_filter`, `corpus_rollups`, `drift_flags`, `themes` | Pairs and clusters span directories; the stance is chosen once per run (a per-directory value would be ambiguous even if it were read). |
+| Write / ref / code / sidecar | `report`, `apply`, `normalization`, `baseline`, `baseline_out`, `accepted`, `diff_base`, `debug_log`, `ml_pair_allow_private`, `ml_pair_url`, `ml_pair_threshold`, `llm_url`, `llm_model`, `llm_max_findings`, `llm_allow_private` | They name files the run reads or WRITES, argv for git, plugin class loaders, or a network sidecar — the shell-S22 family posture: no scanned subtree may choose them (a planted `ml_pair_url` must fail loudly, once-S54; the old silent inertness was the once-076 exploit's vehicle). |
 | Run plumbing | `paths`, `cache_dir`, `parallelism`, `workers`, `incremental`, `lazy_ast` | One cache root and one worker pool per run; `paths` is fixed before discovery walks the trees; `lazy_ast` mints the reload machinery from the ROOT flag only, so a subtree `true` would unload ASTs the run could never reload. |
 | Whole-run clustering / gate stances (shed by once-S67) | `similarity_threshold`, `tree_threshold`, `min_cluster_impact`, `max_df`, `candidate_budget`, `sort`, `fail_on_impact`, `max_clusters`, `optional_blocks` | Every reader receives the root config — admission without observability was the dishonesty; refusal replaces it. |
 

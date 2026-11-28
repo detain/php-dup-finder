@@ -46,7 +46,7 @@ use Symfony\Component\Console\Tester\CommandTester;
  *    absence is pinned wherever nothing collides.
  *
  * What this class deliberately does NOT touch: the shell-S22 per-directory
- * layering (its 44-key admission belt lives in PerDirOverrideBeltTest,
+ * layering (its admission-key belt lives in PerDirOverrideBeltTest,
  * green unedited — the tier change sits at profile-vs-ROOT-file only), and
  * the --profile=auto detection ordering (the once-S67 report-row delta is
  * out of §27 scope; see the step report).

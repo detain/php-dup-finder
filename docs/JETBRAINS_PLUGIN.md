@@ -47,10 +47,10 @@ phpdup analyze <project-roots> \
     Treat the result as incomplete evidence, never as a clean scan,
     and never as a crash.
 
-## JSON shape (schema 1.7)
+## JSON shape (schema 1.8)
 
 The phpdup JSON output carries a `schema_version` string
-(`Phpdup\Reporting\JsonSchemaSpec::SCHEMA_VERSION`, currently `"1.7"`)
+(`Phpdup\Reporting\JsonSchemaSpec::SCHEMA_VERSION`, currently `"1.8"`)
 at the top level. The full per-version history lives in that class's
 docblock; the bump rules are:
 
@@ -341,18 +341,17 @@ forward-slash paths render raw while non-ASCII text (em-dashes and
 similar) arrives `\u`-escaped. Member-id prefixes (`93151627_…`) are
 content-hash derived and shift between corpora.)
 
-## Schema 1.8 — planned, NOT shipped
+## Schema 1.8 — shipped
 
-The once-S37 lane shipped its **carriers** (scan-signal fields on the
-internal `Report` object, commit `88de264`) and a precise emission
-proposal, but the wire event — `summary.scan_notes` /
-`summary.parse_failures` / `summary.clusters_replayed` emission plus
-the `SCHEMA_VERSION` 1.7 → 1.8 bump and golden regen — is an
-OWNER-WINDOW item, deliberately gated as of 2026-11-23. Until it
-ships, `"1.7"` is the only truth `schema_version` can carry; when it
-lands it will follow the MINOR rules above (three trailing summary
-keys, old consumers unharmed). Do not pre-code against 1.8; do ignore
-unknown trailing keys, always.
+The wire event the once-S37 lane proposed has landed: the E2 emit
+(`JsonSchemaSpec::SCHEMA_VERSION` = `"1.8"`, carriers read unconditionally
+in `JsonReporter::build()`) puts `summary.scan_notes`,
+`summary.parse_failures` and `summary.clusters_replayed` — plus
+`summary.blocks_oversized` and `summary.ml_status` — on every report body,
+serve results included. It followed the MINOR rules above: trailing
+summary keys only, no existing cluster- or summary-shape field changed,
+old consumers unharmed. Continue to ignore unknown trailing keys, always
+— that posture is precisely what made the bump cheap.
 
 ## Plugin features that map to fields
 

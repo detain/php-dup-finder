@@ -129,6 +129,13 @@ evidence JSON (the job uploads it as `text-tier-acceptance-evidence`).
 The same gate is belted hermetically inside the Integration suite by
 `tests/Integration/TextTierBenchAcceptanceTest.php`.
 
+On a fresh checkout the bench corpora are NOT part of the commit tree, so
+the Unit suite's corpus witness is vacuous until materialized: run
+`php bench/corpora.php --synthetic-only` (deterministic planter, no
+network) to plant `bench/corpora/synthetic-fuzz` before reading a local
+`vendor/bin/phpunit` result as a real pass — corpus-dependent tests
+self-skip while the bodies are absent, and skipped is not witnessed.
+
 ### Consumer composite action
 
 A maintained composite action lives at `.github/actions/phpdup/action.yml` in

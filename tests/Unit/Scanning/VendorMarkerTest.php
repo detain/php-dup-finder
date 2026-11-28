@@ -197,7 +197,7 @@ final class VendorMarkerTest extends TestCase
     public function testUnreadableLockFailsOpenWithNote(): void
     {
         // m-1 (r1): the IO-error arm, pinned beside its parse-error twin.
-        // The suite runs as a non-root uid (setUp would skip otherwise:
+        // The suite runs as a non-root uid (this test skips inline below:
         // root reads 0o000 files), so the chmod gate genuinely bites.
         if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
             self::markTestSkipped('chmod-000 is not a gate for root');

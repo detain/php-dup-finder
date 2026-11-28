@@ -1778,9 +1778,10 @@ final class FileScannerTest extends TestCase
      * once-S37 fix-1 (r1-granted carrier threading): ReportStage must move the
      * run's real scan-signal channels — skip notes, parse failures with their
      * parser messages, the cluster-cache replay verdict — across the
-     * state→Report seam unchanged. No reporter reads these fields until the
-     * owner-gated schema-1.8 emit lands, so this pin is the only proof the
-     * wiring survives until then. Populated state in, identical lists out.
+     * state→Report seam unchanged. The E2 schema-1.8 emit made the JSON payload
+     * read these carriers, so this pin keeps the seam itself honest beneath
+     * the reporter (the JSON surface is pinned in JsonReporterTest).
+     * Populated state in, identical lists out.
      */
     public function testS37Fix1WiredCarriersReachReportLayer(): void
     {

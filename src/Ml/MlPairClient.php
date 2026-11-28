@@ -81,7 +81,7 @@ use Phpdup\Util\Http;
  * exactly one warning line on stderr so a degraded run is visibly
  * distinct from a quiet "no duplicates" run. {@see
  * self::connectionStatus()} carries the state ('unreachable' is the
- * value the owner-gated schema-1.8 summary slot will surface).
+ * value the schema-1.8 `summary.ml_status` slot surfaces).
  * The latch is keyed on REACHABILITY evidence, not model quality: a
  * sidecar that answers HTTP — even with junk, non-2xx, or a
  * deadline-missed reply after an earlier good response — keeps the
@@ -803,10 +803,9 @@ final class MlPairClient implements PairScorer
      *                   proved the endpoint unreachable and every later
      *                   call has been answering null from fallback mode
      *                   with zero network work. This is the value the
-     *                   owner-gated schema-1.8 `summary.ml_status`
-     *                   carrier is designed to surface at 1.7+ (the
-     *                   JSON payload itself stays shape-frozen until
-     *                   that window — see reviews/exec/once-S70.impl.md).
+     *                   schema-1.8 `summary.ml_status` carrier surfaces
+     *                   (the emit shipped in the E2 window — design
+     *                   history in reviews/exec/once-S70.impl.md).
      */
     public function connectionStatus(): string
     {

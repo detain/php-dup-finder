@@ -766,8 +766,10 @@ final class CandidateMassFilterTest extends TestCase
         // golden-suite stance expressed as a unit assertion (E2 holds the
         // Golden token; edges here must not move).
         $corpus = dirname(__DIR__, 3) . '/bench/corpora';
-        if (!is_dir($corpus)) {
-            $this->markTestSkipped('bench corpora absent');
+        if (!is_dir($corpus) || glob($corpus . '/*/*.php') === []) {
+            $this->markTestSkipped(
+                'bench corpora absent or unminted — materialize with `php bench/corpora.php --synthetic-only`'
+            );
         }
         $out = new NullOutput();
         $collect = static function (bool $filter) use ($corpus, $out): PipelineState {

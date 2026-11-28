@@ -45,7 +45,7 @@ final class BlockExtractorWindowTest extends TestCase
         return array_values(array_filter($blocks, fn(Block $b) => $b->kind === BlockExtractor::WINDOW_KIND));
     }
 
-    /** A body of $n plain assignments: each `$x = N;` is 3 AST nodes. */
+    /** A body of $n plain assignments: each `$x = N;` weighs 4 AST nodes. */
     private function giantFunction(int $n, string $name = 'giant'): string
     {
         $lines = [];
@@ -59,12 +59,12 @@ final class BlockExtractorWindowTest extends TestCase
 
     public function testOversizedFunctionIsCutIntoWindowsNotDropped(): void
     {
-        // 400 assigns ≈ 1201 nodes > 800: historically this vanished.
+        // 400 assigns ≈ 1601 nodes > 800: historically this vanished.
         $blocks = $this->extract($this->giantFunction(400));
 
         $windows = $this->windowsOf($blocks);
         $this->assertNotEmpty($windows, 'an oversized function must reach the stream as windows');
-        $this->assertCount(3, $windows, '1201 nodes pack into maximal runs of 266+266+68 assignments under the 800 cap');
+        $this->assertCount(3, $windows, '1601 nodes pack into maximal runs of 199+199+2 assignments under the 800 cap');
 
         $this->assertSame([], array_values(array_filter(
             $blocks, fn(Block $b) => $b->kind === 'function' && $b->name === 'giant',
@@ -187,7 +187,7 @@ final class BlockExtractorWindowTest extends TestCase
     public function testGeometryInvalidStatementIsCountedAndRunContinues(): void
     {
         // First body statement stripped to invalid line geometry: pre-fix
-        // the endpoint guard broke the WHOLE run (266 statements lost,
+        // the endpoint guard broke the WHOLE run (199 statements lost,
         // silently); now the bad head is skipped and counted, and the rest
         // of its run windows normally.
         $parser = (new ParserFactory())->createForNewestSupportedVersion();

@@ -351,8 +351,8 @@ surfaces on the `scan_notes` channel: every serve transport threads
 its run's skip notes onto the report's scan-notes carrier (sync
 `POST /analyze` and the async worker share one seam,
 `Application::buildServeReport()`); the `summary.scan_notes` JSON key
-is part of the owner-gated schema-1.8 emit, so a schema-1.7 result
-body stays byte-frozen while the carrier already carries the count.
+rides the schema 1.8 result body — the emit shipped with the E2 bump,
+so every serve result carries the count in its JSON.
 Symlinks whose targets stay inside the root keep working — their
 content is scanned at the literal in-root path.
 

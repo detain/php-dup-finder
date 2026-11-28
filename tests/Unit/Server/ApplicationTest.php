@@ -2787,8 +2787,8 @@ final class ApplicationTest extends TestCase
         // the admitted root publishes a result the escapes never entered
         // — and the worker stays alive to say so. The async leg shares
         // the sync leg's one Report seam, so the carrier threading is
-        // byte-invisible at the frozen 1.7 shape by construction: the
-        // wire check IS the closure check.
+        // byte-identical across the two transports by construction (one
+        // Report seam feeds both): the wire check IS the closure check.
         ['root' => $root, 'outside' => $outside] = $this->s41EscapeTree();
         $cwd = getcwd();
         chdir($root);

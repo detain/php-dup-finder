@@ -268,7 +268,10 @@ final class RepoLabels
                     $composerPkg     = $name; // '' = found-unusable
                 }
             }
-            if ($gitRepo !== '' && (!$composerSeeking || $composerPkg !== '')) {
+            // Both legs settled? The composer leg is settled exactly when
+            // seeking stopped (name found OR unusable manifest noted), so
+            // !composerSeeking subsumes the old $composerPkg arm (5.1 r1 n-2).
+            if ($gitRepo !== '' && !$composerSeeking) {
                 break;
             }
             if ($current === $match['path']) {

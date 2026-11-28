@@ -85,7 +85,8 @@ use Symfony\Component\Console\Output\OutputInterface;
  * the pre-conversion body; the live {@see Pipeline::iter()} driver consumes
  * the yields between repaints. Proven pin-wise in PipelineTest (frozen vs
  * hot pump clock, run-vs-iter sink byte equality) and by the golden fleet
- * staying byte-frozen at 1.7.
+ * byte-freezing the 1.7-era conversion — regenerated once at the sanctioned
+ * schema-1.8 emit and byte-frozen ever since.
  */
 final class ReportStage implements CooperativeStageInterface
 {
@@ -645,7 +646,7 @@ final class ReportStage implements CooperativeStageInterface
             clustersReplayed: $state->clustersReplayed,
             // E2 schema-1.8: the oversized counter and the ML status join
             // the same state→Report seam; JsonReporter now READS all five
-            // carriers (the 1.7 freeze prose below is history).
+            // carriers (the old 1.7 freeze prose is history).
             oversizedBlocks: $state->oversizedBlocks,
             mlStatus: $state->mlConnectionStatus,
             // Item 4.4 APPLY half: accepted findings suppressed from the

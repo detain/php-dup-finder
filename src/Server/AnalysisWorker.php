@@ -744,8 +744,8 @@ final class AnalysisWorker
      * async result byte agrees with a sync one on the payload shape AND on
      * the once-S41 scan-notes threading: symlink escapes the walk
      * contained (once-S20) ride onto the Report's `scan_notes` carrier
-     * here, countable at the report layer, with the frozen 1.7 JSON body
-     * otherwise unchanged (the summary key is the owner-gated 1.8 emit).
+     * here, countable at the report layer, with the JSON body
+     * otherwise unchanged (`summary.scan_notes` rides the shipped 1.8 emit, E2).
      *
      * @param array<string,mixed> $configData
      * @return array{status:int, body?:array<string,mixed>, error?:string}
