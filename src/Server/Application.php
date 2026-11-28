@@ -30,6 +30,10 @@ use Symfony\Component\Console\Output\NullOutput;
  *   GET  /api/jobs              → list all jobs
  *   GET  /api/jobs/{id}         → fetch job status (status-only)
  *   GET  /api/jobs/{id}/result  → fetch job result file
+ *   POST /mcp                   → JSON-RPC 2.0 agent tool surface
+ *                                 (item 8.3) — armed only via the
+ *                                 `mcpTools` constructor flag; unarmed,
+ *                                 the route is the ordinary 404.
  *
  * When a worker socket is configured (async mode), POST /jobs dispatches
  * to the background worker and returns 202 immediately. The dispatch only
@@ -247,6 +251,14 @@ final class Application
      *                                      the default false keeps an embedded host
      *                                      that deliberately builds a sync-only
      *                                      Application in charge of its own choice.
+     * @param bool           $mcpTools     item 8.3 (docs/adr/0004-agent-tool-surface.md):
+     *                                      when true, arms the `POST /mcp` JSON-RPC
+     *                                      agent tool surface (ReportIndex retention +
+     *                                      ToolServer behind the same bearer/trust
+     *                                      gates). Default false keeps the historic
+     *                                      route table byte-identical — an unarmed
+     *                                      server answers `/mcp` with the ordinary
+     *                                      `unknown route` 404.
      */
     public function __construct(
         private readonly JobQueue $queue = new JobQueue(),
@@ -258,7 +270,47 @@ final class Application
         private readonly int $serveWorkers = self::SERVE_WORKERS_SERIAL,
         private readonly array $trustedAuthorities = [],
         private readonly bool $refuseJobsWithoutWorker = false,
+        private readonly bool $mcpTools = false,
     ) {
+        // Item 8.3: the agent tool surface is opt-in and stateless by
+        // default — unarmed (the historic posture) every byte below stays
+        // null and the route table is untouched. When armed, one index +
+        // one server per process, sharing this Application's queue.
+        if ($mcpTools) {
+            $this->reportIndex = new ReportIndex();
+            $this->toolServer = new ToolServer(
+                $this->reportIndex,
+                function (array $paths, bool $exactOnly): array {
+                    $payload = ['paths' => $paths];
+                    if ($exactOnly) {
+                        $payload['exact_only'] = true;
+                    }
+                    /** @var array{status: int, headers: array<string, string>, body: string} $response */
+                    $response = $this->enqueueJob($payload);
+                    return ['status' => $response['status'], 'body' => $response['body']];
+                },
+                function (string $jobId): ?array {
+                    $this->reconcileAsyncResult($jobId);
+                    return $this->queue->get($jobId);
+                },
+                $this->resultDir === null ? null : function (string $jobId): ?array {
+                    $file = $this->resultDir . '/' . $jobId . '.json';
+                    if (!is_file($file)) {
+                        return null;
+                    }
+                    $content = @file_get_contents($file);
+                    if ($content === false) {
+                        return null;
+                    }
+                    try {
+                        $decoded = json_decode($content, true, 512, JSON_THROW_ON_ERROR);
+                    } catch (JsonException) {
+                        return null;
+                    }
+                    return is_array($decoded) ? $decoded : null;
+                }
+            );
+        }
     }
 
     /**
@@ -326,6 +378,18 @@ final class Application
      *      observe the worker's terminal frames (OK/ERR/FAIL) or its close.
      */
     private array $asyncChannels = [];
+
+    /**
+     * Retained-report index behind the armed agent tool surface
+     * (item 8.3); null while unarmed — every read site is `?->`.
+     */
+    private ?ReportIndex $reportIndex = null;
+
+    /**
+     * JSON-RPC tool surface for `POST /mcp` (item 8.3); null while unarmed,
+     * which keeps the route table byte-identical to the historic server.
+     */
+    private ?ToolServer $toolServer = null;
 
     /** Three-way dispatch verdict for {@see dispatchToWorker()}. */
     private const DISPATCH_ACCEPTED = 'accepted';
@@ -414,6 +478,34 @@ final class Application
         if ($method === 'GET' && preg_match('#^/api/jobs/([0-9a-f]+)/result$#', $path, $m) === 1) {
             $this->reconcileAsyncResult($m[1]);
             return $this->getJobResult($m[1]);
+        }
+        if ($method === 'POST' && $path === '/mcp' && $this->toolServer !== null) {
+            // Item 8.3 (docs/adr/0004-agent-tool-surface.md): minimal
+            // JSON-RPC 2.0 MCP surface over the retained report data.
+            // Bearer + trust gates already passed above — the route sits
+            // behind them exactly like /jobs. Unarmed servers never reach
+            // this line (toolServer null) and answer the ordinary 404.
+            try {
+                $rpc = $this->jsonBody($body);
+            } catch (JsonException $e) {
+                return $this->json(400, ['error' => 'invalid JSON body: ' . $e->getMessage()]);
+            }
+
+            $response = $this->toolServer->request($rpc);
+            if ($response['body'] === null) {
+                // Notification: acknowledged without content (HTTP 204).
+                return [
+                    'status' => $response['status'],
+                    'headers' => ['Content-Type' => 'application/json'],
+                    'body' => '',
+                ];
+            }
+
+            return [
+                'status' => $response['status'],
+                'headers' => ['Content-Type' => 'application/json'],
+                'body' => $response['body'],
+            ];
         }
         return $this->json(404, ['error' => 'unknown route']);
     }
@@ -784,6 +876,10 @@ final class Application
             }
             $summary = $this->buildSummary($decoded);
             $this->queue->ack($id, $summary);
+            // Item 8.3 retention seam (inline leg): the raw report is
+            // discarded past this line (buildSummary keeps the reduced
+            // row only), so the tool surface takes its projection here.
+            $this->reportIndex?->retain($id, is_array($decoded) ? $decoded : null);
         } else {
             $this->queue->markFailed($id, $result['body']);
         }
@@ -1011,6 +1107,9 @@ final class Application
                 return;
             }
             $this->queue->ack($jobId, $this->buildSummary(is_array($decoded) ? $decoded : null));
+            // Item 8.3 retention seam (async leg): same contract as the
+            // inline one — project before the raw bytes go out of scope.
+            $this->reportIndex?->retain($jobId, is_array($decoded) ? $decoded : null);
             return;
         }
 
@@ -1140,6 +1239,10 @@ final class Application
         unset($this->asyncDispatchedAt[$jobId]);
         $channel = $this->asyncChannels[$jobId] ?? null;
         unset($this->asyncChannels[$jobId]);
+        // Item 8.3: queue eviction / terminal forget is the index's own
+        // drop signal too — a projection outlives nothing on the server
+        // that the queue row does not.
+        $this->reportIndex?->forget($jobId);
         if (is_resource($channel)) {
             @fclose($channel);
         }

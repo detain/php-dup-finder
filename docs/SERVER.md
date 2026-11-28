@@ -31,6 +31,7 @@ exposure command.
 | GET    | `/api/jobs`             | —                                 | `application/json` (all jobs, status list) |
 | GET    | `/api/jobs/{id}`        | —                                 | `application/json` (status only) |
 | GET    | `/api/jobs/{id}/result` | —                                 | `application/json` (result file bytes) |
+| POST   | `/mcp`                  | JSON-RPC 2.0 (MCP `initialize` / `ping` / `tools/list` / `tools/call` / notifications) | `application/json` (MCP responses; `204` for notifications) — **armed only**, see [Agent tool surface](#agent-tool-surface-mcp) |
 
 These seven method+path pairs are the **fixed allow-list** enforced at
 the HTTP layer (`ServeCommand::ROUTE_ALLOW_LIST`); `{id}` is a hex job
@@ -42,7 +43,10 @@ one job's status row, and `GET /api/jobs/{id}/result` serves the
 worker's full result file for a completed job. The `/score-pair` and
 `/score-batch` names are **not** served routes — they belong to the
 outbound ML sidecar contract described in the section "ML pair-scoring
-sidecar contract" at the bottom of this page.
+sidecar contract" at the bottom of this page. When `serve` runs with
+`--mcp` the allow-list grows by exactly one pair, `POST /mcp`; with
+the flag off that path is the fourth column's stranger and gets the
+same 404 as anything else outside the table.
 
 `POST /jobs` is asynchronous by default: a normal checkout spawns a
 background `phpdup-worker` at startup (the serve command logs
@@ -518,6 +522,57 @@ inputs at the pipeline entry is a fix leg outside this step's files;
 until it lands, run `serve` from a checkout for anything the daemon
 will actually scan. Async legs — ack-at-accept dispatch, terminal-event
 observation, off-thread long jobs — also need the checkout worker.
+
+## Agent tool surface (`--mcp`)
+
+With `--mcp` the server arms the item 8.3 surface: one MCP server
+speaking JSON-RPC 2.0 over `POST /mcp`, so an agent wired to the
+daemon queries **complete recall of an admitted job** instead of
+sampling with grep. The security gates run before routing exactly as
+for every other route, so a bearer token (when set) and the
+loopback/trusted-authority posture are inherited untouched.
+
+**Methods**: `initialize` (pins protocol `2025-06-18`,
+`serverInfo.name: phpdup-serve`), `ping`, `tools/list`, `tools/call`;
+`notifications/*` are accepted and answered `204`. Unknown methods
+and unknown tools answer JSON-RPC errors (`-32601`, `-32602`) — an
+MCP `tools/call` failure (bad arguments, gone job) is a normal
+`result` with `isError: true`, never a transport fault.
+
+**Tools** (all read-only; there is no apply-style mutation tool —
+that stays a deliberate CLI act):
+
+| Tool | Query | Recalls |
+|------|-------|---------|
+| `analyze` | `paths[]`, optional `exact_only` | admission passthrough to `POST /jobs` (same gates, same `202`); call it again on a gone job |
+| `job_status` | `job_id` | reconciled queue row |
+| `find_clones` | `job_id` + `file`(±`line`) and/or `qualified_name` | every cluster containing that member, anchored member kept whole |
+| `twins_of_directory` | `job_id`, `directory` | coverage-weighted `twin_pairs` / `mirrored_directories` rows touching the dir when the run produced rollups; otherwise labelled cluster-co-occurrence partner pairs |
+| `census_idiom` | `job_id`, optional `query` | the run's idiom census when armed; otherwise a pattern-tag census over retained clusters |
+| `reimplementations_of_helper` | `job_id`, `name` | member-name cohorts (≥2 distinct files), with `symbol-pair-*` findings merged in when the run armed symbols |
+
+**Retention.** Completed jobs feed a bounded `ReportIndex`
+(`src/Server/ReportIndex.php`): a reduced projection — cluster ids,
+kinds, similarities, impacts, signatures, pattern tags, member
+locations and names, symbol findings, plus the optional
+`summary.idiom_census` / `summary.rollups` blocks — never the raw
+report bytes (the queue contract "never the full JsonReporter
+output" stands). Ceilings mirror the queue's discipline: 100 jobs,
+5 000 clusters per job (lowest-impact tail trimmed, `truncated:
+true` visible), one-hour TTL. When a job's entry was evicted but its
+worker result file still exists on disk, the tools lazy re-retain
+from it. Every result self-labels its provenance: `source` plus
+`missing_producers[]` and a note whenever a fallback answered.
+
+**Today's honest scope.** Serve-composed analysis uses
+`Config::defaults()`, so rollups / idiom-census / symbols blocks are
+absent from served payloads: the producer legs above are
+implemented-but-awaiting, and directory/idiom/helper queries answer
+through their fallbacks with visible labels. Running
+`phpdup analyze --rollups --idiom-census --symbols` and re-feeding
+the job (disk-result re-retain) already lights the producer legs; a
+serve-side flag arm is a deferred follow-up (see
+docs/adr/0004-agent-tool-surface.md).
 
 ## Concurrency posture
 

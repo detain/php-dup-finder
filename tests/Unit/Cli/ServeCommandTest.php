@@ -146,6 +146,26 @@ final class ServeCommandTest extends TestCase
         $this->assertFalse($method->invoke($command, 'HEAD', '/healthz'));
     }
 
+    public function testIsAllowedRouteArmsMcpOnlyWhenTheFlagIsSet(): void
+    {
+        $command = new ServeCommand();
+
+        $reflection = new \ReflectionClass($command);
+        $method = $reflection->getMethod('isAllowedRoute');
+
+        // Unarmed (the historic posture): /mcp is not on the allow-list.
+        $this->assertFalse($method->invoke($command, 'POST', '/mcp'));
+
+        $property = $reflection->getProperty('mcpRouteAllowed');
+        $property->setValue($command, true);
+
+        // Armed: exactly one extra pair; everything else unchanged.
+        $this->assertTrue($method->invoke($command, 'POST', '/mcp'));
+        $this->assertTrue($method->invoke($command, 'GET', '/healthz'));
+        $this->assertFalse($method->invoke($command, 'DELETE', '/mcp'));
+        $this->assertFalse($method->invoke($command, 'POST', '/mcp/extra'));
+    }
+
     public function testBindPublicSecurityCheckRequiresToken(): void
     {
         $command = new ServeCommand();

@@ -390,6 +390,13 @@ final class ServeCommand extends SymfonyCommand
     /** Why the last {@see prepareResultsDir()} refused startup ('' = none). */
     private string $resultsDirRefusal = '';
 
+    /**
+     * Item 8.3: true only for a `--mcp` deployment — the single extra
+     * `POST /mcp` pair the HTTP allow-list accepts then (see
+     * {@see self::isAllowedRoute()}).
+     */
+    private bool $mcpRouteAllowed = false;
+
     /** HTTP/1.1 reason phrases by status code. */
     private const HTTP_REASON = [
         200 => 'OK',
@@ -455,6 +462,17 @@ final class ServeCommand extends SymfonyCommand
                     . 'into parallel analysis (still capped by the WorkerPool ceiling). '
                     . '0 restores automatic CPU-count workers.',
                 '1'
+            )
+            ->addOption(
+                'mcp',
+                null,
+                InputOption::VALUE_NONE,
+                'Arm the POST /mcp JSON-RPC 2.0 agent tool surface (item 8.3): '
+                    . 'analyze/job_status passthroughs plus find_clones, '
+                    . 'twins_of_directory, census_idiom and '
+                    . 'reimplementations_of_helper over a bounded retained-report '
+                    . 'index. Off by default (historic route table unchanged); '
+                    . 'see docs/adr/0004-agent-tool-surface.md.'
             );
     }
 
@@ -514,6 +532,10 @@ final class ServeCommand extends SymfonyCommand
         // background worker keeps its own per-job parallelism.
         $useCache = (bool)$input->getOption('serve-cache');
         $serveWorkersRaw = (string)$input->getOption('serve-workers');
+        // item 8.3: the agent tool surface is opt-in; off by default the
+        // route table stays byte-identical to the historic server.
+        $mcpTools = (bool)$input->getOption('mcp');
+        $this->mcpRouteAllowed = $mcpTools;
 
         $error = $this->validateConfig($bindPublic, $token, $host, $serveWorkersRaw);
         if ($error !== null) {
@@ -612,7 +634,8 @@ final class ServeCommand extends SymfonyCommand
                 $useCache,
                 $serveWorkers,
                 $trusted,
-                true
+                true,
+                $mcpTools
             );
         } else {
             $output->writeln("<info>phpdup serve</info> worker spawned (pid {$workerPid})");
@@ -624,8 +647,17 @@ final class ServeCommand extends SymfonyCommand
                 $this->resultDir,
                 $useCache,
                 $serveWorkers,
-                $trusted
+                $trusted,
+                false,
+                $mcpTools
             );
+        }
+
+        if ($mcpTools) {
+            $output->writeln('<comment>phpdup serve:</comment> MCP tool surface armed — POST /mcp '
+                . '(analyze, job_status, find_clones, twins_of_directory, census_idiom, '
+                . 'reimplementations_of_helper); report projections are retained in-process '
+                . '(bounded: ' . \Phpdup\Server\ReportIndex::MAX_INDEXED_JOBS . ' jobs, 1h TTL).');
         }
 
         $address = self::bindAddress($host, $port);
@@ -1000,10 +1032,18 @@ final class ServeCommand extends SymfonyCommand
 
     /**
      * Match `$method $path` against {@see ServeCommand::ROUTE_ALLOW_LIST}.
+     * The constant stays the whole story while the tool surface is unarmed
+     * (item 8.3: `--mcp` appends exactly one `POST /mcp` pair, so the
+     * historic allow-list behavior is byte-identical by default).
      */
     private function isAllowedRoute(string $method, string $path): bool
     {
-        foreach (self::ROUTE_ALLOW_LIST as $route) {
+        $routes = self::ROUTE_ALLOW_LIST;
+        if ($this->mcpRouteAllowed) {
+            $routes[] = 'POST /mcp';
+        }
+
+        foreach ($routes as $route) {
             [$m, $p] = explode(' ', $route, 2);
             if ($m !== $method) {
                 continue;
