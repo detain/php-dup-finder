@@ -40,23 +40,47 @@ final class AuditMdSinkTest extends TestCase
 
     protected function tearDown(): void
     {
-        $stack = [$this->tmp];
-        while ($stack !== []) {
-            $dir = array_pop($stack);
-            foreach ((is_dir($dir) ? scandir($dir) : []) ?: [] as $entry) {
-                if ($entry === '.' || $entry === '..') {
-                    continue;
-                }
-                $path = $dir . '/' . $entry;
-                if (is_link($path) || is_dir($path)) {
-                    $stack[] = $path;
-                    @rmdir($path);
-                } else {
-                    @unlink($path);
-                }
-            }
-            @rmdir($dir);
+        self::rrmdir($this->tmp);
+    }
+
+    /**
+     * House post-order teardown (ApplyEndToEndTest idiom, 6+ siblings). The
+     * previous stack-walk rmdir'd at push time and again at pop-end, so the
+     * depth-3 corpus skeleton always leaked (r1 m-1: 19 residue dirs).
+     */
+    private static function rrmdir(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
         }
+        foreach ((array) scandir($dir) as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $dir . '/' . $entry;
+            if (is_dir($path) && !is_link($path)) {
+                self::rrmdir($path);
+            } else {
+                @chmod($path, 0o644);
+                @unlink($path);
+            }
+        }
+        @rmdir($dir);
+    }
+
+    public function testTearDownIdiomLeavesZeroResidueOnPartialTrees(): void
+    {
+        // m-1 leak pin: an early failure mid-run leaves arbitrary partial
+        // trees (dirs at every depth, files, an announced sink artifact);
+        // the house rrmdir must drain it ALL, root included.
+        mkdir($this->tmp . '/deep/deeper/deepest', 0o775, true);
+        file_put_contents($this->tmp . '/deep/deeper/partial.md', '# half-written');
+        file_put_contents($this->tmp . '/corpus/lib1/loose.php', '<?php' . "\n" . 'function q($x){return 1;}' . "\n");
+        mkdir($this->tmp . '/empty-branch', 0o775, true);
+        $victim = $this->tmp;
+        self::rrmdir($victim);
+        $this->assertDirectoryDoesNotExist($victim, 'post-order teardown drains files, nested dirs and the root itself');
+        mkdir($this->tmp, 0o775, true); // re-arm; later tests keep their own fresh tmp
     }
 
     public function testOffPostureWritesNothingAndJsonIsByteIdentical(): void

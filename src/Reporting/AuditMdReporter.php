@@ -382,13 +382,14 @@ final class AuditMdReporter
     }
 
     /**
-     * Locations (all sites, grouped): every member file with its lines.
+     * Locations (all sites, grouped): every member file with its line ranges
+     * (improve_logic §2.2 asks for ranges, not bare starts — n-2).
      */
     private function locationsLine(Cluster $cl): string
     {
         $byFile = [];
         foreach ($cl->members as $m) {
-            $byFile[$m->file][] = $m->range->start;
+            $byFile[$m->file][] = [$m->range->start, $m->range->end];
         }
         ksort($byFile);
         $files = array_keys($byFile);
@@ -398,9 +399,13 @@ final class AuditMdReporter
                 $groups[] = '… ' . (string) (count($files) - $index) . ' more file(s)';
                 break;
             }
-            $lines = $byFile[$file];
-            sort($lines);
-            $groups[] = $this->inline($file) . ': ' . implode(', ', array_map('strval', $lines));
+            $ranges = $byFile[$file];
+            usort($ranges, static fn (array $a, array $b): int => $a <=> $b);
+            $cells = array_map(
+                static fn (array $r): string => $r[0] === $r[1] ? (string) $r[0] : $r[0] . '-' . $r[1],
+                $ranges
+            );
+            $groups[] = $this->inline($file) . ': ' . implode(', ', $cells);
         }
 
         return sprintf('%d sites in %d files — %s.', $cl->size(), count($byFile), implode('; ', $groups));

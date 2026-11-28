@@ -112,6 +112,8 @@ final class AuditMdReporterTest extends TestCase
         $this->assertStringContainsString('- **Risk / divergence**:', $md);
         $this->assertStringContainsString('```php', $md, 'template/anchor excerpts fence as php');
         $this->assertStringContainsString('sites in 2 files', $md, 'pairCluster spans two planted files');
+        $this->assertMatchesRegularExpression('/p1\.php: 2-\d+; .*p2\.php: 2-\d+/', $md,
+            'Locations render real line RANGES, not bare starts (§2.2, r1 n-2)');
     }
 
     public function testEvidenceShowsVaryingHoles(): void
