@@ -186,9 +186,15 @@ final class VendoredFoldInteractionE2ETest extends TestCase
         $out = $this->tmp . '/out-' . md5(json_encode($cfgExtra)) . '.json';
 
         $cmd = array_map(strval(...), [PHP_BINARY, dirname(__DIR__, 2) . '/bin/phpdup', 'analyze', $this->tmp . '/app', '--json', $out, '-c', $cfg, '--scope=single']);
+        // C.19 cure: the child prints its CLI report on stdout and this
+        // helper never reads fd 1 — as a PIPE the kernel buffer (64 KiB)
+        // fills on any stdout-heavy run and the child stalls mid-write
+        // until the deadline fires: a FALSE failure, not a hang. Route
+        // stdout to a file under tmp; the stderr drain below stays as-is.
+        $stdoutFile = $this->tmp . '/stdout-' . md5(json_encode($cfgExtra)) . '.log';
         $proc = proc_open(
             $cmd,
-            [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            [0 => ['file', '/dev/null', 'r'], 1 => ['file', $stdoutFile, 'w'], 2 => ['pipe', 'w']],
             $pipes,
             $this->tmp,
         );
@@ -207,7 +213,6 @@ final class VendoredFoldInteractionE2ETest extends TestCase
             }
             usleep(20000);
         }
-        fclose($pipes[1]);
         fclose($pipes[2]);
         $exit = proc_close($proc);
 
@@ -215,6 +220,67 @@ final class VendoredFoldInteractionE2ETest extends TestCase
         $payload = json_decode((string) file_get_contents($out), true);
         self::assertIsArray($payload);
         $payload['exit'] = $exit;
+        $payload['stdout_bytes'] = (int) filesize($stdoutFile);
         return $payload;
+    }
+
+    /**
+     * C.19 pin — the unread-stdout class. The original descriptorspec
+     * made fd 1 a pipe nobody read, so a run printing more than the
+     * 64 KiB kernel buffer stalled the child mid-write until the 120s
+     * deadline — reported as a hang, actually a false failure. This
+     * variant materialises a 120-family duplicate corpus (~280 KiB of
+     * CLI report on stdout, measured in the cure session — far past the
+     * buffer, immune to width-wrapping drift) and must finish green
+     * with the file-redirected spec.
+     */
+    public function testStdoutHeavyRunCompletesWithUnreadStdout(): void
+    {
+        $this->buildStdoutHeavyFamilies();
+        $payload = $this->analyzeRun([]);
+        self::assertSame(0, $payload['exit']);
+        // Non-vacuity: if report volume ever drops back under the pipe
+        // buffer, this pin is re-litigating nothing — fail loud instead.
+        self::assertGreaterThan(
+            65536,
+            $payload['stdout_bytes'],
+            'corpus must keep the child writing past the 64KiB pipe buffer',
+        );
+    }
+
+    /**
+     * 120 families of three near-identical functions each (guard-literal
+     * twins; operator/control/return shapes cycle so families stay apart).
+     * Written into the SAME app tree setUp builds — analyzeRun already
+     * points at it.
+     */
+    private function buildStdoutHeavyFamilies(): void
+    {
+        $ops   = [['<', 'strlen'], ['>', 'count'], ['<=', 'abs'], ['>=', 'max'], ['==', 'min'], ['!=', 'strrev']];
+        $ctrls = [
+            "    for (\$k = 0; \$k < 5; \$k++) { \$acc = \$acc + \$b; }\n",
+            "    foreach ([1, 2, 3] as \$k) { \$acc = \$acc - \$b + \$k; }\n",
+            "    while (\$a > 0) { \$a = \$a - 1; \$acc += \$b; }\n",
+            "    if (\$a > \$b) { \$acc = \$a * \$b; } else { \$acc = \$a + \$b; }\n",
+        ];
+        $rets  = [
+            "    return implode(',', [\$acc, \$b]);\n",
+            "    return strrev((string) \$acc);\n",
+            "    return array_sum([\$acc, \$b]);\n",
+            "    return sprintf('%s:%s', (string) \$acc, (string) \$b);\n",
+        ];
+        for ($fam = 0; $fam < 120; $fam++) {
+            $cmp  = $ops[$fam % 6][0];
+            $fn   = $ops[$fam % 6][1];
+            $ctrl = $ctrls[intdiv($fam, 6) % 4];
+            $ret  = $rets[intdiv($fam, 24) % 4];
+            for ($m = 1; $m <= 3; $m++) {
+                file_put_contents(
+                    $this->tmp . "/app/src/P{$fam}_{$m}.php",
+                    "<?php\nfunction pfam{$fam}_{$m}(\$a, \$b) {\n" . self::guardBody("p{$fam}m{$m}")
+                        . "\n    \$acc = \$a;\n    if (\$a {$cmp} \$b) { \$acc = {$fn}((string) \$a); }\n" . $ctrl . $ret . "}\n",
+                );
+            }
+        }
     }
 }
