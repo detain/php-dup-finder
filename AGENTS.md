@@ -29,7 +29,7 @@ vendor/bin/psalm                                  # psalm.xml, errorLevel 6, src
 ```bash
 bin/phpdup analyze src --html report --json out.json
 bin/phpdup analyze --config phpdup.json --validate-config   # exit 0=ok, 2=invalid
-php -d phar.readonly=0 build-phar.php                       # build phpdup.phar via box.json
+php -d phar.readonly=0 build-phar.php                       # build phpdup.phar (self-contained builder; box.json was dropped at f05426c)
 ```
 
 ## Architecture

@@ -109,7 +109,7 @@ jq '.clusters | length' phpdup.json
 | `--config`, `-c` | — | Load settings from `phpdup.json` |
 | `--json FILE` | — | Structured JSON report |
 | `--html DIR` | — | Interactive HTML report |
-| `--min-impact N` | `20` | Minimum cluster impact (≈ duplicated lines) to include |
+| `--min-impact N` | `20` | Minimum cluster impact to include — REMOVABLE DUPLICATED LINES (per-file interval-union coverage of the members × (members−1)/members), the line count a refactor could delete, not an AST-node count; default `20` measures 20 removable lines |
 | `--min-block-size N` | `8` | Minimum AST node count per block |
 | `--kinds K1,K2` | all | Block kinds to analyze: `method`, `closure`, `function`, `if`, `for`, etc. |
 | `--exact-only` | off | Skip near-duplicate detection (fast Type-1 only) |
