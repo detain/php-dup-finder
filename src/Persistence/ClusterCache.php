@@ -242,7 +242,9 @@ final class ClusterCache
             CacheBlob::noteWriteFailure();
             return;
         }
-        @chmod($target, 0o600);
+        // once-S89: the privacy leg rides the shared venue — a refused
+        // chmod lands in the same aggregate warning, never in silence.
+        CacheBlob::lockMode($target);
     }
 
     /**

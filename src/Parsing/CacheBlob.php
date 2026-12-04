@@ -42,14 +42,24 @@ use PhpParser\Node;
  *    note ({@see self::failureNote()}), never one note per entry. A
  *    permanently-cold cache — unwritable dir, full disk — ends the run
  *    telling the user, instead of silently re-parsing everything
- *    forever. The @chmod suppressions join this counter with S89.
+ *    forever.
+ *  - **Counted mode failures** (once-S89, php-dup-finder-once-198).
+ *    The blob-mode legs join that same counter through
+ *    {@see self::lockMode()}: every cache-family write locks the entry
+ *    to 0600, and a refused `@chmod` — the bytes landed but the
+ *    privacy leg did not, so the blob can sit 0644 on a umask-zero
+ *    fs — is no more silent than a refused write. One venue, one
+ *    aggregate warning; the run still never aborts on a cache leg.
  */
 final class CacheBlob
 {
     /**
-     * Cache writes that failed in this process since the last reset.
+     * Cache write-path failures in this process since the last reset.
      *
-     * Process-wide by design, like the engine-006 trust gate in
+     * Covers BOTH legs of a cache write: the content leg (a false-
+     * returning disk write, once-S52) and the privacy leg (a refused
+     * mode lockdown on a blob that landed, once-S89). Process-wide by
+     * design, like the engine-006 trust gate in
      * {@see AstCache}: the four stores are constructed at too many
      * seams (workers, stages, library callers) for a per-instance
      * tally to answer "did ANY write land this run". Under true-fork
@@ -110,16 +120,61 @@ final class CacheBlob
             self::noteWriteFailure();
             return false;
         }
-        @chmod($file, 0o600);
+        // once-S89 (php-dup-finder-once-198): the mode leg rides the
+        // shared lockdown venue — a refused chmod counted, never silent.
+        self::lockMode($file);
         return true;
+    }
+
+    /**
+     * @var (callable(string): bool)|null
+     *
+     * Test seam replacing the chmod syscall inside {@see self::lockMode()}
+     * (the HistoryCache::$postWriteProbe pattern: production never
+     * installs it, null = the leg runs the real chmod). A refused chmod
+     * is otherwise unforceable without another uid or a hostile mount,
+     * and the acceptance geometry — "the suppression routes to f120's
+     * counter" — must be drivable through EVERY family call site.
+     *
+     * @internal
+     */
+    public static $chmodSeam = null;
+
+    /**
+     * Lock a freshly written cache blob down to owner-only 0600.
+     *
+     * The one spelling of the privacy leg for the whole disk-cache
+     * family (once-S89): {@see self::write()}, the hand-rolled framed
+     * arms of IndexStore/ClusterCache, and the tmp-before-rename arms
+     * of LlmPackCache/HistoryCache all land their blobs through here.
+     * A refused chmod does not abort anything — a cache must never
+     * break a run, and the bytes did land — but it can leave the entry
+     * group/world-readable, exactly the leak the 0600 posture exists
+     * to close (engine-020). That failure is counted into the same
+     * process-wide tally as a refused write (once-S52, once-120) and
+     * surfaces in the run's one aggregate {@see self::failureNote()}:
+     * a blob silently sitting 0644 on a shared runner was invisible.
+     *
+     * @return bool whether the mode landed (callers keep their own
+     *              success verdict — the count is the signal here)
+     */
+    public static function lockMode(string $file): bool
+    {
+        $seam = self::$chmodSeam;
+        $ok = $seam !== null ? $seam($file) : @chmod($file, 0o600);
+        if (!$ok) {
+            self::noteWriteFailure();
+        }
+        return $ok;
     }
 
     /**
      * Record one failed cache write (the shared counter venue).
      *
-     * Called by {@see self::write()} and — until they adopt this
-     * method's framing — by the hand-rolled write arms of IndexStore
-     * and ClusterCache. Failures count; they never throw.
+     * Called by {@see self::write()} and {@see self::lockMode()}, and —
+     * until they adopt this method's framing — by the hand-rolled write
+     * arms of IndexStore and ClusterCache. Failures count; they never
+     * throw.
      */
     public static function noteWriteFailure(): void
     {
@@ -139,9 +194,12 @@ final class CacheBlob
      * per-entry swallow must never resurface as per-entry noise. The
      * count-phrase honours the house grammar law (CountPhrase, the
      * once-120 U-11 doctrine): a lone offender reads "1 cache write
-     * failed", never "1 cache writes failed". Report layers drain this
-     * into the scan-note channel; {@see self::resetWriteFailures()}
-     * draws the run boundary in long-lived processes.
+     * failed", never "1 cache writes failed". The clause names both
+     * failure shapes the one counter mixes (once-S89): entries that
+     * did not persist, and entries that persisted WITHOUT locking down
+     * to owner-only mode. Report layers drain this into the scan-note
+     * channel; {@see self::resetWriteFailures()} draws the run
+     * boundary in long-lived processes.
      */
     public static function failureNote(): ?string
     {
@@ -149,7 +207,7 @@ final class CacheBlob
             return null;
         }
         return sprintf(
-            '%d cache %s failed — the disk cache is not persisting (check cache dir writability and free disk space)',
+            '%d cache %s failed — the disk cache is not persisting, or a blob landed without its owner-only 0600 lockdown (check cache dir writability, filesystem permission support and free disk space)',
             self::$writeFailures,
             self::$writeFailures === 1 ? 'write' : 'writes',
         );

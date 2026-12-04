@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Phpdup\Git;
 
+use Phpdup\Parsing\CacheBlob;
+
 /**
  * Item 4.2 — on-disk sidecar cache for blame/log answers.
  *
@@ -23,7 +25,10 @@ namespace Phpdup\Git;
  * explicit 0600 via a pre-rename chmod (LlmPackCache::put()'s
  * discipline — a tmp left on the umask would land group-readable), and
  * the tmp is unlinked in a finally so a throw between write and rename
- * leaves no litter. A killed run's residue (the death no finally
+ * leaves no litter. The lockdown rides the family's shared venue
+ * ({@see CacheBlob::lockMode()}, once-S89): a refused chmod cannot
+ * silently leave a blame blob at 0644 — it joins the cache family's one
+ * aggregate failure note. A killed run's residue (the death no finally
  * reaches) is cleared by the next publish of its key, and the load path
  * never opens a *.tmp name at all.
  */
@@ -221,8 +226,10 @@ final class HistoryCache
             }
             // Publish at the deliberate mode BEFORE the rename, so the
             // entry never appears at its final name on the umask mode
-            // (LlmPackCache::put()'s discipline; once-059).
-            @chmod($tmp, 0o600);
+            // (LlmPackCache::put()'s discipline; once-059). once-S89:
+            // the leg rides the shared venue — a refused chmod is
+            // counted into the family's aggregate warning.
+            CacheBlob::lockMode($tmp);
             $probe = $this->postWriteProbe;
             if ($probe !== null) {
                 $probe($tmp);

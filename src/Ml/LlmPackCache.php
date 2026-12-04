@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Phpdup\Ml;
 
+use Phpdup\Parsing\CacheBlob;
+
 /**
  * Item 8.2 — content-addressed cache for LLM verdicts, per the §8.2
  * ruling: "Cache by evidence-pack hash so reruns only pay for changed
@@ -24,8 +26,12 @@ namespace Phpdup\Ml;
  * process umask and chmod'd 0600 BEFORE the rename, so the readable-
  * mode micro-window is bounded by a directory that is itself 0700 —
  * other users cannot traverse to the inode at all, and no entry ever
- * lands under its umask mode. The audit DOCUMENT, by contrast, is an
- * operator-named deliverable written at default mode exactly like
+ * lands under its umask mode. The lockdown rides the family's shared
+ * venue ({@see CacheBlob::lockMode()}, once-S89): a refused chmod is
+ * counted into the cache family's one aggregate failure note instead
+ * of silently leaving a verdict blob group-readable. The audit
+ * DOCUMENT, by contrast, is an operator-named deliverable written at
+ * default mode exactly like
  * --json/--html (intentional asymmetry: deliverables ride the operator
  * umask; internal judgment stores do not). Neither file ever carries a
  * credential — the bearer token lives only in the live request header.
@@ -127,7 +133,9 @@ final class LlmPackCache
             @unlink($tmp);
             return false;
         }
-        @chmod($tmp, 0600);
+        // once-S89: the tmp-before-rename lockdown rides the shared
+        // venue — a refused chmod is counted, never silently skipped.
+        CacheBlob::lockMode($tmp);
         if (!@rename($tmp, $path)) {
             @unlink($tmp);
             return false;

@@ -301,7 +301,9 @@ final class IndexStore
             CacheBlob::noteWriteFailure();
             return;
         }
-        @chmod($cacheFile, 0o600);
+        // once-S89: the privacy leg rides the shared venue — a refused
+        // chmod lands in the same aggregate warning, never in silence.
+        CacheBlob::lockMode($cacheFile);
     }
 
     /**
