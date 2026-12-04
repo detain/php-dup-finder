@@ -32,7 +32,9 @@ use Symfony\Component\Console\Output\OutputInterface;
  * output-046 boundary law: every scanned-derived string (member paths and
  * names, signatures, hole evidence, pattern tags, composer host packages)
  * is scrubbed through the shared {@see ControlText} substitute arm before
- * it reaches writeln(). Theme::plain() neutralizes THIS file's own Style
+ * it reaches writeln(); the architectural finding message/suggestion arms
+ * pass the reject arm first (once-034) — a forging byte there refuses the
+ * run with the named diagnostic. Theme::plain() neutralizes THIS file's own Style
  * objects — nothing neutralizes an ESC byte that rode in inside a scanned
  * filename, and OSC window-title/clipboard payloads drive the terminal of
  * whoever cats the output even under --no-ansi. Clean text stays
@@ -553,6 +555,18 @@ final class CliReporter
             $out->writeln('');
             $out->writeln(Section::header('Architectural notes', $theme, leftPad: 2, width: $width));
             foreach ($c->architecturalFindings as $f) {
+                // once-034 (once-S15): the message/suggestion arms embed
+                // scanned identifiers — a crafted fixture name rode an
+                // OSC-52 payload through these very writeln() calls even
+                // under the plain theme. The family's reject arm runs
+                // BEFORE printing: a forging byte refuses the run with
+                // the named diagnostic instead of reaching the terminal
+                // of whoever cats the output (DiffReporter/RefactorPatch
+                // Reporter precedent — mid-render refusal is the posture).
+                ControlText::reject($f->message, 'CliReporter', 'architectural finding message');
+                if ($f->suggestion !== null) {
+                    ControlText::reject($f->suggestion, 'CliReporter', 'architectural finding suggestion');
+                }
                 $out->writeln(sprintf(
                     '  [%s] %s — %s',
                     strtoupper($f->severity),
