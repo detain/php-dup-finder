@@ -250,8 +250,8 @@ final class IndexStore
         if ($fileHash !== null && self::isHex40($fileHash)) {
             $live = $fileHash;
         } else {
-            $live = sha1_file($filePath);
-            if (!is_string($live)) return null;
+            $live = self::readSourceHash($filePath);
+            if ($live === null) return null;
         }
         $this->hashMemo[$filePath] = $live;
         if ($live !== $expected) return null;
@@ -344,8 +344,8 @@ final class IndexStore
         if ($fileHash !== null && self::isHex40($fileHash)) {
             $sha = $fileHash;
         } else {
-            $sha = $this->hashMemo[$filePath] ?? sha1_file($filePath);
-            if (!is_string($sha)) return;
+            $sha = $this->hashMemo[$filePath] ?? self::readSourceHash($filePath);
+            if ($sha === null) return;
         }
         $this->hashMemo[$filePath] = $sha;
 
@@ -364,6 +364,41 @@ final class IndexStore
 
         if (@file_put_contents($cacheFile, $bytes, LOCK_EX) === false) return;
         @chmod($cacheFile, 0o600);
+    }
+
+    /**
+     * once-S92 (php-dup-finder-once-201): sha1 of the source's current
+     * contents with the failure diagnostic CONTAINED.
+     *
+     * A bare sha1_file() emits a raw E_WARNING when the read fails — the
+     * dirty-worktree case where an admitted file loses readability (or
+     * falls off a broken mount) between the is_file() admission above
+     * and this hash: stat succeeds on the directory's traverse bit alone,
+     * the open does not. Under a displaying SAPI that warning text lands
+     * on stdout, and the streams this tool emits (JSON, Prometheus,
+     * checkstyle, SARIF) are machine-parsed — one warning line there is a
+     * corrupt document, not a note.
+     *
+     * The scoped handler consumes the diagnostic itself (return true =
+     * handled), the same posture the @-guarded fs calls in this class
+     * take toward their own failures, but independent of error_reporting,
+     * @-suppression nuance, or whichever handler the host process — or a
+     * test framework — happens to have installed. A failed hash stays
+     * exactly what it was: an ordinary miss in load(), an unwritten
+     * snapshot in save().
+     *
+     * @return string|null the hash, or null when the file could not be read
+     */
+    private static function readSourceHash(string $path): ?string
+    {
+        set_error_handler(static fn (): bool => true);
+        try {
+            $hash = sha1_file($path);
+        } finally {
+            restore_error_handler();
+        }
+
+        return is_string($hash) ? $hash : null;
     }
 
     private function cacheFor(string $filePath): string

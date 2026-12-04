@@ -295,6 +295,168 @@ final class IndexStoreTest extends TestCase
         $this->assertNotNull((new IndexStore($this->cacheDir, 'cfg-key-1'))->load($this->sourceFile));
     }
 
+    /**
+     * once-S92 (php-dup-finder-once-201): dirty-worktree containment at
+     * the handler boundary. A source file admitted by is_file() that
+     * loses readability before the hash must not hand a raw sha1_file()
+     * diagnostic to anything installed outside the store — an outer
+     * handler, the SAPI display layer, or (the companion test below) a
+     * real stdout stream.
+     *
+     * The probe reproduces the worst-case posture: an outer error handler
+     * that records every diagnostic and DEFERS (return false hands the
+     * error to PHP's internal handler, which is what displays or logs it
+     * per host ini). An unfixed store trips the recording arm (the bare
+     * control proves the diagnostic is real on this host); the contained
+     * one trips none — a failed hash keeps its pre-fix MEANINGS (miss in
+     * load(), cache-nothing in save()) with zero leaked text.
+     */
+    public function testUnreadableSourceKeepsDiagnosticsAwayFromOuterHandlers(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('root bypasses DAC: a chmod-000 file stays readable');
+        }
+
+        // Warm, fully gate-passing entry while the source is readable:
+        // magic, parser_version, config_key and the hex file_hash all
+        // check out afterwards, so a fresh-instance load() reaches its
+        // sha1_file leg (fresh instances carry no hash memo — every leg
+        // below computes for real).
+        $blocks = $this->extract($this->sourceFile);
+        (new IndexStore($this->cacheDir, 'cfg-key-1'))->save($this->sourceFile, $blocks);
+        $entry      = $this->cacheFilePath();
+        $entryBytes = (string) file_get_contents($entry);
+
+        chmod($this->sourceFile, 0o000); // is_file() still passes: stat needs the dir's traverse bit, not the file's read bit
+        try {
+            // save() leg — the finding's :347.
+            [$saveLeaks, $saveDisplay] = $this->captureWarningStream(function (): void {
+                (new IndexStore($this->cacheDir, 'cfg-key-1'))->save($this->sourceFile, []);
+            });
+
+            // load() leg — the same hazard at :253 (every header gate
+            // passes; it is the live-file hash that fails now).
+            $loaded = 'unset';
+            [$loadLeaks, $loadDisplay] = $this->captureWarningStream(function () use (&$loaded): void {
+                $loaded = (new IndexStore($this->cacheDir, 'cfg-key-1'))->load($this->sourceFile);
+            });
+
+            // Non-vacuity: the very diagnostic the store must contain is
+            // real on this host — a BARE sha1_file() under the same
+            // posture reaches the outer handler (that is precisely what
+            // the store no longer does).
+            $raw = 'unset';
+            [$probeLeaks] = $this->captureWarningStream(function () use (&$raw): void {
+                $raw = sha1_file($this->sourceFile);
+            });
+        } finally {
+            chmod($this->sourceFile, 0o644); // recover the mode we set, before any teardown unlink
+        }
+
+        $this->assertSame([], $saveLeaks, 'save() must not let a hash-failure diagnostic reach an outer error handler');
+        $this->assertStringNotContainsString('sha1_file', $saveDisplay, 'save() must not display a raw warning into the output stream');
+        $this->assertSame($entryBytes, (string) file_get_contents($entry),
+            'an unhashable file still writes no snapshot — the contained failure keeps save() at its cache-nothing degradation');
+
+        $this->assertNull($loaded, 'unreadable source is an ordinary cache miss');
+        $this->assertSame([], $loadLeaks, 'load() must not let a hash-failure diagnostic reach an outer error handler');
+        $this->assertStringNotContainsString('sha1_file', $loadDisplay, 'load() must not display a raw warning into the output stream');
+
+        $this->assertSame(false, $raw, 'non-vacuity precondition: sha1_file genuinely fails on the unreadable source');
+        $this->assertNotSame([], $probeLeaks, 'non-vacuity: this host really raises the diagnostic (chmod-000 is honoured here)');
+        $this->assertStringContainsString('sha1_file', $probeLeaks[0]);
+    }
+
+    /**
+     * once-S92 (php-dup-finder-once-201): the acceptance sentence made
+     * literal — a dirty-worktree run keeps WARNING TEXT out of stdout.
+     *
+     * The store legs execute in a fresh `php -d display_errors=1` child
+     * (the worst-case SAPI posture, merged 2>&1 like AuditCliSmokeTest's
+     * launcher), and a CONTROL child runs the bare unguarded call to
+     * prove this host's display layer really sprays the warning text the
+     * contract test then forbids. PHPUnit itself suppresses internal
+     * error display in-process, so only a subprocess can witness the
+     * stdout arm — that is why this test exists next to the handler-
+     * boundary pin instead of being folded into it.
+     */
+    public function testUnreadableSourceKeepsWarningTextOutOfStdout(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('root bypasses DAC: a chmod-000 file stays readable');
+        }
+
+        $base     = sys_get_temp_dir() . '/phpdup-s92-child-' . uniqid('', true);
+        $autoload = dirname(__DIR__, 3) . '/vendor/autoload.php';
+        $this->assertFileExists($autoload, 'child legs run against this checkout');
+
+        // Control: the bare call, same host, same flags — the warning
+        // text MUST appear here, or the contract leg asserts nothing.
+        $controlScript = $base . '/control.php';
+        $contractScript = $base . '/contract.php';
+        mkdir($base, 0o700, true);
+        file_put_contents($controlScript, <<<'PHP'
+            <?php
+            declare(strict_types=1);
+            $src = $argv[1] . '/dirty-control.php';
+            file_put_contents($src, "<?php class C {}\n");
+            chmod($src, 0o000);
+            $r = sha1_file($src); // the pre-fix shape, verbatim
+            chmod($src, 0o644);
+            echo $r === false ? "BARE_FAILED\n" : "BARE_READ\n";
+            PHP);
+        file_put_contents($contractScript, <<<'PHP'
+            <?php
+            declare(strict_types=1);
+            require $argv[1];
+            $dir = $argv[2];
+            mkdir($dir . '/cache', 0o700, true);
+            $src = $dir . '/dirty.php';
+            file_put_contents($src, "<?php class D { public function m(\$x) { if (\$x > 1) { return 'a'; } return 'b'; } }\n");
+            $warm = new Phpdup\Persistence\IndexStore($dir . '/cache', 'cfg-key-1');
+            $warm->save($src, []);        // entry whose header gates ALL pass on re-read
+            chmod($src, 0o000);           // the worktree goes dirty mid-run
+            $cold = new Phpdup\Persistence\IndexStore($dir . '/cache', 'cfg-key-1');
+            $cold->save($src, []);        // the :347 leg, cold store
+            $served = $cold->load($src);  // the :253 leg, gates pass, live hash fails
+            chmod($src, 0o644);
+            echo $served === null ? "MISSED\n" : "SERVED\n";
+            PHP);
+
+        $run = static function (string $script, array $args) use ($autoload, $base): array {
+            $cmd = escapeshellarg(PHP_BINARY)
+                . ' -d display_errors=1 -d log_errors=0 -d error_reporting=-1 '
+                . escapeshellarg($script);
+            foreach ($args as $a) {
+                $cmd .= ' ' . escapeshellarg($a);
+            }
+            $out = [];
+            $rc  = 0;
+            exec($cmd . ' 2>&1', $out, $rc);
+            return ['rc' => $rc, 'out' => implode("\n", $out)];
+        };
+
+        $control  = $run($controlScript, []);
+        $contract = $run($contractScript, [$autoload, $base]);
+
+        // Best-effort sweep of the child's scratch (modes are restored
+        // inside the children; a dead child could leave a 000 file).
+        @chmod($base . '/dirty.php', 0o644);
+        @chmod($base . '/dirty-control.php', 0o644);
+        $this->purgeDir($base);
+
+        $this->assertSame(0, $control['rc'], 'control child must exit clean: ' . $control['out']);
+        $this->assertStringContainsString('BARE_FAILED', $control['out'], 'control: the bare call genuinely fails on this host');
+        $this->assertStringContainsString('Warning', $control['out'], 'control: this display posture really sprays warning text onto the stream');
+        $this->assertStringContainsString('sha1_file', $control['out'], 'control: the sprayed text is the sha1_file diagnostic');
+
+        $this->assertSame(0, $contract['rc'], 'contract child must exit clean: ' . $contract['out']);
+        $this->assertStringContainsString('MISSED', $contract['out'], 'the dirty-worktree load stays an ordinary miss');
+        $this->assertStringNotContainsString('Warning', $contract['out'], 'no raw warning text may ride the machine-parsed stream');
+        $this->assertStringNotContainsString('sha1_file', $contract['out'], 'the store legs (IndexStore.php:253/:347) must not leak the diagnostic');
+        $this->assertStringNotContainsString('Failed to open stream', $contract['out'], 'no leak-through of the read failure either');
+    }
+
     // ------------------------------------------------------------------
     // shell-S18: private-bytes posture (S23a house pattern)
     // ------------------------------------------------------------------
@@ -779,6 +941,40 @@ final class IndexStoreTest extends TestCase
             $lines[] = $key . ':' . $value;
         }
         return [implode("\n", $lines) . "\n\n", ''];
+    }
+
+    /**
+     * once-S92 helper: run $operation under the worst-case stream posture
+     * — an outer error handler that records every diagnostic and DEFERS
+     * to PHP's internal handler (return false), display_errors forced on,
+     * display output captured. Returns the recorded diagnostics alongside
+     * the displayed bytes, i.e. exactly what an unguarded sha1_file()
+     * would have leaked.
+     *
+     * @param callable(): void $operation
+     * @return array{0: list<string>, 1: string} [recorded diagnostics, displayed bytes]
+     */
+    private function captureWarningStream(callable $operation): array
+    {
+        $leaked   = [];
+        $previous = (string) ini_get('display_errors');
+        ini_set('display_errors', '1');
+        ob_start();
+        set_error_handler(
+            static function (int $severity, string $message) use (&$leaked): bool {
+                $leaked[] = $message;
+                return false;
+            }
+        );
+        try {
+            $operation();
+        } finally {
+            restore_error_handler();
+            $displayed = (string) ob_get_clean();
+            ini_set('display_errors', $previous);
+        }
+
+        return [$leaked, $displayed];
     }
 
     /** A large, VALID serialized ['blocks'=>...] list: ~400k string entries. */
