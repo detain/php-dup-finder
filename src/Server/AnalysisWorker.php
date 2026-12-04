@@ -97,6 +97,26 @@ use Symfony\Component\Console\Output\NullOutput;
  * A poisoned frame never kills the worker: every per-client handler is
  * wrapped so the loop keeps serving the next dispatch.
  *
+ * A STALLED client cannot pin that serial loop either (once-S30,
+ * php-dup-finder-once-054 — the worker-side counterpart of the serve
+ * layer's f40/shell-S04 deadline math): every accepted socket is armed
+ * with a per-read deadline ({@see self::CLIENT_READ_TIMEOUT_MS}), set at
+ * the accept site AND re-armed by the frame reader itself so even the
+ * inline-driven handler carries the budget. The deadline restarts on
+ * every arriving chunk, so a slow-but-live dispatcher is never cut off
+ * mid-frame while a silent one is released within the budget the Framing
+ * contract promises ("serve always answers within budget" restored on
+ * this channel). A read ending on the deadline rather than on the peer's
+ * EOF is a STALL: the connection closes and the streak counts it. Once
+ * {@see self::CONSECUTIVE_TIMEOUT_LIMIT} stalls land back to back with no
+ * completed dispatch between them, the reaper ends the loop through the
+ * same single exit funnel as every other death path (socket file
+ * released; the daemon's next dispatch then meets a LOUD rejection at a
+ * dead name — dispatch refused, never a silent pin) instead of queueing
+ * onto a worker that answers nobody. The reaper is the LAST defense,
+ * never the accept path: one staller is traffic, the deadline heals it,
+ * and the loop keeps serving.
+ *
  * Lifecycle (shell-016): the worker is a child of `phpdup serve`, and a
  * dead parent must not leave it looping forever. The kernel reparents a
  * child the instant its parent dies, so one poll per loop iteration
@@ -173,6 +193,36 @@ final class AnalysisWorker
      * reason shell-022 refusals echo no id).
      */
     public const REQUEST_TOO_LONG_ACK = "FAIL 0 request line too long\n";
+
+    /**
+     * Per-read deadline (milliseconds) armed on every accepted client
+     * (once-S30, php-dup-finder-once-054).
+     *
+     * stream_set_timeout bounds a SINGLE blocking read and restarts on
+     * every chunk that arrives, so this budget never cuts off a live
+     * dispatcher that has only half-written a RUN frame — it fires only
+     * on a GAP longer than the budget. Legitimate traffic on this
+     * channel is a unix-socket frame the daemon hands over in one
+     * fwrite (exchangeAck writes the whole line before reading the
+     * ack), so the deadline is never paid in health; 5 s mirrors the two
+     * serve-facing windows already in force ({@see \Phpdup\Server\Application::DISPATCH_ACK_TIMEOUT_SECONDS}
+     * and {@see \Phpdup\Cli\ServeCommand::CLIENT_READ_TIMEOUT_SECONDS}),
+     * keeping one order of patience across the whole channel.
+     */
+    public const CLIENT_READ_TIMEOUT_MS = 5_000;
+
+    /**
+     * Consecutive stalled clients that trip the reaper (once-S30).
+     *
+     * One stall is traffic: the deadline releases the connection inside
+     * one budget and the loop keeps serving. A run of stalls with no
+     * completed dispatch between them is a wedged-dispatcher shape the
+     * deadline cannot repair, so the loop exits through {@see self::run()}'s
+     * single funnel instead of re-accepting the churn forever. Tests
+     * drive real deadlines through {@see self::$clientReadTimeoutMs}
+     * and never wait on this number.
+     */
+    public const CONSECUTIVE_TIMEOUT_LIMIT = 3;
 
     /**
      * Connect budget (seconds) for {@see self::socketHasLiveListener()}.
@@ -254,11 +304,28 @@ final class AnalysisWorker
      */
     public $resultWriter = null;
 
+    /**
+     * Test seam for the accepted-client read deadline in milliseconds
+     * (once-S30): null rides {@see self::CLIENT_READ_TIMEOUT_MS}; an
+     * integer arms real sub-second deadlines so the stall/reaper pins
+     * exercise the actual socket layer within milliseconds instead of
+     * waiting on the production budget. Mirrors the {@see $parentPidProbe}
+     * pattern: production never installs it.
+     */
+    public ?int $clientReadTimeoutMs = null;
+
     /** Parent pid captured at run() start; null = unresolvable (check disabled). */
     private ?int $spawnParentPid = null;
 
     /** Owning daemon's pid from the spawn env (shell-016); null = leg disabled. */
     private ?int $servePid = null;
+
+    /**
+     * Stalled-client streak driving the once-S30 reaper. Any completed
+     * dispatch (or non-stall release: EOF probe, cap flood, refusal)
+     * resets it — only deadline firings count, and only back-to-back.
+     */
+    private int $consecutiveTimeouts = 0;
 
     /**
      * @param string      $socketPath      Path to the Unix socket to listen on.
@@ -296,9 +363,12 @@ final class AnalysisWorker
      * Run the worker main loop, accepting and processing jobs.
      *
      * Blocks until the socket is closed, an unrecoverable error occurs,
-     * or the spawning `phpdup serve` parent dies (shell-016 — checked at
+     * the spawning `phpdup serve` parent dies (shell-016 — checked at
      * the top of every iteration, so one idle accept timeout is the
-     * worst-case exit latency).
+     * worst-case exit latency), or the once-S30 reaper sees
+     * CONSECUTIVE_TIMEOUT_LIMIT stalled clients in a row (the serial
+     * loop's answer to a dispatcher that pins connections instead of
+     * using them).
      */
     public function run(): void
     {
@@ -307,6 +377,7 @@ final class AnalysisWorker
         try {
             $this->running = true;
             $this->spawnParentPid = $this->currentParentPid();
+            $this->consecutiveTimeouts = 0;
 
             while ($this->running) {
                 if ($this->parentHasDied()) {
@@ -321,14 +392,38 @@ final class AnalysisWorker
                 if ($client === false) {
                     continue;
                 }
+                // once-S30 (php-dup-finder-once-054): the accepted socket
+                // is armed with its read deadline HERE, before the handler
+                // ever touches it — a client that connects and falls
+                // silent is released inside one budget instead of parking
+                // the serial accept loop forever.
+                $this->applyReadDeadline($client);
+                $stalled = false;
                 try {
-                    $this->handleClient($client);
+                    $stalled = $this->handleClient($client);
                 } catch (\Throwable) {
                     // Belt-and-braces: handleClient is self-contained, but a
                     // transport-level failure must never take the loop down.
                 } finally {
                     @fclose($client);
                 }
+                if (!$stalled) {
+                    $this->consecutiveTimeouts = 0;
+                    continue;
+                }
+                if (++$this->consecutiveTimeouts < self::CONSECUTIVE_TIMEOUT_LIMIT) {
+                    continue;
+                }
+                // The reaper (once-S30): CONSECUTIVE_TIMEOUT_LIMIT stalls
+                // in a row, with no completed dispatch between them, is a
+                // wedged-dispatcher shape the deadline alone cannot heal.
+                // Exit through the same funnel as every other death path
+                // (running=false → the finally below releases the socket
+                // file), so the daemon's next dispatch meets a loud
+                // refused connect at a dead name instead of queueing
+                // onto a pinned worker.
+                $this->running = false;
+                break;
             }
         } finally {
             // once-S44 (php-dup-finder-once-048): ONE exit funnel for every
@@ -423,6 +518,37 @@ final class AnalysisWorker
     }
 
     /**
+     * Arm the per-read deadline on an accepted client (once-S30). The
+     * seconds + microseconds split mirrors the serve layer's own deadline
+     * math (shell-007), so a sub-second test seam survives without being
+     * rounded away; the budget restarts on every subsequent read, which
+     * is exactly why a live-but-slow peer needs no further rescue.
+     *
+     * @param resource $client
+     */
+    private function applyReadDeadline($client): void
+    {
+        $ms = $this->clientReadTimeoutMs ?? self::CLIENT_READ_TIMEOUT_MS;
+        if ($ms < 1) {
+            throw new \InvalidArgumentException('clientReadTimeoutMs must be a positive millisecond count');
+        }
+        stream_set_timeout($client, intdiv($ms, 1000), $ms % 1000 * 1000);
+    }
+
+    /**
+     * True when the last read on `$client` ended because the deadline
+     * fired (once-S30). An EOF close raises `eof`, NOT `timed_out`, so
+     * the probe and refuse legs keep their historic traffic posture.
+     * Mirrors the serve layer's helper of the same name (shell-007).
+     *
+     * @param resource $client
+     */
+    private static function readTimedOut($client): bool
+    {
+        return stream_get_meta_data($client)['timed_out'] === true;
+    }
+
+    /**
      * Set up the Unix socket server.
      *
      * once-S44 (php-dup-finder-once-048): the historic posture was an
@@ -474,8 +600,13 @@ final class AnalysisWorker
      * line instead of a dead worker.
      *
      * @param resource $client
+     * @return bool true ONLY when the frame read ended on the deadline
+     *              (the once-S30 stall signal run()'s reaper counts);
+     *              completed frames, every refusal arm, silent probes and
+     *              the crash path all return false — the streak counts
+     *              stalls, never traffic.
      */
-    private function handleClient($client): void
+    private function handleClient($client): bool
     {
         $jobId = '';
         try {
@@ -503,13 +634,31 @@ final class AnalysisWorker
             //     and RUN, and a dying dispatcher saw nothing back);
             //   - empty stream / read error  → deliberate silent probe
             //     posture (a connection carrying no bytes names no job).
+            // once-S30: the deadline is armed HERE too. run()'s accept
+            // belt covers the loop, but this handler's documented
+            // inline-drive contract (socketpair unit harness) must not
+            // depend on its caller — whoever drives handleClient gets
+            // the same per-read budget on the frame read.
+            $this->applyReadDeadline($client);
             $frame      = Framing::readLineBounded($client, $this->maxRequestBytes);
             $buffer     = $frame['bytes'];
             $terminated = $frame['terminated'];
             if (!$terminated) {
+                // once-S30 splits the two un-terminated shapes: a peer
+                // that STOPPED RESPONDING raised `timed_out` — that
+                // release is a STALL run()'s streak counts. A peer that
+                // CLOSED (an EOF raises `eof`, never `timed_out`) keeps
+                // every existing leg untouched. A stalled partial frame
+                // is answered with the same loud byte marker an EOF
+                // truncation always produced; only the counting is new.
+                $stalled = self::readTimedOut($client);
                 if ($frame['pastCap']) {
                     @fwrite($client, self::REQUEST_TOO_LONG_ACK);
-                } elseif ($buffer !== '') {
+                    // A flood past the cap is traffic, not a stall: it
+                    // ends reads by arriving too MUCH, never by idling.
+                    return false;
+                }
+                if ($buffer !== '') {
                     // shell-022 discipline: `FAIL 0` echoes no unvalidated token.
                     @fwrite(
                         $client,
@@ -517,19 +666,19 @@ final class AnalysisWorker
                             . ' bytes without the newline terminator' . "\n"
                     );
                 }
-                return;
+                return $stalled;
             }
 
             $line = rtrim($buffer, "\r\n");
             if (!str_starts_with($line, 'RUN ')) {
-                return;
+                return false;
             }
 
             $rest = substr($line, 4);
             $spacePos = strpos($rest, ' ');
             if ($spacePos === false) {
                 @fwrite($client, "FAIL 0 malformed request\n");
-                return;
+                return false;
             }
 
             $jobId = substr($rest, 0, $spacePos);
@@ -541,21 +690,21 @@ final class AnalysisWorker
             // an unvalidated token must not re-enter the line-based frame.
             if (preg_match(self::JOB_ID_PATTERN, $jobId) !== 1) {
                 @fwrite($client, "FAIL 0 invalid job id\n");
-                return;
+                return false;
             }
 
             try {
                 $configData = json_decode($configJson, true, 32, JSON_THROW_ON_ERROR);
             } catch (JsonException $e) {
                 $this->writeFail($client, $jobId, 'invalid JSON: ' . $e->getMessage());
-                return;
+                return false;
             }
             if (!is_array($configData)) {
                 // Scalars and null decode fine but are not job frames — reject
                 // here instead of letting admitFrame's array parameter raise a
                 // TypeError through the wire.
                 $this->writeFail($client, $jobId, 'config JSON must decode to an object');
-                return;
+                return false;
             }
 
             /** @var array<string,mixed> $configData */
@@ -567,7 +716,7 @@ final class AnalysisWorker
             $admission = $this->admitFrame($configData);
             if ($admission !== null) {
                 $this->writeFail($client, $jobId, $admission['error'] ?? 'frame refused');
-                return;
+                return false;
             }
 
             // Admitted: answer the ACCEPT-ack immediately, before running the
@@ -581,13 +730,13 @@ final class AnalysisWorker
             $result = $this->executeJob($configData);
             if ($result['status'] !== 200) {
                 $this->writeErr($client, $jobId, $result['error'] ?? 'job failed');
-                return;
+                return false;
             }
             try {
                 $encoded = json_encode($result['body'], JSON_THROW_ON_ERROR);
             } catch (JsonException $e) {
                 $this->writeErr($client, $jobId, 'failed to encode result: ' . $e->getMessage());
-                return;
+                return false;
             }
             $publishError = $this->publishResult($jobId, $encoded);
             if ($publishError !== null) {
@@ -600,10 +749,12 @@ final class AnalysisWorker
             }
             // Success is the atomic appearance of `<id>.json`; no post-work
             // line is written, because the dispatcher has already left.
+            return false;
         } catch (\Throwable $e) {
             // Crash-proof dispatch: a poisoned frame or an unexpected
             // pipeline error fails this job only — the worker stays alive.
             $this->writeFail($client, $jobId, 'worker error: ' . $e->getMessage());
+            return false;
         }
     }
 
