@@ -367,7 +367,7 @@
         "db_symbols": {
             "type": "object",
             "additionalProperties": false,
-            "description": "User-extensible DB symbol equivalence registry. Custom method/function name → canonical-op mappings merged on top of the stock DbOpRegistry entries. Also honored per-subtree: a .phpdup.json's buckets APPEND to the root map for that subtree (once-S67). Keys are matched case-insensitively (both stored keys and looked-up call names are lower-cased), so the lower-case convention and camelCase pack keys both work; values are one of db.read | db.write | db.delete | db.execute | db.query. Profiles ship symbol packs (db-aware-laravel, db-aware-doctrine, db-aware-cake) that can be loaded via --profile.",
+            "description": "User-extensible DB symbol equivalence registry. Custom method/function name → canonical-op mappings merged on top of the stock DbOpRegistry entries. ROOT phpdup.json, --profile symbol packs, and the CLI/programmatic override dict only — NOT a per-directory key: a subtree .phpdup.json carrying db_symbols is refused at load (once-S70 / php-dup-finder-once-141), because a per-subtree pack re-classifies generic tier names and flips DbOpRegistry::requiresReceiverEvidence() by directory, steering the one whole-run clustering pass invisibly. Keys are matched case-insensitively (both stored keys and looked-up call names are lower-cased), so the lower-case convention and camelCase pack keys both work; values are one of db.read | db.write | db.delete | db.execute | db.query. Profiles ship symbol packs (db-aware-laravel, db-aware-doctrine, db-aware-cake) that can be loaded via --profile.",
             "properties": {
                 "methods": {
                     "type": "object",

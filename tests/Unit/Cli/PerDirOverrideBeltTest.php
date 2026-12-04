@@ -42,8 +42,21 @@ use PHPUnit\Framework\TestCase;
  * HAND-MAINTAINED DISCLOSURE (p0d-r3 [m-1]): fullPerDirectoryPayload()
  * is the only input to the emitted-side derivation. The totality test is
  * now the mechanical bound that makes staleness loud: an admitted key
- * missing from the payload shrinks emitted below the pinned 12 and
+ * missing from the payload shrinks emitted below the pinned 10 (once-S70
+ * shrank 12→10 when db_symbols moved to the refused roster) and
  * breaks the equation against the parent roster.
+ *
+ * once-S70 SHRINK (php-dup-finder-once-141): db_symbols left the admit
+ * list (parents 11→10, emitted/consumed 12→10, refused 42→43). The crime
+ * is the INVERSE of once-S67's: not admitted-but-dead, but admitted-and-
+ * LIVE — a subtree symbol pack reaches the worker's DbOpCanonicalizer and
+ * flips DbOpRegistry::requiresReceiverEvidence() for its directory only,
+ * so identical code canonicalizes differently by location and steers the
+ * ONE whole-run clustering pass invisibly. It joins the member-dependent
+ * analysis-stance family (accepted, drift_flags); the discovery matrix
+ * gained its exact gate-flip payload, and the live steering arm in the
+ * worker-behavior test was retired with it (a refused key that still
+ * shaped would fail testShedAndRootOnlyKeysShapeToNothing).
  *
  * SHRINK PROTOCOL (shell-S22, applied again by once-S67): dropping keys
  * from the admit list drops them from the payload and lowers BOTH counts
@@ -92,19 +105,19 @@ final class PerDirOverrideBeltTest extends TestCase
     ];
 
     /**
-     * The 11 per-directory admitted parents (once-S67 roster; 12 flat
-     * emitted keys — kinds lands as allowed_kinds, db_symbols as the two
-     * buckets).
+     * The 10 per-directory admitted parents (once-S67 roster, shrunk by
+     * once-S70 when db_symbols joined the refused set; 10 flat emitted
+     * keys — kinds lands as allowed_kinds).
      */
     private const ADMITTED_PARENTS = [
         'exclude', 'exclude_reset', 'min_block_size', 'max_block_size',
-        'normalization_mode', 'ngram_size', 'kinds', 'db_symbols',
+        'normalization_mode', 'ngram_size', 'kinds',
         'db_aware', 'trinity_collapse', 'low_memory',
     ];
 
     /**
      * The per-directory payload covering every shape the emit loop
-     * admits (once-S67 roster).
+     * admits (once-S67 roster minus once-S70's db_symbols refusal).
      *
      * @return array<string,mixed>
      */
@@ -120,10 +133,6 @@ final class PerDirOverrideBeltTest extends TestCase
             // (append-merge + reset opt-out in Config::mergeExclude()).
             'exclude'              => ['belt/exclude/**'],
             'exclude_reset'        => true,
-            'db_symbols' => [
-                'methods'   => ['BeltEntity::probe' => 'db.read'],
-                'functions' => ['belt_fn' => 'db.write'],
-            ],
             // once-S67 new admits — withOverrides honored these isset
             // legs since the gate-era wiring; discovery admits them now.
             'db_aware'          => true,
@@ -135,9 +144,9 @@ final class PerDirOverrideBeltTest extends TestCase
     public function testEveryEmittedPerDirKeyIsConsumedOrBanked(): void
     {
         $emitted = self::emittedKeys();
-        // once-S67 shrink (disclosed): 23→12. The shed half is pinned
-        // refused by two independent arms below.
-        self::assertCount(12, $emitted, 'fully-populated payload must exercise every admitted shape');
+        // once-S67 shrink (disclosed): 23→12; once-S70 shrink: 12→10.
+        // The shed half is pinned refused by two independent arms below.
+        self::assertCount(10, $emitted, 'fully-populated payload must exercise every admitted shape');
 
         [$consumed, $orphans] = self::classifyKeys($emitted);
 
@@ -151,7 +160,7 @@ final class PerDirOverrideBeltTest extends TestCase
             . implode(', ', array_diff($orphans, $banked))
             . ' — a newly admitted key must be consumed in Config::withOverrides() AND honored by a per-file reader (once-S67), never merely BANKED.',
         );
-        self::assertCount(12, $consumed, 'the consumed half of the belt is 12 emitted minus 0 banked (once-S67)');
+        self::assertCount(10, $consumed, 'the consumed half of the belt is 10 emitted minus 0 banked (once-S67, shrunk by once-S70)');
     }
 
     /**
@@ -208,7 +217,10 @@ final class PerDirOverrideBeltTest extends TestCase
      * on KEY PRESENCE, never hide behind a shape error. Covers the 28
      * once-S67-roster refusations present here AND the 10 legacy-era arms
      * (their dedicated throw blocks predate S67; the matrix pins them
-     * under one voice).
+     * under one voice). once-S70 added the 'db_symbols' row: the payload
+     * is the exact gate-flip steer from the finding — a subtree pack
+     * re-classifying the generic tier name 'get' as db.write, which the
+     * ROOT config accepts and per-directory discovery must refuse.
      * (The 26th entry — 'accepted' — joined with item 4.4: a per-directory
      * suppression register is the attacker-controlled-suppression door.
      * 'symbols_forced' joined with item 3.4 (S4); the item 4.2 batch added
@@ -260,6 +272,10 @@ final class PerDirOverrideBeltTest extends TestCase
             'history'               => true,
             'history_window_months' => 6,
             'accepted'              => ['Faaa1111222233334'],
+            // once-S70 (php-dup-finder-once-141): the gate-flip steer —
+            // 'get' is a generic-tier stock name; a pack mapping it to an
+            // informative op flips requiresReceiverEvidence() per subtree.
+            'db_symbols'            => ['methods' => ['get' => 'db.write']],
             // legacy family (dedicated arms; same voice pinned here)
             'fingerprint_id_mode'   => 'numbered',
             'scope'                 => 'all',
@@ -322,7 +338,7 @@ final class PerDirOverrideBeltTest extends TestCase
             'every KNOWN_KEYS member must be admitted-parent, refused, or legacy-refused (once-S67 totality)',
         );
 
-        self::assertCount(42, $refused, 'the once-S67 roster refuses exactly 42 new keys (27 + item 3.1 idiom_mining + item 4.1 drift_flags + item 3.4 symbols_forced + item 3.2 helper_adoption + item 4.2 history, history_window_months + item 3.5 call_sequence + item 3.3 literal_census + item 2.2 corpus_rollups + item 6.4 themes + item 5.1 scope_labels + item 8.2 llm_url, llm_model, llm_max_findings, llm_allow_private)');
+        self::assertCount(43, $refused, 'the refused roster is exactly 43 keys (27 + item 3.1 idiom_mining + item 4.1 drift_flags + item 3.4 symbols_forced + item 3.2 helper_adoption + item 4.2 history, history_window_months + item 3.5 call_sequence + item 3.3 literal_census + item 2.2 corpus_rollups + item 6.4 themes + item 5.1 scope_labels + item 8.2 llm_url, llm_model, llm_max_findings, llm_allow_private + once-S70 db_symbols)');
         self::assertEmpty(array_intersect(self::ADMITTED_PARENTS, $refused));
         self::assertEmpty(array_intersect(self::ADMITTED_PARENTS, self::LEGACY_REFUSED));
         self::assertEmpty(array_intersect($refused, self::LEGACY_REFUSED));
@@ -349,7 +365,8 @@ final class PerDirOverrideBeltTest extends TestCase
             'exclude_reset'      => [['exclude_reset' => true, 'exclude' => ['only/this/**']], static fn (Config $eff, Config $root): bool => $eff->exclude === ['only/this/**']],
             'db_aware'           => [['db_aware' => true], static fn (Config $eff, Config $root): bool => $eff->dbAware === true && $root->dbAware === false],
             'trinity_collapse'   => [['trinity_collapse' => true], static fn (Config $eff, Config $root): bool => $eff->trinityCollapse === true && $root->trinityCollapse === false],
-            'db_symbols'         => [['db_symbols' => ['methods' => ['belt_probe' => 'db.read']]], static fn (Config $eff, Config $root): bool => ($eff->dbSymbolsMethods['belt_probe'] ?? null) === 'db.read' && !isset($root->dbSymbolsMethods['belt_probe'])],
+            // once-S70: the db_symbols case was dropped with its admission
+            // — the key is refused per-directory now (see the matrix row).
             'low_memory'         => [['low_memory' => true], static fn (Config $eff, Config $root): bool => $eff->lowMemory === true && $root->lowMemory === false],
         ];
 
@@ -433,17 +450,6 @@ final class PerDirOverrideBeltTest extends TestCase
             '__DB_UPSERT__',
             (string) serialize(self::onlyBlock((new PreprocessWorker($cfg2, astDiskCache: false))->process([$sub2 . '/Crud.php']))->canonical),
             'trinity_collapse=false in the subtree must NOT collapse (same db_aware on both sides — the trinity flag alone is the discriminator)',
-        );
-
-        // ---- db_symbols: user map merges per-subtree ----
-        [$root, $sub] = $this->makeTree();
-        file_put_contents($sub . '/Sym.php', "<?php\nfunction p(\$e) { return \$e->belt_probe(); }\n");
-        file_put_contents($sub . '/.phpdup.json', json_encode(['db_aware' => true, 'db_symbols' => ['methods' => ['belt_probe' => 'db.read']]]));
-        $cfg = (new ConfigLoader(warnOnSkip: false))->load([$root], null);
-        self::assertStringContainsString(
-            '__DB_READ__',
-            (string) serialize(self::onlyBlock((new PreprocessWorker($cfg, astDiskCache: false))->process([$sub . '/Sym.php']))->canonical),
-            'per-directory db_symbols.functions must fold into the subtree canonicalizer',
         );
 
         // ---- ngram_size: the fingerprint bag is computed at the subtree size ----

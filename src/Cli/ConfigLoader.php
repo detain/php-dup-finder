@@ -1306,6 +1306,15 @@ final class ConfigLoader
      * pins the emitted set here AND the admission totality: every KNOWN_KEYS
      * member is either emitted-and-live or refused, never silently dropped.
      *
+     * once-S70 (php-dup-finder-once-141) shrank the admit list by one more:
+     * db_symbols WAS emitted-and-live (its per-subtree pack reached the
+     * worker's DbOpCanonicalizer through the per-file copy) — but being live
+     * was never the whole test, being SCAN-LOCAL is. A subtree pack re-
+     * classifies tier names for DbOpRegistry::requiresReceiverEvidence(),
+     * steering the one whole-run clustering pass by directory, so it joins
+     * the refused stance family in REFUSED_PER_DIRECTORY rather than hiding
+     * in an honest-looking admit list.
+     *
      * @param array<string,mixed> $data
      * @return array<string,mixed>
      */
@@ -1334,15 +1343,18 @@ final class ConfigLoader
         if (isset($data['trinity_collapse']) && is_bool($data['trinity_collapse'])) {
             $out['trinity_collapse'] = $data['trinity_collapse'];
         }
-        if (isset($data['db_symbols']) && is_array($data['db_symbols'])) {
-            $ds = $data['db_symbols'];
-            if (isset($ds['methods']) && is_array($ds['methods'])) {
-                $out['db_symbols_methods'] = $ds['methods'];
-            }
-            if (isset($ds['functions']) && is_array($ds['functions'])) {
-                $out['db_symbols_functions'] = $ds['functions'];
-            }
-        }
+        // once-S70 (php-dup-finder-once-141): db_symbols is NOT admitted.
+        // It used to fold into db_symbols_methods/functions and merge ON TOP
+        // of the root map per subtree — admitted-and-LIVE, which IS the
+        // crime here: a subtree pack re-classifying a generic tier name with
+        // an informative op flips DbOpRegistry::requiresReceiverEvidence()
+        // for that directory only, so two identical blocks canonicalize
+        // differently by location and the one whole-run clustering pass is
+        // steered invisibly. Same member-dependent analysis-stance family as
+        // accepted/drift_flags in REFUSED_PER_DIRECTORY; discovery refuses
+        // the key before this method ever sees such a payload. The root
+        // phpdup.json, the profile packs and the CLI/programmatic override
+        // dict (extractDbSymbols()'s three tiers) remain the live channels.
         // shell-S22: debug_log is NOT admitted (path/ref-bearing root-only
         // family, shell-026) — discovery refuses it before this method ever
         // sees such a payload, and the key stays out of the emit list so the
@@ -1429,13 +1441,13 @@ final class ConfigLoader
 
     /**
      * once-S67 (php-dup-finder-once-077): the admission-totality roster —
-     * the 42 KNOWN_KEYS members that per-directory `.phpdup.json` files may
+     * the 43 KNOWN_KEYS members that per-directory `.phpdup.json` files may
      * NOT carry, refused loudly by {@see discoverPerDirectoryOverrides()}.
-     * The equation the belt pins: KNOWN_KEYS (63) = the 11 parents
+     * The equation the belt pins: KNOWN_KEYS (63) = the 10 parents
      * shapeOverrides() admits (exclude, exclude_reset, min_block_size,
-     * max_block_size, normalization_mode, ngram_size, kinds, db_symbols,
-     * db_aware, trinity_collapse, low_memory) + these 42 + the 10 with
-     * dedicated era arms above the roster check (fingerprint_id_mode, scope,
+     * max_block_size, normalization_mode, ngram_size, kinds, db_aware,
+     * trinity_collapse, low_memory) + these 43 + the 10 with dedicated era
+     * arms above the roster check (fingerprint_id_mode, scope,
      * score_mode, max_ted_size, max_hole_coverage, ml_pair_allow_private,
      * baseline, baseline_out, diff_base, debug_log). A new KNOWN_KEYS member
      * that is neither admitted nor refused fails the belt in BOTH
@@ -1509,6 +1521,17 @@ final class ConfigLoader
         // transport for some subtrees only, the same quiet-misfeed family
         // as ml_pair_*; all four keys are refused in subtree configs.
         'llm_url', 'llm_model', 'llm_max_findings', 'llm_allow_private',
+        // once-S70 (php-dup-finder-once-141): db_symbols is a member-
+        // dependent analysis-stance key like accepted/drift_flags, not a
+        // scan-local knob. A subtree pack re-classifying a generic tier name
+        // with an informative op flips DbOpRegistry::requiresReceiverEvidence
+        // () for that directory only, so two identical blocks canonicalize
+        // differently by location and the ONE whole-run clustering pass is
+        // steered invisibly — the exact hazard the f97 asymmetry left open
+        // when its siblings were refused. The roster mechanism is complete
+        // here; root phpdup.json, profile packs and the override dict stay
+        // the live channels (extractDbSymbols()'s three tiers).
+        'db_symbols',
     ];
 
     /**

@@ -63,6 +63,72 @@ final class CustomDbSymbolsTest extends TestCase
         }
     }
 
+    public function testGateFlipSteeringPayloadIsRefusedPerDirectory(): void
+    {
+        // once-S70 (php-dup-finder-once-141): the exact steering payload
+        // this step exists to kill — a subtree pack re-classifying the
+        // generic tier name 'get' as db.write, which would flip
+        // DbOpRegistry::requiresReceiverEvidence() for that directory
+        // only and silently steer the whole-run clustering pass. It must
+        // be REFUSED at discovery, while the same payload as the ROOT
+        // config stays fully live (root/profile/override-dict channels
+        // are the legitimate routes — see testCustomEntryOverridesStock
+        // and the profile round-trips above).
+        $root = sys_get_temp_dir() . '/phpdup-s70-' . bin2hex(random_bytes(6));
+        mkdir($root . '/sub', 0777, true);
+        try {
+            file_put_contents(
+                $root . '/sub/.phpdup.json',
+                (string) json_encode(['db_aware' => true, 'db_symbols' => ['methods' => ['get' => 'db.write']]]),
+            );
+            $loader = new ConfigLoader(warnOnSkip: false);
+            try {
+                $loader->load([$root], null);
+                $this->fail('load() must refuse db_symbols in a per-directory .phpdup.json (once-S70)');
+            } catch (\RuntimeException $e) {
+                $this->assertStringStartsWith(
+                    'db_symbols is not a per-directory key (root phpdup.json only): ',
+                    $e->getMessage(),
+                    'refusal must keep the shared-roster message voice',
+                );
+                $this->assertStringContainsString($root . '/sub/.phpdup.json', $e->getMessage());
+            }
+
+            // Contrast leg: the identical payload as the ROOT phpdup.json
+            // loads fine and populates the root map.
+            $rootDir = sys_get_temp_dir() . '/phpdup-s70-root-' . bin2hex(random_bytes(6));
+            mkdir($rootDir, 0777, true);
+            try {
+                file_put_contents(
+                    $rootDir . '/phpdup.json',
+                    (string) json_encode(['db_aware' => true, 'db_symbols' => ['methods' => ['get' => 'db.write']]]),
+                );
+                $config = (new ConfigLoader(warnOnSkip: false))->load([$rootDir], $rootDir . '/phpdup.json');
+                $this->assertSame(['get' => 'db.write'], $config->dbSymbolsMethods,
+                    'the root-file channel must stay live for the same pack');
+            } finally {
+                self::rmrf($rootDir);
+            }
+        } finally {
+            self::rmrf($root);
+        }
+    }
+
+    private static function rmrf(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        $items = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($items as $item) {
+            $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+        }
+        @rmdir($dir);
+    }
+
     public function testConfigLoaderValidatesDbSymbolsShape(): void
     {
         $this->expectException(\RuntimeException::class);
