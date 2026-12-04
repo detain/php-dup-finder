@@ -26,7 +26,7 @@ exposure command.
 |--------|-------------------------|-----------------------------------|---------|
 | GET    | `/healthz`              | —                                 | `text/plain` `"ok"` |
 | POST   | `/analyze`              | JSON: `{"paths":["src","lib"]}`   | `application/json` (full report) |
-| POST   | `/jobs`                 | JSON: same as `/analyze`          | `202` + `{"job_id":"…"}` |
+| POST   | `/jobs`                 | JSON: same as `/analyze`          | `202` + `{"job_id":"…"}` (`503` "async unavailable" with no worker) |
 | GET    | `/jobs/{id}`            | —                                 | `application/json` (status + result) |
 | GET    | `/api/jobs`             | —                                 | `application/json` (all jobs, status list) |
 | GET    | `/api/jobs/{id}`        | —                                 | `application/json` (status only) |
@@ -50,7 +50,7 @@ the flag off a request for that path is a stranger to the allow-list
 above and is answered 404 before the body is read, the same as
 anything else outside the table.
 
-`POST /jobs` is asynchronous by default: a normal checkout spawns a
+`POST /jobs` is asynchronous: a normal checkout spawns a
 background `phpdup-worker` at startup (the serve command logs
 `worker spawned (pid …)` when it has) and `POST /jobs` answers `202`
 with the `job_id` the moment the job is admitted; clients then poll
@@ -58,7 +58,10 @@ with the `job_id` the moment the job is admitted; clients then poll
 reaches `completed`. The full ack/timeout/reconcile semantics live in
 [Async job posture](#async-job-posture). When no worker is available
 — phar builds never have one, and a checkout's startup spawn can
-fail — the same routes answer synchronously instead; see
+fail — the route is never run inline: `POST /jobs` answers `503`
+with the `async unavailable` refusal before any job is minted
+(once-S73), the startup boot line names that posture, and
+`POST /analyze` still answers synchronously; see
 [Serving from the phar build](#serving-from-the-phar-build).
 
 **Request body fields — `POST /analyze` and `POST /jobs`** (one
@@ -480,10 +483,12 @@ choice.
 
 ### Async job posture
 
-`POST /jobs` always answers `202` with a `job_id`. What happens next
-depends on whether the background worker was spawned at startup — the
-serve command prints `worker spawned (pid …)` when it has, or falls
-back to `running in sync mode` when it has not.
+`POST /jobs` answers `202` with a `job_id` when the background worker
+came up at startup — the serve command prints `worker spawned (pid …)`
+when it has. When the spawn failed — every failing leg ends
+`running in sync mode`, naming its cause — the route is refused `503`
+before any row is minted; that worker-less posture is recorded at the
+end of this section. The legs below govern an admitted `202`.
 
 - **Ack at accept, not at completion.** The daemon writes a `RUN` frame
   to the worker and waits only for the worker's `OK <job_id>` accept-ack
@@ -513,9 +518,27 @@ back to `running in sync mode` when it has not.
   admit at all (connect refused, short write, hang-up without any
   reply) fails that job's row and answers `500` — no silently lost job.
 
-In sync mode (no worker) the `POST` runs the analysis inline and
-settles the row before answering `202`; the async legs above simply do
-not apply.
+With no worker — every `serve` deployment whose startup spawn failed,
+phar included (once-S73, php-dup-finder-once-088) — none of the legs
+above applies, because the route never admits. The refusal is the
+FIRST decision inside `POST /jobs`: before path validation, before the
+refused-keys and `exact_only` gates, before any row is minted or any
+pipeline byte runs, the request answers `503` with
+`Application::asyncUnavailableError()` — byte-stable, quoted here in
+full:
+
+```json
+{"error":"async unavailable: this phpdup serve deployment has no background worker, so POST /jobs is refused instead of running inline; POST /analyze still answers synchronously"}
+```
+
+The refusal is an admission decision, not a job: no queue row, no
+eviction accounting, no terminal state — and the door-first ordering
+is pinned in `ApplicationTest`. `ServeCommand` says the same thing
+once at startup; the boot line is quoted verbatim under [Serving from
+the phar build](#serving-from-the-phar-build). An embedded host that
+constructs `Application` with `refuseJobsWithoutWorker` left false
+chose its own sync-inline contract and still gets the
+202-after-answer; `serve` never wires that false.
 
 #### Manual worker spawn and the `PHPDUP_SERVE_PID` env token
 
@@ -561,16 +584,28 @@ waiting five seconds for a socket that can never appear:
 ```text
 phpdup serve: running from the phar build — the async worker cannot be spawned (phar:// scripts are not executable); running in sync mode
 phpdup serve running in sync mode (no worker)
+phpdup serve: POST /jobs will answer 503 "async unavailable" instead of running the analysis inline on the request loop; POST /analyze still answers synchronously — see docs/SERVER.md, "Async job posture", for what it takes to bring the background worker up.
 ```
 
-From there every route answers with the same JSON as the checkout run.
-`POST /jobs` still answers `202` with a `job_id` and settles the row
-inline before responding (the sync-mode semantics above) — the shell-S35
-probe verified the `400` refusal bodies for `..` traversal and absolute
-`paths[]` entries byte-identically from both builds, and scan-leg
-reports byte-identical when driven through absolute paths (with
+The third line is `ServeCommand::asyncJobsRefusedNotice()` — the
+startup twin of the `503` sentence, printed once at DEFAULT verbosity
+on every worker-less serve leg, phar included.
+
+From there every synchronous route answers with the same JSON as the
+checkout run — `POST /analyze` included. `POST /jobs` is the wire
+difference: the phar leg carries the same `refuseJobsWithoutWorker`
+wiring as every other failed-spawn serve, so the route answers the
+`503` refusal quoted under [Async job posture](#async-job-posture)
+before any row is minted — no inline analysis, no `202`. The door
+decides before validation, which changes what the shell-S35 probe
+measures today: the `400` refusal bodies it once verified
+byte-identically from both builds (`..` traversal, absolute
+`paths[]`) read as the `503` from a phar, while a checkout with a
+live worker still answers them as `400`s. Scan-leg reports stay
+byte-identical when driven through absolute paths (with
 `--serve-root ''` disabling confinement, `phpdup.phar` and the
-checkout answered the same 5,811-byte report for a two-clone fixture).
+checkout answered the same 5,811-byte report for a two-clone fixture —
+through the `POST /analyze` leg the refusal itself points at).
 
 One known limitation sits in the **scanning leg**, not the HTTP leg:
 with a confined `--serve-root`, `paths[]` entries are relative, and PHP
@@ -604,7 +639,7 @@ that stays a deliberate CLI act):
 
 | Tool | Query | Recalls |
 |------|-------|---------|
-| `analyze` | `paths[]`, optional `exact_only` | admission passthrough to `POST /jobs` (same gates, same `202`); call it again on a gone job |
+| `analyze` | `paths[]`, optional `exact_only` | admission passthrough to `POST /jobs` (same gates — same `202` with a worker, same `503` refusal without one); call it again on a gone job |
 | `job_status` | `job_id` | reconciled queue row |
 | `find_clones` | `job_id` + `file`(±`line`) and/or `qualified_name` | every cluster containing that member, anchored member kept whole |
 | `twins_of_directory` | `job_id`, `directory` | coverage-weighted `twin_pairs` / `mirrored_directories` rows touching the dir when the run produced rollups; otherwise labelled cluster-co-occurrence partner pairs |
