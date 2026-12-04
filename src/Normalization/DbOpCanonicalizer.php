@@ -47,6 +47,28 @@ use PhpParser\NodeVisitorAbstract;
  *   - Generic CRUD verbs (`update`, `delete`, `insert`, `fetch`, …)
  *     fold to the matching `__DB_<OP>__` token.
  *
+ * **SQL extraction memo (engine-S31 / engine-033)**
+ *
+ *   The `(verb, table)` extraction and the payload column set are pure
+ *   functions of the SQL literal's bytes, yet a duplicate-heavy corpus
+ *   re-paid both preg suites on every promoted call in every clone of
+ *   the same literal. {@see analyseSql()} now parks each answer in a
+ *   bounded per-process memo — the proven `IdentifierIds` static-memo
+ *   shape (entry cap + byte cap + reset-on-overflow, memory flat for
+ *   long-lived serve/watch processes). The key is content-addressed
+ *   (the SQL string itself, so it crosses blocks and blocks' fresh
+ *   canonicalizer instances) and — the plan-level ruling — prefixed
+ *   with the Config normalization mode: foldStamps-style legs apply in
+ *   BOTH numbering modes while other extractors are mode-gated, so
+ *   two modes sharing one entry is structurally impossible. Values are
+ *   mode-independent today (the extractor is a pure text function), so
+ *   every instance may compute under one mode and replay under
+ *   another with identical bytes; the mode prefix is the safe law, not
+ *   a behaviour dependency. Normalizer.php (out of this step's locks)
+ *   does not thread its mode yet, so production runs land in the
+ *   {@see MODE_DEFAULT} bucket — disclosed in
+ *   reviews/exec/engine-S31.impl.md with the one-line follow-up.
+ *
  * **Naming convention**
  *
  * Synthetic calls always use a function-call (`Node\Expr\FuncCall`)
@@ -138,6 +160,36 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
     private const MAX_SIGNATURE_COLUMNS = 12;
 
     /**
+     * Normalization-mode bucket used by every canonicalizer built
+     * without an explicit mode (today: {@see Normalizer}, which does not
+     * thread its own mode — out of this step's locks, one-line
+     * follow-up disclosed in reviews/exec/engine-S31.impl.md). Matches
+     * the Config/Normalizer default so the current single-bucket
+     * reality literally IS the aggressive-mode bucket; wiring real
+     * modes later only adds isolation ({@see analyseSql()}).
+     */
+    public const MODE_DEFAULT = 'aggressive';
+
+    /**
+     * Memo bounds (per process), mirroring {@see \Phpdup\Util\IdentifierIds}
+     * verbatim in grammar: checked before each store, reset-on-overflow,
+     * byte budget counting the stored keys. Neither bound can affect a
+     * value — the memo only decides how many answers are kept.
+     */
+    private const MEMO_MAX_ENTRIES = 8192;
+    private const MEMO_MAX_BYTES = 2_097_152;
+
+    /**
+     * `mode . "\0" . sql` → `[extracted (verb, table) tuple or null,
+     * payload column set or null]`. The NUL separator is collision-free:
+     * mode names are `[a-z]+`, so only the SQL side may contain NUL bytes.
+     *
+     * @var array<string,array{0:array{0:string,1:string|null}|null,1:string|null}>
+     */
+    private static array $sqlMemo = [];
+    private static int $sqlMemoBytes = 0;
+
+    /**
      * Receiver-name evidence for the generic name tier. Single source
      * is {@see DbOpRegistry::DEFAULT_RECEIVER_EVIDENCE_NAMES} — this
      * alias is kept for the public vocabulary reference and the
@@ -160,10 +212,18 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
      *                                                 these yet (a later leg
      *                                                 wires them), so this
      *                                                 is not public API.
+     * @param string $normalizationMode The Config normalization mode this
+     *                                  canonicalizer runs under ('strict' /
+     *                                  'default' / 'aggressive'). Rides in
+     *                                  every {@see analyseSql()} memo key so
+     *                                  results never cross modes; defaults
+     *                                  to {@see MODE_DEFAULT} until
+     *                                  Normalizer threads its own.
      */
     public function __construct(
         private readonly DbOpRegistry $registry = new DbOpRegistry(),
         array $extraReceiverEvidenceNames = [],
+        private readonly string $normalizationMode = self::MODE_DEFAULT,
     ) {
         $this->receiverEvidenceNames = array_fill_keys(
             array_merge(
@@ -255,7 +315,7 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
             || $op === DbOpRegistry::OP_READ) {
             $sqlArg = $this->firstStringArg($node->args);
             if ($sqlArg !== null) {
-                $parsed = SqlTableExtractor::extract($sqlArg);
+                [$parsed, $columnSet] = $this->analyseSql($sqlArg);
                 if ($parsed !== null) {
                     [$verb, $table] = $parsed;
                     return $this->buildSynthetic(
@@ -263,7 +323,7 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
                         $table,
                         $node->getAttributes(),
                         $verb,
-                        $this->extractColumnSet($sqlArg),
+                        $columnSet,
                     );
                 }
             }
@@ -307,7 +367,7 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
         if ($op === DbOpRegistry::OP_QUERY || $op === DbOpRegistry::OP_EXECUTE) {
             $sqlArg = $this->firstStringArg($node->args);
             if ($sqlArg !== null) {
-                $parsed = SqlTableExtractor::extract($sqlArg);
+                [$parsed, $columnSet] = $this->analyseSql($sqlArg);
                 if ($parsed !== null) {
                     [$verb, $table] = $parsed;
                     return $this->buildSynthetic(
@@ -315,7 +375,7 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
                         $table,
                         $node->getAttributes(),
                         $verb,
-                        $this->extractColumnSet($sqlArg),
+                        $columnSet,
                     );
                 }
             }
@@ -355,7 +415,7 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
         if ($op === DbOpRegistry::OP_QUERY || $op === DbOpRegistry::OP_EXECUTE) {
             $sqlArg = $this->firstStringArg($node->args);
             if ($sqlArg !== null) {
-                $parsed = SqlTableExtractor::extract($sqlArg);
+                [$parsed, $columnSet] = $this->analyseSql($sqlArg);
                 if ($parsed !== null) {
                     [$verb, $table] = $parsed;
                     return $this->buildSynthetic(
@@ -363,7 +423,7 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
                         $table,
                         $node->getAttributes(),
                         $verb,
-                        $this->extractColumnSet($sqlArg),
+                        $columnSet,
                     );
                 }
             }
@@ -446,6 +506,51 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
         );
         $call->setAttribute(self::ATTR_OP, $op);
         return $call;
+    }
+
+    /**
+     * The SQL extraction memo (engine-S31 / engine-033): same literal,
+     * same answer, once per (normalization mode, SQL string). A miss
+     * pays the two preg families exactly as before — the (verb, table)
+     * extraction, and the payload column set ONLY when the extraction
+     * succeeded (the pre-memo call sites never ran the column-set pass
+     * on an unrecognisable statement; the cold path keeps that shape so
+     * first-sight work equals the old work byte for byte). A hit is a
+     * single array fetch.
+     *
+     * @return array{0:array{0:string,1:string|null}|null,1:string|null}
+     *         [0] the {@see SqlTableExtractor::extract()} tuple (or null),
+     *         [1] the {@see extractColumnSet()} set (null when the tuple
+     *             is null or the statement names no columns).
+     */
+    private function analyseSql(string $sql): array
+    {
+        return self::$sqlMemo[$this->normalizationMode . "\0" . $sql]
+            ?? $this->rememberSql($sql);
+    }
+
+    /**
+     * Cold path of {@see analyseSql()}: compute, then bound the memo
+     * before storing — the exact `IdentifierIds` reset-on-overflow
+     * grammar (entry cap OR byte cap clears the whole table first), so
+     * storage is flat across long-lived processes while the small hot
+     * SQL set of a burst is fully absorbed.
+     *
+     * @return array{0:array{0:string,1:string|null}|null,1:string|null}
+     */
+    private function rememberSql(string $sql): array
+    {
+        $key = $this->normalizationMode . "\0" . $sql;
+        $parsed = SqlTableExtractor::extract($sql);
+        $entry = [$parsed, $parsed === null ? null : $this->extractColumnSet($sql)];
+
+        if (count(self::$sqlMemo) >= self::MEMO_MAX_ENTRIES || self::$sqlMemoBytes >= self::MEMO_MAX_BYTES) {
+            self::$sqlMemo = [];
+            self::$sqlMemoBytes = 0;
+        }
+        self::$sqlMemoBytes += strlen($key);
+
+        return self::$sqlMemo[$key] = $entry;
     }
 
     /**

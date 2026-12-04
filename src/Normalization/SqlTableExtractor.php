@@ -30,7 +30,20 @@ namespace Phpdup\Normalization;
  * leading `IGNORE` / `LOW_PRIORITY` modifiers in INSERTs, and the
  * `INTO` keyword being optional on REPLACE.
  *
- * @internal Used by {@see DbOpCanonicalizer}.
+ * It is also deliberately **stateless**: the engine-S31 result memo
+ * (engine-033, "same literal, same answer, once") lives in
+ * {@see DbOpCanonicalizer::analyseSql()}, the hot promoted-call path
+ * that re-pays these preg passes per clone — bounded there by the
+ * `IdentifierIds` entry-cap + byte-cap + reset-on-overflow grammar,
+ * keyed `(normalization mode, SQL string)`. Keeping the cache
+ * caller-side leaves every consumer (LiteralMiner, IrLifter,
+ * RollupAnalyzer) on the identical pure function with no mode or
+ * lifecycle coupling leaking into the extractor itself.
+ *
+ * @internal Used by {@see DbOpCanonicalizer} (memoised there since
+ *           engine-S31), {@see \Phpdup\Census\LiteralMiner},
+ *           {@see \Phpdup\Ir\IrLifter} and
+ *           {@see \Phpdup\Reporting\RollupAnalyzer}.
  */
 final class SqlTableExtractor
 {
