@@ -395,11 +395,18 @@ pid — the secrecy is carried by the modes, never by obscurity:
   doubted = refused). If the pid-derived name already exists and is
   owned by another user, or is a symlink, `serve` refuses to start at
   all rather than write results into a tree someone else can read.
-- **0600 files and socket.** The worker is spawned under `umask 0177`
-  and re-applies the mode itself: result files land 0600 and the
-  worker's Unix socket (`/tmp/phpdup-worker-<pid>.sock`) is 0600 at
-  bind, with a belt `chmod` right after. Another local uid can see the
-  names; it cannot read a byte of either.
+- **0600 files and socket.** Result files land 0600, and the worker's
+  Unix socket (`/tmp/phpdup-worker-<pid>.sock`) is private AT BIRTH:
+  since once-S73 the worker wraps its own bind in a tightened
+  `umask 0177` (save-and-restore, the same discipline as the daemon's
+  spawn belt — which stays, but is no longer the socket's only guard),
+  so even a manual `php bin/phpdup-worker …` under a permissive shell
+  umask cannot materialise the socket with group or world bits — not
+  even for the bind→chmod window the finding named. The belt `chmod`
+  right after still runs, and the worker then re-reads the mode off
+  the disk and refuses to serve unless the socket is exactly 0600:
+  the acceptance is the inode, not the `chmod` return. Another local
+  uid can see the names; it cannot read a byte of either.
   The reclaim of a stale name at that path is **observed, not
   predicted** (once-S97): after `serve` proves the leftover has no live
   listener and unlinks it, the path must actually be gone — one that
@@ -509,6 +516,37 @@ back to `running in sync mode` when it has not.
 In sync mode (no worker) the `POST` runs the analysis inline and
 settles the row before answering `202`; the async legs above simply do
 not apply.
+
+#### Manual worker spawn and the `PHPDUP_SERVE_PID` env token
+
+`serve` always spawns its worker itself; for dev runs the worker is
+standalone, and its only spawn contract is one environment token:
+
+    PHPDUP_SERVE_PID=<daemon-pid> php bin/phpdup-worker <socket-path> <result-dir> [<serve-root>]
+
+- **`PHPDUP_SERVE_PID`** (`ServeCommand::WORKER_PID_ENV`) — the owning
+  `phpdup serve` process's own pid, the worker's authoritative
+  daemon-liveness reference. The worker's per-iteration poll treats
+  that pid vanishing — or this process being reparented — as daemon
+  death: the loop ends and the worker unlinks its own socket on the
+  way out, so a killed daemon never leaves a live worker behind.
+  Absent, non-numeric (the manual-spawn shape), or on a build without
+  ext-posix, the poll loses that leg and the reparent belt stands: a
+  manually spawned worker then simply lives until stopped. SIGINT and
+  SIGTERM (Ctrl-C included) route through the same single exit funnel
+  and unlink the socket; `kill -9` admits no handler, and the leftover
+  name is CLASSIFIED, never trusted, on the next bind — probed with a
+  zero-byte connect and reclaimed only after proving no live listener
+  (once-S44).
+- **`<serve-root>`** — optional re-declaration of the confinement
+  boundary inside the worker process itself (defence in depth);
+  `serve` always passes it, omitting it disables worker-side
+  re-validation — manual/dev spawns only.
+
+The socket leg is spawn-agnostic since once-S73
+(php-dup-finder-once-146): the worker binds under its own tightened
+umask, so the inode is born owner-only whatever the shell's mask was —
+see "Results on disk" above.
 
 ### Serving from the phar build
 

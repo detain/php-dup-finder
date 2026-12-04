@@ -566,6 +566,11 @@ final class AnalysisWorker
      * restart-after-kill works exactly because this leg removes what the
      * probe proves dead. A bind that still fails after the reclaim is
      * reported verbatim (fail-loud, no second silent-retry posture).
+     *
+     * once-S73 (php-dup-finder-once-146): the bind itself moved to
+     * {@see self::bindPrivateSocket()} — private at birth, not private
+     * after the fact — and {@see self::assertSocketPrivate()} re-checks
+     * the mode from the disk before the first accept.
      */
     private function setupSocket(): void
     {
@@ -578,17 +583,64 @@ final class AnalysisWorker
             @unlink($this->socketPath);
         }
 
-        $this->socket = @stream_socket_server(
-            'unix://' . $this->socketPath,
-            $errno,
-            $errstr
-        );
-        if ($this->socket === false) {
-            throw new \RuntimeException("Failed to create socket at {$this->socketPath}: {$errstr}");
-        }
+        $this->bindPrivateSocket();
 
         if (!chmod($this->socketPath, 0600)) {
             throw new \RuntimeException("Failed to chmod socket: {$this->socketPath}");
+        }
+
+        $this->assertSocketPrivate();
+    }
+
+    /**
+     * Bind under a tightened umask so the socket inode is BORN private
+     * (once-S73, php-dup-finder-once-146). Before this seam the bind ran
+     * under the caller's umask: the daemon path was safe only because
+     * ServeCommand::startBackgroundWorker() wraps the spawn in its own
+     * umask(0o177) (shell-S39), while a manual `php bin/phpdup-worker
+     * …` inherited the shell's mask — a permissive one left the socket
+     * group/world-writable for the whole chmod window. The restoration is
+     * finally-guarded with the same discipline as the spawn belt: any
+     * worker process reaching this seam continues with exactly the umask
+     * its spawner set. The belt chmod and the stat check in setupSocket()
+     * stay: creation mode and on-disk mode are separate facts.
+     */
+    private function bindPrivateSocket(): void
+    {
+        $bindUmask = umask(0o177);
+        try {
+            $this->socket = @stream_socket_server(
+                'unix://' . $this->socketPath,
+                $errno,
+                $errstr
+            );
+        } finally {
+            umask($bindUmask);
+        }
+
+        if ($this->socket === false) {
+            throw new \RuntimeException("Failed to create socket at {$this->socketPath}: {$errstr}");
+        }
+    }
+
+    /**
+     * The acceptance of once-S73 is a fact read off the disk, not from
+     * the chmod return: re-stat the bound path and refuse to serve unless
+     * its permission bits are exactly 0600. Fail-loud before the first
+     * accept() — a socket this worker cannot guarantee private is a
+     * socket it must not own (same posture as the bind refusal above).
+     */
+    private function assertSocketPrivate(): void
+    {
+        clearstatcache(true, $this->socketPath);
+        $mode = @fileperms($this->socketPath);
+
+        if ($mode === false || ($mode & 0o777) !== 0o600) {
+            throw new \RuntimeException(sprintf(
+                'Worker socket %s is not owner-only after bind (mode %s, expected 0600); refusing to serve',
+                $this->socketPath,
+                $mode === false ? 'unreadable' : sprintf('0%3o', $mode & 0o777)
+            ));
         }
     }
 
