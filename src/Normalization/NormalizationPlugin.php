@@ -27,6 +27,15 @@ use PhpParser\Node;
  * $mode names the canonicalisation set that produced the node as
  * handed to you — one of strict/default/aggressive. Plugins should
  * self-gate to the modes where their rewrites make sense.
+ *
+ * php-dup-finder-once-140 (once-S69): throwing is contained, never
+ * fatal. Each visit() runs inside a per-plugin try/catch — a plugin
+ * that throws is skipped for the remainder of that normalize() call
+ * (every call re-arms it), its surviving colleagues keep running, and
+ * one skip-note naming the plugin and the reason rides the run's
+ * scan_notes carrier. A run degraded this way completes with exit 0
+ * and its notes; determinism is preserved because the containment is
+ * identical on the worker mint leg and the lazy AST-reload leg.
  */
 interface NormalizationPlugin
 {

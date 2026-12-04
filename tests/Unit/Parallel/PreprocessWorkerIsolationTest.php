@@ -23,6 +23,13 @@ use Symfony\Component\Console\Output\NullOutput;
  * PreprocessStage caches precisely the rows it receives, so a truncated
  * per-file list could be persisted as if complete.
  *
+ * once-S69 (php-dup-finder-once-140) narrowed that hazard class: a
+ * NORMALIZATION PLUGIN throw is now contained per plugin inside the
+ * Normalizer itself, so the file streams its blocks degraded instead of
+ * erroring (see the two poisoned-plugin pins below — deliberately the
+ * NEW posture). Buffer-and-discard stays law for every other mid-file
+ * throw.
+ *
  * Also pins the shell-008 streaming twin: PreprocessWorker::processStream
  * yields per file (early-arrival + array/generator parity).
  *
@@ -50,11 +57,22 @@ final class PreprocessWorkerIsolationTest extends TestCase
         $this->removeDir($this->tmpDir);
     }
 
-    public function testThrowingPluginYieldsOneErrorRowAndDiscardsBufferedBlocksOfThatFile(): void
+    /**
+     * once-S69 (php-dup-finder-once-140) flipped this pin's behaviour ON
+     * PURPOSE: plugin throws are now contained per plugin inside
+     * CanonicalizingVisitor::runPlugins, so the poison file is no longer
+     * an error row — its blocks stream, degraded from the throw point
+     * onward (and on every later call the plugin re-arms and meets the
+     * same containment, which is what keeps the reload leg hashing
+     * identically). The hazard-1 buffer-and-discard law still holds for
+     * everything the plugin screen does not catch (parse/extractor
+     * throws keep their single error row); what changed is that a
+     * broken plugin is no longer one of those.
+     */
+    public function testThrowingPluginIsContainedPerPluginAndTheFileStillStreamsItsBlocks(): void
     {
-        // One file, two blocks: the first normalizes cleanly (and would have
-        // leaked into the old per-block $out append), the second trips the
-        // poison plugin mid-normalize.
+        // One file, two blocks: alpha normalizes cleanly; beta trips the
+        // poison plugin mid-normalize — contained, not fatal.
         $path = $this->writePhp('poison_single.php', <<<'PHP'
             <?php
             function alpha() { one(); }
@@ -63,16 +81,17 @@ final class PreprocessWorkerIsolationTest extends TestCase
 
         $rows = (new PreprocessWorker($this->config(poisoned: true)))->process([$path]);
 
-        $this->assertCount(1, $rows, 'a poison file must emit only its error row');
-        $this->assertSame('error', $rows[0]['type']);
-        $this->assertSame($path, $rows[0]['file']);
-        $this->assertStringContainsString('poisoned:', (string) $rows[0]['message']);
-        foreach ($rows as $row) {
-            $this->assertNotSame('block', $row['type'], 'buffered alpha block must never surface');
+        $this->assertSame([], array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'error')),
+            'a plugin throw must never degrade the file to an error row (once-S69)');
+        $blockRows = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'block'));
+        $this->assertCount(2, $blockRows, 'both blocks of the poison file now stream — degraded, but present');
+        foreach ($blockRows as $row) {
+            $this->assertSame($path, $row['file']);
+            $this->assertNotSame('', $row['block']->structuralHash, 'the degraded block still carries a live hash');
         }
     }
 
-    public function testPoisonedFileDoesNotCostTheRestOfTheBatch(): void
+    public function testThrowingPluginFileStillContributesEveryBlockOfTheBatch(): void
     {
         $clean = $this->writePhp('clean.php', <<<'PHP'
             <?php
@@ -89,12 +108,11 @@ final class PreprocessWorkerIsolationTest extends TestCase
 
         $blockRows  = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'block'));
         $errorRows  = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'error'));
-        $this->assertCount(1, $errorRows);
-        $this->assertSame($poison, $errorRows[0]['file']);
-        $this->assertCount(2, $blockRows, 'the clean file must keep both of its blocks');
-        foreach ($blockRows as $row) {
-            $this->assertSame($clean, $row['file']);
-        }
+        $this->assertCount(0, $errorRows, 'the poison file costs nothing once the throw is contained');
+        $this->assertCount(4, $blockRows, 'both files keep both of their blocks');
+        $files = array_unique(array_map(static fn (array $r): string => (string) $r['file'], $blockRows));
+        sort($files);
+        $this->assertSame([$clean, $poison], $files, 'neither file is privileged by the poisoned registry');
     }
 
     public function testCleanBatchUnaffectedByBuffering(): void
@@ -212,8 +230,10 @@ final class PreprocessWorkerIsolationTest extends TestCase
         $poison = $this->writePhp('parity_poison.php', "<?php\nfunction q1() { qa(); }\nfunction q2() { qb(); }\n");
 
         // Poisoned registry counts FuncCall sites across the whole batch:
-        // pa() is site 1, qa() is site 2 → q1 throws → the poison file
-        // contributes exactly one error row (q2 never runs).
+        // pa() is site 1, qa() is site 2 → the throw is contained per
+        // plugin (once-S69), so the poison file streams BOTH its blocks
+        // (q1 degraded from the qa site onward, q2 after the plugin's
+        // per-call re-arm meets no further throw) and no error row exists.
         $config = $this->config(poisoned: true);
         $files  = [$blocks, $empty, $poison];
 
@@ -226,7 +246,7 @@ final class PreprocessWorkerIsolationTest extends TestCase
         $streamRows = iterator_to_array((new PreprocessWorker($config))->processStream($files), false);
 
         $this->assertSame(
-            [['block', $blocks, true], ['skipped', $empty, false], ['error', $poison, false]],
+            [['block', $blocks, true], ['skipped', $empty, false], ['block', $poison, true], ['block', $poison, true]],
             $shape($arrayRows),
             'row stream shape must match the documented per-file contract',
         );
@@ -681,7 +701,10 @@ final class PreprocessWorkerIsolationTest extends TestCase
  * Minimal broken normalization plugin in the documented "broken plugin"
  * failure class of improve_logic.md item 0.3: throws on the second call
  * site it is shown. The registry is built once per worker process(), so
- * the count is deterministic for a given batch order.
+ * the count is deterministic for a given batch order. Since once-S69 the
+ * throw is contained inside runPlugins (per plugin, per call) — the pins
+ * below assert that degraded-but-streaming posture; pre-S69 this poison
+ * degraded the whole file to an error row.
  */
 final class SecondCallSitePoisonPlugin implements NormalizationPlugin
 {

@@ -220,6 +220,18 @@ final class BlockAstLoader
     private array $degradeNotes = [];
 
     /**
+     * Plugin-skip notes drained from the memoised normalizers' reload
+     * legs (once-S69, php-dup-finder-once-140): one line per plugin that
+     * threw while re-normalising a candidate on this loader's own
+     * normalize() calls. Plain strings, in-process only — same posture
+     * as degradeNotes above, never riding a worker wire (Socketpair law);
+     * surfaced by RefactorStage onto state->scanNotes.
+     *
+     * @var list<string>
+     */
+    private array $pluginSkipNotes = [];
+
+    /**
      * [m-2] run-provenance fast path: RefactorStage announces this on
      * every run whose clusters were NOT replayed from the cluster cache —
      * i.e. when every member block's range AND structuralHash were minted
@@ -671,7 +683,22 @@ final class BlockAstLoader
             $block->name,
             $node,
         );
-        $this->normalizerFor($block->file)->normalize($probe);
+        $normalizer = $this->normalizerFor($block->file);
+        $normalizer->normalize($probe);
+        // once-S69 (php-dup-finder-once-140): a user plugin that throws
+        // here used to rc-255 the whole run — this leg renormalises
+        // OUTSIDE any worker containment, and the once-S66 parent screen
+        // only proves construction. Normalizer now contains each plugin
+        // visit per call; the reason is drained onto the run's skip-note
+        // seam (pluginSkipNotes(), riding the same once-S37 carrier as
+        // relocationDegrades()) so the degraded probe stays named instead
+        // of silent. Deduped: the same memoised normalizer answers every
+        // probe of its config key, and the note is per plugin-per-reason.
+        foreach ($normalizer->pluginSkipNotes() as $note) {
+            if (!in_array($note, $this->pluginSkipNotes, true)) {
+                $this->pluginSkipNotes[] = $note;
+            }
+        }
         // Faithful mirror of the mint at PreprocessWorker.php:193: the
         // normalization pipeline always attaches ->canonical before the
         // hash step runs — the scan path itself assumes exactly that.
@@ -812,6 +839,24 @@ final class BlockAstLoader
     public function relocationDegrades(): array
     {
         return $this->degradeNotes;
+    }
+
+    /**
+     * The plugin-skip notes recorded so far (once-S69, php-dup-finder-once-140):
+     * one line per normalization plugin that threw on one of THIS loader's
+     * reload-leg renormalisations — the class the once-S66 construction
+     * screen does not cover. Sibling of relocationDegrades() on the same
+     * once-S37 carrier: RefactorStage drains this list onto
+     * $state->scanNotes after the cluster walk (the walk is where reloads
+     * actually run), so a degraded candidate check stays named in
+     * summary.scan_notes instead of becoming an exit-255 death. Plain
+     * strings; they never ride a worker wire.
+     *
+     * @return list<string>
+     */
+    public function pluginSkipNotes(): array
+    {
+        return $this->pluginSkipNotes;
     }
 
     /**

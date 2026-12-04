@@ -143,6 +143,23 @@ final class RefactorStage implements CooperativeStageInterface
             yield from $this->iterSerial($state, $loader, $total);
         }
 
+        // once-S69 (php-dup-finder-once-140): a throwing plugin on the
+        // reload legs is contained per-call inside Normalizer::runPlugins
+        // (no more exit 255 on BlockAstLoader's renormalisation) and its
+        // reason lands on the loader's pluginSkipNotes seam — minted DURING
+        // the walk above, after the sweep drain, so it gets its own drain
+        // onto the same once-S37 carrier. Deduped because a warm sweep may
+        // already have surfaced an identical note earlier in the run. In
+        // the fork zone the identical containment runs per file inside
+        // every child (same Normalizer class — behavior parity by
+        // construction); a child's own notes stay in-process, as the
+        // Socketpair law forbids strings the wire does not already carry.
+        foreach ($loader?->pluginSkipNotes() ?? [] as $note) {
+            if (!in_array($note, $state->scanNotes, true)) {
+                $state->scanNotes[] = $note;
+            }
+        }
+
         // output-S57: honest tail narration for every cluster whose
         // members were capped into representatives — emitted after the
         // walk loop, in cluster order, from the positions recorded while

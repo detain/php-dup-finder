@@ -72,6 +72,39 @@ final class Normalizer
     ) {
     }
 
+    /**
+     * Plugins this instance has already seen throw, first reason each
+     * (FQCN => one-line reason). Collected from every normalize() call
+     * (once-S69, php-dup-finder-once-140); consumed through
+     * {@see self::pluginSkipNotes()} by the run layer — the
+     * collect-in-class, surface-elsewhere posture of FileScanner::skipNotes().
+     *
+     * @var array<string,string>
+     */
+    private array $pluginSkips = [];
+
+    /**
+     * One skip-note per plugin that threw during any normalize() on this
+     * instance: the run degraded (the plugin stays registered but every
+     * traversal quarantines it from its throw point onward, per-call), and
+     * the reason must stay named on the run's notes carrier instead of
+     * surfacing as an exit-255 death.
+     *
+     * @return list<string>
+     */
+    public function pluginSkipNotes(): array
+    {
+        $notes = [];
+        foreach ($this->pluginSkips as $fqcn => $reason) {
+            $notes[] = sprintf(
+                'normalization plugin %s skipped after throwing (run degraded): %s',
+                $fqcn,
+                $reason,
+            );
+        }
+        return $notes;
+    }
+
     public function normalize(Block $block): void
     {
         $clone = self::deepClone($block->ast);
@@ -99,12 +132,25 @@ final class Normalizer
         }
 
         $traverser = new NodeTraverser();
-        $traverser->addVisitor(new CanonicalizingVisitor(
+        $visitor   = new CanonicalizingVisitor(
             $this->mode,
             $this->plugins,
             self::collectUserVariableNames($clone),
-        ));
+        );
+        $traverser->addVisitor($visitor);
         $stmts = $traverser->traverse([$clone]);
+        // once-S69 (php-dup-finder-once-140): per-plugin containment
+        // happened inside the visitor; remember WHICH plugins threw (first
+        // reason each, memoised across this instance's calls) so the run
+        // layer can surface them through the skip-notes seam. The skip set
+        // deliberately does NOT carry into the next normalize() call: a
+        // fresh traversal re-arms every plugin, which is what makes mint
+        // (PreprocessWorker) and reload (BlockAstLoader) renormalise a
+        // given AST identically — the quarantine is per-call, the note is
+        // per-instance.
+        foreach ($visitor->pluginSkips() as $fqcn => $reason) {
+            $this->pluginSkips[$fqcn] ??= $reason;
+        }
         $block->canonical = $stmts[0];
 
         // Low-memory mode: interning pass over the canonical AST. The
@@ -312,6 +358,12 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
     private readonly array $userVarNames;
 
     /**
+     * @var array<string,string> plugins quarantined THIS traversal —
+     *        FQCN => one-line throw reason (once-S69, runPlugins).
+     */
+    private array $pluginSkips = [];
+
+    /**
      * @param array<string,true> $userVarNames names collected by
      *        {@see Normalizer::collectUserVariableNames()} before the
      *        traversal, so dealt sentinels can be steered clear of them.
@@ -403,6 +455,23 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
      * produced (strict: identifier pass; default: + literals, named
      * args; aggressive: + name and attribute passes. The match/switch
      * fold replaces the node in leaveNode, after this visit).
+     *
+     * once-S69 (php-dup-finder-once-140): a user plugin that throws used
+     * to detonate the whole run on every leg that renormalises outside
+     * the worker's per-file catch — the BlockAstLoader.php:674 reload
+     * leg called normalize() bare and died exit 255, and the once-S66
+     * parent screen only proves CONSTRUCTION. The loop now contains each
+     * visit() individually: the throwing plugin is quarantined for the
+     * rest of THIS traversal (a plugin that threw once on this AST will
+     * throw again on the next node and the reason must not flood), the
+     * surviving plugins and the built-ins keep working, and the reason
+     * rides up to {@see Normalizer::pluginSkipNotes()} for the skip-note
+     * seam. The quarantine resets with every visitor, i.e. every
+     * normalize() call re-arms the plugin from scratch — which is exactly
+     * what keeps the worker's mint and the loader's reload hashing a
+     * given AST identically: the containment is deterministic per call,
+     * so fork zone and reload leg degrade the same node they died on
+     * before.
      */
     private function runPlugins(Node $node): void
     {
@@ -410,8 +479,31 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
             return;
         }
         foreach ($this->plugins->plugins() as $plugin) {
-            $plugin->visit($node, $this->mode);
+            $fqcn = $plugin::class;
+            if (isset($this->pluginSkips[$fqcn])) {
+                continue;
+            }
+            try {
+                $plugin->visit($node, $this->mode);
+            } catch (\Throwable $e) {
+                // Flatten to one line: the note joins the plain-string
+                // scan-notes carrier (report rows must stay single-line).
+                $reason = trim(preg_replace('/\s+/', ' ', $e->getMessage()) ?? '');
+                $this->pluginSkips[$fqcn] = $reason !== '' ? $reason : $e::class;
+            }
         }
+    }
+
+    /**
+     * Plugins quarantined by throw during THIS traversal (FQCN => the
+     * one-line reason captured at the first throw). Read back by
+     * {@see Normalizer::normalize()} into its per-instance skip memo.
+     *
+     * @return array<string,string>
+     */
+    public function pluginSkips(): array
+    {
+        return $this->pluginSkips;
     }
 
     /**
