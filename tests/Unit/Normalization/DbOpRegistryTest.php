@@ -94,6 +94,90 @@ final class DbOpRegistryTest extends TestCase
         $this->assertSame(DbOpRegistry::OP_QUERY, $r->lookupFunction('mysqli_query'));
     }
 
+    // ---------------------------------------------------------------
+    // Custom-op enum check (php-dup-finder-once-210, PLUG-03): the
+    // constructor is the library-embed door. ConfigLoader already
+    // filters the config/profile/CLI packs against DbOpRegistry::OPS,
+    // so only a direct constructor call could smuggle a foreign op
+    // string through to the canonicalizer's token minting. It now
+    // throws with the entry named and the valid values listed.
+    // ---------------------------------------------------------------
+
+    public function testEveryCanonicalOpIsAdmittedOnBothDoors(): void
+    {
+        foreach (DbOpRegistry::OPS as $i => $op) {
+            $r = new DbOpRegistry(
+                customMethodOps:   ['custom_m' . $i => $op],
+                customFunctionOps: ['custom_f' . $i => $op],
+            );
+            $this->assertSame($op, $r->lookupMethod('custom_m' . $i));
+            $this->assertSame($op, $r->lookupFunction('custom_f' . $i));
+        }
+    }
+
+    /**
+     * The finding's collision-minting pair plus the shape-drift
+     * family an embedder could previously smuggle through.
+     *
+     * @return array<string,array{0:string}>
+     */
+    public static function smugglingOps(): array
+    {
+        return [
+            'payload-namespace mint' => ['db.cols_credits'],
+            'match-token mint'       => ['db.__match__'],
+            'bare-prefix mint'       => ['db.cols'],
+            'unknown verb'           => ['db.upsert'],
+            'plain garbage'          => ['not-a-db-op'],
+            'empty string'           => [''],
+            'case variant'           => ['DB.READ'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('smugglingOps')]
+    public function testCustomMethodOpOutsideEnumThrowsWithValidList(string $op): void
+    {
+        try {
+            new DbOpRegistry(customMethodOps: ['cacheGet' => $op]);
+            $this->fail("expected RuntimeException for op '$op'");
+        } catch (\RuntimeException $e) {
+            // Fail-fast contract (once-210): name the offending entry
+            // and list every valid value.
+            $this->assertStringContainsString('cacheGet', $e->getMessage());
+            foreach (DbOpRegistry::OPS as $valid) {
+                $this->assertStringContainsString($valid, $e->getMessage());
+            }
+        }
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('smugglingOps')]
+    public function testCustomFunctionOpOutsideEnumThrows(string $op): void
+    {
+        $this->expectException(\RuntimeException::class);
+        new DbOpRegistry(customFunctionOps: ['my_db_query' => $op]);
+    }
+
+    public function testNonStringOpValueIsRefusedNotStringified(): void
+    {
+        // strict_types does not coerce array VALUES, so an embedder
+        // passing 42 reaches the gate as an int and is refused rather
+        // than folded into a token via string casting.
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches('/int/');
+        new DbOpRegistry(customMethodOps: ['m' => 42]);
+    }
+
+    public function testValidEntriesPrecedeTheThrowingOneStillRefuseTheDoors(): void
+    {
+        // Per-entry validation, first-entry-fast: a mixed map throws
+        // on the poison; the door is not "last valid wins".
+        $this->expectException(\RuntimeException::class);
+        new DbOpRegistry(customMethodOps: [
+            'good' => DbOpRegistry::OP_READ,
+            'bad'  => 'db.cols_x',
+        ]);
+    }
+
     public function testBuilderIntermediatesAreNotMapped(): void
     {
         // Verify that intermediate query-builder calls (which return

@@ -102,6 +102,29 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
     public const ATTR_OP = 'phpdup.dbOp';
 
     /**
+     * Canonical op → synthetic token — a CLOSED table (once-210).
+     * The fold name used to be string interpolation of the op
+     * (`'__DB_' . strtoupper(str_replace('db.', '', $op)) . '__'`),
+     * so an arbitrary op string reaching the canonicalizer minted
+     * arbitrary node names: `db.cols_x` produced `__DB_COLS_X__`
+     * inside the {@see extractColumnSet()} payload-signature
+     * namespace, and exotic ops could collide with each other or
+     * with the `__MATCH__` structural keyword. With the table — and
+     * the registry constructor enum-checking every custom op at its
+     * door — exactly these five distinct names are ever produced and
+     * the `__DB_COLS_*` space is unreachable through the op door.
+     *
+     * @var array<string,string>
+     */
+    private const SYNTH_TOKENS = [
+        DbOpRegistry::OP_READ    => '__DB_READ__',
+        DbOpRegistry::OP_WRITE   => '__DB_WRITE__',
+        DbOpRegistry::OP_DELETE  => '__DB_DELETE__',
+        DbOpRegistry::OP_EXECUTE => '__DB_EXECUTE__',
+        DbOpRegistry::OP_QUERY   => '__DB_QUERY__',
+    ];
+
+    /**
      * Cap on payload-signature members: statements touching more
      * columns than this contribute their first (sorted) {@see
      * MAX_SIGNATURE_COLUMNS} members plus an `n<total>` arity tail —
@@ -353,7 +376,10 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
 
     /**
      * Build the canonical `__DB_<OP>__("table"[, "VERB"[,
-     * __DB_COLS_<set>()]])` FuncCall.
+     * __DB_COLS_<set>()]])` FuncCall. The op token is a lookup in the
+     * closed {@see self::SYNTH_TOKENS} table — never string
+     * interpolation — so the five folds are the only names this
+     * builder can mint (once-210).
      *
      * The synthetic call deliberately discards user-supplied arguments
      * — the table + (optional) SQL verb + (optional) payload column
@@ -385,7 +411,13 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
         ?string $verb = null,
         ?string $columnSet = null,
     ): Node\Expr\FuncCall {
-        $synthName = '__DB_' . strtoupper(str_replace('db.', '', $op)) . '__';
+        // Fail-fast belt: every op reaching here comes from the
+        // registry (enum-checked at its constructor door, once-210)
+        // or from verbToOp(); anything outside the table means a
+        // caller bypassed the DbOpRegistry contract. Refusing beats
+        // minting an off-enum token silently.
+        $synthName = self::SYNTH_TOKENS[$op]
+            ?? throw new \RuntimeException("DbOpCanonicalizer: op outside the canonical enum: '$op'");
 
         $synthArgs = [];
         $synthArgs[] = new Node\Arg(

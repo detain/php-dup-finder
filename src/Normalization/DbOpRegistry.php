@@ -56,7 +56,12 @@ namespace Phpdup\Normalization;
  * **Customisation**: callers can pass a `customMethodOps` map to the
  * constructor to override or extend the built-in dispatch table.
  * Per-profile overrides land via {@see profiles/db-aware-*.json}
- * (option 4 — symbol-equivalence-class registry).
+ * (option 4 — symbol-equivalence-class registry). Every custom op
+ * value — on both doors — is enum-checked against {@see self::OPS}
+ * in the constructor and a non-member throws with the offending
+ * entry named and the valid values listed: the registry is public
+ * API for library embedders, and an arbitrary op string used to
+ * reach the canonicalizer's token minting verbatim (once-210).
  *
  * **Pack hygiene.** Bundled `db-aware-*` packs share method names — a
  * Laravel tree and a bare Illuminate tree issue the very same
@@ -85,6 +90,24 @@ final class DbOpRegistry
     public const OP_DELETE  = 'db.delete';
     public const OP_EXECUTE = 'db.execute';
     public const OP_QUERY   = 'db.query';
+
+    /**
+     * The canonical op enum — single source for every admission check.
+     * {@see \Phpdup\Cli\ConfigLoader::extractDbSymbols()} filters the
+     * config/profile/CLI doors against these values; the constructor
+     * enforces them at the library-embed door (once-210, PLUG-03) so
+     * no op string outside this set can ever reach
+     * {@see DbOpCanonicalizer}'s token table.
+     *
+     * @var list<string>
+     */
+    public const OPS = [
+        self::OP_READ,
+        self::OP_WRITE,
+        self::OP_DELETE,
+        self::OP_EXECUTE,
+        self::OP_QUERY,
+    ];
 
     /**
      * Entry flag marking a stock method whose name is too generic for
@@ -374,7 +397,10 @@ final class DbOpRegistry
 
     /**
      * @param array<string,string> $customMethodOps   Additional or overriding method → op entries.
+     *                                                Every value must be one of {@see self::OPS};
+     *                                                a foreign op throws at the door (once-210).
      * @param array<string,string> $customFunctionOps Additional or overriding function → op entries.
+     *                                                Enum-checked the same way.
      */
     public function __construct(array $customMethodOps = [], array $customFunctionOps = [])
     {
@@ -391,6 +417,7 @@ final class DbOpRegistry
         $this->genericTier = $genericTier;
 
         foreach ($customMethodOps as $name => $op) {
+            self::requireCanonicalOp($op, 'method', (string) $name);
             $key = strtolower((string) $name);
             $this->methodOps[$key] = $op;
             $this->configuredMethodOps[$key] = $op;
@@ -398,8 +425,34 @@ final class DbOpRegistry
 
         $this->functionOps = self::FUNCTION_OPS;
         foreach ($customFunctionOps as $name => $op) {
+            self::requireCanonicalOp($op, 'function', (string) $name);
             $this->functionOps[strtolower($name)] = $op;
         }
+    }
+
+    /**
+     * Admission gate for caller-supplied ops (once-210, PLUG-03). The
+     * registry is public API for library embedders — every shipped
+     * config door enum-bounds values upstream
+     * ({@see \Phpdup\Cli\ConfigLoader::extractDbSymbols()}), but a
+     * direct constructor call used to store any string verbatim, and
+     * {@see DbOpCanonicalizer} interpolated it into a synthetic node
+     * name: an op like `db.cols_x` minted `__DB_COLS_X__`, colliding
+     * with the `__DB_COLS_*` payload-signature namespace, with no
+     * error. Fail-fast here instead (parse-don't-validate at the
+     * boundary): the message names the offending entry and lists the
+     * valid values. Same voice as {@see PluginRegistry::fromClassNames()}.
+     */
+    private static function requireCanonicalOp(mixed $op, string $door, string $name): void
+    {
+        if (is_string($op) && in_array($op, self::OPS, true)) {
+            return;
+        }
+        $shown = is_string($op) ? "'$op'" : get_debug_type($op);
+        throw new \RuntimeException(
+            "DbOpRegistry: custom $door op for '$name' is not a canonical op: $shown "
+                . '(expected one of: ' . implode(', ', self::OPS) . ')'
+        );
     }
 
     /**

@@ -8,6 +8,7 @@ use PhpParser\Node;
 use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Fingerprint\SubtreeHasher;
 use Phpdup\Normalization\DbOpCanonicalizer;
+use Phpdup\Normalization\DbOpRegistry;
 use Phpdup\Normalization\Normalizer;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Semantic\DbOperationTagger;
@@ -539,6 +540,69 @@ final class DbOpCanonicalizerTest extends TestCase
         $code = '<?php function f() { return User::all(); }';
         $this->assertNotContains('Name|n:__DB_READ__', $this->canonicalTokens($code, true));
         $this->assertContains('Name|n:__DB_READ__', $this->tokensWithExtraEvidence($code, ['user']));
+    }
+
+    public function testOpTokensComeFromClosedTableNotOpInterpolation(): void
+    {
+        // once-210 acceptance: the five canonical ops fold to exactly
+        // five distinct tokens through a table lookup. Pre-cure,
+        // buildSynthetic interpolated the op string, so a smuggled op
+        // like `db.cols_x` minted `__DB_COLS_X__` beside the payload-
+        // signature names and `db.__match__` minted a __MATCH__
+        // lookalike; the fold name is now structurally unreach-
+        // able from anything but the enum.
+        $table = [
+            DbOpRegistry::OP_READ    => '__DB_READ__',
+            DbOpRegistry::OP_WRITE   => '__DB_WRITE__',
+            DbOpRegistry::OP_DELETE  => '__DB_DELETE__',
+            DbOpRegistry::OP_EXECUTE => '__DB_EXECUTE__',
+            DbOpRegistry::OP_QUERY   => '__DB_QUERY__',
+        ];
+        $this->assertCount(5, array_unique(array_values($table)));
+
+        $custom = [];
+        foreach (array_keys($table) as $i => $op) {
+            $custom['customOp' . $i] = $op;
+        }
+        $registry = new DbOpRegistry(customMethodOps: $custom);
+        foreach (array_keys($table) as $i => $op) {
+            $stream = $this->canonicalTokensWithRegistry(
+                '<?php function f($db) { return $db->customOp' . $i . '(); }',
+                $registry,
+            );
+            $this->assertContains(
+                'Name|n:' . $table[$op],
+                $stream,
+                "$op must fold to exactly its table token",
+            );
+        }
+
+        // The collision pair, pinned end-to-end: the ops that minted
+        // colliding names can no longer enter the registry at all,
+        // so the canonicalizer never sees them.
+        foreach (['db.cols_x', 'db.__match__'] as $poison) {
+            try {
+                new DbOpRegistry(customMethodOps: ['wouldCollide' => $poison]);
+                $this->fail("registry accepted the collision-minting op '$poison'");
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('wouldCollide', $e->getMessage());
+            }
+        }
+    }
+
+    /**
+     * @return list<string> Canonical db-aware token stream under an
+     *                      explicit registry (fold-shape pins).
+     */
+    private function canonicalTokensWithRegistry(string $code, DbOpRegistry $registry): array
+    {
+        $parser    = new AstParser();
+        $stmts     = $parser->parseCode($code);
+        $blocks    = (new BlockExtractor(minSize: 1))->extract('test.php', $stmts);
+        $this->assertNotEmpty($blocks);
+        $normalizer = new Normalizer(mode: 'aggressive', dbAware: true, dbOpRegistry: $registry);
+        $normalizer->normalize($blocks[0]);
+        return AstSerializer::tokens($blocks[0]->canonical);
     }
 
     /** @return list<string> Canonicalised token stream of the first block. */
