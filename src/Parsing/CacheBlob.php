@@ -32,9 +32,31 @@ use PhpParser\Node;
  *    0600: a cached AST embeds every string literal of the scanned
  *    source, so on a shared runner group-readable cache files leak
  *    secrets and enable cross-user poisoning (engine-020).
+ *  - **Counted write failures** (once-S52, php-dup-finder-once-120).
+ *    A failed {@see self::write()} still returns false and the stores
+ *    still answer it silently — "a cache must never abort a run" — but
+ *    the swallow is no longer invisible: every false-returning disk
+ *    write in the cache family (this method, plus the hand-rolled
+ *    framed arms in IndexStore/ClusterCache) increments one
+ *    process-wide counter the run reports ONCE as an aggregate scan
+ *    note ({@see self::failureNote()}), never one note per entry. A
+ *    permanently-cold cache — unwritable dir, full disk — ends the run
+ *    telling the user, instead of silently re-parsing everything
+ *    forever. The @chmod suppressions join this counter with S89.
  */
 final class CacheBlob
 {
+    /**
+     * Cache writes that failed in this process since the last reset.
+     *
+     * Process-wide by design, like the engine-006 trust gate in
+     * {@see AstCache}: the four stores are constructed at too many
+     * seams (workers, stages, library callers) for a per-instance
+     * tally to answer "did ANY write land this run". Under true-fork
+     * workers each process counts its own failures; the aggregate
+     * note is per process (cross-fork propagation is a named rider).
+     */
+    private static int $writeFailures = 0;
     /**
      * Node-nesting depth beyond which caching is refused.
      *
@@ -83,10 +105,67 @@ final class CacheBlob
     public static function write(string $file, string $payload): bool
     {
         if (@file_put_contents($file, self::frame($payload), LOCK_EX) === false) {
+            // once-S52: the false return stays the caller's business,
+            // but the swallow is counted — see self::$writeFailures.
+            self::noteWriteFailure();
             return false;
         }
         @chmod($file, 0o600);
         return true;
+    }
+
+    /**
+     * Record one failed cache write (the shared counter venue).
+     *
+     * Called by {@see self::write()} and — until they adopt this
+     * method's framing — by the hand-rolled write arms of IndexStore
+     * and ClusterCache. Failures count; they never throw.
+     */
+    public static function noteWriteFailure(): void
+    {
+        self::$writeFailures++;
+    }
+
+    /** How many cache writes have failed in this process since the reset. */
+    public static function writeFailures(): int
+    {
+        return self::$writeFailures;
+    }
+
+    /**
+     * The run's aggregate warning, or null when every write landed.
+     *
+     * ONE note per drain regardless of how many entries failed — the
+     * per-entry swallow must never resurface as per-entry noise. The
+     * count-phrase honours the house grammar law (CountPhrase, the
+     * once-120 U-11 doctrine): a lone offender reads "1 cache write
+     * failed", never "1 cache writes failed". Report layers drain this
+     * into the scan-note channel; {@see self::resetWriteFailures()}
+     * draws the run boundary in long-lived processes.
+     */
+    public static function failureNote(): ?string
+    {
+        if (self::$writeFailures === 0) {
+            return null;
+        }
+        return sprintf(
+            '%d cache %s failed — the disk cache is not persisting (check cache dir writability and free disk space)',
+            self::$writeFailures,
+            self::$writeFailures === 1 ? 'write' : 'writes',
+        );
+    }
+
+    /**
+     * Draw the run boundary for the failure counter.
+     *
+     * @internal Pipeline/serve-watch venues open a fresh run with this;
+     *           tests isolate the process-wide static with it too. A
+     *           one-shot CLI process never needs it — the counter dies
+     *           with the process.
+     */
+    public static function resetWriteFailures(): void
+    {
+        self::$writeFailures = 0;
     }
 
     /** Read a file and unwrap its frame; null on any missing/unframable blob. */

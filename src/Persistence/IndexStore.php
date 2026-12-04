@@ -295,7 +295,12 @@ final class IndexStore
             'config_key'     => $this->configKey,
         ]) . CacheBlob::frame($blob);
 
-        if (@file_put_contents($cacheFile, $bytes, LOCK_EX) === false) return;
+        if (@file_put_contents($cacheFile, $bytes, LOCK_EX) === false) {
+            // once-S52: silent as before (a cache never aborts a run),
+            // but counted into the family's one aggregate warning.
+            CacheBlob::noteWriteFailure();
+            return;
+        }
         @chmod($cacheFile, 0o600);
     }
 

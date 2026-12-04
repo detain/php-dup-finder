@@ -236,7 +236,12 @@ final class ClusterCache
         // corrupt one); the exclusive lock closes the window at the
         // writer instead of hoping the reader notices.
         $target = $this->cacheDir . '/clusters.idx';
-        if (@file_put_contents($target, $bytes, LOCK_EX) === false) return;
+        if (@file_put_contents($target, $bytes, LOCK_EX) === false) {
+            // once-S52: counted into the family's one aggregate
+            // warning; the run stays silent per-entry by design.
+            CacheBlob::noteWriteFailure();
+            return;
+        }
         @chmod($target, 0o600);
     }
 
