@@ -48,7 +48,7 @@ final class LlmClientTest extends TestCase
         $private = LlmClient::urlAdmissionError('http://10.0.0.5:8080', false);
         $this->assertNotNull($private, 'the shared address matrix still refuses private ranges');
         $this->assertStringContainsString('llm_allow_private', $private);
-        $this->assertStringNotContainsString('--ml-pair-allow-private', $private, 'llm_* are config-file keys; no CLI hint may surface');
+        $this->assertStringNotContainsString('--ml-pair-', $private, 'llm_* are config-file keys; no CLI hint (phantom or otherwise) may surface');
         $this->assertStringNotContainsString('ml_pair', $private);
 
         $this->assertNull(LlmClient::urlAdmissionError('https://llm.example/v1', false), 'a public https endpoint sails the door');

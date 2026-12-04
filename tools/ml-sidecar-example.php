@@ -18,9 +18,10 @@ declare(strict_types=1);
  * Usage:
  *   php tools/ml-sidecar-example.php [--host 127.0.0.1] [--port 8090]
  *
- * phpdup itself refuses a loopback --ml-pair-url at admission until
- * plan step once-S54 lands the --ml-pair-allow-private opt-in (the
- * SSRF gate of engine-S19a/S19b rejects loopback and RFC 1918). Point
+ * phpdup itself refuses a loopback --ml-pair-url at admission unless
+ * the root config key ml_pair_allow_private opts the private families
+ * in (once-S54; config-only — no argv spelling exists). Otherwise the
+ * SSRF gate of engine-S19a/S19b rejects loopback and RFC 1918. Point
  * phpdup at a gate-allowed address, or probe this script with curl.
  */
 

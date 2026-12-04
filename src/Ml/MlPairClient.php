@@ -120,8 +120,8 @@ use Phpdup\Util\Http;
  * 64:ff9b::/96 embedded-IPv4 recursion that the shared
  * {@see MlClient::gateUrl()} matrix predates and does not classify.
  * By default the refused space is the full engine-012 list; the
- * opt-in `ml_pair_allow_private` (CLI: --ml-pair-allow-private,
- * default off, root-config only) admits the PRIVATE families
+ * opt-in `ml_pair_allow_private` (root config key, default off,
+ * root-config only — no argv spelling exists) admits the PRIVATE families
  * (loopback, RFC 1918, CGNAT, link-local, ULA, embedded copies
  * thereof) for the documented local-sidecar topology, while the
  * non-private reserved spaces (0.0.0.0/8, 192.0.0.0/24,
@@ -228,9 +228,9 @@ final class MlPairClient implements PairScorer
      * php-dup-finder-engine-012), not a privacy question.
      *
      * @return null|string Null on admission, or a reason sentence that
-     *         NAMES the refused space and the opt-in key
-     *         (`ml_pair_allow_private`, CLI: --ml-pair-allow-private)
-     *         when a policy refusal is what rejected the URL.
+     *         NAMES the refused space and the opt-in root config key
+     *         (`ml_pair_allow_private`) when a policy refusal is what
+     *         rejected the URL.
      */
     public static function pairUrlAdmissionError(string $endpointUrl, bool $allowPrivate = false): ?string
     {
@@ -289,7 +289,7 @@ final class MlPairClient implements PairScorer
             }
             if (self::refusedAddressReason($bytes, true) !== null) {
                 return 'ml_pair_url targets ' . $refused . ' space, refused by policy that even '
-                    . 'ml_pair_allow_private (CLI: --ml-pair-allow-private) does not admit';
+                    . 'ml_pair_allow_private does not admit';
             }
             return 'ml_pair_url targets ' . $refused . ' space, refused by default policy; ' . self::optInGuidance();
         }
@@ -508,7 +508,7 @@ final class MlPairClient implements PairScorer
 
     private static function optInGuidance(): string
     {
-        return 'set ml_pair_allow_private (CLI: --ml-pair-allow-private) to admit private-range '
+        return 'set the root config key ml_pair_allow_private to admit private-range '
             . 'sidecar addresses, or point ml_pair_url at a public address';
     }
 

@@ -16,8 +16,8 @@ use Phpdup\Util\LineRange;
  *
  * The ml_pair_url admission seam validates SHAPE, never DNS, and the
  * private address families move behind an explicit opt-in
- * (`ml_pair_allow_private`, CLI: --ml-pair-allow-private, default off
- * per the [OWNER] ruling). Pinned here:
+ * (`ml_pair_allow_private`, root config key, default off per the
+ * [OWNER] ruling; no argv spelling exists — once-041). Pinned here:
  *
  * (a) the admission door performs zero resolver calls — structural
  *     token pin on its own source + the behavioral flip that an
@@ -134,14 +134,14 @@ final class MlPairUrlValidationTest extends TestCase
             self::assertStringContainsString('ml_pair_url', $e->getMessage(), "message must name the key: $url");
             self::assertStringContainsString($needle, $e->getMessage(), "message must name the refused space for: $url");
             // once-084: the fix for "error only names 0.0.0.0" — every
-            // policy refusal shows the operator the opt-in, both
-            // spellings.
+            // policy refusal shows the operator the opt-in config key;
+            // once-041 keeps the phantom argv spelling out of it.
             if (str_contains($needle, 'wrapping') || str_contains($needle, 'private') || str_contains($needle, 'loopback')
                 || str_contains($needle, 'CGNAT') || str_contains($needle, 'link-local') || str_contains($needle, 'special-use')
                 || str_contains($needle, 'fc00')) {
                 if (!str_contains($needle, '192.0.0.0/24') && !str_contains($needle, '198.18.0.0/15') && !str_contains($needle, '224.0.0.0/4')) {
                     self::assertStringContainsString('ml_pair_allow_private', $e->getMessage());
-                    self::assertStringContainsString('--ml-pair-allow-private', $e->getMessage());
+                    self::assertStringNotContainsString('--ml-pair-allow-private', $e->getMessage());
                 }
             }
         }

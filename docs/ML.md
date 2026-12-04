@@ -107,13 +107,14 @@ predated the pair tier and contradicted itself; it is retired here.
   embedded-IPv4 recursion the pre-existing shared matrix predates
   (once-083: `64:ff9b::7f00:1` is `127.0.0.1` wearing IPv6 bytes).
   The documented local-sidecar topology is no longer refused outright
-  (once-084): the opt-in `ml_pair_allow_private` (CLI:
-  `--ml-pair-allow-private`, default off, root config only — a
-  subtree `.phpdup.json` carrying it is refused loudly) admits the
+  (once-084): the opt-in `ml_pair_allow_private` (root config key,
+  default off, root config only — a
+  subtree `.phpdup.json` carrying it is refused loudly; no argv
+  spelling exists or is advertised — once-041) admits the
   private families (loopback, RFC 1918, CGNAT, link-local, ULA,
   embedded/NAT64 forms thereof), while 0.0.0.0/8, 192.0.0.0/24,
   198.18.0.0/15 and multicast/reserved stay refused either way. Every
-  refusal message names the space AND the opt-in's two spellings.
+  refusal message names the space AND the opt-in's config key.
 - **Pinned dialing** (engine-S19b): the checked addresses are the
   dialled ones. The curl transport preloads them via
   `CURLOPT_RESOLVE` (`MlClient::curlPinEntries()`); the stream
