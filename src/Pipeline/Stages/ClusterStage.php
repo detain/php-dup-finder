@@ -373,7 +373,14 @@ final class ClusterStage implements CooperativeStageInterface
         // dials in the fork zone never cross back over the scalar row
         // wire; the field's semantics are honestly that narrow).
         $mlPairClient = $config->mlPairUrl !== ''
-            ? new \Phpdup\Ml\MlPairClient(baseUrl: $config->mlPairUrl)
+            // once-S08 (once-024): the opt-in flag was admitted at the
+            // Config door but never reached this client, so an explicitly
+            // allowed loopback sidecar still refused at the dial gate and
+            // the run died silent ('idle' status, zero accepts).
+            ? new \Phpdup\Ml\MlPairClient(
+                baseUrl: $config->mlPairUrl,
+                allowPrivate: $config->mlPairAllowPrivate,
+            )
             : null;
         $this->mlPairClientForRun = $mlPairClient;
         return new Clusterer(
@@ -569,6 +576,11 @@ final class ClusterStage implements CooperativeStageInterface
                 // (above) honoured --ted-weights, so a non-default model made
                 // edge scores fork with worker count.
                 tedWeights: $config->tedWeights,
+                // once-S08: same twin law for the ML opt-in — before this
+                // the fork-zone client hardcoded allowPrivate:false while
+                // buildClusterer (above) could admit a loopback sidecar, so
+                // parallel scoring silently idled where serial scored.
+                mlPairAllowPrivate: $config->mlPairAllowPrivate,
             );
 
             if ($useParallel) {

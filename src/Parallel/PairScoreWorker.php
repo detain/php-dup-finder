@@ -63,6 +63,12 @@ final class PairScoreWorker
         private readonly string $mlPairUrl = '',
         private readonly float $mlPairThreshold = 0.80,
         private readonly int $mlPairTimeoutSec = 5,
+        // once-S08 (once-024): ML private-range opt-in — MUST mirror the
+        // serial Clusterer's MlPairClient wiring (ClusterStage threads the
+        // same Config value into both; without it the fork-zone client
+        // silently refused a loopback sidecar the master-side scorer
+        // admitted). Plain bool → safe under the Socketpair Law.
+        private readonly bool $mlPairAllowPrivate = false,
         // Item 1.1 (§5a): un-numbered TED-label mode; MUST mirror the
         // serial Clusterer's TreeEditDistance wiring (bags arrive
         // pre-stripped via the blocks themselves — the label side is the
@@ -114,6 +120,9 @@ final class PairScoreWorker
         $client = $this->mlPairUrl !== '' ? ($this->mlPairClient ??= new MlPairClient(
             baseUrl: $this->mlPairUrl,
             timeoutSec: $this->mlPairTimeoutSec,
+            // once-S08: the opt-in now reaches the dial gate here too —
+            // default false keeps every legacy construction refusing.
+            allowPrivate: $this->mlPairAllowPrivate,
         )) : null;
         $ted         = new TreeEditDistance(new EditCostModel($this->tedWeights), $this->unnumbered);
         $containment = new ContainmentSimilarity();
