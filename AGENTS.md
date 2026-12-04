@@ -21,6 +21,7 @@ vendor/bin/phpunit                                # all suites
 vendor/bin/phpunit --testsuite Unit               # tests/Unit
 vendor/bin/phpunit --testsuite Integration        # tests/Integration
 vendor/bin/phpunit --testsuite Golden             # tests/Golden
+vendor/bin/phpunit --testsuite Fuzz               # tests/Fuzz
 UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --testsuite Golden  # refresh tests/Golden/*.json
 vendor/bin/phpstan analyse                        # phpstan.neon, level 6, src/ only
 vendor/bin/psalm                                  # psalm.xml, errorLevel 6, src/ only
@@ -70,7 +71,7 @@ php -d phar.readonly=0 build-phar.php                       # build phpdup.phar 
 
 ## Testing
 
-- Mirror `src/` layout under `tests/Unit/<Subns>/<Class>Test.php`. Integration in `tests/Integration/`. Snapshots in `tests/Golden/{notify-exact,sql-exact,optional-near-dups}.json`. Real fixtures in `tests/Fixtures/{bare-return,exact,micro-fixture,notify,optional,sql,unique}/`.
+- Mirror `src/` layout under `tests/Unit/<Subns>/<Class>Test.php`. Integration in `tests/Integration/`. Snapshots in `tests/Golden/{notify-exact,sql-exact,optional-near-dups}.json`. Real fixtures in `tests/Fixtures/{apply,bare-return,class-shape,drift,dto,exact,gitignore,html-script,micro-fixture,notify,optional,sql,token-tier,unique}/`.
 - `tests/Golden/GoldenTest.php` runs the full pipeline. Refresh: `UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --testsuite Golden`.
 - `phpunit.xml` sets `failOnWarning="true"` AND `failOnNotice="true"` — any deprecation/notice fails the build.
 - Use `Symfony\Component\Console\Output\NullOutput` when invoking stages.
