@@ -31,10 +31,15 @@ final class TokenCacheTest extends TestCase
         mkdir($this->tmp, 0o775, true);
         $this->sourceFile = $this->tmp . '/Hello.php';
         file_put_contents($this->sourceFile, "<?php echo 'hello';\n");
+        // engine-006/019 trust gate is process-wide static state — start
+        // every test disarmed (the production default) so ordering can
+        // never leak, exactly as AstCacheTest's setUp does.
+        AstCache::refuseInRootCacheReads(false);
     }
 
     protected function tearDown(): void
     {
+        AstCache::refuseInRootCacheReads(false);
         // Recursive: the engine-S24 key tests mint cache blobs in fresh
         // subdirectories (marker/memo/parity pins) next to the sources.
         $rii = new \RecursiveIteratorIterator(
@@ -386,6 +391,86 @@ final class TokenCacheTest extends TestCase
             'the duplicated engine-S24 derivation drifted between the two caches');
         $this->assertSame($astParts[3], $tokParts[3], 'the same file must content-hash the same in both memos');
         $this->assertSame('pp' . self::liveParserLabel(), $astParts[1]);
+    }
+
+    // ---- engine-019: the shared engine-006 read-path trust gate ----
+
+    public function testArmedSharedGateRefusesPlantedBlobBeforeHashing(): void
+    {
+        // Security acceptance, mirrored from AstCacheTest's decoy pair:
+        // the gate is AstCache's single shared flag — arming it through
+        // AstCache::refuseInRootCacheReads() (the Command venue) must
+        // make TokenCache::get() a cold miss BEFORE hashing or touching
+        // the planted blob. The disarmed control above proves the pin is
+        // not a void: the very same blob serves whenever the gate is off.
+        $dir = $this->tmp . '/gate-tok';
+        $cache = new TokenCache($dir);
+        $cache->put($this->sourceFile, self::honestTokens()); // mint a valid blob, gate off
+
+        $this->assertFalse(AstCache::refusesInRootCacheReads(), 'default posture is disarmed');
+        $served = $cache->get($this->sourceFile);
+        $this->assertNotNull($served, 'unrefused read must trust the on-disk blob');
+        $this->assertSame('foo', $served[0]->text, 'served stream is the planted token, not the file\'s real lex');
+
+        // Force the next get() path COLD for the engine-050 memo: an
+        // mtime bump defeats the memo entry (witnessed by
+        // testMemoSkipsRehashingWarmPathsButRespectsTouches), so a
+        // get() that reached keyFor() WOULD re-hash and bump the
+        // hashCount witness. On a warm memo the same assert would pass
+        // even against an unguarded read — this bump is what makes the
+        // "before hashing" claim non-vacuous.
+        touch($this->sourceFile, time() + 3600);
+
+        AstCache::refuseInRootCacheReads(true);
+        $hashes = TokenCache::hashCount();
+        $this->assertNull($cache->get($this->sourceFile), 'armed gate must never serve the planted blob');
+        $this->assertSame($hashes, TokenCache::hashCount(),
+            'armed refusal must happen BEFORE keyFor hashes the path — the cold-memo bump above means an unguarded get would have hashed');
+
+        // Differential closing the witness: disarm and the same cold
+        // path hits the same blob — and DOES hash, proving the armed
+        // get above skipped hashing because of the gate, not the memo.
+        AstCache::refuseInRootCacheReads(false);
+        $this->assertNotNull($cache->get($this->sourceFile), 're-disarmed read must trust the blob again');
+        $this->assertSame($hashes + 1, TokenCache::hashCount(),
+            'the disarmed cold-memo get must actually reach hashing — the witness clock runs');
+    }
+
+    public function testSharedGateIsReadPathOnlyAndNotALeakyVoid(): void
+    {
+        // Mirrors AstCacheTest::testGateIsReadPathOnlyAndNotALeakyVoid:
+        // writes survive the armed gate (a cold run still repopulates
+        // the correct blob) and re-disarming restores reads for blobs
+        // cached while it was off — the posture is per-run, never a
+        // permanent cache kill switch.
+        $dir = $this->tmp . '/gate-write-tok';
+        $cache = new TokenCache($dir);
+        $cache->put($this->sourceFile, self::honestTokens());
+
+        AstCache::refuseInRootCacheReads(true);
+        $this->assertNull($cache->get($this->sourceFile));
+
+        $extra = $this->tmp . '/Extra.php';
+        file_put_contents($extra, "<?php echo 'extra';\n");
+        $cache->put($extra, self::honestTokens());
+        $this->assertCount(2, glob($dir . '/*.tok') ?: [], 'writes must not be gated');
+
+        AstCache::refuseInRootCacheReads(false);
+        $this->assertNotNull($cache->get($this->sourceFile));
+        $this->assertNotNull($cache->get($extra), 're-disarm restores reads — never a permanent void');
+    }
+
+    public function testGateStateIsSharedNotDuplicated(): void
+    {
+        // The mirror must ride AstCache's ONE flag — a second bool here
+        // could drift out of sync with the venue Command arms. Static
+        // census: TokenCache owns the engine-050 memo (array) and its
+        // hash counter (int) only; any bool would be a duplicate gate.
+        foreach ((new \ReflectionClass(TokenCache::class))->getStaticProperties() as $name => $value) {
+            $this->assertIsNotBool($value,
+                "TokenCache grew its own static '$name' — the engine-006 gate must stay the single shared AstCache flag");
+        }
+        $this->assertIsBool(AstCache::refusesInRootCacheReads(), 'the one flag lives on AstCache');
     }
 
     // ---- helpers ----

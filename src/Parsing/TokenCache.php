@@ -54,6 +54,17 @@ use Phpdup\Persistence\SerializedClassAllowList;
  * and group-writable roots are refused exactly like the framed stores,
  * and a refused root means cache-off, never a failed run.
  *
+ * The engine-006 read-path trust gate IS mirrored here (engine-019): the
+ * same relative `cache_dir` default lands the token store inside the
+ * scanned tree, so a planted decoy token stream would otherwise feed the
+ * strictly-weaker posture the AstCache gate exists to close. The single
+ * shared flag is AstCache's — armed through
+ * {@see AstCache::refuseInRootCacheReads()} before dispatch — and while
+ * it is armed every get() here is a cold miss BEFORE hashing or touching
+ * any blob. There is deliberately no second switch to drift: TokenCache
+ * owns no gate state, and TokenCacheTest pins both the shared-flag
+ * refusal and the no-duplicate-flag census.
+ *
  * Note: this is intentionally a separate cache from {@see AstCache}.
  * AstCache stores parsed Stmt[] (heavier, fully resolved) while
  * TokenCache stores the raw token stream (lighter, useful when the
@@ -77,8 +88,9 @@ final class TokenCache
      * the bump rather than half-feed a new species. Unframed v1 files
      * can never satisfy a v2 key, and tok-v2 blobs never satisfy a
      * tok-v3 key — fail closed even on a collision.
-     * Keep this one line trivially mergeable — engine-S25 gates the
-     * AstCache read path, not this file again.
+     * Keep this one line trivially mergeable — the engine-006 trust gate
+     * is mirrored through AstCache's shared flag (engine-019), so this
+     * file holds no gate state of its own.
      */
     private const VERSION = 'tok-v3';
 
@@ -121,6 +133,15 @@ final class TokenCache
     public function get(string $path): ?array
     {
         if (!$this->isEnabled()) {
+            return null;
+        }
+        if (AstCache::refusesInRootCacheReads()) {
+            // engine-019 mirror of the engine-006 trust gate: the cache resolved
+            // inside an untrusted scan root and no --trust-in-root-cache opt-in
+            // was given. Refuse the read BEFORE hashing or touching the blob (the
+            // same AstCache guard, the same shared flag — no second switch), so a
+            // committed decoy token stream can never surface; the caller re-lexes
+            // real source.
             return null;
         }
         $key = $this->keyFor($path);
