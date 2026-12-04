@@ -70,10 +70,13 @@ use Phpdup\Parsing\CacheBlob;
  * pre-S18 ancestors created) or, when that is impossible, switches the
  * store off. A private dir is a condition of caching, never of
  * running: every disabled case degrades to plain cache misses, and a
- * disabled store never writes through the path it refused.
+ * disabled store never writes through the path it refused. The guard
+ * body is the shared {@see EnforcesPrivateCacheDir} trait since
+ * once-S34 — hoisted out of the two framed classes' verbatim mirrors.
  */
 final class ClusterCache
 {
+    use EnforcesPrivateCacheDir;
     /** First line of a framed-header cache file — the format-generation marker. */
     private const MAGIC = 'PHPDUP-CCACHE1';
 
@@ -94,18 +97,6 @@ final class ClusterCache
     // second invalidation on top of the first is pure cache churn.
     private const PARSER_VERSION = 'cluster-cache-v4';
 
-    /**
-     * Verdict of the once-S64 privacy enforcement run by the
-     * constructor (the shell-S39 posture {@see IndexStore} has carried
-     * since that lane — mirrored here verbatim so both framed
-     * persistence classes answer forgeability the same way): false
-     * when the cache dir exists (or was created) but cannot be made
-     * non-forgeable — a symlinked path, an unfixable mode.
-     * {@see self::isEnabled()} carries it, so a poisoned-by-construction
-     * tree is never read from or written to.
-     */
-    private bool $privateDirOk = true;
-
     public function __construct(
         private readonly string $cacheDir,
         private readonly string $configKey,
@@ -113,71 +104,6 @@ final class ClusterCache
         if ($this->cacheDir !== '') {
             $this->enforcePrivateCacheDir();
         }
-    }
-
-    public function isEnabled(): bool
-    {
-        return $this->cacheDir !== '' && is_dir($this->cacheDir) && $this->privateDirOk;
-    }
-
-    /**
-     * shell-S39 posture, spelled once per framed store (see
-     * {@see IndexStore::enforcePrivateCacheDir()} — the two bodies are
-     * the same doctrine at the same surface; hoisting them behind a
-     * shared trait is out of this step's locks):
-     *
-     *  - symlink         → refuse (never chmod or cache through a link
-     *                      we did not create — ServeCommand:is_link
-     *                      precedent);
-     *  - missing         → mkdir(0700) + chmod(0700) so the mode is
-     *                      absolute even under a hostile umask, then
-     *                      verify the fresh dir really is 0700;
-     *  - pre-existing    → adopt as-is when already private to us;
-     *                      otherwise strip group/other WRITE (reads
-     *                      are not the forgery vector — write is),
-     *                      re-verify, and switch the store off on any
-     *                      residual doubt.
-     *
-     * "Switch off" is never an error: the pipeline runs exactly as it
-     * does with `--no-cache`, it simply never replays — or writes —
-     * bytes a stranger could have planted.
-     */
-    private function enforcePrivateCacheDir(): void
-    {
-        $dir = $this->cacheDir;
-
-        if (is_link($dir)) {
-            $this->privateDirOk = false;
-            return;
-        }
-
-        if (!is_dir($dir)) {
-            $created = @mkdir($dir, 0o700, true);
-            if (!$created || !is_dir($dir)) {
-                return; // no dir at all — isEnabled()'s is_dir() gate owns that miss
-            }
-            // mkdir's mode argument is a REQUEST the process umask
-            // masks; chmod makes the 0700 intent absolute — then
-            // verify, and treat any doubt as "not ours to trust".
-            @chmod($dir, 0o700);
-            clearstatcache(true, $dir);
-            $mode = @fileperms($dir);
-            $this->privateDirOk = is_int($mode) && ($mode & 0o777) === 0o700;
-            return;
-        }
-
-        clearstatcache(true, $dir);
-        $mode = @fileperms($dir);
-        if (!is_int($mode) || ($mode & 0o022) === 0) {
-            // Already not forgeable; unobservable stats keep the
-            // pre-existing adopt semantics (isEnabled()'s is_dir gate
-            // owns the vanished-path case).
-            return;
-        }
-        @chmod($dir, $mode & ~0o022 & 0o7777);
-        clearstatcache(true, $dir);
-        $after = @fileperms($dir);
-        $this->privateDirOk = is_int($after) && ($after & 0o022) === 0;
     }
 
     /**

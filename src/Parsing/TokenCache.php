@@ -5,6 +5,7 @@ namespace Phpdup\Parsing;
 
 use Composer\InstalledVersions;
 use PhpParser\Token;
+use Phpdup\Persistence\EnforcesPrivateCacheDir;
 use Phpdup\Persistence\SerializedClassAllowList;
 
 /**
@@ -48,6 +49,10 @@ use Phpdup\Persistence\SerializedClassAllowList;
  * Fresh cache dirs are 0700 and blobs are written 0600 (engine-020):
  * cached tokens embed the scanned source verbatim, so group-readable
  * cache files leak secrets and enable poisoning on shared runners.
+ * Since once-S34 (php-dup-finder-once-058) the whole dir-trust posture
+ * is the shared {@see EnforcesPrivateCacheDir} trait — symlinked roots
+ * and group-writable roots are refused exactly like the framed stores,
+ * and a refused root means cache-off, never a failed run.
  *
  * Note: this is intentionally a separate cache from {@see AstCache}.
  * AstCache stores parsed Stmt[] (heavier, fully resolved) while
@@ -56,6 +61,8 @@ use Phpdup\Persistence\SerializedClassAllowList;
  */
 final class TokenCache
 {
+    use EnforcesPrivateCacheDir;
+
     /**
      * Blob storage-format id (engine-S23b's framing + value-object
      * screening generation), not a parser-version claim: since
@@ -103,14 +110,9 @@ final class TokenCache
         private readonly string $cacheDir,
         private readonly ?string $parserVersionOverride = null,
     ) {
-        if ($this->cacheDir !== '' && !is_dir($this->cacheDir)) {
-            @mkdir($this->cacheDir, 0o700, true);
+        if ($this->cacheDir !== '') {
+            $this->enforcePrivateCacheDir();
         }
-    }
-
-    public function isEnabled(): bool
-    {
-        return $this->cacheDir !== '' && is_dir($this->cacheDir);
     }
 
     /**

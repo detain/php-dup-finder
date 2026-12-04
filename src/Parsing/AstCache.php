@@ -5,6 +5,7 @@ namespace Phpdup\Parsing;
 
 use Composer\InstalledVersions;
 use PhpParser\Node;
+use Phpdup\Persistence\EnforcesPrivateCacheDir;
 use Phpdup\Persistence\SerializedClassAllowList;
 
 /**
@@ -40,6 +41,10 @@ use Phpdup\Persistence\SerializedClassAllowList;
  * ASTs embed every string literal of the scanned sources, so a
  * group-readable cache leaks secrets and enables poisoning on shared
  * runners. Shared caches across trust boundaries are unsupported.
+ * Since once-S34 (php-dup-finder-once-058) the whole dir-trust posture
+ * is the shared {@see EnforcesPrivateCacheDir} trait — symlinked roots
+ * and group-writable roots are refused exactly like the framed stores,
+ * and a refused root means cache-off, never a failed run.
  *
  * Because the default `cache_dir` is the relative `.phpdup-cache`, the
  * blob store normally lands INSIDE the scanned tree — so cloning an
@@ -51,6 +56,8 @@ use Phpdup\Persistence\SerializedClassAllowList;
  */
 final class AstCache
 {
+    use EnforcesPrivateCacheDir;
+
     /**
      * Blob storage-format id (the length-framing + recursive-screening
      * generation), NOT a parser-version claim: since engine-S24 every
@@ -103,14 +110,9 @@ final class AstCache
         private readonly string $cacheDir,
         private readonly ?string $parserVersionOverride = null,
     ) {
-        if ($this->cacheDir !== '' && !is_dir($this->cacheDir)) {
-            @mkdir($this->cacheDir, 0o700, true);
+        if ($this->cacheDir !== '') {
+            $this->enforcePrivateCacheDir();
         }
-    }
-
-    public function isEnabled(): bool
-    {
-        return $this->cacheDir !== '' && is_dir($this->cacheDir);
     }
 
     /**
