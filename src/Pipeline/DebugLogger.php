@@ -7,14 +7,27 @@ final class DebugLogger
 {
     /**
      * Handle state machine: null = closed / not yet opened (append may open),
-     * resource = open log file, false = the one open attempt failed —
-     * TERMINAL for this handle lifecycle (append never retries; only a
-     * close + reopen resets it). Every state is destructor-safe: close
-     * only ever runs on a real resource.
+     * resource = open log file, false = the lifecycle is parked terminal —
+     * either the one open attempt failed, or the first mid-run WRITE failed
+     * (once-S90 / php-dup-finder-once-199: disk full, lost mount) after the
+     * single warning was surfaced. Append never retries either way; only a
+     * close + reopen resets it. Every state is destructor-safe: close only
+     * ever runs on a real resource.
      *
      * @var resource|false|null
      */
     private $handle = null;
+
+    /**
+     * Writer for the one-time write-failure warning — php://stderr resolved
+     * lazily by {@see self::errorWriter()}; the property is a test seam so
+     * pins can assert on the ACTUAL writer, not a rendered mirror (same
+     * posture as MlPairClient's once-S70 degrade notice). Left un-narrowed
+     * on purpose: a `resource|null` annotation would invite the static
+     * analyser to collapse it to null, since in-class code only ever READS
+     * it and the resource arrives from outside the class.
+     */
+    private mixed $errorStream = null;
 
     public function __construct(private readonly ?string $path)
     {
@@ -60,9 +73,59 @@ final class DebugLogger
             $this->handle = fopen($this->path, 'ab');
         }
         if ($this->handle === false) {
-            return; // terminal: open failed once — no retry, no warning spam
+            return; // terminal: open failed once, or a write failed — no retry, no warning spam
         }
-        fwrite($this->handle, $message . "\n");
+        $line = $message . "\n";
+        // once-S90 / php-dup-finder-once-199: fwrite's result was ignored, so
+        // a disk that filled mid-run dropped EVERY later entry in silence —
+        // an audit artifact that silently truncates is worse than useless.
+        // The native diagnostic is suppressed because this leg mints its own
+        // single clear warning line (the admission-bypass open leg above
+        // keeps its unsuppressed fopen warning as that rarer event's marker).
+        // `!== strlen` covers all failure shapes: false, 0, and short writes
+        // (a partial line on disk is itself misleading and must disable).
+        $written = @fwrite($this->handle, $line);
+        if ($written !== strlen($line)) {
+            $this->disableAfterFailedWrite();
+        }
+    }
+
+    /**
+     * Park the logger terminal after a failed/short write: flip the handle
+     * state FIRST (so a re-entrant append can never slip through), drop the
+     * dying resource, then surface exactly one warning on stderr naming the
+     * path. Never throws — the logger's whole contract is that a broken
+     * audit channel must not take the diagnosed run down with it.
+     */
+    private function disableAfterFailedWrite(): void
+    {
+        $path = $this->path;
+        $handle = $this->handle;
+        $this->handle = false;
+        if (is_resource($handle)) {
+            @fclose($handle);
+        }
+        $writer = $this->errorWriter();
+        if (is_resource($writer)) {
+            @fwrite($writer, "phpdup: warning: debug log $path write failed — entries may be missing (debug logging disabled for the rest of this run)\n");
+        }
+    }
+
+    /**
+     * Resolve the warning writer: the injected resource when a test (or
+     * embedder) supplied one, else php://stderr — the same "warning on
+     * stderr, run keeps going" channel the ML sidecar notice and scanner
+     * skip notes already use.
+     *
+     * @return resource|null
+     */
+    private function errorWriter()
+    {
+        if (is_resource($this->errorStream)) {
+            return $this->errorStream;
+        }
+        $stderr = @fopen('php://stderr', 'w');
+        return $stderr === false ? null : $stderr;
     }
 
     /**
