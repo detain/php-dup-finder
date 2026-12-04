@@ -8,6 +8,7 @@ use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
 use Phpdup\Extraction\Block;
+use Phpdup\Parsing\CacheBlob;
 use Phpdup\Util\CanonicalNodePool;
 
 /**
@@ -173,6 +174,17 @@ final class Normalizer
      */
     public static function deepClone(Node $node): Node
     {
+        // engine-S15 (engine-017): copyNode() recurses per child slot and
+        // every caller (normalize's :110 preamble, AntiUnifier, the apply
+        // extractor, ShapeFingerprint, the census fold) used to be trusted
+        // to feed bounded trees only. The entry now screens iteratively
+        // against the one shared budget CacheBlob::MAX_DEPTH (via
+        // CacheBlob::exceedsDepth); past it the documented failure is a
+        // loud RuntimeException — never a C-stack crash, never a
+        // silently aliased input masquerading as a clone.
+        if (CacheBlob::exceedsDepth([$node])) {
+            throw new \RuntimeException('Normalizer::deepClone() refuses nodes nesting deeper than CacheBlob::MAX_DEPTH (engine-017 depth pre-flight)');
+        }
         return self::copyNode($node);
     }
 

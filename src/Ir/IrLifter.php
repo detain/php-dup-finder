@@ -19,6 +19,7 @@ use Phpdup\Ir\Nodes\ReturnIr;
 use Phpdup\Ir\Nodes\VarIr;
 use Phpdup\Normalization\DbOpRegistry;
 use Phpdup\Normalization\SqlTableExtractor;
+use Phpdup\Parsing\CacheBlob;
 
 /**
  * Lifts a PhpParser AST node into the phpdup IR.
@@ -41,6 +42,9 @@ use Phpdup\Normalization\SqlTableExtractor;
  * programmer bugs in any `\Exception` branch propagate loudly
  * instead of hiding as a silent fallback. Refused lifts are
  * observable via {@see liftRefusals()} / {@see lastLiftError()}.
+ * Over-depth inputs are refused at the entry by the engine-S15
+ * pre-flight (shared budget `CacheBlob::MAX_DEPTH`) through the
+ * same observable seam — the `\Error` catch is not the depth gate.
  *
  * **Determinism**
  *
@@ -54,7 +58,7 @@ use Phpdup\Normalization\SqlTableExtractor;
  */
 final class IrLifter
 {
-    /** @var int<0, max> Count of \Error-family lifts refused since construction. */
+    /** @var int<0, max> Count of refused lifts (\Error-family or the engine-017 depth gate) since construction. */
     private int $refusalCount = 0;
 
     /** Message of the most recent refused lift, for observability. */
@@ -68,6 +72,19 @@ final class IrLifter
     /** Top-level entry point: lift an AST node into IR. Returns null on failure. */
     public function lift(Node $node): ?IrNode
     {
+        // engine-S15 (engine-017): depth pre-flight at the entry, ahead
+        // of the liftNode recursion. The screening is iterative (via
+        // CacheBlob::exceedsDepth against the one shared budget
+        // CacheBlob::MAX_DEPTH), so a hostile chain is refused through
+        // the same observable seam as every other lift refusal — the
+        // \Error catch below is NO LONGER load-bearing for depth: it
+        // could not catch a C-stack crash anyway, and past-budget
+        // inputs now never reach the recursion at all.
+        if (CacheBlob::exceedsDepth([$node])) {
+            $this->refusalCount++;
+            $this->lastLiftError = 'IrLifter::lift() refuses nodes nesting deeper than CacheBlob::MAX_DEPTH (engine-017 depth pre-flight)';
+            return null;
+        }
         try {
             return $this->liftNode($node);
         } catch (\Error $error) {
@@ -81,7 +98,7 @@ final class IrLifter
         }
     }
 
-    /** Number of \Error-family lifts this instance has refused (observability hook). */
+    /** Number of lifts this instance has refused (\Error-family or the depth pre-flight). */
     public function liftRefusals(): int
     {
         return $this->refusalCount;

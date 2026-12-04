@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Util;
 
 use PhpParser\Node;
+use Phpdup\Parsing\CacheBlob;
 
 /**
  * Serializes a PhpParser AST to a deterministic, prefix-free token stream.
@@ -96,6 +97,18 @@ final class AstSerializer
     /** @return list<string> */
     public static function tokens(Node $node): array
     {
+        // engine-S15 (engine-017): self-defending decoder. walk()
+        // recurses per child slot; it used to rely on its feeding chain
+        // (the maxSize ceiling) for depth safety. The entry now screens
+        // iteratively against the one shared budget CacheBlob::MAX_DEPTH
+        // (via CacheBlob::exceedsDepth) and refuses loudly — the
+        // documented failure below — instead of ever entering the
+        // C-stack recursion zone on a hostile input. Honest pipeline
+        // inputs are already depth-gated at admission (BlockExtractor),
+        // so this arm never fires on accepted corpora.
+        if (CacheBlob::exceedsDepth([$node])) {
+            throw new \RuntimeException('AstSerializer::tokens() refuses nodes nesting deeper than CacheBlob::MAX_DEPTH (engine-017 depth pre-flight)');
+        }
         $out = [];
         self::walk($node, $out);
         return $out;
@@ -108,9 +121,10 @@ final class AstSerializer
         // descends iteratively) segfaulted the worker here before the
         // BlockExtractor size ceiling could reject the oversized node.
         // Iterative stack walk; the count is byte-for-byte what countWalk()
-        // produced. tokens()/walk() stays recursive on purpose: it only ever
-        // runs on blocks the maxSize ceiling (800 nodes) already admitted,
-        // so its depth is bounded by construction.
+        // produced. tokens()/walk() stays recursive, but since engine-S15
+        // (engine-017) it is bounded by its OWN entry pre-flight against
+        // CacheBlob::MAX_DEPTH — the decoder no longer trusts the feeding
+        // chain's maxSize ceiling for stack safety.
         $count = 0;
         $stack = [$node];
         while ($stack !== []) {

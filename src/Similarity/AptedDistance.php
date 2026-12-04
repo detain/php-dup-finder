@@ -5,6 +5,7 @@ namespace Phpdup\Similarity;
 
 use PhpParser\Node;
 use Phpdup\Fingerprint\ShapeletSketch;
+use Phpdup\Parsing\CacheBlob;
 use Phpdup\Util\AstSerializer;
 use Phpdup\Util\IdentifierIds;
 
@@ -94,7 +95,7 @@ final class AptedDistance
     private int $tupleMemoHits = 0;
     /** @var int DP-input tuple memo lookups that computed a fresh entry */
     private int $tupleMemoCold = 0;
-    /** @var int pairs refused by a pre-DP gate (size delta / sketch bound) */
+    /** @var int pairs refused by a pre-DP gate (size delta / sketch bound / depth pre-flight) */
     private int $gateRefusals = 0;
     /** @var int pairs refused because their true distance exceeded the budget band */
     private int $bandRefusals = 0;
@@ -104,6 +105,9 @@ final class AptedDistance
 
     /** @var \SplObjectStorage<Node, int> 64-bit shapelet sketch per tree root */
     private \SplObjectStorage $sketchMemo;
+
+    /** @var \SplObjectStorage<Node, bool> depth pre-flight verdict per tree root (engine-017) */
+    private \SplObjectStorage $depthMemo;
 
     /** @var \SplObjectStorage<Node, array{labels: list<string>, ll: list<int>, kr: list<int>, costs: list<int>, worst: int}> */
     private \SplObjectStorage $tupleMemo;
@@ -123,6 +127,7 @@ final class AptedDistance
         $this->unnumbered = $unnumbered;
         $this->countMemo  = new \SplObjectStorage();
         $this->sketchMemo = new \SplObjectStorage();
+        $this->depthMemo  = new \SplObjectStorage();
         $this->tupleMemo  = new \SplObjectStorage();
     }
 
@@ -142,10 +147,11 @@ final class AptedDistance
      * engine-S09 r1 (LOW-3): make the memo paths and the two refusal
      * sources observable. "hits" counts tuple-memo lookups served from a
      * cached entry, "cold" counts lookups that computed a fresh entry;
-     * "gate" counts pre-DP refusals (size delta / sketch bound),
-     * "band" counts OVER_BUDGET refusals from the banded DP. A pin that
-     * must prove a cache-hit pair went through the SAME gate as a cold
-     * one reads these instead of trusting a symmetric 0.0 == 0.0.
+     * "gate" counts pre-DP refusals (size delta / sketch bound / depth
+     * pre-flight), "band" counts OVER_BUDGET refusals from the banded DP.
+     * A pin that must prove a cache-hit pair went through the SAME gate
+     * as a cold one reads these instead of trusting a symmetric
+     * 0.0 == 0.0.
      *
      * @return array{hits: int, cold: int, gate: int, band: int}
      */
@@ -167,6 +173,21 @@ final class AptedDistance
      */
     public function similarity(Node $a, Node $b, float $threshold = 0.0): float
     {
+        // engine-S15 (engine-017): depth pre-flight, FIRST gate at the
+        // public entry. flatten()/ted() recurse per child slot and this
+        // class used to survive deep input only by caller convention
+        // (the BlockExtractor prune + 800-node ceiling). The decoder now
+        // defends itself: an input nesting deeper than the one shared
+        // budget CacheBlob::MAX_DEPTH is refused here — iteratively, via
+        // CacheBlob::exceedsDepth, so the refusal check itself can never
+        // reach the C stack — and never enters the recursive walks. The
+        // refuse value is REFUSE, the same skip grammar
+        // Clusterer/PairScoreWorker already apply to gate refusals.
+        if ($this->depthExceeded($a) || $this->depthExceeded($b)) {
+            $this->gateRefusals++;
+            return self::REFUSE;
+        }
+
         // The ONE budget-band gate (engine-S09 r1, MEDIUM-1): evaluated at
         // the top of EVERY entry path — cold or memo-warm — before the
         // tuple/sketch memos can serve a pair. A pair of over-budget
@@ -254,6 +275,22 @@ final class AptedDistance
         $sketch = ShapeletSketch::sketch($node);
         $this->sketchMemo[$node] = $sketch;
         return $sketch;
+    }
+
+    /**
+     * Memoised depth pre-flight verdict (engine-017): one iterative walk
+     * per distinct root object against the shared budget
+     * CacheBlob::MAX_DEPTH, not one per candidate pair — same engine-009
+     * memo rationale as countOf()/sketchOf(), same immutability contract.
+     */
+    private function depthExceeded(Node $node): bool
+    {
+        if ($this->depthMemo->offsetExists($node)) {
+            return $this->depthMemo[$node];
+        }
+        $over = CacheBlob::exceedsDepth([$node]);
+        $this->depthMemo[$node] = $over;
+        return $over;
     }
 
     /**
