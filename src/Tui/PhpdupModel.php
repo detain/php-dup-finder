@@ -350,10 +350,11 @@ final class PhpdupModel implements Model, ProgressListener
             // once-S07 (php-dup-finder-once-007): a pump that dies is a FAILURE,
             // not a completion. Record the raw halt fact (panel + exit code read
             // it), and route the breadcrumb toast through ViewState's display
-            // door so the text is sanitized-and-clipped on the way in.
+            // door so the text is sanitized-and-clipped on the way in — stamped
+            // on the model's clock so the paint can expire it (once-S63).
             $this->pipelineError = $e->getMessage();
             $this->pipelineErrorClass = $e::class;
-            $this->viewState->pushToast('Pipeline error: ' . $e->getMessage());
+            $this->viewState->pushToast('Pipeline error: ' . $e->getMessage(), ($this->nowSeconds)());
             $this->iterator = null;
             $this->viewState->analysisComplete = true;
             $this->freezeElapsed(); // once-S96: a halt ends the run — the clock stops with it
@@ -634,18 +635,27 @@ final class PhpdupModel implements Model, ProgressListener
             : '';
 
         $paneBlock = $panes->render($cols, $paneRows);
-        $compose   = fn(string $status, string $spark, string $helpRow): string =>
+
+        // once-S63 (php-dup-finder-once-132): toasts drain-and-paint on every
+        // render — the aged rows leave memory here, the fresh ones arrive on
+        // screen. Computing it BEFORE the clamp arms means the drain happens
+        // even on frames where the rows are later dropped: eviction is a
+        // queue duty, not a decoration.
+        $toasts    = $this->renderToasts($cols);
+
+        $compose   = fn(string $status, string $spark, string $helpRow, string $toastRows): string =>
             $banner . "\n\n"
             . $errPanel
             . $paneBlock . "\n"
-            . $verdict . $status . $spark . $detail . $helpRow;
+            . $verdict . $status . $spark . $detail . $toastRows . $helpRow;
 
-        $body = $compose($statusLine, $this->renderTimingsSparkline($cols), $help);
+        $body = $compose($statusLine, $this->renderTimingsSparkline($cols), $help, $toasts);
 
         // Vertical clamp that CLAMPS (once-070): too many rows scrolls the
         // terminal and tears the layout below just as badly as too-wide rows
         // wrap. Auxiliary rows drop in least-important order — help, then
-        // sparkline, then live status — until the paint fits the screen.
+        // toasts, then sparkline, then live status — until the paint fits
+        // the screen.
         // The halt panel, banner, one pane row and the detail/tip row are
         // the irreducible honest frame (5 rows: banner + blank + pane +
         // detail head + continuation, plus one per error-panel row) and are
@@ -655,13 +665,16 @@ final class PhpdupModel implements Model, ProgressListener
         $census  = static fn(string $b): int => $b === '' ? 0 : count(explode("\n", rtrim($b, "\n")));
         $floor   = 5 + $errRows + ($verdict !== '' ? 1 : 0); // verdict row is never droppable (once-S96)
         if ($census($body) > max($rows, $floor)) {
-            $body = $compose($statusLine, $this->renderTimingsSparkline($cols), '');
+            $body = $compose($statusLine, $this->renderTimingsSparkline($cols), '', $toasts);
         }
         if ($census($body) > max($rows, $floor)) {
-            $body = $compose($statusLine, '', '');
+            $body = $compose($statusLine, $this->renderTimingsSparkline($cols), '', '');
         }
         if ($census($body) > max($rows, $floor)) {
-            $body = $compose('', '', '');
+            $body = $compose($statusLine, '', '', '');
+        }
+        if ($census($body) > max($rows, $floor)) {
+            $body = $compose('', '', '', '');
         }
         return $body;
     }
@@ -670,6 +683,29 @@ final class PhpdupModel implements Model, ProgressListener
     private function countRows(string $fragment): int
     {
         return $fragment === '' ? 0 : count(explode("\n", rtrim($fragment, "\n")));
+    }
+
+    /**
+     * Toast rows for this paint (once-S63, php-dup-finder-once-132): drains
+     * the expired entries out of ViewState and renders the survivors on the
+     * theme's warn channel — the end of the queue's write-only mode, the
+     * "users see none of it" leg of the finding. Entries were clipped at
+     * enqueue time to the width that was live THEN; each row re-clips to the
+     * CURRENT viewport so a resize mid-window cannot make a toast wider than
+     * the screen (once-070's clamp discipline applies to late arrivals too).
+     */
+    private function renderToasts(int $cols): string
+    {
+        $out = '';
+        foreach ($this->viewState->drainToasts(($this->nowSeconds)()) as $toast) {
+            // Each row opens with its own newline: the detail/tip row above
+            // carries no terminator (helpLine follows the same lead-with-\n
+            // discipline), so a toast appended bare would ride into that
+            // row and double its width. The indent rides INSIDE the clip
+            // (the tipLine law): a pad that cannot fit is a wrap in disguise.
+            $out .= "\n" . $this->theme->warn->render(ViewState::clipToCells('  ' . $toast, $cols));
+        }
+        return $out;
     }
 
     /**

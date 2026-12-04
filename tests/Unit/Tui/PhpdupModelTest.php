@@ -414,7 +414,7 @@ final class PhpdupModelTest extends TestCase
 
         $toasts = $model->viewState->toastQueue;
         $this->assertNotSame([], $toasts, 'halt leaves a toast breadcrumb');
-        $this->assertStringContainsString('Pipeline error: TED budget blown', $toasts[count($toasts) - 1]);
+        $this->assertStringContainsString('Pipeline error: TED budget blown', $toasts[count($toasts) - 1]['text']);
     }
 
     /**
@@ -551,10 +551,79 @@ final class PhpdupModelTest extends TestCase
         $this->assertStringContainsString("\u{FFFD}", $body, 'ESC/NUL render as the shared substitute marker');
         $this->assertStringContainsString('^G', $body, 'BEL renders as caret notation');
 
-        $toast = $model->viewState->toastQueue[count($model->viewState->toastQueue) - 1];
+        $toast = $model->viewState->toastQueue[count($model->viewState->toastQueue) - 1]['text'];
         $this->assertStringNotContainsString("\x1b", $toast);
         $this->assertStringNotContainsString("\x00", $toast);
         $this->assertStringContainsString('Pipeline error: boom', $toast);
+    }
+
+    /**
+     * once-S63 (php-dup-finder-once-132), render leg: the halt breadcrumb is
+     * PAINTED inside its time-box and the paint that finds it aged evicts it
+     * from memory — write-only mode ended. The panel above carries the halt
+     * permanently; the toast is the transient echo, and now it is transient
+     * ON SCREEN instead of permanent in a queue nobody drained.
+     */
+    public function testHaltToastRendersThenExpiresFromTheQueue(): void
+    {
+        $now = 500.0;
+        $clock = static function () use (&$now): float { return $now; };
+        $model = new PhpdupModel(
+            new PipelineState(Config::defaults([__DIR__])),
+            new ViewState(),
+            TuiRunner::resolveTheme('plain'),
+            static fn(): array => [
+                (static function (): \Generator {
+                    yield Stage::Scanning;
+                    throw new \RuntimeException('clocked halt');
+                })(),
+                new PipelineState(Config::defaults([__DIR__])),
+            ],
+            $clock,
+        );
+        $model->init();
+        $model->update(new StagePumpedMsg()); // rewind → first yield
+        $model->update(new StagePumpedMsg()); // advance → throw → halt
+
+        $this->assertStringContainsString(
+            'Pipeline error: clocked halt',
+            $model->view()->body,
+            'once-132: the breadcrumb the user never saw is now ON the screen',
+        );
+
+        $now += ViewState::TOAST_TTL_SECONDS; // the display window closes
+        $body = $model->view()->body;
+        $this->assertStringNotContainsString('Pipeline error:', $body, 'an expired toast stops painting');
+        $this->assertStringContainsString('✗ phpdup: clocked halt', $body, 'the halt panel keeps its permanent voice');
+        $this->assertSame([], $model->viewState->toastQueue, '…and the paint drained it from memory');
+    }
+
+    /**
+     * once-S63 (php-dup-finder-once-132), count-bound leg at the production
+     * door: sixty watch-mode halt/restart cycles — the exact churn shape the
+     * finding named — leave the queue AT the ceiling, never past it. Memory
+     * stays flat because the queue is the growth vector and it is bounded.
+     */
+    public function testWatchModeHaltChurnStopsAtTheToastCeiling(): void
+    {
+        $model = $this->buildThrowingModel(new \RuntimeException('watch keeps crashing'));
+        $model->init();
+        for ($cycle = 0; $cycle < 60; $cycle++) {
+            $model->update(new StagePumpedMsg()); // rewind → first yield
+            $model->update(new StagePumpedMsg()); // advance → second yield
+            $model->update(new StagePumpedMsg()); // advance → throw → halt breadcrumb
+            $this->assertLessThanOrEqual(
+                ViewState::TOAST_QUEUE_CEILING,
+                count($model->viewState->toastQueue),
+                'every halt tops out at the ceiling — the unbounded vector is closed',
+            );
+            $model->update(new RestartPipelineMsg(reload: $cycle + 1));
+        }
+        $this->assertCount(
+            ViewState::TOAST_QUEUE_CEILING,
+            $model->viewState->toastQueue,
+            'after 60 failures the queue sits AT the ceiling, not at 60',
+        );
     }
 
     /**

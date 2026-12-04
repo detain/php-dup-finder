@@ -66,7 +66,21 @@ final class ViewState
 
     public bool $helpExpanded = false;
 
-    /** @var list<string> One-line toast queue; renderer is responsible for evicting expired entries. */
+    /** Seconds a toast stays paintable after enqueue — the time-box of the render. */
+    public const TOAST_TTL_SECONDS = 5.0;
+
+    /** Hard count ceiling on the queue: sustained failure tops out here, never grows. */
+    public const TOAST_QUEUE_CEILING = 5;
+
+    /**
+     * One-line toast queue, oldest first. Each entry is display-safe text
+     * stamped with its enqueue time: {@see self::pushToast()} bounds the
+     * count at {@see self::TOAST_QUEUE_CEILING} and the renderer drains the
+     * aged rows through {@see self::drainToasts()} — the queue's write-only
+     * era ended with php-dup-finder-once-132.
+     *
+     * @var list<array{text:string, at:float}>
+     */
     public array $toastQueue = [];
 
     public int $cols = 80;
@@ -328,12 +342,53 @@ final class ViewState
      * Guarded enqueue for the one-line toast queue: the message is
      * display-sanitized and clipped to the current viewport width on the way
      * in, so a scanned path or exception text can never drive the terminal
-     * later, at paint time. Direct writes to {@see self::$toastQueue} bypass
-     * this door and are the residual the PhpdupModel wiring closes.
+     * later, at paint time. The entry is stamped with the caller's $now —
+     * the model's injected clock is the time source; ViewState never reads
+     * one — and the queue is trimmed to {@see self::TOAST_QUEUE_CEILING}
+     * with the newest winning, which is the count-bound that closes
+     * watch-mode's unbounded growth (php-dup-finder-once-132). Direct writes
+     * to {@see self::$toastQueue} bypass this door and are the residual the
+     * PhpdupModel wiring closes.
      */
-    public function pushToast(string $message): void
+    public function pushToast(string $message, float $now): void
     {
-        $this->toastQueue[] = self::displayLabel($message, max(1, $this->cols));
+        $this->toastQueue[] = [
+            'text' => self::displayLabel($message, max(1, $this->cols)),
+            'at'   => $now,
+        ];
+        $excess = count($this->toastQueue) - self::TOAST_QUEUE_CEILING;
+        if ($excess <= 0) {
+            return;
+        }
+        array_splice($this->toastQueue, 0, $excess);
+    }
+
+    /**
+     * Paint-time drain (php-dup-finder-once-132): entries whose display
+     * window has closed are EVICTED, not merely hidden, and the surviving
+     * texts return oldest-first for the renderer. A survivor stays queued —
+     * the toast is time-boxed, not consume-once — so repeated paints inside
+     * the window show the same row, while memory stops being responsible
+     * for anything already too old to see.
+     *
+     * @return list<string>
+     */
+    public function drainToasts(float $now): array
+    {
+        if ($this->toastQueue === []) {
+            return [];
+        }
+        $survivors = [];
+        $texts     = [];
+        foreach ($this->toastQueue as $toast) {
+            if ($now - $toast['at'] >= self::TOAST_TTL_SECONDS) {
+                continue;
+            }
+            $survivors[] = $toast;
+            $texts[]     = $toast['text'];
+        }
+        $this->toastQueue = $survivors;
+        return $texts;
     }
 
     /**

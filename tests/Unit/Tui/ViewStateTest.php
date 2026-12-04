@@ -177,21 +177,103 @@ final class ViewStateTest extends TestCase
     {
         $vs = new ViewState();
         $vs->cols = 20;
-        $vs->pushToast('x' . str_repeat('y', 60) . "\x1b[200~done");
+        $vs->pushToast('x' . str_repeat('y', 60) . "\x1b[200~done", 100.0);
 
         $this->assertCount(1, $vs->toastQueue);
         $entry = $vs->toastQueue[0];
-        $this->assertStringNotContainsString("\x1b", $entry, 'a toast can never carry a raw escape at paint time');
-        $this->assertLessThanOrEqual(20, mb_strwidth($entry, 'UTF-8'));
-        $this->assertStringEndsWith('…', $entry);
+        $this->assertSame(
+            100.0,
+            $entry['at'],
+            'once-S63: entries are stamped on the caller-supplied clock — expiry needs a time to age from',
+        );
+        $this->assertStringNotContainsString("\x1b", $entry['text'], 'a toast can never carry a raw escape at paint time');
+        $this->assertLessThanOrEqual(20, mb_strwidth($entry['text'], 'UTF-8'));
+        $this->assertStringEndsWith('…', $entry['text']);
     }
 
     public function testPushToastRespectsZeroColsFloor(): void
     {
         $vs = new ViewState();
         $vs->cols = 0;
-        $vs->pushToast('hello world');
-        $this->assertSame('…', $vs->toastQueue[0], 'a degenerate viewport still emits a safe single cell');
+        $vs->pushToast('hello world', 100.0);
+        $this->assertSame('…', $vs->toastQueue[0]['text'], 'a degenerate viewport still emits a safe single cell');
+    }
+
+    /**
+     * once-S63 (php-dup-finder-once-132) acceptance, count-bound leg: under
+     * sustained failures the queue REACHES the ceiling and stops there —
+     * the oldest evict first, the newest win. Watch mode's growth vector
+     * dies at this door.
+     */
+    public function testPushToastEvictsOldestAtTheCeiling(): void
+    {
+        $vs = new ViewState();
+        $vs->cols = 40;
+        $total = ViewState::TOAST_QUEUE_CEILING + 25;
+        for ($i = 0; $i < $total; $i++) {
+            $vs->pushToast('toast ' . $i, 100.0 + $i * 0.001); // all inside the TTL window
+        }
+        $this->assertCount(
+            ViewState::TOAST_QUEUE_CEILING,
+            $vs->toastQueue,
+            'sustained failure tops out at the ceiling — the queue can never grow past it',
+        );
+        $this->assertSame('toast 25', $vs->toastQueue[0]['text'], 'the oldest are evicted first');
+        $this->assertSame(
+            'toast ' . ($total - 1),
+            $vs->toastQueue[ViewState::TOAST_QUEUE_CEILING - 1]['text'],
+            'the newest always survives',
+        );
+    }
+
+    /**
+     * once-S63, expiry leg: the paint-time drain EVICTS aged rows (memory
+     * stops carrying what the screen may no longer show) and keeps
+     * survivors queued — time-boxed render, not consume-once.
+     */
+    public function testDrainToastsEvictsExpiredAndReturnsSurvivors(): void
+    {
+        $vs = new ViewState();
+        $vs->pushToast('aged', 10.0);
+        $vs->pushToast('fresh', 10.0 + ViewState::TOAST_TTL_SECONDS - 0.01);
+
+        $this->assertSame(
+            ['fresh'],
+            $vs->drainToasts(10.0 + ViewState::TOAST_TTL_SECONDS),
+            'exactly-TTL is aged out; the survivor paints again next frame',
+        );
+        $this->assertCount(1, $vs->toastQueue, 'an expired toast leaves memory at the drain, not just the screen');
+
+        $this->assertSame([], $vs->drainToasts(9999.0), 'the window closes on the survivor too');
+        $this->assertSame([], $vs->toastQueue, 'the queue drains fully — nothing is held past its time-box');
+        $this->assertSame([], $vs->drainToasts(10000.0), 'an already-empty drain is an honest early zero');
+    }
+
+    /**
+     * once-S63, flat-memory leg: 1000 failures with a paint between each —
+     * the queue never exceeds the ceiling and no aged entry survives its
+     * window. This is the churn shape the finding's watch mode produced.
+     */
+    public function testToastQueueStaysFlatUnderChurn(): void
+    {
+        $vs = new ViewState();
+        $vs->cols = 60;
+        $peak = 0;
+        for ($i = 0; $i < 1000; $i++) {
+            $vs->pushToast('watch-mode failure ' . $i, 100.0 + $i);
+            $peak = max($peak, count($vs->toastQueue)); // pre-drain: push-side bound must hold on its own
+            $peak = max($peak, count($vs->drainToasts(100.0 + $i + 0.5)));
+        }
+        $this->assertLessThanOrEqual(
+            ViewState::TOAST_QUEUE_CEILING,
+            $peak,
+            'the queue never exceeds the ceiling, with or without a paint between failures — memory is flat by two independent doors',
+        );
+        $this->assertCount(
+            ViewState::TOAST_QUEUE_CEILING,
+            $vs->toastQueue,
+            'only the still-inside-the-window freshest entries remain',
+        );
     }
 
     // ---- php-dup-finder-once-070: clamps that clamp, cell-aware widths ----
