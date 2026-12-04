@@ -196,10 +196,10 @@ Content-Type: application/json
 
 - Each `pairs` entry is ONE combined vector, the same shape
   `/score-pair` takes, listed in request order.
-- `results` is CONTRACTUALLY ORDERED: entry *i* answers pair *i*, and
-  it must be a sequential JSON list of exactly as many entries as were
-  requested — a miscounted or reordered response is voided whole
-  because consumers index it positionally (engine-S20, alignment).
+- `results` is contractually ORDERED: entry *i* answers pair *i*, and it
+  must be a sequential JSON list of exactly as many entries as were
+  requested — a miscounted or non-list response is voided whole because
+  the client consumes it positionally (engine-S20).
 - Each entry is either a named object (`similarity`, `confidence`) or
   a positional list whose FIRST TWO elements are those numbers
   (trailing fields are ignored). A malformed entry — not an array, too
