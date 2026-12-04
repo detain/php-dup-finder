@@ -517,6 +517,18 @@ HELP;
             $output->setDecorated(false);
         }
 
+        // once-S65 (php-dup-finder-once-134 + once-228): the width boot —
+        // the one sugar-cli WidthProbe read for this process happens HERE,
+        // at the command boundary, and CliReporter memoizes it for every
+        // report this run renders. Before this step the reporter probed per
+        // render: a `tput cols` shell_exec on each report (once-228), an
+        // unportable leg on Windows (once-134), and a floor-20 rejection
+        // that discarded truthful narrow terminals into a hard 100. The
+        // boot is order-invariant (lazy render-side boot is identical in
+        // value); it sits here so the read is visibly a process-boundary
+        // event, matching the probe's env-only semantics.
+        \Phpdup\Reporting\CliReporter::bootTerminalWidth();
+
         $admitted = $this->admitAnalysis($input, $output);
         if (isset($admitted['code'])) {
             return $admitted['code'];

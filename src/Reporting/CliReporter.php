@@ -12,6 +12,7 @@ use Phpdup\Util\ControlText;
 use Phpdup\Util\CountPhrase;
 use SugarCraft\Core\Util\Color;
 use SugarCraft\Cli\Banner;
+use SugarCraft\Cli\Internal\WidthProbe;
 use SugarCraft\Cli\Section;
 use SugarCraft\Cli\StatusLine;
 use SugarCraft\Cli\Theme;
@@ -46,6 +47,27 @@ final class CliReporter
     public const VERBOSITY_CLUSTERS     = 'clusters';     // banner + per-cluster one-liner list, no inner details
     public const VERBOSITY_SUMMARY_ONLY = 'summary-only'; // banner + final summary only
 
+    /**
+     * The process-wide memo for the terminal width (once-S65): resolved by
+     * the first read, reused by every later one. null = not booted yet.
+     */
+    private static ?int $bootedWidth = null;
+
+    /**
+     * Test seam for the width boot (once-S65): when installed,
+     * {@see self::resolveWidth()} asks this closure instead of the real
+     * sugar-cli probe, so a test can COUNT the reads (memoization becomes
+     * directly observable: N boots, one call) and drive the unresolvable
+     * leg without scrubbing the environment. A null return from the seam
+     * means "the environment advertises nothing" and falls to the same
+     * WidthProbe::FALLBACK as the real arm. Production never installs it;
+     * tests MUST restore null in a finally — same discipline as
+     * {@see \Phpdup\Parallel\WorkerPool::setAvailabilityProbe()}.
+     *
+     * @var (\Closure(): ?int)|null
+     */
+    private static ?\Closure $widthProbeSeam = null;
+
     public function __construct(
         private readonly string $verbosity = self::VERBOSITY_FULL,
     ) {
@@ -58,7 +80,7 @@ final class CliReporter
     {
         $decorated = $out->isDecorated();
         $theme = $decorated ? Theme::ansi() : Theme::plain();
-        $width = self::terminalWidth();
+        $width = self::bootTerminalWidth();
         $clusters = $report->clusters;
         // One advisor per render so composer manifests are read once (item 5.3).
         $advisor = new PlacementAdvisor($report->config->paths);
@@ -660,15 +682,56 @@ final class CliReporter
         return ControlText::substitute($text);
     }
 
-    private static function terminalWidth(): int
+    /**
+     * The one width read of this process (once-S65, php-dup-finder-once-134
+     * + once-228): memoized on first boot, so the Command.php process-boundary
+     * call and every report rendered afterwards share one value even if the
+     * environment changes mid-run.
+     *
+     * The retired arm shell_exec'd `tput cols` on EVERY call (once-228: a
+     * subprocess per report), discarded truthful <20 readings in favour of a
+     * hard 100, and was Windows-hostile (no tput there — once-134). The
+     * sugar-cli WidthProbe answers from the exported COLUMNS (getenv, then
+     * $_ENV, then $_SERVER) without ever touching a device or a child
+     * process, and it is the same source Section/HelpText already resolve
+     * their AutoWidth through — one width policy, one home. Any reading it
+     * resolves is HONORED, including a narrow one (10 cells is the truth,
+     * not a floor violation); only an absent/blank/non-numeric/below-one
+     * COLUMNS falls to WidthProbe::FALLBACK (80), the kit-wide last resort,
+     * replacing the old hard 100.
+     */
+    public static function bootTerminalWidth(): int
     {
-        $cols = (int)getenv('COLUMNS');
-        if ($cols > 20) return $cols;
-        if (function_exists('shell_exec')) {
-            $size = @shell_exec('tput cols 2>/dev/null');
-            $size = $size === null ? 0 : (int)trim($size);
-            if ($size > 20) return $size;
+        return self::$bootedWidth ??= self::resolveWidth();
+    }
+
+    /**
+     * Install the width-probe seam (see $widthProbeSeam); pass null to
+     * restore the real WidthProbe read. Either swap invalidates the memo,
+     * so the next boot re-resolves against the installed arm — the pool-
+     * style discipline keeps the whole surface testable without leaking
+     * state between pins.
+     *
+     * @param (\Closure(): ?int)|null $probe
+     */
+    public static function setWidthProbe(?\Closure $probe): void
+    {
+        self::$widthProbeSeam = $probe;
+        self::$bootedWidth    = null;
+    }
+
+    /**
+     * One WidthProbe read (or, under test, one seam call). The probe itself
+     * never shells out and never opens a device, so this is pure environment
+     * reading — which is exactly why memoizing it is free.
+     */
+    private static function resolveWidth(): int
+    {
+        $seam = self::$widthProbeSeam;
+        if ($seam !== null) {
+            return $seam() ?? WidthProbe::FALLBACK;
         }
-        return 100;
+
+        return WidthProbe::columns() ?? WidthProbe::FALLBACK;
     }
 }
