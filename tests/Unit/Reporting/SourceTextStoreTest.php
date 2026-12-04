@@ -18,9 +18,11 @@ use Phpdup\Util\LineRange;
 
 /**
  * output-038: the shared per-run source-text store — one read path, an
- * honest unavailable posture, and FileScanner-style symlink confinement on
+ * honest unavailable posture, and FileScanner-style root confinement on
  * the READ side (the durable fix behind the FOLLOW_SYMLINKS root-cause row
- * the shell group shares with output-010).
+ * the shell group shares with output-010). output-009 extends the
+ * confinement to literal (identity-realpath) out-of-root paths when roots
+ * are configured — the cache-replay / hand-built-block threat class.
  */
 final class SourceTextStoreTest extends TestCase
 {
@@ -146,6 +148,52 @@ final class SourceTextStoreTest extends TestCase
         $store = new SourceTextStore([], warnOnSkip: false);
         $this->assertSame(['<?php', 'plain-content', ''], $store->lines($link), 'roots empty = confinement undecidable, reads proceed');
         $this->assertSame([], $store->skipNotes());
+    }
+
+    public function testCanonicalLiteralOutsideEveryRootIsRefusedAndNoted(): void
+    {
+        $root = $this->tmp . '/root';
+        // The /etc/passwd shape under a temp-root fixture: an existing
+        // absolute path already in canonical form (identity-realpath, no
+        // link in its chain) sitting outside every configured root — the
+        // class a cluster-cache replay or a hand-built library block
+        // carries. output-009: divergence is no longer the trigger.
+        $outside = $this->tmp . '/outside.php';
+        file_put_contents($outside, "<?php\nprivate-content\n");
+        $this->assertSame($outside, realpath($outside), 'fixture: path is identity-realpath');
+
+        $store = new SourceTextStore([$root], warnOnSkip: false);
+        $this->assertNull($store->lines($outside));
+        $this->assertSame(SourceTextStore::REASON_ESCAPE, $store->reason($outside));
+        $this->assertSame(0, $store->readCount(), 'the refusal lands before any read — no content is ever slurped');
+        $this->assertSame(
+            ["skipped out-of-root path {$outside} (target escapes the scan root)"],
+            $store->skipNotes(),
+            'the sink carries the refusal note and nothing else',
+        );
+
+        $this->assertNull($store->lines($outside));
+        $this->assertCount(1, $store->skipNotes(), 'the refusal is negative-cached like any other');
+    }
+
+    public function testCanonicalLiteralInsideAnyConfiguredRootReadsNormally(): void
+    {
+        // Contrast case for output-009: the same canonical-literal shape
+        // INSIDE a root is what the walk itself emits and must read
+        // untouched; with several roots, containment in ANY root admits.
+        $rootA = $this->tmp . '/root';
+        $rootB = $this->tmp . '/other';
+        mkdir($rootB, 0o775, true);
+        $insideA = $rootA . '/a.php';
+        $insideB = $rootB . '/b.php';
+        file_put_contents($insideA, "<?php\nalpha\n");
+        file_put_contents($insideB, "<?php\nbeta\n");
+
+        $store = new SourceTextStore([$rootA, $rootB], warnOnSkip: false);
+        $this->assertSame(['<?php', 'alpha', ''], $store->lines($insideA));
+        $this->assertSame(['<?php', 'beta', ''], $store->lines($insideB));
+        $this->assertSame([], $store->skipNotes());
+        $this->assertSame(2, $store->readCount());
     }
 
     public function testDanglingSymlinkRefusesWithUnresolvedReason(): void

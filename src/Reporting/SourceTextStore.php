@@ -27,21 +27,27 @@ namespace Phpdup\Reporting;
  *    that changed under the run (edited tree, watch-loop reprieve) is
  *    re-read rather than served stale. A cached hit with an unchanged
  *    stamp costs one stat, never a read.
- *  - **symlink confinement on reads** (output-048, read-side half of the
- *    durable FOLLOW_SYMLINKS root cause): each lookup canonicalizes via
- *    `realpath()` and, when the path diverges from its canonical form
- *    (a link anywhere in its chain — planted after the scan, replayed
- *    from a cluster cache, or hand-built by a library caller), refuses
- *    the read when the resolved target escapes every configured scan
- *    root, re-enters a root, or does not resolve. The refusal is
- *    recorded as a skip note mirroring the
- *    {@see \Phpdup\Scanning\FileScanner} skipNotes() posture —
- *    non-fatal, informative, in encounter order — and the out-of-root
- *    content never reaches any report artifact. Links to in-root
- *    targets keep working, exactly as at the walk boundary (shell-006).
- *    With no roots configured (library mode) divergence cannot be
- *    adjudicated and reads proceed unconfined: the confinement gate is
- *    belt-and-braces, and only the roots make it decidable.
+ *  - **root confinement on reads** (output-048 + output-009, read-side
+ *    half of the durable FOLLOW_SYMLINKS root cause): each lookup
+ *    canonicalizes via `realpath()` and, when roots are configured,
+ *    containment is adjudicated for EVERY path — a canonical form that
+ *    escapes every configured scan root, re-enters one, or does not
+ *    resolve is refused, whether the path diverged from its canonical
+ *    form (a link anywhere in its chain — planted after the scan,
+ *    replayed from a cluster cache, or hand-built by a library caller)
+ *    or is already canonical (output-009: an identity-realpath literal
+ *    outside every root can only arrive from a cache replay or a
+ *    hand-built block, never from the walk, so it is the same threat
+ *    class wearing no link). The refusal is recorded as a skip note
+ *    mirroring the {@see \Phpdup\Scanning\FileScanner} skipNotes()
+ *    posture — non-fatal, informative, in encounter order — and the
+ *    out-of-root content never reaches any report artifact. Links to
+ *    in-root targets keep working, exactly as at the walk boundary
+ *    (shell-006); in-root literals keep reading — the walk only ever
+ *    emits those. With no roots configured (library mode) containment
+ *    cannot be adjudicated, divergent or not, and reads proceed
+ *    unconfined: the confinement gate is belt-and-braces, and only the
+ *    roots make it decidable.
  *  - **honest unavailability** — `lines()` answers null, never a
  *    placeholder string, and keeps a per-path reason so every surface
  *    can render the same explicit "not fetched" posture the plan calls
@@ -184,7 +190,12 @@ final class SourceTextStore
     {
         $escape = $this->escapeReason($file);
         if ($escape !== null) {
-            $this->markUnavailable($file, $escape, "skipped symlinked path {$file} ({$escape})");
+            // An identity-realpath literal never diverged, so calling it
+            // "symlinked" would be a lie in the operator note (output-009
+            // made this class reachable); divergent and dangling paths keep
+            // the FileScanner wording the surfaces' tests pin.
+            $kind = realpath($file) === $file ? 'out-of-root' : 'symlinked';
+            $this->markUnavailable($file, $escape, "skipped {$kind} path {$file} ({$escape})");
             return null;
         }
 
@@ -200,11 +211,16 @@ final class SourceTextStore
     }
 
     /**
-     * Why a read must be refused as a link escape (output-048), or null
-     * when the read may proceed. Only divergent paths are canonicalized
-     * beyond the stat: a non-link literal path under a scanned root is
-     * what the walk itself produced and cannot leave the tree by
-     * accident — the same argument shell-006 makes at the walk boundary.
+     * Why a read must be refused as a root escape (output-048, containment
+     * for all path shapes per output-009), or null when the read may
+     * proceed. With roots configured EVERY path — divergent or already
+     * canonical — is adjudicated against them: the walk can only ever emit
+     * in-root paths, so a literal (identity-realpath) absolute path lying
+     * outside every root is by construction a cache replay or a hand-built
+     * block, and the shell-006 "the walk produced it" argument protects it
+     * no more than it protects a replanted link. With no roots (library
+     * mode) containment is undecidable — the documented unconfined posture
+     * covers divergence as well as literals.
      */
     private function escapeReason(string $file): ?string
     {
@@ -215,7 +231,7 @@ final class SourceTextStore
             // also lands here and is a refusal the scanner would note.
             return is_link($file) ? self::REASON_UNRESOLVED : null;
         }
-        if ($real === $file || $this->roots === []) {
+        if ($this->roots === []) {
             return null;
         }
 
