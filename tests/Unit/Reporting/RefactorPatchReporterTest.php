@@ -425,6 +425,127 @@ final class RefactorPatchReporterTest extends TestCase
         $this->assertStringNotContainsString('@mkdir', $source);
     }
 
+    // ── output-020 (S10): Slug::safe key collisions never silently drop ──────
+
+    public function testCollidingSlugsEmitBothPatchesWithDeterministicSuffix(): void
+    {
+        // `a_c` and `a.c` are distinct ids that Slug::safe projects onto
+        // ONE filename — the old map key let the later cluster silently
+        // overwrite the earlier one's entry (last-write-wins). Both
+        // artifacts must now land, the follower carrying the `-2` suffix,
+        // and the suffix must reach INSIDE the patch too: the abstraction
+        // path the patch declares moves with the filename, so two patches
+        // can never both claim `Refactored/a_c.php`.
+        $first = $this->namedCluster('a_c');
+        $first->signature = 'function f(int $x): mixed';
+        $second = $this->namedCluster('a.c');
+        $second->signature = 'function f(int $x): mixed';
+        $report = new Report(
+            files: 4, blocks: 4, parseErrors: 0, clusters: [$first, $second], config: Config::defaults([]),
+        );
+
+        $files = (new RefactorPatchReporter())->build($report);
+
+        $this->assertSame(['a_c.patch', 'a_c-2.patch'], array_keys($files));
+        $this->assertStringContainsString("+++ b/Refactored/a_c.php\n", $files['a_c.patch']);
+        $this->assertStringContainsString("+++ b/Refactored/a_c-2.php\n", $files['a_c-2.patch']);
+        $this->assertStringContainsString(
+            '# phpdup refactor patch — cluster a.c',
+            $files['a_c-2.patch'],
+            'the disambiguated patch still names its own raw id',
+        );
+    }
+
+    public function testWriteToPlainSurfaceLandsBothCollidedPatches(): void
+    {
+        // The disk consequence of the map fix: the output dir carries BOTH
+        // patches, not just the last write.
+        $first = $this->namedCluster('a_c');
+        $first->signature = 'function f(int $x): mixed';
+        $second = $this->namedCluster('a.c');
+        $second->signature = 'function f(int $x): mixed';
+        $report = new Report(
+            files: 4, blocks: 4, parseErrors: 0, clusters: [$first, $second], config: Config::defaults([]),
+        );
+        $dir = sys_get_temp_dir() . '/phpdup-patch-clash-' . uniqid('', true);
+        try {
+            (new RefactorPatchReporter())->writeTo($report, $dir);
+            $names = array_map('basename', glob($dir . '/*.patch') ?: []);
+            sort($names);
+            $this->assertSame(['a_c-2.patch', 'a_c.patch'], $names);
+        } finally {
+            $this->rrmdir($dir);
+        }
+    }
+
+    public function testIdenticalSeededIdsStillEmitBothPatches(): void
+    {
+        // The hand-seeded twin of the SAME id (the integrity class
+        // S08/S09 defend): raw ids are equal, so no id-derived split
+        // exists — the insertion-order suffix still carries both artifacts
+        // out of the map instead of the last write eating the first.
+        $a = $this->namedCluster('DUP');
+        $a->signature = 'function f(int $x): mixed';
+        $b = $this->namedCluster('DUP');
+        $b->signature = 'function f(int $x): mixed';
+        $report = new Report(
+            files: 4, blocks: 4, parseErrors: 0, clusters: [$a, $b], config: Config::defaults([]),
+        );
+
+        $this->assertSame(
+            ['DUP.patch', 'DUP-2.patch'],
+            array_keys((new RefactorPatchReporter())->build($report)),
+        );
+    }
+
+    public function testSuffixSkipsPlainNamesOwnedByLaterGroups(): void
+    {
+        // Interleaved groups: `a_c`/`a.c` collide, and `a_c-2`/`a.c-2`
+        // collide. The follower of the FIRST group must not grab the plain
+        // `a_c-2` name the second group's leader owns — it moves to the
+        // next free slot, and each group's own follower advances past
+        // every claimed candidate. Deterministic in insertion order.
+        $clusters = [];
+        foreach (['a_c', 'a.c', 'a_c-2', 'a.c-2'] as $id) {
+            $cluster = $this->namedCluster($id);
+            $cluster->signature = 'function f(int $x): mixed';
+            $clusters[] = $cluster;
+        }
+        $report = new Report(
+            files: 8, blocks: 8, parseErrors: 0, clusters: $clusters, config: Config::defaults([]),
+        );
+
+        $this->assertSame(
+            ['a_c.patch', 'a_c-3.patch', 'a_c-2.patch', 'a_c-2-2.patch'],
+            array_keys((new RefactorPatchReporter())->build($report)),
+        );
+    }
+
+    public function testNoCollisionRunKeepsPlainSlugKeysAndUntouchedBytes(): void
+    {
+        // Acceptance 2: the suffix appears ONLY on an actual clash.
+        // Near-miss shapes that do NOT collide (`a-c` keeps its dash — a
+        // safe byte) hold their plain keys, a lone-member cluster sharing
+        // a slug with an emitted one mints no name and forces no suffix,
+        // and each artifact's bytes equal the direct buildPatch render —
+        // single-cluster goldens cannot move.
+        $a = $this->namedCluster('a_c');
+        $a->signature = 'function f(int $x): mixed';
+        $b = $this->namedCluster('a-c');
+        $b->signature = 'function f(int $x): mixed';
+        $lone = $this->namedCluster('a.c');
+        $lone->members = [$this->blk('t1.php')];
+        $lone->signature = 'function f(int $x): mixed';
+        $report = new Report(
+            files: 5, blocks: 5, parseErrors: 0, clusters: [$a, $b, $lone], config: Config::defaults([]),
+        );
+
+        $files = (new RefactorPatchReporter())->build($report);
+
+        $this->assertSame(['a_c.patch', 'a-c.patch'], array_keys($files));
+        $this->assertSame((new RefactorPatchReporter())->buildPatch($a), $files['a_c.patch']);
+    }
+
     /**
      * Parse the emitted `@@ -0,0 +1,N @@` header and count the actual
      * hunk `+` rows beneath it; the two must agree (output-022).

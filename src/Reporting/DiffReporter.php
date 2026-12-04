@@ -39,6 +39,15 @@ use SebastianBergmann\Diff\Output\UnifiedDiffOutputBuilder;
  * single-file surface (a concatenation, not a directory of artifacts — its
  * per-cluster bytes come from the same private builder). Output bytes are
  * unchanged; the finding's defect was shape, not behavior.
+ *
+ * output-020 (S10): the build() map no longer drops collided keys. Two
+ * distinct cluster ids can project onto ONE filename under Slug::safe
+ * (`a_c` vs `a.c`), and the old last-write-wins key assignment silently
+ * lost the earlier cluster's diff. {@see self::disambiguateSlugs()} now
+ * gives every emitted cluster its own artifact — first of a collided
+ * group keeps the plain name, later ones take deterministic `-2`/`-3`
+ * suffixes — while uncollided runs (every golden, every real FindingId)
+ * stay byte-identical.
  */
 final class DiffReporter
 {
@@ -77,14 +86,84 @@ final class DiffReporter
     public function build(Report $report): array
     {
         $store = $this->sourceText ?? new SourceTextStore($report->config->paths);
-        $files = [];
+        $emitted = [];
         foreach ($report->clusters as $cluster) {
             if (count($cluster->members) < 2) {
                 continue;
             }
-            $files[Slug::safe($cluster->id) . '.diff'] = $this->buildClusterDiff($cluster, $store);
+            $emitted[] = $cluster;
+        }
+        // output-020 (S10): collision is adjudicated on the FINAL key
+        // (slug + extension) among clusters that actually emit — the map
+        // keys are pairwise distinct by construction, so a later cluster
+        // can never silently overwrite an earlier one's entry.
+        $slugs = self::disambiguateSlugs(
+            array_map(static fn (Cluster $cluster): string => Slug::safe($cluster->id), $emitted),
+            '.diff',
+        );
+        $files = [];
+        foreach ($emitted as $i => $cluster) {
+            $files[$slugs[$i] . '.diff'] = $this->buildClusterDiff($cluster, $store);
         }
         return $files;
+    }
+
+    /**
+     * output-020 (S10): deterministic disambiguation of collided artifact
+     * names. Slug::safe is many-to-one by construction — distinct ids
+     * `a_c` and `a.c` project onto ONE filename — so two clusters can
+     * claim the same key, and one name cannot serve two clusters.
+     * ApplyExtractor's backupPlan refuses its write window on exactly
+     * this collision class; the map surface disambiguates instead,
+     * because dropping the whole diff set over one collided pair would
+     * mirror the silent loss this fix exists to end.
+     *
+     * The first cluster of a collided group (report/insertion order)
+     * keeps the plain name; each later one moves to `-2`, `-3`, …
+     * inserted before the extension, skipping past every name another
+     * cluster owns — the plain names of later collided groups included,
+     * so a generated suffix can never steal a home. Runs without an
+     * actual clash pass through byte-identically: the suffix is evidence
+     * of a collision, never routine decoration.
+     *
+     * @param list<string> $slugs Slug::safe projections in cluster order
+     * @param string $extension the exact artifact suffix ('.diff' here) —
+     *                          clashes are adjudicated on the full key
+     * @return list<string> final slugs, same order, pairwise distinct keys
+     */
+    private static function disambiguateSlugs(array $slugs, string $extension): array
+    {
+        $counts = array_count_values(array_map(
+            static fn (string $slug): string => $slug . $extension,
+            $slugs,
+        ));
+        // Every plain key belongs to the cluster that first minted it;
+        // a generated suffix must never land on one.
+        $claimed = array_fill_keys(array_keys($counts), true);
+        $final = [];
+        $next = [];
+        foreach ($slugs as $slug) {
+            $key = $slug . $extension;
+            if ($counts[$key] === 1) {
+                $final[] = $slug;
+                continue;
+            }
+            if (!isset($next[$slug])) {
+                $final[] = $slug;
+                $next[$slug] = 2;
+                continue;
+            }
+            $n = $next[$slug];
+            $candidate = $slug . '-' . $n . $extension;
+            while (isset($claimed[$candidate])) {
+                $n++;
+                $candidate = $slug . '-' . $n . $extension;
+            }
+            $claimed[$candidate] = true;
+            $next[$slug] = $n + 1;
+            $final[] = $slug . '-' . $n;
+        }
+        return $final;
     }
 
     /**

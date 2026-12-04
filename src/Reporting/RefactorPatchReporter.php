@@ -138,7 +138,9 @@ final class RefactorPatchReporter
      * pattern — {@see writeTo()}'s stale-generation sweep is scoped to it
      * and nothing else in the output dir is ever its business. The shape is
      * the exact image of `Slug::safe($id) . '.patch'`: [a-zA-Z0-9_-] bytes
-     * (Slug's whole safe alphabet) plus the extension. Anything else —
+     * (Slug's whole safe alphabet) plus the extension. output-020 (S10):
+     * collision-disambiguated names (the `-2` suffix rides the same
+     * alphabet) are equally owned and equally swept. Anything else —
      * apply.diff, apply-summary.md, a user's own foo.patch with a dot or
      * space in the stem — is not an emittable name and is never swept.
      */
@@ -393,21 +395,100 @@ final class RefactorPatchReporter
      * F1b an imperative write-window transaction whose summary reports
      * verified disk state, not pre-rendered content.
      *
-     * @return array<string,string> '<safe cluster id>.patch' => patch text,
-     *                              one entry per multi-member cluster
+     * output-020 (S10): names come from {@see self::disambiguateSlugs()} —
+     * keys are pairwise distinct by construction, so every multi-member
+     * cluster keeps its artifact and last-write-wins over one collided
+     * name is structurally impossible.
+     *
+     * @return array<string,string> '<disambiguated slug>.patch' => patch
+     *                              text, one entry per multi-member cluster
      */
     public function build(Report $report): array
     {
         $store = $this->sourceText ?? new SourceTextStore($report->config->paths);
-        $files = [];
+        $emitted = [];
         foreach ($report->clusters as $cluster) {
             if (count($cluster->members) < 2) {
                 continue;
             }
-            $safeId = Slug::safe($cluster->id);
+            $emitted[] = $cluster;
+        }
+        // Collision is adjudicated on the FINAL key (slug + extension),
+        // never the raw id — and only clusters that actually emit take
+        // part: a lone-member cluster sharing a slug with a patched one
+        // mints no name and cannot force a suffix.
+        $slugs = self::disambiguateSlugs(
+            array_map(static fn (Cluster $cluster): string => Slug::safe($cluster->id), $emitted),
+            '.patch',
+        );
+        $files = [];
+        foreach ($emitted as $i => $cluster) {
+            // The disambiguated slug rides INTO the patch body too: the
+            // artifact declares `Refactored/{slug}.php`, so the map name
+            // and the path the patch creates move together — two patches
+            // can never both claim `Refactored/a_c.php`.
+            $safeId = $slugs[$i];
             $files[$safeId . '.patch'] = $this->buildPatch($cluster, $safeId, $store);
         }
         return $files;
+    }
+
+    /**
+     * output-020 (S10): deterministic disambiguation of collided artifact
+     * names. Slug::safe is many-to-one by construction — distinct ids
+     * `a_c` and `a.c` project onto ONE filename — so two clusters can
+     * claim the same key, and one name cannot serve two clusters.
+     * ApplyExtractor's backupPlan refuses its write window on exactly
+     * this collision class; the map surface disambiguates instead,
+     * because dropping the whole patch set over one collided pair would
+     * mirror the silent loss this fix exists to end.
+     *
+     * The first cluster of a collided group (report/insertion order)
+     * keeps the plain name; each later one moves to `-2`, `-3`, …
+     * inserted before the extension, skipping past every name another
+     * cluster owns — the plain names of later collided groups included,
+     * so a generated suffix can never steal a home. Runs without an
+     * actual clash pass through byte-identically: the suffix is evidence
+     * of a collision, never routine decoration.
+     *
+     * @param list<string> $slugs Slug::safe projections in cluster order
+     * @param string $extension the exact artifact suffix ('.patch' here) —
+     *                          clashes are adjudicated on the full key
+     * @return list<string> final slugs, same order, pairwise distinct keys
+     */
+    private static function disambiguateSlugs(array $slugs, string $extension): array
+    {
+        $counts = array_count_values(array_map(
+            static fn (string $slug): string => $slug . $extension,
+            $slugs,
+        ));
+        // Every plain key belongs to the cluster that first minted it;
+        // a generated suffix must never land on one.
+        $claimed = array_fill_keys(array_keys($counts), true);
+        $final = [];
+        $next = [];
+        foreach ($slugs as $slug) {
+            $key = $slug . $extension;
+            if ($counts[$key] === 1) {
+                $final[] = $slug;
+                continue;
+            }
+            if (!isset($next[$slug])) {
+                $final[] = $slug;
+                $next[$slug] = 2;
+                continue;
+            }
+            $n = $next[$slug];
+            $candidate = $slug . '-' . $n . $extension;
+            while (isset($claimed[$candidate])) {
+                $n++;
+                $candidate = $slug . '-' . $n . $extension;
+            }
+            $claimed[$candidate] = true;
+            $next[$slug] = $n + 1;
+            $final[] = $slug . '-' . $n;
+        }
+        return $final;
     }
 
     /**

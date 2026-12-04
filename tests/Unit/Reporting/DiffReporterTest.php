@@ -89,6 +89,94 @@ final class DiffReporterTest extends TestCase
         }
     }
 
+    // ── output-020 (S10): Slug::safe key collisions never silently drop ──────
+
+    public function testCollidingSlugsEmitBothDiffsWithDeterministicSuffix(): void
+    {
+        // `a_c` and `a.c` project onto ONE filename under Slug::safe; the
+        // old `$files[Slug::safe($id).'.diff']` key let the later cluster
+        // silently overwrite the earlier one's entry. Both artifacts must
+        // land — in the pure map AND on disk through writeTo — with the
+        // follower carrying the deterministic `-2` suffix and still
+        // naming its own raw id in the header.
+        $root = sys_get_temp_dir() . '/phpdup-diff-clash-' . uniqid('', true);
+        mkdir($root, 0o775, true);
+        $mk = function (string $name, int $value) use ($root): Block {
+            $file = $root . '/' . $name . '.php';
+            file_put_contents($file, "<?php\nfunction m() { return {$value}; }\n");
+            return $this->realBlock($file);
+        };
+        try {
+            $first = new Cluster('a_c', [$mk('a1', 1), $mk('a2', 2)], 1.0, false);
+            $first->signature = 'function m(): int';
+            $second = new Cluster('a.c', [$mk('b1', 3), $mk('b2', 4)], 1.0, false);
+            $second->signature = 'function m(): int';
+            $report = new Report(
+                files: 4, blocks: 4, parseErrors: 0, clusters: [$first, $second],
+                config: Config::defaults([$root]),
+            );
+
+            $files = (new DiffReporter())->build($report);
+
+            $this->assertSame(['a_c.diff', 'a_c-2.diff'], array_keys($files));
+            $this->assertStringContainsString('# phpdup cluster a_c', $files['a_c.diff']);
+            $this->assertStringContainsString('# phpdup cluster a.c', $files['a_c-2.diff']);
+            $this->assertStringContainsString(
+                '+function m() { return 4; }',
+                $files['a_c-2.diff'],
+                'the follower keeps its own real hunk bytes, not just a name',
+            );
+
+            $dir = $root . '/out';
+            (new DiffReporter())->writeTo($report, $dir);
+            $names = array_map('basename', glob($dir . '/*.diff') ?: []);
+            sort($names);
+            $this->assertSame(['a_c-2.diff', 'a_c.diff'], $names, 'both collided artifacts reach the directory');
+        } finally {
+            $this->rrmdir($root);
+        }
+    }
+
+    public function testNoCollisionRunKeepsPlainDiffKeysAndPerRunBytes(): void
+    {
+        // Acceptance 2 for the .diff surface: near-miss shapes that do
+        // NOT collide (`a-c` keeps its dash — a safe byte) hold their
+        // plain keys, a lone-member cluster sharing a slug with an
+        // emitted one forces no suffix, and each artifact's bytes equal
+        // what the same cluster renders in a solo run — content never
+        // moves, only a genuinely collided NAME disambiguates.
+        $root = sys_get_temp_dir() . '/phpdup-diff-noclash-' . uniqid('', true);
+        mkdir($root, 0o775, true);
+        $mk = function (string $name, int $value) use ($root): Block {
+            $file = $root . '/' . $name . '.php';
+            file_put_contents($file, "<?php\nfunction m() { return {$value}; }\n");
+            return $this->realBlock($file);
+        };
+        try {
+            $a = new Cluster('a_c', [$mk('a1', 1), $mk('a2', 2)], 1.0, false);
+            $a->signature = 'function m(): int';
+            $b = new Cluster('a-c', [$mk('b1', 3), $mk('b2', 4)], 1.0, false);
+            $b->signature = 'function m(): int';
+            $lone = new Cluster('a.c', [$mk('c1', 5)], 1.0, false);
+            $lone->signature = 'function m(): int';
+            $report = new Report(
+                files: 5, blocks: 5, parseErrors: 0, clusters: [$a, $b, $lone],
+                config: Config::defaults([$root]),
+            );
+            $solo = new Report(
+                files: 2, blocks: 2, parseErrors: 0, clusters: [$a],
+                config: Config::defaults([$root]),
+            );
+
+            $combined = (new DiffReporter())->build($report);
+
+            $this->assertSame(['a_c.diff', 'a-c.diff'], array_keys($combined));
+            $this->assertSame((new DiffReporter())->build($solo)['a_c.diff'], $combined['a_c.diff']);
+        } finally {
+            $this->rrmdir($root);
+        }
+    }
+
     // ── output-011: newline-bearing paths are refused, never embedded ───────
 
     public function testNewlineBearingMemberPathRefusesWriteDirBeforeCreatingAnything(): void
