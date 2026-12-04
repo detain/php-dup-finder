@@ -85,14 +85,13 @@ use Symfony\Component\Console\Output\OutputInterface;
  *  7. dispatch()             — run the pipeline directly, via TUI, or via
  *                             watch-mode, and return the process exit code.
  *
- * Item 8.2: NOT final anymore, deliberately. `phpdup audit`
+ * NOT final, deliberately: `phpdup audit`
  * (src/Cli/AuditCommand.php) inherits this command's two protected
  * seams — admitAnalysis() (every admission door) and runAnalysis() (the
  * default-arm pipeline driver) — so the audit drive IS analyze's drive,
  * not a re-implementation of it. The extraction that unlocked this is
- * byte-identical behavior (see the batch-1 identity proof in the 8.2
- * report); widening the seam beyond those two protected methods stays
- * out of scope.
+ * byte-identical behavior; widening the seam beyond those two protected
+ * methods stays out of scope.
  */
 class Command extends SymfonyCommand
 {
@@ -209,7 +208,7 @@ class Command extends SymfonyCommand
                 repo ignore rules is auto-excluded; excluded paths are counted in the scan notes. Config
                 exclude lists keep priority — nothing is revived — and the JSON summary shape is unchanged.
                 Off by default.')
-            ->addOption('symbols', null, InputOption::VALUE_NONE, 'Item 3.4 duplicate-symbol lane: compare same-name and same-file-basename
+            ->addOption('symbols', null, InputOption::VALUE_NONE, 'Duplicate-symbol lane: compare same-name and same-file-basename
                 declarations regardless of the similarity heuristics. Pairs sharing a (case-folded) function/method
                 name across owners, twin short class names, and named blocks from files sharing a basename are fed
                 to scoring even when the ngram bags never meet; every forced pair still rides the normal scoring
@@ -247,8 +246,8 @@ class Command extends SymfonyCommand
             ->addOption('plantuml', null, InputOption::VALUE_REQUIRED, 'Write a PlantUML class diagram to FILE — render with `plantuml FILE`')
             ->addOption('refactor-patch', null, InputOption::VALUE_REQUIRED, 'Emit one .patch file per cluster into DIR — heuristic, manual-review-required.')
             ->addOption('refactor-tests', null, InputOption::VALUE_REQUIRED, 'Emit a PHPUnit test skeleton per cluster into DIR (data-provider rows mirror hole observations).')
-            ->addOption('evidence-packs', null, InputOption::VALUE_REQUIRED, 'Write a size-capped, ranked evidence-pack JSON document per finding into DIR (members + excerpts, generalized template, per-member diff, drift flags, history, adoption, scope — item 8.1).')
-            ->addOption('audit-md', null, InputOption::VALUE_REQUIRED, 'Write a whole-analysis markdown audit report (scope/method, summary, top-N table with instances/lines/risk/proposed SSOT, mirrored dirs, skeleton families, idioms with adoption counts, literal census, divergence register, accepted divergences — item 6.1) to FILE; a file sink only — the JSON report is untouched.')
+            ->addOption('evidence-packs', null, InputOption::VALUE_REQUIRED, 'Write a size-capped, ranked evidence-pack JSON document per finding into DIR (members + excerpts, generalized template, per-member diff, drift flags, history, adoption, scope).')
+            ->addOption('audit-md', null, InputOption::VALUE_REQUIRED, 'Write a whole-analysis markdown audit report (scope/method, summary, top-N table with instances/lines/risk/proposed SSOT, mirrored dirs, skeleton families, idioms with adoption counts, literal census, divergence register, accepted divergences) to FILE; a file sink only — the JSON report is untouched.')
             ->addOption('diff', null, InputOption::VALUE_REQUIRED, 'Write per-cluster unified diffs into DIR')
             ->addOption('patch', null, InputOption::VALUE_REQUIRED, 'Write a single cumulative patch file containing every cluster diff')
             ->addOption('apply', null, InputOption::VALUE_NONE, 'Write a cumulative apply.diff containing all cluster refactor patches')
@@ -272,7 +271,7 @@ class Command extends SymfonyCommand
                 value = keep clusters with at least one member from that repo label.
                 Applied after ranking, so --limit/--sort and the CI gates all measure
                 the filtered slice. Equivalently: config key scope.')
-            ->addOption('scope-labels', null, InputOption::VALUE_NONE, 'Item 5.1: arm the repo/package scope census. Adds summary.scope_counts
+            ->addOption('scope-labels', null, InputOption::VALUE_NONE, 'Arm the repo/package scope census. Adds summary.scope_counts
                 (one int per ladder rung over the reported clusters), per-cluster
                 scope_ladder, per-member package label, and a CLI trailer line.
                 Report-stage recompute only; unarmed runs stay byte-identical.
@@ -284,7 +283,7 @@ class Command extends SymfonyCommand
             // by tests/Unit/Cli/SortHelpBeltTest.php.
             ->addOption('sort', null, InputOption::VALUE_REQUIRED, 'Cluster sort. Keys: ' . implode('|', \Phpdup\Reporting\ClusterSort::ALL_KEYS) . '. Direction: KEY:asc / KEY:desc, or a leading +KEY (asc) / -KEY (desc). Aliases: size→members, count→members. Default impact:desc.')
             ->addOption('stats', null, InputOption::VALUE_NONE, 'Show pipeline statistics')
-            ->addOption('history', null, InputOption::VALUE_NONE, 'Item 4.2 git-history correlation: answer the doc\'s "one twin was fixed in March, the
+            ->addOption('history', null, InputOption::VALUE_NONE, 'Git-history correlation: answers "one twin was fixed in March, the
                 other was last touched two years ago" for every cross-file clone cluster. One
                 `git blame --porcelain` per member file (cached under cache_dir/history/) plus ONE
                 `git log -M --name-only --since` per repo give per-member last-changed dates, which
@@ -538,7 +537,7 @@ HELP;
     }
 
     /**
-     * Item 8.2 extraction (behavior-preserving, 1:1 from the old execute()
+     * Audit-reuse extraction (behavior-preserving, 1:1 from the old execute()
      * head): every admission door — config parsing, profile/auto-tune,
      * missing roots, diff-base cohort, runtime options, plugin screening,
      * the apply safety gates and the cache-trust arming — decided BEFORE
@@ -1396,23 +1395,23 @@ HELP;
             $overrides['trinity_collapse'] = true;
         }
         if ($input->getOption('honor-gitignore')) {
-            // W2a / item 5.2: rides the flat resolver like window_oversized;
+            // Rides the flat resolver like window_oversized;
             // root-only key, so a per-dir .phpdup.json cannot carry it.
             $overrides['honor_gitignore'] = true;
         }
         if ($input->getOption('symbols')) {
-            // Item 3.4 (S4): rides the flat resolver like honor_gitignore;
+            // Rides the flat resolver like honor_gitignore;
             // root-only key, so a per-dir .phpdup.json cannot carry it.
             $overrides['symbols_forced'] = true;
         }
         if ($input->getOption('history')) {
-            // Item 4.2: same posture (flat resolver, root-only key). The
+            // Same posture (flat resolver, root-only key). The
             // window months is deliberately flag-less (max_ted_size numeric
             // precedent) — this flag only arms; phpdup.json tunes.
             $overrides['history'] = true;
         }
         if ($input->getOption('scope-labels')) {
-            // Item 5.1: same posture (flat resolver, root-only key). The
+            // Same posture (flat resolver, root-only key). The
             // flag only arms the ladder census + the conditional payload
             // keys; there is nothing to tune beyond on/off.
             $overrides['scope_labels'] = true;
@@ -2114,7 +2113,7 @@ HELP;
     }
 
     /**
-     * Item 8.2 extraction (behavior-preserving, 1:1 from dispatch()'s
+     * Audit-reuse extraction (behavior-preserving, 1:1 from dispatch()'s
      * default arm): drive the cooperative pipeline headless to its
      * settled exit code and hand back the terminal PipelineState — the
      * shape `phpdup audit` needs to reach the report behind the same
@@ -2167,7 +2166,7 @@ HELP;
             // reach Symfony's throwable renderer with its usage-dump
             // footer. Exit 1 = runtime-halt per the docs contract
             // (0 = ok incl findings, 2 = invalid invocation, 3 = gate trip).
-            // Item 1.3: the script-kind apply refusal rides the SAME
+            // The script-kind apply refusal rides the SAME
             // posture — a typed runtime refusal, not a crash, not exit 2.
             // shell-S34: its forBlock message embeds the offending file's
             // raw path bytes — escape at the render.
@@ -2256,7 +2255,7 @@ HELP;
                 ];
             }
 
-            // Item 4.4 APPLY half: decisions ride the baseline. The
+            // The apply half: decisions ride the baseline. The
             // appendix the pipeline just built (ReportStage's
             // BaselineFilter split) supplies directive/config
             // acceptances; a pre-existing file's dispositions are
@@ -2324,7 +2323,7 @@ HELP;
                 $baselineEntries = $baselineStore->readBaseline($config->baselineFile);
                 $newClusters = $baselineStore->compareBaselines($currentEntries, $baselineEntries);
 
-                // Item 4.4: the team's accepted decisions never trip the
+                // The team's accepted decisions never trip the
                 // gate — an accepted finding excluded from the report is
                 // excluded from the count. Resurfaced findings (drifted
                 // content, new id) DO count: fail-open re-review until
@@ -2494,7 +2493,7 @@ HELP;
      * Map a profile JSON document onto the override-dict shape that
      * ConfigLoader::load() / Config::withOverrides() understand.
      * 'exclude' is handled separately (it goes through ConfigLoader's
-     * profileExclude param and APPENDS to the stock defaults, item 5.2).
+     * profileExclude param and APPENDS to the stock defaults).
      *
      * @param array<string,mixed> $data
      * @return array<string,mixed>
@@ -2524,7 +2523,7 @@ HELP;
                 $out['db_symbols_functions'] = $data['db_symbols']['functions'];
             }
         }
-        // Item 4.1 (r1 M-1): profiles may ship a `drift_flags` analysis
+        // Profiles may ship a `drift_flags` analysis
         // vocabulary arming the DriftAnalyzer predicates. Deposited AS-IS
         // (the documented profile-tier law); ConfigLoader::extractDrift-
         // Vocabulary() canonicalizes it and refuses malformed payloads,

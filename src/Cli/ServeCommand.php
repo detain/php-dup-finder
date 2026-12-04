@@ -395,7 +395,7 @@ final class ServeCommand extends SymfonyCommand
     private string $resultsDirRefusal = '';
 
     /**
-     * Item 8.3: true only for a `--mcp` deployment — the single extra
+     * True only for a `--mcp` deployment — the single extra
      * `POST /mcp` pair the HTTP allow-list accepts then (see
      * {@see self::isAllowedRoute()}).
      */
@@ -471,7 +471,7 @@ final class ServeCommand extends SymfonyCommand
                 'mcp',
                 null,
                 InputOption::VALUE_NONE,
-                'Arm the POST /mcp JSON-RPC 2.0 agent tool surface (item 8.3): '
+                'Arm the POST /mcp JSON-RPC 2.0 agent tool surface: '
                     . 'analyze/job_status passthroughs plus find_clones, '
                     . 'twins_of_directory, census_idiom and '
                     . 'reimplementations_of_helper over a bounded retained-report '
@@ -536,7 +536,7 @@ final class ServeCommand extends SymfonyCommand
         // background worker keeps its own per-job parallelism.
         $useCache = (bool)$input->getOption('serve-cache');
         $serveWorkersRaw = (string)$input->getOption('serve-workers');
-        // item 8.3: the agent tool surface is opt-in; off by default the
+        // The agent tool surface is opt-in; off by default the
         // route table stays byte-identical to the historic server.
         $mcpTools = (bool)$input->getOption('mcp');
         $this->mcpRouteAllowed = $mcpTools;
@@ -1039,7 +1039,7 @@ final class ServeCommand extends SymfonyCommand
     /**
      * Match `$method $path` against {@see ServeCommand::ROUTE_ALLOW_LIST}.
      * The constant stays the whole story while the tool surface is unarmed
-     * (item 8.3: `--mcp` appends exactly one `POST /mcp` pair, so the
+     * (`--mcp` appends exactly one `POST /mcp` pair, so the
      * historic allow-list behavior is byte-identical by default).
      */
     private function isAllowedRoute(string $method, string $path): bool
