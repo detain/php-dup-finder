@@ -1,6 +1,6 @@
 ---
 name: add-phpunit-test
-description: Generates a PHPUnit 10.5 unit test under tests/Unit/<Subns>/<Class>Test.php that mirrors src/ layout, declares namespace Phpdup\Tests\Unit\<Sub>, uses Symfony NullOutput when invoking pipeline stages, and synthesizes Cluster/Block fixtures for reporter/ranker tests. Honors phpunit.xml's failOnWarning=true and failOnNotice=true. Use when the user says 'add test', 'write a unit test', 'cover this with phpunit', 'add phpunit coverage', or after creating a new src/ class with no matching test. Do NOT use for: golden snapshot tests under tests/Golden/ (those are regenerated with UPDATE_SNAPSHOTS=1), integration tests under tests/Integration/, or fixture .php files under tests/Fixtures/.
+description: Generates a PHPUnit 10.5 unit test under tests/Unit/<Subns>/<Class>Test.php that mirrors src/ layout, declares namespace Phpdup\Tests\Unit\<Sub>, uses Symfony NullOutput when invoking pipeline stages, and builds synthetic Report/Cluster/Block fixtures for reporter/ranker tests (reporter tests never run the pipeline, per AGENTS.md). Honors phpunit.xml's failOnWarning=true and failOnNotice=true. Use when the user says 'add test', 'write a unit test', 'cover this with phpunit', 'add phpunit coverage', or after creating a new src/ class with no matching test. Do NOT use for: golden snapshot tests under tests/Golden/ (those are regenerated with UPDATE_SNAPSHOTS=1), integration tests under tests/Integration/, or fixture .php files under tests/Fixtures/.
 ---
 # Add a PHPUnit unit test
 
@@ -11,6 +11,7 @@ Generates a focused unit test that compiles cleanly with PHPUnit 10.5's strict f
 - Test path **must** mirror the source path under `src/`: a class under `src/<Sub>/` gets a test under `tests/Unit/<Sub>/` with the suffix `Test` appended to the class name. Do not flatten or invent new directories.
 - Namespace **must** be `Phpdup\Tests\Unit\<Subnamespace>` — the project does not use a `Tests\` PSR-4 root other than this prefix. Mismatched namespace causes PHPUnit to skip the class silently.
 - Every test file starts with `<?php` then `declare(strict_types=1);` and the class **must** be declared `final`. All existing tests follow this — see `tests/Unit/Reporting/RankerTest.php`.
+- **Reporter tests never run the pipeline** (AGENTS.md, Testing: "Reporter tests: build a synthetic `Report` with `Cluster` + `Block` instances; do NOT run the pipeline"). Hand-build the payload — see `tests/Unit/Reporting/CsvReporterTest.php` `syntheticTwoClusterReport()` and `tests/Unit/Reporting/JsonReporterTest.php` `syntheticClusters()`. There is no `buildReport()` pipeline helper in the test suite; the old fixture-pipeline arms were migrated to synthetic carriers in output-S56a/S56b. End-to-end behaviour over a fixture corpus is `tests/Golden/GoldenTest.php`'s job (and stage tests for the stage itself — see Step 4).
 - `phpunit.xml` sets `failOnWarning="true"` and `failOnNotice="true"`. Any deprecation, undefined-index notice, or PHPUnit warning fails the suite. Cover all array keys you read; do not rely on `@` suppression.
 - Do **not** add tests for golden-snapshot output. Snapshot diffs belong in `tests/Golden/` and are refreshed with `UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --testsuite Golden`.
 - Never stage `composer.lock` (gitignored).
@@ -37,9 +38,9 @@ Generates a focused unit test that compiles cleanly with PHPUnit 10.5's strict f
 
 4. **Pick the fixture strategy** based on what the class needs:
 
-   - **Pure value/logic class** (no pipeline state): construct it directly with literals. Example pattern: `tests/Unit/Cli/ProjectProfileDetectorTest.php` — uses a private `mkproject()` helper that writes files into `sys_get_temp_dir() . '/phpdup-<feature>-' . uniqid()` and a `tearDown()` that removes them.
+   - **Pure value/logic class** (no pipeline state): construct it directly with literals. Example pattern: `tests/Unit/Cli/ProjectProfileDetectorTest.php` — uses a private `mkproject()` helper that writes files into a temp dir and a `tearDown()` that removes them.
 
-   - **Reporter/Ranker that consumes `Cluster[]`**: synthesize clusters with a private factory. Mirror `tests/Unit/Reporting/RankerTest.php` exactly — construct `Block` with:
+   - **Reporter/Ranker consuming a `Report` or `Cluster[]`**: synthesize the payload — never run stages (AGENTS.md reporter-test rule). Build each member with:
 
      ```php
      new Block(
@@ -53,9 +54,26 @@ Generates a focused unit test that compiles cleanly with PHPUnit 10.5's strict f
      )
      ```
 
-     then assign `$b->size = $blockSize;`, then `new Cluster($id, $blocks, $similarity, $exact)`.
+     then assign `$b->size = $blockSize;` after construction, group them with `new Cluster($id, $blocks, $similarity, $exact)` (positional constructor: id, members, similarity, exact), set public fields the reporter reads (`$cluster->impact`, `->signature`, `->patternTags`, `->holes`), and wrap the clusters in a `Report`:
 
-   - **End-to-end behavior over a fixture corpus**: drive the pipeline through `ScanningStage`, `PreprocessStage(useCache: false)`, `ClusterStage(exactOnly: true|false)`, `RefactorStage(useCache: false)` against a `tests/Fixtures/<name>/` directory. Mirror `tests/Unit/Reporting/JsonReporterTest.php` — copy the `buildReport()` helper as-is.
+     ```php
+     new Report(0, 0, 0, [], Config::defaults([]))                       // empty
+     new Report(3, 3, 0, [$clusterA, $clusterB], Config::defaults([]))   // populated
+     ```
+
+     Mirror `tests/Unit/Reporting/RankerTest.php` `block()`/`cluster()` helpers, or `tests/Unit/Reporting/CsvReporterTest.php` `syntheticTwoClusterReport()` for a full report carrier. Pin expected literals in the assertions instead of re-deriving them from the same payload handed to the emitter.
+
+   - **A pipeline stage itself** (testing `ScanningStage`/`PreprocessStage`/`ClusterStage`/`RefactorStage` behaviour over a fixture corpus): drive one or two stages through `PipelineState` — mirror `tests/Unit/Pipeline/Stages/ClusterStageTest.php`:
+
+     ```php
+     $state = new PipelineState(Config::defaults([__DIR__ . '/../../../Fixtures/sql']));
+     (new ScanningStage())->run($state, new NullOutput());
+     (new PreprocessStage(useCache: false))->run($state, new NullOutput());
+     (new ClusterStage(exactOnly: true))->run($state, new NullOutput());
+     $this->assertNotEmpty($state->clusters);
+     ```
+
+     Reserve full-pipeline-to-report assertions for `tests/Golden/`, not `tests/Unit/`.
 
    Verify the chosen pattern matches an existing test before writing new helper code.
 
@@ -65,24 +83,24 @@ Generates a focused unit test that compiles cleanly with PHPUnit 10.5's strict f
    $out = new NullOutput();
    (new ScanningStage())->run($state, $out);
    ```
-   For tests that assert on rendered output, use `BufferedOutput(OutputInterface::VERBOSITY_NORMAL, decorated: false)` — see `tests/Unit/Reporting/CliReporterVerbosityTest.php`. Never pass `null`; the stages type-hint `OutputInterface`.
+   For tests that assert on rendered output, use `BufferedOutput(OutputInterface::VERBOSITY_NORMAL, decorated: false)` — see `tests/Unit/Reporting/CliReporterVerbosityTest.php` `buffered()`. Never pass `null`; the stages type-hint `OutputInterface`.
 
-6. **Build `Config` correctly.** For defaults call `Config::defaults([$path])`. For overrides, use named arguments and fill **only** what you need; the constructor uses property promotion with defaults. The minimum override pattern (from `tests/Unit/Reporting/JsonReporterTest.php` `buildReport`):
+6. **Build `Config` correctly.** For defaults call `Config::defaults([$path])` (static factory, `src/Cli/Config.php`). For overrides use the promoted constructor with named arguments and fill **only** what you need — every parameter carries a default (floor values: `minBlockSize: 8`, `minClusterImpact: 20`, `maxDocumentFrequency: 0.01`, `lazyAst: true`):
+
    ```php
    new Config(
-       paths: [$path],
-       exclude: Config::defaults([])->exclude,
-       minBlockSize: 8,
-       maxDocumentFrequency: 0.01,
-       minClusterImpact: 1,
-       lazyAst: false,
+       paths: [$dir],
+       exclude: [],
+       minBlockSize: 1,
+       maxDocumentFrequency: 0.5,
    );
    ```
-   Always pass `lazyAst: false` in tests so blocks retain their AST for downstream assertions.
 
-7. **Name test methods `testXxxYyy()` describing observable behavior**, not implementation. Match the existing voice: `testEmptyReportProducesEmptyClustersArray`, `testRespectsExplicitSortByMembersAsc`, `testLaravelMarkerDetectsLaravel`. One assertion per behavior; multiple `assert*` calls per method are fine when they verify one logical claim.
+   See `tests/Unit/Pipeline/Stages/ClusterStageTest.php` `cohortRender()` for that live shape. Pass `lazyAst: false` whenever the test asserts on `$block->ast` — with the AST lazily unloaded, blocks carry `isAstUnloaded()` (see `tests/Unit/Pipeline/Stages/ReportStageTest.php` for `lazyAst: false` carriers). For a pure reporter test's payload the `Config` is decoration: `Config::defaults([])` suffices.
 
-8. **Use `assertSame` for scalars/arrays, `assertEquals` only for object equality** that needs `==`. Use `assertStringContainsString` for rendered text. Use `expectException(\RuntimeException::class)` + `expectExceptionMessageMatches('/regex/')` for error paths — see `tests/Unit/Cli/ProjectProfileDetectorTest.php` `testRegistryRejectsUnknownProfile`.
+7. **Name test methods `testXxxYyy()` describing observable behavior**, not implementation. Match the existing voice: `testEmptyReportEmitsValidXml`, `testRespectsExplicitSortByMembersAsc`, `testLaravelMarkerDetectsLaravel`. One assertion per behavior; multiple `assert*` calls per method are fine when they verify one logical claim.
+
+8. **Use `assertSame` for scalars/arrays, `assertEquals` only for object equality** that needs `==`. Use `assertStringContainsString` for rendered text. Use `expectException(\RuntimeException::class)` + `expectExceptionMessageMatches('/regex/')` for error paths — see `tests/Unit/Cli/ProjectProfileDetectorTest.php` `testRegistryRejectsUnknownProfile`. File-write failures on the report surface throw `Phpdup\Reporting\ReportWriteException` (extends `RuntimeException`).
 
 9. **Clean up tempfiles in `tearDown()` or `try/finally`.** Pattern A (multi-file): track paths in `private array $cleanup = []` and recursively unlink in `tearDown()` — see `tests/Unit/Cli/ProjectProfileDetectorTest.php`. Pattern B (single file): wrap in `try { ... } finally { @unlink($tmp); }` — see `tests/Unit/Reporting/JsonReporterTest.php` `testWriteToCreatesParseableJsonFile`.
 
@@ -102,16 +120,16 @@ Generates a focused unit test that compiles cleanly with PHPUnit 10.5's strict f
 
 ## Examples
 
-**Example 1 — reporter test against a fixture corpus**
+**Example 1 — reporter test on a synthetic report**
 
 User: "Add a unit test for the new `MarkdownReporter` I just wrote in `src/Reporting/`."
 
 Actions:
-1. Read `src/Reporting/MarkdownReporter.php`; confirm it exposes `build(Report): string` or `writeTo(Report, string): void`.
+1. Read `src/Reporting/MarkdownReporter.php`; confirm it exposes `build(Report): string` (or `: array`) and `writeTo(Report, string): void` on the `WritesReportFile` venue.
 2. Create `tests/Unit/Reporting/MarkdownReporterTest.php` with namespace `Phpdup\Tests\Unit\Reporting`.
-3. Copy the `buildReport()` helper from `tests/Unit/Reporting/JsonReporterTest.php`.
-4. Add `testEmptyReportRendersHeader()` (uses `new Report(0, 0, 0, [], Config::defaults([]))`) and `testFixtureReportListsClusters()` (uses `tests/Fixtures/sql` with `exactOnly: true`).
-5. Run `vendor/bin/phpunit --filter MarkdownReporterTest` — green.
+3. Add the private `syntheticReport()` carrier from Step 4 (Blocks → Clusters → `new Report(..., [$a, $b], Config::defaults([]))`) — copy `CsvReporterTest::syntheticTwoClusterReport()` and adapt the payload to what the format renders.
+4. Add `testEmptyReportRendersHeader()` (uses `new Report(0, 0, 0, [], Config::defaults([]))`) and `testSyntheticReportListsClusters()` (pins the two cluster ids and member counts by literal).
+5. Run `vendor/bin/phpunit --testsuite Unit --filter MarkdownReporterTest` — green. No stages, no fixture scan.
 
 **Example 2 — pure value-object test**
 
@@ -129,13 +147,15 @@ Actions:
 
 - **"Test failed: PHPUnit\Framework\Error\Notice"** — `failOnNotice=true` triggered. Usually an undefined array key in the asserted payload. Print `var_export($payload, true)` once to see the real shape, add `assertArrayHasKey` before the index access, then remove the debug line.
 
-- **"Cannot instantiate Block: too few arguments"** — `Block::__construct` requires named arguments `file, range, kind, namespace, class, name, ast`. The `$size` property is set **after** construction (`$b->size = ...;`), not in the constructor. See `tests/Unit/Reporting/RankerTest.php` `cluster()` for the canonical pattern.
+- **"Cannot instantiate Block: too few arguments"** — `Block::__construct` requires named arguments `file, range, kind, namespace, class, name, ast`. The `$size` property is set **after** construction (`$b->size = ...;`), not in the constructor. See `tests/Unit/Reporting/RankerTest.php` `block()` for the canonical pattern.
 
 - **"Argument #2 ($output) must be of type OutputInterface, null given"** — a stage was called without an output. Always pass `new NullOutput()` (`use Symfony\Component\Console\Output\NullOutput;`).
 
-- **`Config::defaults()` returns config without paths** — pass `Config::defaults([$path])` or build `new Config(paths: [...], exclude: Config::defaults([])->exclude, ...)`.
+- **`Config::defaults()` returns config without paths** — pass `Config::defaults([$path])` when a scan needs roots; reporter-test payloads don't need paths at all (`Config::defaults([])`).
 
-- **Pipeline produced 0 clusters in a test that expects some** — the fixture is below `minBlockSize` (default 8) or `maxDocumentFrequency` filtered the n-grams. Lower `minBlockSize` to 4 and `maxDocumentFrequency` to 0.5 in the test config (see `tests/Unit/Reporting/JsonReporterTest.php` `testOptionalBlockHolesIncludePresentInMembers`).
+- **Pipeline-driven stage test produced 0 clusters** — the fixture is below `minBlockSize` (default 8) or `maxDocumentFrequency` filtered the n-grams. Lower `minBlockSize` and raise `maxDocumentFrequency` in the `new Config(...)` you hand to `PipelineState` (see `tests/Unit/Pipeline/Stages/ClusterStageTest.php`). This failure mode does not exist in synthetic reporter tests — if you see it in one, you are running stages where you should be hand-building the `Report` (Critical section).
+
+- **`$block->ast` is null in a stage-driven test** — the lazy-AST pass unloaded it; pass `lazyAst: false` in the test Config (Step 6).
 
 - **Test files left under `/tmp` after a failed run** — switch the test to the `try/finally` cleanup pattern, or move tracked paths into a `tearDown()` recursive remover. Do not rely on `__destruct`.
 
