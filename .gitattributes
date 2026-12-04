@@ -8,8 +8,15 @@
 # The runtime surface that MUST stay in the export:
 #   src/  bin/  profiles/  composer.json  LICENSE  README.md
 #   build-phar.php  (the single phar build path)
-#   .phpdup-cache-key.version  (read at RUNTIME by the persistence layer —
-#                               not dev metadata, do not export-ignore it)
+#   .phpdup-cache-key.version  (cache-identity roster — NOT read at
+#                               runtime: the persistence layer folds the
+#                               compiled FingerprintIdMode::CACHE_IDENTITY;
+#                               this file is its byte-exact on-disk mirror,
+#                               the roster other tooling and CI guards
+#                               point at without loading PHP. Not dev
+#                               metadata — do not export-ignore it; the
+#                               archived bytes are pinned to the constant
+#                               in tests/Unit/Cli/FingerprintIdModeConfigTest.php)
 
 # --- dev-only directories ---
 /bench/                   export-ignore

@@ -7,6 +7,7 @@ use PHPUnit\Framework\TestCase;
 use Phpdup\Cli\Config;
 use Phpdup\Cli\ConfigLoader;
 use Phpdup\Fingerprint\FingerprintIdMode;
+use Phpdup\Git\GitCli;
 use Phpdup\Parsing\AstCache;
 use Phpdup\Persistence\ClusterCache;
 use Phpdup\Persistence\IndexStore;
@@ -303,6 +304,115 @@ final class FingerprintIdModeConfigTest extends TestCase
             $this->storeToken(ClusterCache::class, 'PARSER_VERSION'),
             'ClusterCache::PARSER_VERSION moved — the shell-S39 era-fold rider arrived;'
             . ' re-pin this inventory and keep the fold law green'
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // once-S95 (once-207) — one truthful statement in BOTH files, and the
+    // shipping arm it depends on proven, not asserted. The .gitattributes
+    // keep-note for the root token file used to claim it was "read at
+    // RUNTIME by the persistence layer"; the truth (this class's docblock)
+    // is the opposite: the runtime folds the compiled CACHE_IDENTITY and
+    // never opens the file. Both texts now carry that one truth — and the
+    // contract it states is pinned below: an archive round trip of HEAD
+    // must CARRY the roster with the exact bytes rootTokenBytes() folds
+    // (no silent default-fallback misclassification either way: an
+    // export-ignored file and a drifted archive byte fail separately),
+    // while the src/ side stays provably reader-free.
+    // ------------------------------------------------------------------
+
+    public function testRootTokenFileShipsInGitArchiveByteExactly(): void
+    {
+        $root = dirname(__DIR__, 3);
+        if (!is_dir($root . '/.git')) {
+            $this->markTestSkipped('archive round trip needs a git checkout');
+        }
+        [, $gitErr, $gitCode] = GitCli::run(['git', '--version']);
+        if ($gitCode !== 0) {
+            $this->markTestSkipped('git binary unavailable: ' . $gitErr);
+        }
+
+        $dir = $this->tmpDir();
+        $tar = $dir . '/export.tar';
+        [, $err, $code] = GitCli::run(['git', '-C', $root, 'archive', '-o', $tar, 'HEAD']);
+        if ($code !== 0) {
+            $this->fail('git archive HEAD failed (' . $code . '): ' . $err);
+        }
+
+        $extract = $dir . '/export';
+        mkdir($extract);
+        (new \PharData($tar))->extractTo($extract, null, true);
+
+        $shipped = $extract . '/' . FingerprintIdMode::ROOT_TOKEN_FILE;
+        $this->assertFileExists(
+            $shipped,
+            'the root token file left the export — .gitattributes gained an export-ignore'
+            . ' rule while the roster law says it ships; downstream readers would fall back'
+            . ' to a default generation and misclassify persisted blobs silently'
+        );
+        $this->assertSame(
+            FingerprintIdMode::rootTokenBytes(),
+            (string) file_get_contents($shipped),
+            'the archived roster bytes drifted from what CACHE_IDENTITY folds — the ship'
+            . ' and the compiled identity would name different generations (no CRLF smudge'
+            . ' and no silent re-generation allowed)'
+        );
+
+        // Non-vacuity of the arm above: export-ignore must be LIVE in
+        // this very archive, or "it ships" would measure nothing. The
+        // dev-only trees are absent and the runtime surface is present.
+        $this->assertFileDoesNotExist($extract . '/tests', 'export-ignore is not biting — the ship-proof is vacuous');
+        $this->assertFileDoesNotExist($extract . '/bench', 'export-ignore is not biting — the ship-proof is vacuous');
+        $this->assertFileExists($extract . '/composer.json', 'sanity: the runtime surface ships too');
+    }
+
+    public function testNoSrcPathReadsTheRootTokenFileAtRuntime(): void
+    {
+        // Census belt for the one truth: NOT read at runtime stays true
+        // only while no executing src/ path opens the roster. Comment-
+        // stripped token census (S51 grep-ban grammar): the constant NAME
+        // and the file LITERAL may be mentioned in docblocks, but must
+        // not appear in code outside the roster's own definition file.
+        // If a runtime read is ever deliberate, re-derive the truth and
+        // restate BOTH files (.gitattributes and the ROOT_TOKEN_FILE
+        // docblock) together — then re-cut this pin; never let the docs
+        // and a new reader diverge the way once-207 found them.
+        $home = realpath(dirname(__DIR__, 3) . '/src/Fingerprint/FingerprintIdMode.php');
+        $this->assertIsString($home);
+
+        $readers = [];
+        $tree = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator(dirname(__DIR__, 3) . '/src', \FilesystemIterator::SKIP_DOTS),
+        );
+        foreach ($tree as $file) {
+            if (!$file->isFile() || $file->getExtension() !== 'php') {
+                continue;
+            }
+            if ($file->getRealPath() === $home) {
+                continue; // the definition itself: const + rootTokenBytes()
+            }
+            $executing = '';
+            foreach (token_get_all((string) file_get_contents($file->getPathname())) as $token) {
+                if (is_array($token)) {
+                    if (in_array($token[0], [T_COMMENT, T_DOC_COMMENT], true)) {
+                        continue;
+                    }
+                    $executing .= $token[1];
+                } else {
+                    $executing .= $token;
+                }
+            }
+            if (str_contains($executing, 'ROOT_TOKEN_FILE') || str_contains($executing, '.phpdup-cache-key.version')) {
+                $readers[] = $file->getPathname();
+            }
+        }
+
+        $this->assertSame(
+            [],
+            $readers,
+            'src/ gained a runtime reader of the root token file (' . implode(', ', $readers) . ')'
+            . ' — the "NOT read at runtime" truth in .gitattributes and the'
+            . ' ROOT_TOKEN_FILE docblock is now false: restate both together'
         );
     }
 }

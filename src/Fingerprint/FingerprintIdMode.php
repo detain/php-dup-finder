@@ -68,10 +68,15 @@ final class FingerprintIdMode
 
     /**
      * Repository-root file mirroring {@see CACHE_IDENTITY} as one line
-     * plus a trailing newline. Its presence (or content) is not read by
-     * any runtime path — it is the on-disk roster other tooling, CI
-     * guards and future cache generations can point at without depending
-     * on PHP loading this class.
+     * plus a trailing newline. Its presence (or content) is NOT read at
+     * runtime: the stores below fold the compiled constant; this file is
+     * the on-disk roster other tooling, CI guards and future cache
+     * generations can point at without depending on PHP loading this
+     * class — so it is deliberately not export-ignored and ships in
+     * `git archive`/composer dist. The statement above is the one truth
+     * .gitattributes shares (once-207 cured a "read at RUNTIME" claim
+     * there); ship-proof pinned in
+     * tests/Unit/Cli/FingerprintIdModeConfigTest.php.
      */
     public const ROOT_TOKEN_FILE = '.phpdup-cache-key.version';
 
