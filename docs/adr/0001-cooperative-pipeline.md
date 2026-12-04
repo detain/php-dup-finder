@@ -7,6 +7,11 @@
 census added below — the Decision records what was decided, the note
 records what ships).
 
+**Amended**: 2026-12-04 (once-S121 doc-truth, once-017 + once-065:
+the `ClusterStage` yield unit is streamed rows/batches, not edges;
+the cancellation census fixed — a cancelled clustering run discards
+its partials, nothing is persisted).
+
 ## Context
 
 phpdup runs a 5-stage pipeline: Scanning → Preprocessing → Clustering
@@ -31,9 +36,11 @@ Cooperative stages `yield Stage::<self>` periodically (every
 `YIELD_EVERY` units of work). The band is a per-stage tuning, not a
 shared constant — the live values (verified 2026-11):
 `ScanningStage::YIELD_EVERY = 16` files, `PreprocessStage = 32`
-files/records, `ClusterStage = 256` streamed edges, `RefactorStage =
-4` refactored clusters. Each tracks its unit's cost per yield: a
-file take or an edge-merge is cheap (batch widely), a cluster's
+files/records, `ClusterStage = 256` streamed rows off the pair-score
+workers (edges plus progress bookkeeping rows; the serial leg counts
+scored-pair batches instead), `RefactorStage = 4` refactored
+clusters. Each tracks its unit's cost per yield: a file take or a
+streamed row is cheap (batch widely), a cluster's
 anti-unification pass is the expensive one (yield early). The
 original text said "typically 16-64" (2026-04); by
 2026-11 two of four stages sat outside that band through deliberate
@@ -86,10 +93,20 @@ Verified census of `$state->cancelled` readers inside the stage loops:
 - **PreprocessStage** consults it between yields in both its serial
   and streaming legs, and hands the worker pool a cancel predicate
   (`$state->cancelled` polled between records, shell-S12 law).
-- **ClusterStage** consults it at three mid-loop sites plus the pool
-  predicate, and on early exit writes its partial cluster set into
-  the state (a cancelled run reports what it finished, never a
-  truncated all-clear — caveat text landed with shell-S37).
+- **ClusterStage** consults it at four mid-loop sites (the windowed
+  consume loop in `iter()`; the streamed-row and serial-batch
+  scoring legs plus the window-refill guard in
+  `scoreCandidateWindows()`) plus the pool predicate, and once more
+  at the `formClusters()` entry. On early exit it persists NOTHING:
+  `formClusters()` returns before `$state->clusters` is assigned
+  (the cancelled → return guard), so a cancelled run ends with no
+  cluster set at all. The partial `edges`/`scoredPairs` survive on
+  the state only as aborted-run counters (shell-042 accounting),
+  never as a reportable cluster set. The older text here made the
+  opposite claim (partial persistence shipped under the shell-S37
+  caveat); that never matched the code. Prose now chases code:
+  cancellation discards partials — if the product later wants
+  partial persistence it re-opens as its own step.
 - **RefactorStage** consults it between yields in the serial and
   streaming legs, pool predicate included.
 - **ScanningStage** yields every 16 files but does NOT read the flag
