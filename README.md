@@ -71,27 +71,34 @@ git clone https://github.com/detain/php-dup-finder.git
 cd php-dup-finder && composer install
 ```
 
-Then run the CLI from the checkout via its launcher, e.g.
-`bin/phpdup analyze src` (the Analyze/View sections below all use it).
+Then run the CLI from the checkout via its launcher — e.g. a smoke-test
+self-scan, `bin/phpdup analyze src` (phpdup's own tree, from inside the
+checkout). The Analyze/View sections below all use the launcher, but
+point it at a path in **your** project instead.
 To upgrade a source install: `git pull && composer install`.
 
 ### Analyze
 
+`app/` below is a placeholder — replace it with the directory (or file)
+in **your** project that you want scanned. A path that does not exist is
+refused loudly (`phpdup: path not found`, exit 2) rather than silently
+scanning nothing, so a pasted example cannot give a false-clean run.
+
 ```bash
 # Scan and see top clusters in CLI
-bin/phpdup analyze src
+bin/phpdup analyze app/
 
 # Multi-format output: JSON + HTML report (report names below are
 # examples — do not write the JSON report to `phpdup.json`; that is the
 # config file `phpdup init` owns)
-bin/phpdup analyze src --json dupes.json --html phpdup-report --min-impact 30
+bin/phpdup analyze app/ --json dupes.json --html phpdup-report --min-impact 30
 
 # CI gate (exact clones only). --min-impact only filters the report — a
 # scan that finds clusters still exits 0 — so gate with --fail-on-impact
 # (exit 3 when the largest single cluster's impact >= N; same per-cluster
 # maximum formula as the shipped GitHub action) or --max-clusters
 # (exit 3 when the cluster count exceeds N).
-bin/phpdup analyze src --exact-only --fail-on-impact 50
+bin/phpdup analyze app/ --exact-only --fail-on-impact 50
 ```
 
 ### View report
