@@ -277,7 +277,11 @@ class Command extends SymfonyCommand
                 Report-stage recompute only; unarmed runs stay byte-identical.
                 Equivalently: config key scope_labels (root only).')
             ->addOption('pager', null, InputOption::VALUE_REQUIRED, 'Page CLI report through $PAGER (falls back to `less -R` when $PAGER is unset). Modes: auto|never|always — the mode default `never` wins: CLI output is not paged unless asked. The `less -R` fallback is a pager-command default that applies ONLY once paging is armed (--pager=auto or --pager=always); it never arms paging by itself. auto pages when stdout is a TTY and the rendered output is at least 60 lines.', 'never')
-            ->addOption('sort', null, InputOption::VALUE_REQUIRED, 'Cluster sort: KEY[:asc|desc]. Keys: impact|members|block-size|lines|similarity|confidence|name|file|id. Aliases: size→members, count→members. Default impact:desc.')
+            // once-S23 (php-dup-finder-once-046): the key list is GENERATED
+            // from ClusterSort::ALL_KEYS, never hand-typed — the old prose
+            // silently dropped `score` and the +/- forms. Parity is pinned
+            // by tests/Unit/Cli/SortHelpBeltTest.php.
+            ->addOption('sort', null, InputOption::VALUE_REQUIRED, 'Cluster sort. Keys: ' . implode('|', \Phpdup\Reporting\ClusterSort::ALL_KEYS) . '. Direction: KEY:asc / KEY:desc, or a leading +KEY (asc) / -KEY (desc). Aliases: size→members, count→members. Default impact:desc.')
             ->addOption('stats', null, InputOption::VALUE_NONE, 'Show pipeline statistics')
             ->addOption('history', null, InputOption::VALUE_NONE, 'Item 4.2 git-history correlation: answer the doc\'s "one twin was fixed in March, the
                 other was last touched two years ago" for every cross-file clone cluster. One
@@ -1470,10 +1474,14 @@ HELP;
             try {
                 \Phpdup\Reporting\ClusterSort::parse((string)$sortOpt);
             } catch (\InvalidArgumentException $e) {
+                // once-S23 (php-dup-finder-once-045): ClusterSort's message
+                // is a clause that stops before the terminator — this wrap
+                // is the sentence. The old template pasted a SECOND
+                // "Valid keys: …" sentence behind the clause, minting the
+                // '…id.. Valid keys: …' seam and listing the keys twice.
                 $output->writeln(sprintf(
-                    '<error>phpdup: --sort %s. Valid keys: %s. Direction: asc|desc.</error>',
+                    '<error>phpdup: --sort %s.</error>',
                     $e->getMessage(),
-                    implode(', ', \Phpdup\Reporting\ClusterSort::ALL_KEYS),
                 ));
                 return null;
             }

@@ -67,15 +67,20 @@ final class ClusterSort
         public readonly string $key = self::KEY_IMPACT,
         public readonly string $direction = self::DIRECTION_DESC,
     ) {
+        // once-S23 (php-dup-finder-once-045): these messages are CLAUSES,
+        // not sentences — they stop before the terminator because every
+        // caller wraps them into its own terminating sentence
+        // (`phpdup: --sort <clause>.`, `sort: <clause> in <file>`). A
+        // trailing period here re-mints the '..' seam the step cures.
         if (!in_array($key, self::ALL_KEYS, true)) {
             throw new \InvalidArgumentException(sprintf(
-                'Invalid sort key "%s". Use one of: %s.',
+                'Invalid sort key "%s" - use one of: %s',
                 $key, implode(', ', self::ALL_KEYS),
             ));
         }
         if (!in_array($direction, [self::DIRECTION_ASC, self::DIRECTION_DESC], true)) {
             throw new \InvalidArgumentException(sprintf(
-                'Invalid sort direction "%s". Use "asc" or "desc".',
+                'Invalid sort direction "%s" - use "asc" or "desc"',
                 $direction,
             ));
         }
@@ -110,8 +115,9 @@ final class ClusterSort
             $direction = match ($dir) {
                 'asc', 'ascending', '+'   => self::DIRECTION_ASC,
                 'desc', 'descending', '-' => self::DIRECTION_DESC,
+                // Clause, not sentence — see the constructor note (once-S23).
                 default => throw new \InvalidArgumentException(
-                    "Invalid sort direction '{$dir}' in '{$spec}'. Use 'asc' or 'desc'."
+                    "Invalid sort direction '{$dir}' in '{$spec}' - use 'asc', 'desc', or a +/- key prefix"
                 ),
             };
         }
