@@ -9,6 +9,7 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Phpdup\Ml\LegacyStreamPost;
 use Phpdup\Util\Http;
 use Phpdup\Util\Version;
 use Phar;
@@ -87,6 +88,49 @@ class UpdateCommand extends SymfonyCommand
 
     /** Manifest schema this client accepts. */
     private const MANIFEST_SCHEMA = 1;
+
+    /**
+     * hrtime(ns) absolute-deadline overrides for the deadline pins
+     * (tests/Unit/Util/UpdateCommandTransportTest.php seam). They are
+     * properties, NOT parameters, on purpose: the out-of-lock subclasses
+     * in tests/Unit/Cli/UpdateCommandTest.php override fetchJson() and
+     * downloadFile() with their exact original arity, so the public
+     * signatures are frozen. Production never sets these; null means the
+     * budget comes from the transport-bound constants just below.
+     */
+    protected ?int $fetchDeadlineOverride = null;
+    protected ?int $downloadDeadlineOverride = null;
+
+    // ------------------------------------------------------------------
+    // Transport bounds (php-dup-finder-once-110, landed by once-S43;
+    // doctrine inherited from php-dup-finder-once-115/once-S92): the
+    // stream context 'timeout' only bounds EACH socket operation —
+    // connect and every individual read — never the transfer as a
+    // whole. These are the wall-clock TOTAL budgets, anchored at dial
+    // time and enforced in-call by the shared read loop
+    // ({@see Http::readStreamUntil()}, pre-8.4 arms reached through
+    // the lazily-loaded LegacyStreamPost), so a slow-drip endpoint
+    // cannot hold `phpdup update` open far past its advertised budget.
+    // The context 'timeout' below stays as the per-operation window
+    // inside the total.
+    // ------------------------------------------------------------------
+
+    /** Total wall-clock budget for the release-metadata GET. */
+    private const FETCH_DEADLINE_SEC = 30;
+
+    /** Total wall-clock budget for one artifact download (phar, manifest, signature). */
+    private const DOWNLOAD_DEADLINE_SEC = 300;
+
+    /**
+     * Byte ceiling for one streamed download write — the size defence
+     * shell-017's honest-completion contract implies but never minted:
+     * a lying endpoint (or a redirect to one) must not be able to fill
+     * the destination filesystem. A release phar is single-digit MB, so
+     * 64 MiB is generous headroom, deliberately far below any plausible
+     * disk. (The fetchJson reply cap is the separate open item owned by
+     * shell-S24; this lane does not mint it.)
+     */
+    private const MAX_DOWNLOAD_BYTES = 67_108_864;
 
     /** Target-vs-running outcomes of the once-S99 version_compare gate. */
     private const TARGET_OLDER   = 'older';
@@ -763,7 +807,14 @@ HELP
      *     self:update is a one-shot command and never re-dials on its own;
      *   - the request never follows redirects: an `Authorization` header
      *     (GITHUB_TOKEN) must not be replayed onto a host the caller did not
-     *     choose, so a 3xx surfaces as a refusal instead (once-S91).
+     *     choose, so a 3xx surfaces as a refusal instead (once-S91);
+     *   - the reply must also arrive inside one wall-clock TOTAL deadline
+     *     anchored at dial time (php-dup-finder-once-110, once-S43): the
+     *     context 'timeout' is only a per-operation window, so the budget
+     *     is enforced in-call by the shared read loop and a late completion
+     *     is refused by the post-arm net — a drip can never surface as
+     *     plausible release data (once-S46 doctrine, same contract as
+     *     {@see Http::streamPost()}).
      *
      * @param array<string, string> $headers
      * @return array{status: int|null, json: array<string, mixed>|null, retryAfter: int|null}
@@ -772,7 +823,16 @@ HELP
     {
         $refused = ['status' => null, 'json' => null, 'retryAfter' => null];
 
-        $context = stream_context_create([
+        // once-S43 (php-dup-finder-once-110): the deadline starts at dial
+        // time, before the fopen/header phase, so a sidecar that dribbles
+        // response headers cannot stack its dribble on a budget it has
+        // already spent (same anchor discipline as Util\Http::streamPost).
+        // The seam property (never set in production) exists because the
+        // out-of-lock test subclasses freeze this signature's arity.
+        $deadlineNs = $this->fetchDeadlineOverride
+            ?? ((int) hrtime(true) + self::FETCH_DEADLINE_SEC * 1_000_000_000);
+
+        $ctxOpts = [
             'http' => [
                 'method'           => 'GET',
                 'header'           => implode("\r\n", array_map(
@@ -780,25 +840,50 @@ HELP
                     array_keys($headers),
                     array_values($headers),
                 )),
-                'timeout'          => 30,
+                // Per-operation window inside the total; the total itself
+                // lives in the read loop below (once-110 doctrine).
+                'timeout'          => self::FETCH_DEADLINE_SEC,
                 'ignore_errors'    => true,
                 'follow_location'  => 0,
             ],
-        ]);
-        $body = @file_get_contents($url, false, $context);
-        if ($body === false) {
-            return $refused; // no reply at all — there is nothing to be honest about
+        ];
+        $isHttp = preg_match('#^https?://#i', $url) === 1;
+        if (function_exists('http_get_last_response_headers')) {
+            // PHP >= 8.4 arm: bounded deadline read on our own handle, so
+            // an over-budget drip is refused IN-CALL (once-S43); the old
+            // file_get_contents ran the whole transfer before anything
+            // could notice.
+            $fh = @fopen($url, 'r', false, stream_context_create($ctxOpts));
+            if ($fh === false) {
+                return $refused; // no reply at all — there is nothing to be honest about
+            }
+            // The metadata reply has no byte ceiling on this leg by
+            // design (shell-S24 owns that cap); the deadline is the bound.
+            $body = Http::readStreamUntil($fh, Http::NO_BYTE_CAP, $deadlineNs);
+            fclose($fh);
+            if ($body === null) {
+                return $refused; // stalled or deadline-overrun read: no trustworthy body
+            }
+            $respHeaders = $isHttp ? (array) http_get_last_response_headers() : [];
+        } else {
+            // PHP < 8.4 arm via LegacyStreamPost: the scope that performs
+            // the fopen owns the response-header read, so this class must
+            // not compile the deprecated magic variable anywhere — the
+            // helper's deadline loop (once-S43, php-dup-finder-once-189)
+            // refuses at the same granularity as the arm above.
+            [$body, $raw] = LegacyStreamPost::request($url, $ctxOpts, Http::NO_BYTE_CAP, $deadlineNs, $isHttp);
+            if ($body === null) {
+                return $refused;
+            }
+            $respHeaders = $isHttp ? $raw : [];
+        }
+        if ((int) hrtime(true) >= $deadlineNs) {
+            // Late-but-complete net: both arms refused in-call already;
+            // this catches a transfer finishing at the EOF boundary just
+            // as the deadline passed.
+            return $refused;
         }
 
-        // CI-85 dual read, same posture as downloadFile(): the magic
-        // variable belongs to the scope that performed the wrapper call, so
-        // it is read HERE — and only when the wrapper could have set it.
-        $isHttp      = preg_match('#^https?://#i', $url) === 1;
-        $respHeaders = $isHttp
-            ? (function_exists('http_get_last_response_headers')
-                ? (array) http_get_last_response_headers()
-                : $http_response_header)
-            : [];
         $status = $isHttp ? Http::parseStatusCode($respHeaders) : null;
 
         $decoded = json_decode($body, true);
@@ -962,13 +1047,26 @@ HELP
      * rejected/short write, or a byte count that disagrees with a known
      * Content-Length all return false and surface a specific error via
      * $io — never a silent "success" over a torn download.
+     *
+     * Since php-dup-finder-once-110 (once-S43) the transfer is additionally
+     * bound by a wall-clock TOTAL deadline anchored at dial time and a byte
+     * ceiling ({@see self::MAX_DOWNLOAD_BYTES}), both enforced inside
+     * {@see self::pipeStream()} — the context 'timeout' is only the
+     * per-operation window they subdivide.
      */
     protected function downloadFile(string $url, string $dest, SymfonyStyle $io): bool
     {
-        $context = stream_context_create([
+        // once-S43: deadline anchored before the dial (same discipline as
+        // Util\Http::streamPost's once-S92 anchor); property seam for the
+        // pins because the out-of-lock subclasses freeze this signature.
+        $deadlineNs = $this->downloadDeadlineOverride
+            ?? ((int) hrtime(true) + self::DOWNLOAD_DEADLINE_SEC * 1_000_000_000);
+
+        $ctxOpts = [
             'http' => [
                 'method'        => 'GET',
-                'timeout'       => 300,
+                // Per-operation window inside the total budget (once-110).
+                'timeout'       => self::DOWNLOAD_DEADLINE_SEC,
                 'follow_location' => true,
                 'max_redirects' => 5,
             ],
@@ -976,24 +1074,31 @@ HELP
                 'verify_peer'  => true,
                 'verify_depth' => 5,
             ],
-        ]);
-
-        $handle = @fopen($url, 'rb', false, $context);
-        if ($handle === false) {
-            return false;
-        }
+        ];
 
         // CI-85: PHP 8.5 deprecates the $http_response_header magic-
-        // variable read in favour of http_get_last_response_headers();
-        // on 8.3/8.4 the function does not exist and the legacy branch
-        // supplies byte-identical content. Read once, and only for the
-        // http(s) schemes the wrapper actually sets headers for — a
-        // local-path fopen leaves the magic variable unset.
-        $respHeaders = [];
-        if (preg_match('#^https?://#i', $url)) {
-            $respHeaders = function_exists('http_get_last_response_headers')
-                ? (array) http_get_last_response_headers()
-                : $http_response_header;
+        // variable read in favour of http_get_last_response_headers(), and
+        // flags the COMPILED read itself at class-load time — this class
+        // boots eagerly (bin/phpdup), so on the legacy arm the read cannot
+        // live here at all: it belongs to the scope that performs the
+        // fopen, which since once-S43 (absorbing once-S09/once-025) means
+        // the lazily-loaded LegacyStreamPost::open(). The headers are
+        // fetched together with the handle — exactly the content the old
+        // inline branch supplied — and only for the http(s) schemes the
+        // wrapper sets them for; a local-path open leaves them empty.
+        $isHttp = preg_match('#^https?://#i', $url) === 1;
+        if (function_exists('http_get_last_response_headers')) {
+            $handle = @fopen($url, 'rb', false, stream_context_create($ctxOpts));
+            if ($handle === false) {
+                return false;
+            }
+            $respHeaders = $isHttp ? (array) http_get_last_response_headers() : [];
+        } else {
+            [$handle, $raw] = LegacyStreamPost::open($url, $ctxOpts, $isHttp);
+            if ($handle === null) {
+                return false;
+            }
+            $respHeaders = $isHttp ? $raw : [];
         }
 
         // Content-Length is parsed once (was re-parsed every loop tick)
@@ -1033,7 +1138,7 @@ HELP
             return false;
         }
 
-        $ok = $this->pipeStream($handle, $outHandle, $expectedBytes, $io);
+        $ok = $this->pipeStream($handle, $outHandle, $expectedBytes, $io, $deadlineNs, self::MAX_DOWNLOAD_BYTES);
 
         fclose($handle);
 
@@ -1071,24 +1176,58 @@ HELP
      *   - flushing or closing the destination stream fails (a deferred
      *     write error surfacing on the file at the end of the transfer);
      *   - $expectedBytes (a known Content-Length) does not match the
-     *     number of bytes actually written.
+     *     number of bytes actually written;
+     *   - since php-dup-finder-once-110 (once-S43): $deadlineNs (an
+     *     absolute hrtime(ns) instant) has passed — checked before every
+     *     read, which also narrows each read's own socket window to the
+     *     remaining budget, so a stalled or slow-drip transfer aborts
+     *     in-call instead of stacking per-operation windows into an
+     *     unbounded total (same core shape as {@see Http::readStreamUntil()});
+     *   - the stream would carry more than $maxBytes into the destination
+     *     (refused whole — the excess chunk is never written).
      *
      * The output stream is flushed and closed here on every path; the
      * caller retains ownership of the input stream.
      *
      * @param resource $inHandle
      * @param resource $outHandle
+     * @param int|null $deadlineNs absolute hrtime(ns) total-transfer deadline, or null (seam keeps the pre-once-S43 4-arg shape)
+     * @param int|null $maxBytes byte ceiling for the copy, or null
      */
-    protected function pipeStream($inHandle, $outHandle, ?int $expectedBytes, SymfonyStyle $io): bool
+    protected function pipeStream($inHandle, $outHandle, ?int $expectedBytes, SymfonyStyle $io, ?int $deadlineNs = null, ?int $maxBytes = null): bool
     {
         $start = microtime(true);
         $size  = 0;
         $lastPct = -1;
 
         while (!feof($inHandle)) {
+            if ($deadlineNs !== null) {
+                $remainingNs = $deadlineNs - (int) hrtime(true);
+                if ($remainingNs <= 0) {
+                    fclose($outHandle);
+                    $io->error(sprintf(
+                        'Download aborted: the transfer exceeded its wall-clock deadline (received %s bytes so far).',
+                        number_format($size),
+                    ));
+                    return false;
+                }
+                // Shrink this read's window to what is left of the total,
+                // so per-operation timeouts can never outlive the budget.
+                stream_set_timeout($inHandle, intdiv($remainingNs, 1_000_000_000), intdiv($remainingNs % 1_000_000_000, 1_000));
+            }
             $chunk = fread($inHandle, 65536);
             if ($chunk === false || ($chunk === '' && !feof($inHandle))) {
                 fclose($outHandle);
+                if ($deadlineNs !== null && (int) hrtime(true) >= $deadlineNs) {
+                    // The read's window WAS the remaining budget, so an
+                    // aborted read at this instant is the deadline firing,
+                    // not a genuine stream fault (once-110 attribution).
+                    $io->error(sprintf(
+                        'Download aborted: the transfer exceeded its wall-clock deadline (received %s bytes so far).',
+                        number_format($size),
+                    ));
+                    return false;
+                }
                 $io->error(sprintf(
                     'Download interrupted: read failed before end of stream (received %s bytes so far).',
                     number_format($size),
@@ -1097,6 +1236,19 @@ HELP
             }
             if ($chunk === '') {
                 continue; // EOF race: feof() is set, loop exits next tick
+            }
+
+            if ($maxBytes !== null && $size + strlen($chunk) > $maxBytes) {
+                // Ceiling crossed: refuse whole, write nothing of the
+                // excess (once-110 size defence — a lying endpoint must
+                // not fill the destination filesystem).
+                fclose($outHandle);
+                $io->error(sprintf(
+                    'Download refused: the stream exceeds the %s-byte ceiling (received %s bytes so far).',
+                    number_format($maxBytes),
+                    number_format($size),
+                ));
+                return false;
             }
 
             $written = fwrite($outHandle, $chunk);

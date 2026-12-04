@@ -48,16 +48,22 @@ use Phpdup\Ml\LegacyStreamPost;
  * constant — a token census in tests/Unit/Ml/MlPairClientTest.php
  * pins that the pair client can never mint a second ceiling.
  *
- * Deadline honesty (php-dup-finder-once-115, landed by once-S92): the
- * finding's first half was that curl's timeout option is TOTAL while
- * the stream wrapper's 'timeout' is per-read inactivity, so a "total"
- * docblock claim was false whenever ext-curl is absent. Both legs now
- * treat $timeoutSec as a total transfer deadline — curl natively
- * (CURLOPT_TIMEOUT), the stream leg by construction: an in-call
- * deadline loop over the body read where this class owns the handle
- * ({@see self::readStreamWithDeadline()}, PHP >= 8.4 arm), and on
- * every arm a total check that refuses a transfer finishing after the
- * deadline plus a declared-length cross-check that turns an
+ * Deadline honesty (php-dup-finder-once-115, landed by once-S92;
+ * php-dup-finder-once-189, landed by once-S43): the finding's first half
+ * was that curl's timeout option is TOTAL while the stream wrapper's
+ * 'timeout' is per-read inactivity, so a "total" docblock claim was false
+ * whenever ext-curl is absent. Both legs now treat $timeoutSec as a total
+ * transfer deadline — curl natively (CURLOPT_TIMEOUT), the stream legs by
+ * construction: ONE deadline loop ({@see self::readStreamUntil()}) owns
+ * every bounded wrapper read, reached on the PHP >= 8.4 arm directly and
+ * on the pre-8.4 arm through the lazily-loaded LegacyStreamPost helper
+ * (once-189 closed the gap once-S92 had reported: the helper's old single
+ * stream_get_contents had no in-call bound, so a drip was refused only at
+ * return granularity). The deadline is anchored at dial time on both arms
+ * and passed as an absolute hrtime(ns) instant, so a sidecar that
+ * dribbles response headers cannot stack its dribble on a budget it
+ * already spent. On every arm a total check refuses a transfer finishing
+ * after the deadline and a declared-length cross-check turns an
  * inactivity-aborted partial read into a protocol refusal. A reply is
  * therefore never surfaced as a plausible verdict when it is late, or
  * short against a declared Content-Length (once-S46 honest-fail
@@ -68,6 +74,14 @@ use Phpdup\Ml\LegacyStreamPost;
  */
 final class Http
 {
+    /**
+     * $maxResponseBytes sentinel for {@see self::readStreamUntil()} and
+     * the helper it shares with: read to EOF with no byte ceiling. For
+     * transports whose size policy lives one layer up (the update
+     * metadata GET deliberately has none until shell-S24 caps it).
+     */
+    public const NO_BYTE_CAP = -1;
+
     /**
      * curl leg: POST `$body` to `$url` pinned to the gate-checked
      * addresses, capping the response at $maxResponseBytes.
@@ -156,7 +170,8 @@ final class Http
      * analogue), carrying the original authority in the pin's explicit
      * Host header and https identity in ssl.peer_name.
      *
-     * Total-deadline conversion (php-dup-finder-once-115, once-S92).
+     * Total-deadline conversion (php-dup-finder-once-115, once-S92;
+     * php-dup-finder-once-189, once-S43).
      * The wrapper's context 'timeout' bounds each socket operation —
      * connect, and every individual read — NOT the transfer as a
      * whole; a sidecar that drips bytes faster than that window could
@@ -166,18 +181,18 @@ final class Http
      * before this change landed). $timeoutSec is therefore enforced
      * here at three granularities:
      *
-     * - the PHP >= 8.4 arm hands its own handle to {@see
-     *   self::readStreamWithDeadline()}, which aborts the body read
-     *   IN-CALL the moment the deadline (or a per-read window) passes;
-     * - the pre-8.4 arm runs its single bounded read inside
-     *   LegacyStreamPost::post(), whose scope the CI-85 magic-variable
-     *   isolation pins closed — a drip there still costs wall-clock
-     *   time up to the size cap, but the post-arm total check refuses
-     *   anything that COMPLETES after the deadline, so the late reply
-     *   never surfaces as a verdict (in-call enforcement on this arm
-     *   needs a deadline loop inside the helper: reported as a
-     *   follow-up by once-S92; the helper is not writable from this
-     *   lane);
+     * - both arms anchor the deadline at dial time and hand it (as an
+     *   absolute hrtime(ns) instant) to {@see self::readStreamUntil()},
+     *   which aborts the body read IN-CALL the moment the deadline (or a
+     *   per-read window) passes — on the PHP >= 8.4 arm through this
+     *   class's own handle, on the pre-8.4 arm inside
+     *   LegacyStreamPost::request(), whose scope the CI-85 magic-variable
+     *   isolation pins closed (before once-S43 the pre-8.4 arm had only
+     *   the post-arm total check, so a drip was refused LATE rather than
+     *   in-call — the follow-up once-S92 reported and once-189 named);
+     * - both arms keep that post-arm total check as the refusal-
+     *   granularity net (a transfer completing at the EOF boundary just
+     *   as the deadline passes);
      * - both arms cross-check the body against the declared
      *   Content-Length after the read, so an inactivity-aborted
      *   partial becomes an explicit protocol refusal (mirrors
@@ -230,12 +245,13 @@ final class Http
             if ($fh === false) {
                 return null;
             }
-            // engine-015 (bounded read) + once-S92 (total deadline):
-            // pull at most $maxResponseBytes + 1 bytes through a chunk
-            // loop that REFUSES — never truncates — when the deadline
-            // passes or a read stalls; a longer body is still refused
-            // whole by the caller-side over-cap check below.
-            $resp = self::readStreamWithDeadline($fh, $maxResponseBytes, $timeoutSec);
+            // engine-015 (bounded read) + once-S92/once-S43 (total
+            // deadline): pull at most $maxResponseBytes + 1 bytes through
+            // the shared loop that REFUSES — never truncates — when the
+            // dial-anchored deadline passes or a read stalls; a longer
+            // body is still refused whole by the caller-side over-cap
+            // check below.
+            $resp = self::readStreamUntil($fh, $maxResponseBytes, $deadlineNs);
             fclose($fh);
             if ($resp === null) {
                 return null;
@@ -253,22 +269,27 @@ final class Http
             // transport tests' pinned-stream pins). This class is
             // referenced solely inside the branch that can never execute
             // on >= 8.5, so PSR-4 lazy loading keeps the literal out of
-            // every 8.5 opcache: on 8.3/8.4 the identical fopen+read
-            // happens inside the helper's own scope.
-            [$resp, $headers] = LegacyStreamPost::post(
+            // every 8.5 opcache: on 8.3/8.4 the identical dial happens
+            // inside the helper's own scope, and since once-S43
+            // (php-dup-finder-once-189) the identical DEADLINE LOOP too —
+            // the helper reads through Http::readStreamUntil() with this
+            // method's dial-anchored deadline, so a drip is refused
+            // in-call on both arms.
+            [$resp, $headers] = LegacyStreamPost::request(
                 $pin['url'],
                 $ctxOpts,
-                $maxResponseBytes + 1
+                $maxResponseBytes,
+                $deadlineNs
             );
             if ($resp === null) {
                 return null;
             }
         }
         if ($deadlineNs !== null && (int) hrtime(true) >= $deadlineNs) {
-            // The transfer finished after the total deadline. On the
-            // >= 8.4 arm the read loop refused in-call already; this
-            // is the refusal-granularity net that catches the pre-8.4
-            // arm's late-but-complete drip.
+            // The transfer finished after the total deadline. Both arms
+            // now refuse in-call through the shared read loop; this is
+            // the refusal-granularity net for a transfer that completed
+            // at the EOF boundary just as the deadline passed.
             return null;
         }
         $httpCode = self::parseStatusCode($headers);
@@ -285,31 +306,55 @@ final class Http
     }
 
     /**
-     * Chunked bounded read with a total wall-clock deadline: read
-     * until EOF (a complete body — at most $maxResponseBytes + 1
-     * bytes, so the caller's over-cap check still distinguishes
-     * exactly-at-cap from larger), and REFUSE — never truncate — when
-     * the deadline passes, a read aborts, or a blocking read returns
-     * nothing without EOF. $timeoutSec <= 0 disables the deadline;
-     * the loop then behaves like the pre-once-S92 bounded read,
-     * governed only by socket defaults.
-     *
-     * Live in streamPost's PHP >= 8.4 arm, where this class owns the
-     * handle; exposed as a seam (and pinned directly by
-     * tests/Unit/Ml/MlPairClientTest.php over socketpair fixtures)
-     * because the pre-8.4 arm's read lives inside LegacyStreamPost,
-     * so the mechanism must stay testable branch-independently until
-     * the helper gains its own deadline loop (once-S92 report row).
+     * Timeout-shaped seam over {@see self::readStreamUntil()}: computes
+     * a fresh deadline from now and delegates. Kept because
+     * tests/Unit/Ml/MlPairClientTest.php pins this signature directly
+     * over socketpair fixtures; internal callers that already own an
+     * absolute dial-anchored deadline use readStreamUntil.
      *
      * @param resource $stream
      * @internal
      */
     public static function readStreamWithDeadline($stream, int $maxResponseBytes, int $timeoutSec): ?string
     {
-        $limit      = $maxResponseBytes + 1;
         $deadlineNs = $timeoutSec > 0
             ? (int) hrtime(true) + $timeoutSec * 1_000_000_000
             : null;
+        return self::readStreamUntil($stream, $maxResponseBytes, $deadlineNs);
+    }
+
+    /**
+     * Chunked bounded read with a total wall-clock deadline: read
+     * until EOF (a complete body — at most $maxResponseBytes + 1
+     * bytes, so the caller's over-cap check still distinguishes
+     * exactly-at-cap from larger; {@see self::NO_BYTE_CAP} reads to
+     * EOF with no byte ceiling), and REFUSE — never truncate — when
+     * the deadline passes, a read aborts, or a blocking read returns
+     * nothing without EOF. $deadlineNs null disables the deadline;
+     * the loop then behaves like the pre-once-S92 bounded read,
+     * governed only by socket defaults.
+     *
+     * This is the ONE deadline loop every wrapper read now shares
+     * (php-dup-finder-once-189, landed by once-S43): streamPost's
+     * PHP >= 8.4 arm calls it directly, the pre-8.4 arm reaches it
+     * through the lazily-loaded LegacyStreamPost::request(), and the
+     * update transport (Cli\UpdateCommand) reaches it through the
+     * same helper — what once-S92 could only promise at return
+     * granularity on the legacy arm is now enforced in-call on both.
+     * Exposed as a seam so the mechanism stays testable
+     * branch-independently (socketpair fixtures in
+     * tests/Unit/Ml/MlPairClientTest.php; drip pins in
+     * tests/Unit/Util/).
+     *
+     * @param resource $stream
+     * @param int|null  $deadlineNs absolute hrtime(ns) instant, or null for no total bound
+     * @internal
+     */
+    public static function readStreamUntil($stream, int $maxResponseBytes, ?int $deadlineNs): ?string
+    {
+        $limit  = $maxResponseBytes === self::NO_BYTE_CAP
+            ? PHP_INT_MAX
+            : $maxResponseBytes + 1;
         $buffer = '';
         while (strlen($buffer) < $limit) {
             if ($deadlineNs !== null) {

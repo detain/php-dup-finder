@@ -20,7 +20,11 @@ use Phpdup\Util\Http;
  * compiled read of the PHP 8.5-deprecated response-header magic
  * variable (the divergence bug once-112 caught: MlClient's stream leg
  * kept the never-taken ternary mention its twin had isolated behind
- * LegacyStreamPost; the collapse left exactly ONE correct leg).
+ * LegacyStreamPost; the collapse left exactly ONE correct leg — and
+ * since once-S43 (php-dup-finder-once-189, absorbing once-S09/once-025)
+ * that isolated helper is the single magic-read home for EVERY wrapper
+ * dial in the tree, Ml transport and self-update alike, its deadline
+ * loop shared with this class through {@see Http::readStreamUntil()}).
  *
  * Hermetic by construction: forked loopback one-shot HTTP servers on
  * ephemeral ports (the house harness, mirrored from MlClientTest),
@@ -234,6 +238,145 @@ final class HttpTest extends TestCase
     }
 
     // =====================================================================
+    // Total-deadline enforcement, arm-agnostic (php-dup-finder-once-189,
+    // once-S43): once-S92 could only promise in-call refusal on the
+    // >= 8.4 arm — the pre-8.4 arm's single stream_get_contents had no
+    // deadline loop, so a slow-drip endpoint held the dial for the whole
+    // transfer and was refused only at return granularity. Both arms now
+    // read through ONE shared loop (Http::readStreamUntil, reached on the
+    // legacy arm inside the lazily-loaded helper), so the pin below is
+    // deliberately arm-agnostic: it must hold on every host, and its
+    // elapsed bound is what distinguishes in-call refusal from the old
+    // late refusal — a full drip runs ~6.3s, only an in-call abort lands
+    // inside the 3s window.
+    // =====================================================================
+
+    public function testStreamPostRefusesSlowDripInCall(): void
+    {
+        [$pid, $port, $server] = $this->forkDribbleHttpServer(array_fill(0, 21, 'x'), 0.3);
+        try {
+            $pin = ['url' => "http://127.0.0.1:$port/score", 'header' => "Content-Type: application/json\r\n", 'peer_name' => null];
+            $start = microtime(true);
+            self::assertNull(
+                Http::streamPost($pin, '{}', 1, self::CAP),
+                'a drip that overshoots the total deadline must never surface a body',
+            );
+            $elapsed = microtime(true) - $start;
+            self::assertLessThan(3.0, $elapsed, 'refusal must come IN-CALL from the shared deadline loop on both arms (once-189)');
+        } finally {
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+    }
+
+    // =====================================================================
+    // The shared read loop on its own contract (once-S43 extraction of
+    // what readStreamWithDeadline always was; the seam keeps delegating,
+    // and these pins hold the shape for BOTH callers, helper included —
+    // the MlPairClientTest socketpair pins continue to govern the
+    // deadline behaviour through the seam).
+    // =====================================================================
+
+    public function testSharedReadLoopUncappedArmReadsToEof(): void
+    {
+        $data   = str_repeat('E', 20_000); // several 8192-byte loop turns
+        $stream = fopen('php://temp', 'r+');
+        self::assertIsResource($stream);
+        fwrite($stream, $data);
+        rewind($stream);
+        self::assertSame($data, Http::readStreamUntil($stream, Http::NO_BYTE_CAP, null));
+        fclose($stream);
+    }
+
+    public function testSharedReadLoopKeepsThePlusOneCapPosture(): void
+    {
+        // An over-cap stream hands back exactly $max + 1 bytes so the
+        // caller's whole-body refusal still distinguishes exactly-at-cap
+        // from larger — never a truncated "success".
+        $stream = fopen('php://temp', 'r+');
+        self::assertIsResource($stream);
+        fwrite($stream, str_repeat('F', 200));
+        rewind($stream);
+        self::assertSame(65, strlen((string) Http::readStreamUntil($stream, 64, null)));
+        fclose($stream);
+    }
+
+    /**
+     * One-shot server that dribbles the body out slice-by-slice with a
+     * fixed gap — the shape the plain forkHttpServer's single fwrite
+     * cannot express. Content-Length names the full body, so a complete
+     * read is only ever reachable after the whole drip. Mirrors the
+     * harness idiom in tests/Unit/Ml/MlPairClientTest.php (house pattern:
+     * each transport file owns its loopback harness).
+     *
+     * @param list<string> $slices
+     * @return array{0: int, 1: int, 2: resource} [pid, port, listener]
+     */
+    private function forkDribbleHttpServer(array $slices, float $gapSec, int $acceptTimeoutSec = 8): array
+    {
+        if (!function_exists('pcntl_fork') || !function_exists('pcntl_waitpid')) {
+            self::markTestSkipped('forked HTTP server requires pcntl_fork/pcntl_waitpid');
+        }
+        if (!function_exists('posix_kill')) {
+            self::markTestSkipped('forked HTTP server reaper requires posix_kill');
+        }
+        $server = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        if ($server === false) {
+            self::markTestSkipped("loopback bind unavailable: $errstr");
+        }
+        $name = (string) stream_socket_get_name($server, false);
+        $port = (int) substr($name, (int) strrpos($name, ':') + 1);
+        self::assertGreaterThan(0, $port);
+
+        $pid = pcntl_fork();
+        if ($pid === -1) {
+            fclose($server);
+            self::markTestSkipped('pcntl_fork failed');
+        }
+        if ($pid === 0) {
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
+            $conn = @stream_socket_accept($server, $acceptTimeoutSec);
+            if ($conn === false) {
+                fclose($server);
+                exit(1);
+            }
+            stream_set_timeout($conn, $acceptTimeoutSec);
+            $request = '';
+            while (!str_contains($request, "\r\n\r\n")) {
+                $chunk = fread($conn, 8192);
+                if ($chunk === false || $chunk === '') {
+                    break;
+                }
+                $request .= $chunk;
+            }
+            if (preg_match('/^Content-Length: (\d+)$/mi', $request, $m) === 1) {
+                $remaining = (int)$m[1];
+                while ($remaining > 0) {
+                    $chunk = fread($conn, min(8192, $remaining));
+                    if ($chunk === false || $chunk === '') {
+                        break;
+                    }
+                    $remaining -= strlen($chunk);
+                }
+            }
+            $body = implode('', $slices);
+            @fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Length: " . strlen($body) . "\r\n\r\n");
+            fflush($conn);
+            foreach ($slices as $slice) {
+                usleep((int) round($gapSec * 1_000_000));
+                @fwrite($conn, $slice);
+                fflush($conn);
+            }
+            fclose($conn);
+            fclose($server);
+            exit(0);
+        }
+        return [$pid, $port, $server];
+    }
+
+    // =====================================================================
     // Shared status-line parser (the twins' byte-identical 8 lines, now
     // one function; matrix mirrors both clients' era providers).
     // =====================================================================
@@ -263,12 +406,15 @@ final class HttpTest extends TestCase
     }
 
     // =====================================================================
-    // Structural half of once-112's divergence fix: the deprecated
-    // magic-variable READ may exist compiled only inside the lazily
-    // loaded legacy helper — every file on the always-compiled path
-    // (both clients, Util\Http, this test) must carry ZERO. Counted at
-    // token level (T_VARIABLE only), so prose mentions in docblocks and
-    // the needle built below are invisible to nothing and safe for 8.5.
+    // Structural half of once-112's divergence fix, widened by once-S43
+    // (once-025/once-189): the deprecated magic-variable READ may exist
+    // compiled only inside the lazily loaded legacy helper — every file
+    // on the always-compiled path (both clients, Util\Http, the eagerly
+    // booted update command, the bin/phpdup entry, and this test) must
+    // carry ZERO. The roster omission is exactly how the sweep that
+    // cured MlClient first missed UpdateCommand. Counted at token level
+    // (T_VARIABLE only), so prose mentions in docblocks and the needle
+    // built below are invisible to nothing and safe for 8.5.
     // =====================================================================
 
     public function testNoCompiledMagicVariableReadOnAlwaysLoadedPath(): void
@@ -281,7 +427,10 @@ final class HttpTest extends TestCase
                 'src/Util/Http.php',
                 'src/Ml/MlClient.php',
                 'src/Ml/MlPairClient.php',
+                'src/Cli/UpdateCommand.php',
+                'bin/phpdup',
                 'tests/Unit/Util/HttpTest.php',
+                'tests/Unit/Util/UpdateCommandTransportTest.php',
             ] as $relative
         ) {
             $file = $root . '/' . $relative;
@@ -293,13 +442,17 @@ final class HttpTest extends TestCase
             );
         }
 
-        // The helper keeps exactly the one compiled read that powers the
-        // pre-8.5 branch, and remains referenced ONLY from a branch
-        // PHP >= 8.5 never executes (see Util\Http::streamPost comment).
+        // The helper keeps exactly the compiled reads that power the
+        // pre-8.4 branches — request() (the whole-body leg: Ml transport
+        // + update metadata) and open() (the handle+headers leg: the
+        // download, once-S43) — and remains referenced ONLY from
+        // function_exists branches PHP >= 8.4 never executes (see
+        // Util\Http::streamPost and the update transports' arms). Two
+        // reads since once-S43; the isolation discipline is unchanged.
         self::assertSame(
-            1,
+            2,
             $this->countCompiledVariableReads($root . '/src/Ml/LegacyStreamPost.php', $needle),
-            'the legacy helper must keep its single compiled read — the transport has no other pre-8.5 header path'
+            'the legacy helper must keep exactly its two compiled reads — the transports have no other pre-8.4 header path'
         );
     }
 
