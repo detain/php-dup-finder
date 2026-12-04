@@ -81,8 +81,9 @@ php -d phar.readonly=0 build-phar.php                       # build phpdup.phar 
 
 - `.github/workflows/ci.yml` + `.github/actions/phpdup/action.yml` (composite, see `docs/CI.md`).
 - `.gitlab/phpdup-ci.yml` — GitLab SAST v15 → `gl-sast-report.json`.
-- Framework profiles: `profiles/{generic,laravel,symfony,wordpress,drupal}.json` — auto-applied by `src/Cli/ProjectProfileDetector.php`.
+- Framework profiles: `profiles/{generic,laravel,symfony,wordpress,drupal,myadmin}.json` — auto-applied by `src/Cli/ProjectProfileDetector.php`.
 - DB-aware symbol packs: `profiles/db-aware-{laravel,doctrine,cake,thinkorm,medoo,propel,redbean,cycle,phpactiverecord,illuminate,aura,atlas,easydb,dibi,pixie,phalcon,idiorm,yii,laminas,codeigniter,myadmin,myadmin-orm,mongodb,redis,elasticsearch,neo4j,influxdb,couchdb,couchbase}.json` — composer-package detection in `ProjectProfileDetector::detectIn()`.
+- The two roster lines above are the complete profile surface — their union equals `ProjectProfileDetector::KNOWN_PROFILES` (the one source, 35 names), pinned by `tests/Unit/Cli/ProfileRosterBeltTest.php`.
 
 ## Adding things
 

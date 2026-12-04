@@ -38,7 +38,12 @@ HELP
                 'profile',
                 'p',
                 InputOption::VALUE_REQUIRED,
-                'Manually specify a profile (laravel|symfony|drupal|wordpress|generic|db-aware-*)',
+                // once-S25 (php-dup-finder-once-048): the roster is RENDERED
+                // from ProjectProfileDetector::KNOWN_PROFILES — the one source.
+                // The hand-typed shorthand omitted myadmin (and collapsed 29
+                // db-aware packs behind a wildcard), so `init --profile` help
+                // lied about the names it would actually admit.
+                'Manually specify a profile (' . implode('|', ProjectProfileDetector::knownProfiles()) . ')',
             )
             ->addOption(
                 'force',

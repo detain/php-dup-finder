@@ -77,6 +77,14 @@ php -d phar.readonly=0 build-phar.php             # build phpdup.phar (self-cont
 - For reporter tests, build a synthetic `Report` with `Cluster` + `Block` instances; do NOT run the pipeline.
 - Fuzz suite under `tests/Fuzz/DetectionRateTest.php` is corpus-driven (`bench/corpora/synthetic-fuzz/`).
 
+## CI / profiles
+
+- `.github/workflows/ci.yml` + `.github/actions/phpdup/action.yml` (composite, see `docs/CI.md`).
+- `.gitlab/phpdup-ci.yml` — GitLab SAST v15 → `gl-sast-report.json`.
+- Framework profiles: `profiles/{generic,laravel,symfony,wordpress,drupal,myadmin}.json` — auto-applied by `src/Cli/ProjectProfileDetector.php`.
+- DB-aware symbol packs: `profiles/db-aware-{laravel,doctrine,cake,thinkorm,medoo,propel,redbean,cycle,phpactiverecord,illuminate,aura,atlas,easydb,dibi,pixie,phalcon,idiorm,yii,laminas,codeigniter,myadmin,myadmin-orm,mongodb,redis,elasticsearch,neo4j,influxdb,couchdb,couchbase}.json` — composer-package detection in `ProjectProfileDetector::detectIn()`.
+- The two roster lines above are the complete profile surface — their union equals `ProjectProfileDetector::KNOWN_PROFILES` (the one source, 35 names), pinned by `tests/Unit/Cli/ProfileRosterBeltTest.php`.
+
 ## Adding things
 
 - **Reporter** — implement `writeTo(Report, string): void` + pure `build(Report)` in `src/Reporting/`; wire in `src/Pipeline/Stages/ReportStage.php` ctor + `run()`; add `--<name>` option in `src/Cli/Command.php` and thread `$reportArgs`.

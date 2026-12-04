@@ -625,7 +625,7 @@ The endpoint map, security model and operation notes live in
 
 | Option                | Default | Description                                                            |
 |-----------------------|---------|------------------------------------------------------------------------|
-| `-p, --profile NAME`  | —       | Manually specify a profile (laravel\|symfony\|drupal\|wordpress\|generic\|db-aware-*) instead of detecting one. |
+| `-p, --profile NAME`  | —       | Manually specify a profile (laravel\|symfony\|drupal\|wordpress\|myadmin\|db-aware-laravel\|db-aware-illuminate\|db-aware-aura\|db-aware-atlas\|db-aware-easydb\|db-aware-dibi\|db-aware-pixie\|db-aware-doctrine\|db-aware-cycle\|db-aware-propel\|db-aware-redbean\|db-aware-cake\|db-aware-codeigniter\|db-aware-laminas\|db-aware-yii\|db-aware-myadmin-orm\|db-aware-myadmin\|db-aware-medoo\|db-aware-phpactiverecord\|db-aware-thinkorm\|db-aware-redis\|db-aware-mongodb\|db-aware-elasticsearch\|db-aware-neo4j\|db-aware-influxdb\|db-aware-couchdb\|db-aware-couchbase\|db-aware-idiorm\|db-aware-phalcon\|generic) instead of detecting one. |
 | `-f, --force`         | off     | Overwrite `phpdup.json` if it already exists (no interactive prompt).   |
 
 ## `self:update` — options
