@@ -21,8 +21,8 @@ use Symfony\Component\Console\Output\NullOutput;
 /**
  * Item 2.1 — the three-key law for the 'fragment' kind, fenced exactly
  * like window_oversized was for 1.2: selecting the kind reshapes the
- * block set, so the roster must bind the tool key (PreprocessWorker's
- * toolFor, pinned in BlockExtractorFragment coverage), the IndexStore
+ * block set, so the roster must bind the tool key (the `$toolFor` key in `PreprocessWorker::processStream()` (src/Parallel/PreprocessWorker.php:233),
+ * pinned in BlockExtractorFragment coverage), the IndexStore
  * key and the ClusterCache key. A warm snapshot saved with fragments
  * must never serve a default run — or vice versa.
  *

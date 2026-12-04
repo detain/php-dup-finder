@@ -1325,9 +1325,9 @@ final class ConfigLoader
         // substance — Config::withOverrides() has honored isset legs for
         // them since the gate-era wiring — but the per-dir loop never named
         // them, so subtree files could not carry them. They fold into the
-        // worker tooling key and the per-file IndexStore cache key
-        // (PreprocessWorker::toolFor()), so per-subtree values are cache-
-        // safe by the same construction as normalization_mode.
+        // worker tooling key — the `$toolFor` key in `PreprocessWorker::processStream()` (src/Parallel/PreprocessWorker.php:233) — and
+        // the per-file IndexStore cache key, so per-subtree values are
+        // cache-safe by the same construction as normalization_mode.
         if (isset($data['db_aware']) && is_bool($data['db_aware'])) {
             $out['db_aware'] = $data['db_aware'];
         }

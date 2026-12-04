@@ -92,7 +92,7 @@ php -d phar.readonly=0 build-phar.php                       # build phpdup.phar 
 - **Pattern tag** — add a detector method in `src/Refactor/PatternRecognizer.php`; cover with `tests/Unit/Refactor/PatternRecognizerTest.php`.
 - **CLI flag** — six edit sites: `Command::configure()`, grouped-help builder, `Command::execute()` overrides, `ConfigLoader::load()`, `ConfigLoader::validate()`, `Config` constructor. Plus `docs/config-schema.json` + `docs/CLI.md`; numeric flags also need a `ConfigLoader::NUMERIC_KEYS` row.
 - **DB symbol pack** — `profiles/db-aware-<name>.json` (allowed keys only), register in `ProjectProfileDetector::KNOWN_PROFILES` + `detectIn()`, cover with `tests/Unit/Cli/ProjectProfileDetectorTest.php`.
-- **Normalization plugin** — implement `Phpdup\Normalization\NormalizationPlugin::visit(Node, string)`; thread the class through `PreprocessWorker::toolFor()` cache-key AND `PreprocessStage` IndexStore config-key.
+- **Normalization plugin** — implement `Phpdup\Normalization\NormalizationPlugin::visit(Node, string)`; thread the class through the `$toolFor` key in `PreprocessWorker::processStream()` (src/Parallel/PreprocessWorker.php:233) AND `PreprocessStage` IndexStore config-key.
 - **Architectural analyzer** — implement `Phpdup\Architecture\ArchitecturalAnalyzer::analyze(Cluster)`; instantiate in `ReportStage::run()` analyzers array.
 
 <!-- caliber:managed:pre-commit -->

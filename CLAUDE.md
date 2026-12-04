@@ -85,7 +85,7 @@ php -d phar.readonly=0 build-phar.php             # build phpdup.phar (self-cont
 - **Pattern tag** — add detector method in `src/Refactor/PatternRecognizer.php`; cover with `tests/Unit/Refactor/PatternRecognizerTest.php`.
 - **CLI flag** — add option in `src/Cli/Command.php` (six edit sites — see `.claude/skills/add-cli-flag/`), thread through `src/Cli/ConfigLoader.php` (`load` + `validate`; numeric flags also need a `ConfigLoader::NUMERIC_KEYS` row), validate range in `src/Cli/Config.php`, update `docs/config-schema.json` and `docs/CLI.md`.
 - **Language/DB profile** — add `profiles/<name>.json` (allowed keys only — see `docs/config-schema.json`); register in `ProjectProfileDetector::KNOWN_PROFILES` + `detectIn()`; cover with `tests/Unit/Cli/ProjectProfileDetectorTest.php`.
-- **Normalization plugin** — implement `Phpdup\Normalization\NormalizationPlugin::visit(Node, string)`; register via `Config::$normalizationPlugins`; thread the new class through `PreprocessWorker::toolFor()`'s cache-key sprintf and `PreprocessStage`'s IndexStore config-key hash.
+- **Normalization plugin** — implement `Phpdup\Normalization\NormalizationPlugin::visit(Node, string)`; register via `Config::$normalizationPlugins`; thread the new class through the `$toolFor` key in `PreprocessWorker::processStream()` (src/Parallel/PreprocessWorker.php:233) and `PreprocessStage`'s IndexStore config-key hash.
 - **Architectural analyzer** — implement `Phpdup\Architecture\ArchitecturalAnalyzer::analyze(Cluster): array<Finding>`; instantiate in `ReportStage::run()`'s analyzers array.
 
 ## Session learnings

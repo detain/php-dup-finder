@@ -322,7 +322,8 @@ final class Config
         // byte-identical under either setting — the window path only fires
         // on nodes the ceiling was about to reject. The bound is
         // unconditional on the extraction path: the three-key law
-        // (PreprocessWorker $toolFor, PreprocessStage::indexStoreConfigKey,
+        // (the `$toolFor` key in `PreprocessWorker::processStream()` (src/Parallel/PreprocessWorker.php:233),
+        // PreprocessStage::indexStoreConfigKey,
         // ClusterStage::cacheConfigKey) invalidates warm caches when the
         // posture flips. What stays invisible feeds the 0.6 counter at the
         // honest granularity: fully-dropped parents (unwindowable kinds,
@@ -582,8 +583,8 @@ final class Config
         // current schema with no version event, MINE-D §4). Report-
         // stage recompute only: nothing persists, so no cache key
         // binds it — the labels themselves are run context
-        // (RepoLabels restamp law), which is why the toolFor()/
-        // configKey()/cacheConfigKey() rosters need no arm here. The
+        // (RepoLabels restamp law), which is why the `$toolFor` key in `PreprocessWorker::processStream()` (src/Parallel/PreprocessWorker.php:233),
+        // indexStoreConfigKey and cacheConfigKey rosters need no arm here. The
         // member.package emission reads Block::$package as stamped
         // THIS run, never a cached value. Root config only (refused
         // per-directory: one scope census per run, never one per
