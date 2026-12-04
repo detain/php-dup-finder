@@ -86,8 +86,12 @@ bin/phpdup analyze src
 # config file `phpdup init` owns)
 bin/phpdup analyze src --json dupes.json --html phpdup-report --min-impact 30
 
-# CI gate (exact clones only, ~6s on 3,300-block corpus)
-bin/phpdup analyze src --exact-only --min-impact 50
+# CI gate (exact clones only). --min-impact only filters the report — a
+# scan that finds clusters still exits 0 — so gate with --fail-on-impact
+# (exit 3 when the largest single cluster's impact >= N; same per-cluster
+# maximum formula as the shipped GitHub action) or --max-clusters
+# (exit 3 when the cluster count exceeds N).
+bin/phpdup analyze src --exact-only --fail-on-impact 50
 ```
 
 ### View report
@@ -96,8 +100,8 @@ bin/phpdup analyze src --exact-only --min-impact 50
 # Open HTML report in browser
 open phpdup-report/index.html
 
-# Or query the JSON
-jq '.clusters | length' phpdup.json
+# Or query the JSON report written above
+jq '.clusters | length' dupes.json
 ```
 
 ---
