@@ -13,6 +13,7 @@ use Phpdup\Refactor\AntiUnifier;
 use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\HoleCoverage;
 use Phpdup\Reporting\CliReporter;
+use Phpdup\Reporting\ClusterScope;
 use Phpdup\Reporting\RefactorPatchReporter;
 
 /**
@@ -375,9 +376,14 @@ final class HoleCoverageTest extends TestCase
         // Guarded arm: the beginRun() invalidation — THE determinism
         // contract (ClusterScope's restamp arm, template half: a Watch
         // re-unification hands the SAME Cluster object to the next run
-        // with rewritten evidence). Neutering the window swap leaves run
-        // 2 serving run 1's memoized fraction and this pin goes RED on
-        // the stale value.
+        // with rewritten evidence). r1 Finding 1 cure: run 2 keeps
+        // holePaths NON-EMPTY on a different geometry (whole-template
+        // hole), so the provable-zero arm CANNOT answer and the memo is
+        // genuinely consulted — the only path to 1.0 is a memo miss
+        // dispatching a fresh walk. A memo that survives the window
+        // swap (neutered to ??= instead of =) serves run 1's small
+        // fraction and this pin goes RED on the stale value AND on the
+        // missing recompute dispatch.
         $cluster = $this->clusterFor([
             'function a($s) { if ($s > 1) { x(); } y(); z(); }',
             'function a($s) { if ($s > 2) { x(); } y(); z(); }',
@@ -389,14 +395,78 @@ final class HoleCoverageTest extends TestCase
         $run1 = HoleCoverage::coverageLazy($cluster);
         $this->assertNotNull($run1);
         $this->assertGreaterThan(0.0, $run1, 'run 1 measures the holes it was given');
+        $this->assertLessThan(1.0, $run1, 'the two windows must answer distinct values (staleness stays visible)');
 
-        // In-process rewrite of the evidence (public-mutable by design).
-        $cluster->holePaths = [];
+        // In-process rewrite of the evidence (public-mutable by design):
+        // non-empty hole paths, different geometry — the root path covers
+        // the whole template (shape pinned by testCoverageIsOneForWholeTemplateHole).
+        $cluster->holePaths = ['__P9' => []];
 
         HoleCoverage::beginRun(); // run 2 opens
         $this->assertSame(0, HoleCoverage::coverageTallies(), 'the swap zeroes the counter');
-        $this->assertSame(0.0, HoleCoverage::coverageLazy($cluster),
-            'no previous-run answer leaks across the window boundary');
+        $this->assertSame(1.0, HoleCoverage::coverageLazy($cluster),
+            'run 2 answers the NEW geometry — no previous-run fraction leaks across the window boundary');
+        $this->assertSame(1, HoleCoverage::coverageTallies(),
+            'the fresh answer rode a dispatched recompute — the memo was genuinely invalidated');
+    }
+
+    public function testClusterScopeBeginRunInvalidatesTheCoverageMemo(): void
+    {
+        // Chain pin (output-S17 fix1, r1 Finding 1): the PRODUCTION
+        // window-opener is ClusterScope::beginRun() — ReportStage::run()
+        // calls it, never HoleCoverage::beginRun() directly. Both run
+        // memos must open AND invalidate on that chain (the lockstep
+        // law the S17 carrier wrote into ClusterScope). A concurrent or
+        // future lane dropping the chained call (the S13-style beginRun
+        // rewire) leaves every direct-call pin green while cluster-cache
+        // replay / Watch / Server re-entry serves a previous run's
+        // coverage into the CLI honesty stance and the F1b apply-refusal
+        // gate — this pin reddens on the chain instead.
+        $cluster = $this->clusterFor([
+            'function a($s) { if ($s > 1) { x(); } y(); z(); }',
+            'function a($s) { if ($s > 2) { x(); } y(); z(); }',
+        ]);
+        (new AntiUnifier())->unify($cluster);
+        $this->assertNotSame([], $cluster->holePaths);
+
+        ClusterScope::beginRun(); // the entry the report path actually takes
+        $run1 = HoleCoverage::coverageLazy($cluster);
+        $this->assertNotNull($run1);
+        $this->assertGreaterThan(0.0, $run1, 'run 1 measures the holes it was given');
+        $this->assertLessThan(1.0, $run1, 'the two windows must answer distinct values');
+        $this->assertSame(1, HoleCoverage::coverageTallies(),
+            'the chain-opened window starts from a zeroed counter and dispatches exactly one tally');
+
+        // Window re-entry with rewritten evidence, through the production opener.
+        $cluster->holePaths = ['__P9' => []];
+        ClusterScope::beginRun();
+        $this->assertSame(0, HoleCoverage::coverageTallies(),
+            'ClusterScope::beginRun resets the coverage counter through the chain, not a direct call');
+        $this->assertSame(1.0, HoleCoverage::coverageLazy($cluster),
+            'the chain-invalidated memo answers the new geometry, never the stale fraction');
+        $this->assertSame(1, HoleCoverage::coverageTallies(),
+            'the recompute rode the memo-miss seam — one dispatched tally through the chain');
+    }
+
+    public function testClusterScopeBeginRunBodyCarriesTheCoverageChain(): void
+    {
+        // Chain pin, source-doctrine arm (S34 precedent, same shape as
+        // the grep-gone pin below — a counter alone cannot prove WHERE
+        // the reset is wired): the production opener's body must
+        // literally dispatch HoleCoverage::beginRun(). Deleting the call
+        // line reddens the functional chain pin above; deleting the
+        // chain while faking the reset elsewhere still cannot pass both
+        // arms across the real ReportStage wiring.
+        $method = new \ReflectionMethod(ClusterScope::class, 'beginRun');
+        $lines  = file((string) $method->getDeclaringClass()->getFileName());
+        $this->assertIsArray($lines);
+        $body = implode('', array_slice(
+            $lines,
+            $method->getStartLine() - 1,
+            $method->getEndLine() - $method->getStartLine() + 1
+        ));
+        $this->assertSame(1, substr_count($body, 'HoleCoverage::beginRun()'),
+            'ClusterScope::beginRun() carries exactly one coverage-memo reset (both run memos open together)');
     }
 
     public function testReportConsumersCallTheSharedHelperNotTheRawWalker(): void
