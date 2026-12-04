@@ -602,8 +602,12 @@ the **drive exit code unchanged** — `audit` never launders or invents
 exit codes; a tripped CI gate still exits `3` with its document written.
 `--apply`, `--tui` and `--watch` are refused at the door (exit `2`): the
 audit posture is read-only. All other `analyze` flags — including
-`--diff-base`, `--history`, `--themes`, `--scope-labels` — pass through
-and behave exactly as documented above.
+`--diff-base`, `--history` and `--scope-labels` — pass through and behave
+exactly as documented above. (`themes` is not on that list because it is
+config-only: `--themes` is not an argv option — probe at this tip refuses
+it as an unknown option — and `true` in the root `phpdup.json` is the only
+admission, so an audit run themes through the config file like any other
+`analyze` run.)
 
 ## `serve` — options
 
@@ -688,8 +692,7 @@ gates per once-S04/S29, the signal contract re-anchored against
 | Code | Meaning                                                                            |
 |------|------------------------------------------------------------------------------------|
 | `0`  | Successful run. **Note:** `analyze` does NOT exit non-zero when clusters are found (unless CI-gate thresholds are set). Gate CI on the JSON report — an empty `clusters` array means clean. The same `0` also carries a baseline write (first-run auto-baseline, `--baseline-out` replace, or a compare that found nothing new), `phpdup init` writing its config or honestly skipping an existing one (nothing to do is NOT a failure), a `completion` script dump, and a `self:update` that completed or had nothing newer to install. |
-| `1`  | Typed **runtime halt**: the run stopped on a named runtime condition, each rendering one `phpdup:` error line that names its remedy — never a crash, never a usage dump. The family: a candidate-generation budget halt (`--candidate-budget` overflow), a `script`- or `window`-kind apply refusal, and a failed report write (the once-S04 fail-loud report-write spine). |
-| `1`  | Invocation or internal fault — everything the console layer, not the pipeline, dies on: an **unknown option** (`--nope` → "does not exist" stays at Symfony's `1`; the eager `2` door below deliberately does not cover it), binding faults that are *not* the missing-value class (only that one class is translated below — anything else re-raises into Symfony's boxed usage text at `1`), an uncaught internal error (throwable rendering: reporter or stage crashes), `serve` startup refusals (an invalid `--serve-workers` value, a foreign-owned results directory, a failed socket bind — runtime posture, never a `2`), `init` with an unknown profile or an unwritable target, and `self:update` download/verification failures. |
+| `1`  | Two families share this code, listed in one row since once-S151 (php-dup-finder-once-089): one code, one meaning column. **Typed runtime halt** — the run stopped on a named runtime condition, each rendering one `phpdup:` error line that names its remedy, never a crash and never a usage dump: a candidate-generation budget halt (`--candidate-budget` overflow); a `script`- or `window`-kind apply refusal; and a failed report write (the once-S04 fail-loud report-write spine). **Invocation or internal fault** — everything the console layer, not the pipeline, dies on: an **unknown option** (`--nope` → "does not exist" stays at Symfony's `1`; the eager `2` door below deliberately does not cover it); binding faults that are *not* the missing-value class (only that one class is translated below — anything else re-raises into Symfony's boxed usage text at `1`); an uncaught internal error (throwable rendering: reporter or stage crashes); `serve` startup refusals (an invalid `--serve-workers` value, a foreign-owned results directory, a failed socket bind — runtime posture, never a `2`); `init` with an unknown profile or an unwritable target; and `self:update` download/verification failures. |
 | `2`  | Invalid input: missing required argument, unknown shell for `completion`, schema-validation failure for `--validate-config`, a non-numeric or out-of-domain value for a numeric option (e.g. `--min-block-size abc`, `--similarity 1.5`, `--limit abc`, `--min-safety 2.0`, `--max-memory banana`, `--optional-blocks-containment hot`), an option written with no value at all (`--limit -1` and a trailing `--limit` — a value beginning with `-` is only admitted attached, as `--limit=<value>`; the missing-value door answers one `phpdup: The "--limit" option requires a value…` line, never the boxed usage dump), an invalid choice for `--stage`, `--pager` or `--theme`, a non-boolean value for `--dry-run`, a scan path that does not exist (`phpdup analyze /nope` is refused with one `phpdup: path not found:` line BEFORE the pipeline — never the old clean-looking exit 0 over `0 files`), an empty/whitespace/corrupt `--baseline` gate input (zero bytes, invalid or truncated JSON, or a bare `[]`/`{}` — the refusal names the repair: delete to take a fresh first-run baseline, or re-accept with `--baseline-out`), and a `--diff-base` run the tool cannot honour (a ref git cannot resolve, or a cohort that matches none of the named scan roots — refusing the unscoped full scan instead of silently widening it). |
 | `3`  | CI gate triggered: `--fail-on-impact N` tripped (maximum single-cluster impact ≥ N — same canonical formula as the GitHub action's `fail-on-impact` input) or `--max-clusters N` tripped (cluster count > N). The tripped gate is named in the output. Pre-pipeline SAFETY gates ride this code too: real apply (`--dry-run=false`) against a git work tree with uncommitted tracked changes (once-S04), and an apply directory that already exists as a symbolic link (once-S29) — both refuse before any analysis with zero files written. |
 | `4`  | CI gate triggered: `--baseline FILE` was provided, FILE exists, and new duplicate clusters were found that were not present in the baseline. |
@@ -979,7 +982,7 @@ A few keys use different fallback paths:
 | `db_aware`, `trinity_collapse` | CLI → config → `Config` defaults |
 | `honor_gitignore` | CLI `--honor-gitignore` → config `honor_gitignore` → `Config` default `false` (root-only key; a `.gitignore` inside a directory the walk never reaches never speaks) |
 | `history`, `history_window_months` | CLI `--history` → config `history`/`history_window_months` → `Config` defaults `false`/`12` (root-only keys, item 4.2; the window months has no CLI flag by design — `max_ted_size` numeric precedent: `--history` arms, phpdup.json tunes) |
-| `db_symbols` packs | config bucket → profile bucket (per-bucket: a root file naming the `methods` bucket replaces that bucket's profile pack; a bucket the file omits keeps the profile pack live). No CLI flag carries packs; per-directory `db_symbols` merge ON TOP of the root map for their subtree. |
+| `db_symbols` packs | config bucket → profile bucket (per-bucket: a root file naming the `methods` bucket replaces that bucket's profile pack; a bucket the file omits keeps the profile pack live). No CLI flag carries packs; a per-directory `.phpdup.json` may not carry `db_symbols` at all — it fails the subtree load (once-S70, php-dup-finder-once-141) — so the live channels are the root file, the profile packs and the override dict. |
 | `exclude` | APPEND: `Config` defaults + profile globs + config-file list + programmatic CLI-dict list (deduped, in that order) — never a replacement; `"exclude_reset": true` drops the inherited layers. A `"exclude": []` in any layer is a pure no-op: an empty list adds nothing, and its mere presence wipes nothing. Per-directory `.phpdup.json` lists accumulate down the tree the same way — but inside the subtree of the file that carries them their patterns are anchored **relative to that file's own directory**, and they prune the scan walk for real (see "exclude stacks" below). |
 | `paths` | config `paths` → `Config` defaults (CLI argument is separate) |
 
@@ -1163,11 +1166,12 @@ Unknown top-level keys and unknown nested keys under `optional_blocks`,
 
 Discovery walks every scan root (pruned by the exclude layers above) and
 reads each `.phpdup.json` it meets. Admission is **total** (once-S67,
-php-dup-finder-once-077): the loader admits 63 top-level keys in all and
-**11 are honored per subtree while the other 52 are refused at load** —
+php-dup-finder-once-077; counts re-derived at once-S151 after once-S70
+moved `db_symbols` across): the loader admits 63 top-level keys in all and
+**10 are honored per subtree while the other 53 are refused at load** —
 there is no third
 state of "admitted but inert". The third state used to be the file's own
-lie: the seven clustering/gate stances (`similarity_threshold`,
+lie: the eight clustering/gate stances (`similarity_threshold`,
 `tree_threshold`, `min_cluster_impact`, `max_df`, `candidate_budget`,
 `sort`, `fail_on_impact`, `max_clusters`) and the five
 `optional_blocks.*` sub-knobs were read from subtree files, stored onto
@@ -1192,21 +1196,22 @@ subtree file invalidates exactly that subtree's warm cache):
 | `kinds`                                | Which block kinds are extracted.                                                                                                            |
 | `db_aware`                             | Run the `DbOpCanonicalizer` semantic pre-pass for that subtree.                                                                              |
 | `trinity_collapse`                     | Fold canonical CRUD trinity sequences into `__DB_UPSERT__` synthetics for that subtree.                                                      |
-| `db_symbols`                           | Custom symbol buckets merge ON TOP of the root map for that subtree.                                                                         |
 | `low_memory`                           | Compact int-keyed bags + node-pool interning for that subtree.                                                                               |
 
 **Refused at load** — a subtree file carrying any of these fails the run
 with `"<key> is not a per-directory key (root phpdup.json only): <file>"`
-(exit 2, naming key and file). The 52-key roster in four families
-(42 `ConfigLoader::REFUSED_PER_DIRECTORY` members plus the 10 keys with
-dedicated era-arm refusals above the roster check — `fingerprint_id_mode`,
-`scope`, `score_mode`, `max_ted_size`, `max_hole_coverage`,
-`ml_pair_allow_private`, `baseline`, `baseline_out`, `diff_base`,
-`debug_log`, all of which also fail a root `phpdup.json` load):
+(exit 2, naming key and file). The 53-key roster in four families
+(43 `ConfigLoader::REFUSED_PER_DIRECTORY` members — `db_symbols` joined
+the array at once-S70 — plus the 10 keys with dedicated era-arm refusals
+above the roster check — `fingerprint_id_mode`, `scope`, `score_mode`,
+`max_ted_size`, `max_hole_coverage`, `ml_pair_allow_private`, `baseline`,
+`baseline_out`, `diff_base`, `debug_log` — and the ten load NORMALLY in a
+root `phpdup.json`: what refuses them is exactly this per-directory
+position, never the root layer):
 
 | Family | Keys | Why root-only |
 |--------|------|---------------|
-| Fingerprint / pair / report stance | `fingerprint_id_mode`, `scope`, `score_mode`, `max_ted_size`, `window_oversized`, `honor_gitignore`, `idiom_mining`, `symbols_forced`, `helper_adoption`, `history`, `history_window_months`, `call_sequence`, `literal_census`, `scope_labels`, `max_hole_coverage`, `ted_weights`, `scorer`, `ir_threshold`, `candidate_mass_filter`, `corpus_rollups`, `drift_flags`, `themes` | Pairs and clusters span directories; the stance is chosen once per run (a per-directory value would be ambiguous even if it were read). |
+| Fingerprint / pair / report stance | `fingerprint_id_mode`, `scope`, `score_mode`, `max_ted_size`, `window_oversized`, `honor_gitignore`, `idiom_mining`, `symbols_forced`, `db_symbols`, `helper_adoption`, `history`, `history_window_months`, `call_sequence`, `literal_census`, `scope_labels`, `max_hole_coverage`, `ted_weights`, `scorer`, `ir_threshold`, `candidate_mass_filter`, `corpus_rollups`, `drift_flags`, `themes` | Pairs and clusters span directories; the stance is chosen once per run (a per-directory value would be ambiguous even if it were read). `db_symbols` joined at once-S70 (php-dup-finder-once-141): a subtree pack re-classifies a generic op name and flips `DbOpRegistry::requiresReceiverEvidence()` for that directory only, so identical blocks canonicalize by location and the ONE whole-run clustering pass is steered invisibly. |
 | Write / ref / code / sidecar | `report`, `apply`, `normalization`, `baseline`, `baseline_out`, `accepted`, `diff_base`, `debug_log`, `ml_pair_allow_private`, `ml_pair_url`, `ml_pair_threshold`, `llm_url`, `llm_model`, `llm_max_findings`, `llm_allow_private` | They name files the run reads or WRITES, argv for git, plugin class loaders, or a network sidecar — the shell-S22 family posture: no scanned subtree may choose them (a planted `ml_pair_url` must fail loudly, once-S54; the old silent inertness was the once-076 exploit's vehicle). |
 | Run plumbing | `paths`, `cache_dir`, `parallelism`, `workers`, `incremental`, `lazy_ast` | One cache root and one worker pool per run; `paths` is fixed before discovery walks the trees; `lazy_ast` mints the reload machinery from the ROOT flag only, so a subtree `true` would unload ASTs the run could never reload. |
 | Whole-run clustering / gate stances (shed by once-S67) | `similarity_threshold`, `tree_threshold`, `min_cluster_impact`, `max_df`, `candidate_budget`, `sort`, `fail_on_impact`, `max_clusters`, `optional_blocks` | Every reader receives the root config — admission without observability was the dishonesty; refusal replaces it. |
