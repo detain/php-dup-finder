@@ -27,6 +27,15 @@
  * `BenchmarkScoreCalculator::closureFromPairs()` — the transitive
  * closure over shared members — so family-level scoring compares
  * like with like; the raw pair count is preserved as `extra.pairs`.
+ * simian follows the same law from its `-formatter=xml` output
+ * (once-S94 / PD-BENCH-11): each `<set>` is one duplicate record
+ * (its raw count is preserved as `extra.sets`), sets are closed into
+ * families for the Clusters column, and the parsed block geometry
+ * carries a per-cluster impact total in duplicate LINES — the same
+ * unit as phpdup's `summary.total_impact` (`extra.impact`). The old
+ * count of "Found N duplicate lines" hits in the plain formatter's
+ * stdout is gone: a regex over output text in a family-count column
+ * was unit drift, and it paired with no members at all.
  *
  * A run is POISONED — recorded as an error row, never an OK row with
  * metrics — when the tool exits outside its per-tool ok set (once-S11,
@@ -531,16 +540,64 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
             'skip_for'  => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
         'files_for' => static fn(int $phpFiles, int $textFiles): int => $phpFiles,
             'cmd_for'  => static function (string $corpus, string $tmp) use ($simian): array {
-                $log = $tmp . '/simian.txt';
+                $xml = $tmp . '/simian.xml';
                 return [
-                    'argv'     => [$simian, '-language=php', '-includes=' . $corpus . '/**/*.php', '-formatter=plain'],
-                    'json_out' => $log,
-                    'capture_stdout_to' => $log,
+                    'argv'     => [$simian, '-language=php', '-includes=' . $corpus . '/**/*.php', '-formatter=xml'],
+                    'json_out' => $xml,
+                    'capture_stdout_to' => $xml,
                 ];
             },
+            // once-S94 (PD-BENCH-11): structured XML parse, never a
+            // stdout-regex count. Each <set> element is one duplicate
+            // record holding two or more <block> members; the sets are
+            // closed with the same closureFromPairs law the
+            // phpcpd/pmd-cpd/jscpd rows follow, so the Clusters column
+            // counts closed families for every competitor. The block
+            // line spans carry the per-cluster impact in duplicate
+            // LINES (familyImpactLines(), Ranker semantics), which the
+            // old formatter-text hit count could not express at all.
+            // simian's summary statistics and plain-formatter text are
+            // deliberately NOT consulted — the output-format coupling
+            // to a human-facing string was the finding. Absent or
+            // malformed XML is an honest null, never a zero.
             'parse'   => static function (string $stdout, ?string $logOut, array $extra): array {
-                $clusters = preg_match_all('/Found \d+ duplicate lines/', $stdout) ?: null;
-                return ['clusters' => is_int($clusters) ? $clusters : null, 'extra' => $extra];
+                $xmlText = $logOut !== null && is_file($logOut)
+                    ? (string) @file_get_contents($logOut)
+                    : $stdout;
+                $xml = $xmlText === '' ? false : @simplexml_load_string($xmlText);
+                if (!$xml instanceof SimpleXMLElement) {
+                    return ['clusters' => null, 'extra' => $extra];
+                }
+                $groups = [];
+                foreach ($xml->set as $set) {
+                    $group = [];
+                    foreach ($set->block as $b) {
+                        $start = (int) $b['startLineNumber'];
+                        $end   = isset($b['endLineNumber'])
+                            ? (int) $b['endLineNumber']
+                            : $start + max(0, (int) $b['lengthInLines'] - 1);
+                        $group[] = [
+                            'file'  => (string) $b['sourcePath'],
+                            'start' => $start,
+                            'end'   => max($start, $end),
+                        ];
+                    }
+                    if ($group !== []) {
+                        $groups[] = $group;
+                    }
+                }
+                // simian's native record is the duplicate SET (possibly
+                // N-way), not a pair row — named honestly as `sets` so
+                // the Notes column never implies the phpcpd pair unit.
+                $extra['sets']    = count($groups);
+                $members          = BenchmarkScoreCalculator::closureFromPairs($groups);
+                $extra['members'] = $members;
+                $impact           = 0;
+                foreach ($members as $group) {
+                    $impact += familyImpactLines($group);
+                }
+                $extra['impact'] = $impact;
+                return ['clusters' => count($members), 'extra' => $extra];
             },
         ];
     }
@@ -666,4 +723,47 @@ function extractPhpdupMembers(array $report): array
         }
     }
     return $out;
+}
+
+/**
+ * Duplicate-line impact of one competitor family — the same unit as
+ * phpdup's `summary.total_impact`: union line span x (members-1) /
+ * members, members<2 -> 0 (Ranker::impactOf semantics, src/Reporting/
+ * Ranker.php). Re-derived over the array member shape
+ * ({file,start,end}) the XML adapters parse yield, because
+ * Cluster::unionLineSpan consumes Block objects; the per-file interval
+ * merge is the identical law (touching ranges merge at curEnd >=
+ * start-1, spans counted once per file).
+ *
+ * @param list<array{file:string,start:int,end:int}> $group
+ */
+function familyImpactLines(array $group): int
+{
+    $members = count($group);
+    if ($members < 2) {
+        return 0;
+    }
+    $byFile = [];
+    foreach ($group as $m) {
+        $byFile[$m['file']][] = [$m['start'], $m['end']];
+    }
+    $span = 0;
+    foreach ($byFile as $ranges) {
+        usort($ranges, static fn(array $a, array $b): int => $a[0] <=> $b[0]);
+        $curStart = $ranges[0][0];
+        $curEnd   = $ranges[0][1];
+        $n = count($ranges);
+        for ($i = 1; $i < $n; $i++) {
+            [$start, $end] = $ranges[$i];
+            if ($curEnd >= $start - 1) {
+                $curEnd = max($curEnd, $end);
+                continue;
+            }
+            $span += $curEnd - $curStart + 1;
+            $curStart = $start;
+            $curEnd   = $end;
+        }
+        $span += $curEnd - $curStart + 1;
+    }
+    return (int) round($span * ($members - 1) / $members);
 }
