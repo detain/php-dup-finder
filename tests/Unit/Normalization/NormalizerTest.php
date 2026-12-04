@@ -168,6 +168,113 @@ final class NormalizerTest extends TestCase
         $this->assertNotSame($this->canonicalHash($a, 'strict'), $this->canonicalHash($b, 'strict'));
     }
 
+    // ---- engine-S06 / php-dup-finder-engine-007: purity-gated reorder ----
+
+    public function testImpureNamedArgsStayDistinctInDefaultMode(): void
+    {
+        // t2b pin: PHP 8 evaluates named args in WRITTEN order, so
+        // `Fmt::pair(a: ++$i, b: ++$i)` and its swap return different
+        // values. Pre-fix both canonicalised byte-identically (the
+        // finding-era digest was 6067d2ee57e2) and the exact tier
+        // lied "identical modulo renaming"; the purity gate now keeps
+        // the streams DISTINCT in default mode.
+        $a = '<?php function f($i) { Fmt::pair(a: ++$i, b: ++$i); }';
+        $b = '<?php function g($i) { Fmt::pair(b: ++$i, a: ++$i); }';
+        $this->assertNotSame(
+            $this->canonicalHash($a, 'default'),
+            $this->canonicalHash($b, 'default'),
+            'side-effecting named args are evaluation-order significant and must not fold',
+        );
+    }
+
+    public function testPureNamedArgsStillFoldInDefaultMode(): void
+    {
+        // t2 control (finding-era digest class e6604a30317b): literal
+        // buckets carry no impurity flag, so legitimate named-arg
+        // clones keep folding. Pinned by pair equality, not by a
+        // literal digest — upstream canonical passes shift hashes
+        // between eras; the LAW under test is the fold, not the value.
+        $a = '<?php function f() { foo(name: 1, age: 2); }';
+        $b = '<?php function g() { foo(age: 2, name: 1); }';
+        $this->assertSame($this->canonicalHash($a, 'default'), $this->canonicalHash($b, 'default'));
+    }
+
+    public function testVariableAndPropertyReadNamedBucketsKeepRecall(): void
+    {
+        // Acceptance 2 recall clause: plain variable and property-read
+        // values are pure, so swapped-order clones still canonicalise
+        // identically (params are visited before the body, so the
+        // __Vn renaming matches in both variants).
+        $a = '<?php function f($x, $y) { foo(name: $x, age: $y); }';
+        $b = '<?php function g($x, $y) { foo(age: $y, name: $x); }';
+        $this->assertSame($this->canonicalHash($a, 'default'), $this->canonicalHash($b, 'default'));
+
+        $c = '<?php function h($o) { foo(name: $o->a, age: $o->b); }';
+        $d = '<?php function i($o) { foo(age: $o->b, name: $o->a); }';
+        $this->assertSame($this->canonicalHash($c, 'default'), $this->canonicalHash($d, 'default'));
+    }
+
+    /**
+     * Every effect class on the purity roster must disable the sort
+     * (acceptance 2: one impure flag per call node). Each pair places
+     * the effectful expression first vs last inside an otherwise
+     * identical literal named bucket; written order must survive.
+     *
+     * @return array<string,array{0:string,1:string}>
+     */
+    public static function effectfulNamedArgProvider(): array
+    {
+        return [
+            'FuncCall'        => ['a: x(), b: 1', 'b: 1, a: x()'],
+            'MethodCall'      => ['a: $o->m(), b: 1', 'b: 1, a: $o->m()'],
+            'NullsafeCall'    => ['a: $o?->m(), b: 1', 'b: 1, a: $o?->m()'],
+            'StaticCall'      => ['a: C::m(), b: 1', 'b: 1, a: C::m()'],
+            'New_'            => ['a: new stdClass(), b: 1', 'b: 1, a: new stdClass()'],
+            'Assign'          => ['a: ($y = 1), b: 1', 'b: 1, a: ($y = 1)'],
+            'AssignOp'        => ['a: ($y += 1), b: 1', 'b: 1, a: ($y += 1)'],
+            'AssignRef'       => ['a: ($y = &$o), b: 1', 'b: 1, a: ($y = &$o)'],
+            'PreInc'          => ['a: ++$i, b: 1', 'b: 1, a: ++$i'],
+            'PostInc'         => ['a: $i++, b: 1', 'b: 1, a: $i++'],
+            'PreDec'          => ['a: --$i, b: 1', 'b: 1, a: --$i'],
+            'PostDec'         => ['a: $i--, b: 1', 'b: 1, a: $i--'],
+            'Yield_'          => ['a: yield, b: 1', 'b: 1, a: yield'],
+            'YieldFrom'       => ['a: (yield from $gen), b: 1', 'b: 1, a: (yield from $gen)'],
+            'Include_'        => ['a: include $file, b: 1', 'b: 1, a: include $file'],
+            'ThrowExpr'       => ['a: throw new RuntimeException("x"), b: 1', 'b: 1, a: throw new RuntimeException("x")'],
+            'ShellExec'       => ['a: `ls`, b: 1', 'b: 1, a: `ls`'],
+            'Print_'          => ['a: print $i, b: 1', 'b: 1, a: print $i'],
+        ];
+    }
+
+    /**
+     * @dataProvider effectfulNamedArgProvider
+     */
+    public function testEffectfulNamedArgDisablesSort(string $writtenFirst, string $writtenSwapped): void
+    {
+        $a = sprintf('<?php function f($i, $y, $o, $gen, $file) { foo(%s); }', $writtenFirst);
+        $b = sprintf('<?php function g($i, $y, $o, $gen, $file) { foo(%s); }', $writtenSwapped);
+        $this->assertNotSame(
+            $this->canonicalHash($a, 'default'),
+            $this->canonicalHash($b, 'default'),
+            sprintf('named bucket containing an effect (%s) must keep written order', $writtenFirst),
+        );
+    }
+
+    public function testSpreadArgDisablesNamedReorder(): void
+    {
+        // A spread may legally trail named args, and the positional-
+        // before-named re-merge would move it ahead of their
+        // evaluation — so ANY spread flag disables the fold for the
+        // node, even when the named bucket itself is pure.
+        $a = '<?php function f($arr) { foo(...$arr, age: 2, name: 1); }';
+        $b = '<?php function g($arr) { foo(age: 2, name: 1, ...$arr); }';
+        $this->assertNotSame(
+            $this->canonicalHash($a, 'default'),
+            $this->canonicalHash($b, 'default'),
+            'a trailing-position spread must not be re-merged ahead of named args',
+        );
+    }
+
     public function testAggressiveModeStripsAttributes(): void
     {
         $a = '<?php class C { #[Route("/x")] public function f(): void { return; } }';

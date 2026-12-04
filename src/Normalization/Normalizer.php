@@ -622,6 +622,28 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
      *
      * Positional args (no `name`) keep their original order — they're
      * order-significant.
+     *
+     * engine-007 (evaluation-order honesty): PHP 8 evaluates ALL
+     * arguments in WRITTEN order, so both the named-bucket sort and the
+     * positional-before-named re-merge are only sound while nothing in
+     * the argument list observes them. Two flags disable the fold for
+     * the whole node and leave written order untouched:
+     *
+     *   - any named arg value whose subtree contains a side-effecting
+     *     node (calls, `new`, assignments, pre/post inc/dec, yield,
+     *     include, throw-expr, … — the roster mirrors the private
+     *     TrinityCollapser::EFFECTFUL_NODES list, see
+     *     {@see self::ARG_EFFECTFUL_NODES}). `fmt(a: ++$i, b: ++$i)`
+     *     and its swap return different values; they must stay
+     *     DISTINCT canonical streams, not "EXACT modulo renaming".
+     *   - any `spread` Arg (the `...$x` form — php-parser models it as
+     *     `Arg::$unpack`), named or positional: a spread may legally
+     *     trail named args (`foo(name: 1, ...$a)`), and the re-merge
+     *     would move it ahead of their evaluation.
+     *
+     * One impure flag disables the sort for the whole call node.
+     * Literal / variable / property-read buckets carry no flag, so the
+     * common named-arg clone pairs keep folding exactly as before.
      */
     private function canonicalizeNamedArgs(Node $node): void
     {
@@ -640,12 +662,91 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
         if (count($named) <= 1) {
             return;
         }
+        foreach ($node->args as $arg) {
+            if ($arg instanceof Node\Arg && $arg->unpack) {
+                return; // engine-007: re-merge would reorder a trailing spread
+            }
+        }
+        foreach ($named as $arg) {
+            if (self::namedArgIsEffectful($arg)) {
+                return; // engine-007: one impure flag disables the node's sort
+            }
+        }
         usort($named, static function (Node\Arg $a, Node\Arg $b): int {
             $an = $a->name instanceof Node\Identifier ? $a->name->name : '';
             $bn = $b->name instanceof Node\Identifier ? $b->name->name : '';
             return strcmp($an, $bn);
         });
         $node->args = array_merge($positional, $named);
+    }
+
+    /**
+     * Node classes whose mere presence in a named-arg value subtree
+     * makes argument order observable under PHP 8 written-order
+     * evaluation ({@see self::canonicalizeNamedArgs()}). Deliberately
+     * a private local copy of TrinityCollapser::EFFECTFUL_NODES: the
+     * engine-007 note says a shared helper is welcome but neither
+     * class may widen its public surface for the other, so both keep
+     * the same roster behind their own private seam. Spread flags are
+     * not expression nodes and are checked separately.
+     */
+    private const ARG_EFFECTFUL_NODES = [
+        Node\Expr\FuncCall::class,
+        Node\Expr\MethodCall::class,
+        Node\Expr\NullsafeMethodCall::class,
+        Node\Expr\StaticCall::class,
+        Node\Expr\New_::class,
+        Node\Expr\Clone_::class,
+        Node\Expr\Assign::class,
+        Node\Expr\AssignOp::class,
+        Node\Expr\AssignRef::class,
+        Node\Expr\PostInc::class,
+        Node\Expr\PostDec::class,
+        Node\Expr\PreInc::class,
+        Node\Expr\PreDec::class,
+        Node\Expr\Include_::class,
+        Node\Expr\Eval_::class,
+        Node\Expr\Exit_::class,
+        Node\Expr\Throw_::class,
+        Node\Expr\Yield_::class,
+        Node\Expr\YieldFrom::class,
+        Node\Expr\ShellExec::class,
+        Node\Expr\Print_::class,
+    ];
+
+    /**
+     * Iterative subtree probe over an Arg value for
+     * {@see self::ARG_EFFECTFUL_NODES} — same stack discipline as
+     * TrinityCollapser::rhsIsEffectful() (and the engine-017 depth
+     * pre-flight on deepClone), so a deeply nested literal argument
+     * cannot recurse the engine stack here either.
+     */
+    private static function namedArgIsEffectful(Node\Arg $arg): bool
+    {
+        /** @var list<Node> $stack */
+        $stack = [$arg->value];
+        while ($stack !== []) {
+            /** @var Node $node */
+            $node = array_pop($stack);
+            foreach (self::ARG_EFFECTFUL_NODES as $class) {
+                if ($node instanceof $class) {
+                    return true;
+                }
+            }
+            foreach ($node->getSubNodeNames() as $sub) {
+                $value = $node->$sub;
+                if ($value instanceof Node) {
+                    $stack[] = $value;
+                } elseif (is_array($value)) {
+                    foreach ($value as $child) {
+                        if ($child instanceof Node) {
+                            $stack[] = $child;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /**
