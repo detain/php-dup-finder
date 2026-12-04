@@ -1006,16 +1006,16 @@ final class ServeCommand extends SymfonyCommand
      * verbosity a defaulted-serial serve never prints. Naming happens at
      * DEFAULT verbosity; `1` is the requested serial posture, not a
      * fallback, so it never speaks.
+     *
+     * once-S51 (php-dup-finder-once-119): the string's one home moved to
+     * {@see \Phpdup\Parallel\WorkerPool::serialFallbackNotice()} — the
+     * `analyze` transport consumes the same builder now, so the parity the
+     * finding asked for cannot drift back apart. This door keeps the serve
+     * voice and stays byte-identical (docs/SERVER.md quotes it verbatim).
      */
     public static function serialFallbackNotice(int $serveWorkers): string
     {
-        $asked = $serveWorkers === 0
-            ? 'auto (CPU-count) worker selection'
-            : '--serve-workers ' . $serveWorkers;
-
-        return $asked . ' requested but ext-pcntl/pcntl_fork is unavailable — the '
-            . 'synchronous analysis falls back to SERIAL in-process scanning; '
-            . 'see docs/SERVER.md, "Concurrency posture".';
+        return \Phpdup\Parallel\WorkerPool::serialFallbackNotice($serveWorkers, '--serve-workers');
     }
 
     /**

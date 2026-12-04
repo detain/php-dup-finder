@@ -275,7 +275,15 @@ final class PreprocessStage implements CooperativeStageInterface
                 yield from $worker->processStream($batch, $output);
             };
 
-            $state->debug($output, sprintf('preprocess: processing %d files across %d workers [%s]', count($toProcess), $workerCount, MemoryDebug::getMemoryUsage()));
+            // once-S51 (php-dup-finder-once-119): this line used to print
+            // "across N workers" unconditionally — on a pcntl-less host it
+            // narrated forks the pool was about to refuse. The mode is now
+            // asked of the pool itself (runsSerially mirrors the exact
+            // fallback gate), so the serial leg reads 'serial'.
+            $modeLeg = WorkerPool::runsSerially($workerCount, count($toProcess))
+                ? 'in-process [serial]'
+                : 'across ' . $workerCount . ' workers [fork]';
+            $state->debug($output, sprintf('preprocess: processing %d files %s [%s]', count($toProcess), $modeLeg, MemoryDebug::getMemoryUsage()));
 
             $processedFilesSet = [];
             $skippedFilesSet   = []; // files that parsed but yielded zero blocks (0.6)

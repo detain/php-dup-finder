@@ -32,6 +32,7 @@ use Phpdup\Reporting\BaselineFilter;
 use Phpdup\Reporting\BaselineStore;
 use Phpdup\Reporting\ReportWriteException;
 use Phpdup\Scanning\FileScanner;
+use Phpdup\Parallel\WorkerPool;
 use Symfony\Component\Console\Command\Command as SymfonyCommand;
 use Symfony\Component\Console\Exception\RuntimeException as ConsoleRuntimeException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
@@ -994,6 +995,20 @@ HELP;
                 '<comment>phpdup: ignoring the AST cache in %s because it lives inside the scanned tree (a committed cache there could be a planted decoy). This run is cold; pass --trust-in-root-cache only for repositories you trust.</comment>',
                 $pipelineConfig->cacheDir,
             ));
+        }
+
+        // once-S51 (php-dup-finder-once-119): serial-fallback parity with
+        // `serve`. On a pcntl-less host the pool quietly substitutes
+        // in-process work for the requested forks; serve has been naming
+        // that fact at startup since once-S97, but analyze was mute and the
+        // one debug line that could tell you lied (printed worker counts
+        // while serial). Speak the shared notice (WorkerPool is the string's
+        // one home) once at admission, DEFAULT verbosity, before any mode
+        // branches — CLI, TUI, watch and audit all ride this door. The
+        // requested serial posture (workers == 1) is not a substitution and
+        // never speaks, exactly like serve's gate.
+        if ($pipelineConfig->workers !== 1 && !WorkerPool::isAvailable()) {
+            $output->writeln('<comment>phpdup:</comment> ' . WorkerPool::serialFallbackNotice($pipelineConfig->workers, '--workers'));
         }
 
         return [

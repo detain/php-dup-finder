@@ -94,6 +94,16 @@ final class WorkerPool
     public const WORKERS_CEILING_MULTIPLIER = 4;
 
     /**
+     * once-S51 (php-dup-finder-once-119): the input size below which
+     * {@see runStreaming()} keeps the work in-process — forking costs more
+     * than the batch is worth. Named (it used to be a bare literal `8`)
+     * because {@see runsSerially()} must mirror this exact arm: the
+     * PreprocessStage debug line lied about the mode for as long as the
+     * predicate had two spellings.
+     */
+    public const MIN_PARALLEL_ITEMS = 8;
+
+    /**
      * once-S77 (once-093): the DECLARED fallback CPU count for platforms
      * the probe chain in {@see detectCpuCount()} cannot see (a macOS or
      * FreeBSD host without a cgroup quota). The old code hardcoded the same
@@ -148,6 +158,19 @@ final class WorkerPool
      */
     private static ?\Closure $sysFileReader = null;
 
+    /**
+     * Test seam for the availability probe (once-S51, php-dup-finder-once-119):
+     * when installed, {@see isAvailable()} answers the probe instead of the
+     * real `function_exists` walk, so a pcntl-loaded host can exercise the
+     * serial-fallback leg of every consumer (notice parity, debug wording)
+     * without uninstalling the extension. Production never installs it;
+     * tests MUST restore null in a finally — same discipline as
+     * {@see setSocketPairFactory()}.
+     *
+     * @var (\Closure(): bool)|null
+     */
+    private static ?\Closure $availabilityProbe = null;
+
     public function __construct(
         public readonly int $workers = 0,
     ) {
@@ -155,9 +178,66 @@ final class WorkerPool
 
     public static function isAvailable(): bool
     {
+        $probe = self::$availabilityProbe;
+        if ($probe !== null) {
+            return (bool) $probe();
+        }
+
         return function_exists('pcntl_fork')
             && function_exists('pcntl_waitpid')
             && function_exists('posix_kill');
+    }
+
+    /**
+     * Install the availability-probe seam (see $availabilityProbe); pass
+     * null to restore the real function_exists walk. Tests MUST restore it
+     * in a finally block: the pool is shared across the whole test process.
+     *
+     * @param (\Closure(): bool)|null $probe
+     */
+    public static function setAvailabilityProbe(?\Closure $probe): void
+    {
+        self::$availabilityProbe = $probe;
+    }
+
+    /**
+     * The one home of the serial-fallback notice (once-S51,
+     * php-dup-finder-once-119): both transports consume it — `serve` speaks
+     * it through {@see \Phpdup\Cli\ServeCommand::serialFallbackNotice()}
+     * before the bind (once-S97 posture: DEFAULT verbosity, never silent),
+     * and `analyze` now speaks the very same line at admission instead of
+     * falling back mute on pcntl-less hosts. The requested-count arms are
+     * shared too: `0` is the auto posture, the flag name is the only
+     * transport-specific word. Byte-stable — docs/SERVER.md quotes the
+     * serve rendering verbatim.
+     */
+    public static function serialFallbackNotice(int $workersRequested, string $flagName): string
+    {
+        $asked = $workersRequested === 0
+            ? 'auto (CPU-count) worker selection'
+            : $flagName . ' ' . $workersRequested;
+
+        return $asked . ' requested but ext-pcntl/pcntl_fork is unavailable — the '
+            . 'synchronous analysis falls back to SERIAL in-process scanning; '
+            . 'see docs/SERVER.md, "Concurrency posture".';
+    }
+
+    /**
+     * The pool's serial-vs-fork decision, published (once-S51): consumers
+     * that narrate a run ask the pool which mode the work will ACTUALLY take
+     * instead of re-deriving — the PreprocessStage debug line lied for as
+     * long as it printed the REQUESTED count while {@see runStreaming()}
+     * was about to take the fallback arm. Mirrors the exact entry gate in
+     * runStreaming() (workers == 1 after clamping, probe unavailable, or
+     * fewer than {@see MIN_PARALLEL_ITEMS} items); it does NOT model the
+     * shell-S12 pre-armed-cancel arm, which ends the stream rather than
+     * choosing a mode.
+     */
+    public static function runsSerially(int $requestedWorkers, int $itemCount): bool
+    {
+        $workers = self::clampWorkers(max(1, $requestedWorkers > 0 ? $requestedWorkers : self::detectCpuCount()));
+
+        return $workers === 1 || !self::isAvailable() || $itemCount < self::MIN_PARALLEL_ITEMS;
     }
 
     /**
@@ -413,8 +493,10 @@ final class WorkerPool
      * waiting for the whole pool to finish.
      *
      * Falls back to serial in-process iteration when {@see isAvailable()}
-     * returns false, when workers ≤ 1, or for trivially small inputs (<8
-     * items).
+     * returns false, when workers ≤ 1, or for trivially small inputs (fewer
+     * than {@see MIN_PARALLEL_ITEMS} items). The mode decision itself is
+     * published through {@see runsSerially()} so consumers never narrate a
+     * mode the pool will not take.
      *
      * @template TItem
      * @template TResult
@@ -470,7 +552,7 @@ final class WorkerPool
         // shell-038: bound the fork set BEFORE chunking — an oversized
         // request yields fewer, bigger chunks instead of one child per file.
         $workers = self::clampWorkers($workers);
-        if ($workers === 1 || !self::isAvailable() || count($items) < 8) {
+        if ($workers === 1 || !self::isAvailable() || count($items) < self::MIN_PARALLEL_ITEMS) {
             yield from $task($items);
             return;
         }
