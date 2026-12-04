@@ -265,7 +265,8 @@ without the auth-token / rate-limit baggage.
 ## Jenkins
 
 The Warnings NG plugin reads phpdup's Checkstyle output. Materialize first
-(`sh` steps share their shell within one `sh` call — export the path once):
+(each `sh` step runs in a fresh shell; to share a variable, use one `sh`
+block — export the path once inside it):
 
 ```groovy
 stage('phpdup') {

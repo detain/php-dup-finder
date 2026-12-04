@@ -42,8 +42,9 @@ reconciles and lists every retained job, `GET /api/jobs/{id}` returns
 one job's status row, and `GET /api/jobs/{id}/result` serves the
 worker's full result file for a completed job. The `/score-pair` and
 `/score-batch` names are **not** served routes — they belong to the
-outbound ML sidecar contract described in the section "ML pair-scoring
-sidecar contract" at the bottom of this page. When `serve` runs with
+outbound ML sidecar contract described in the [ML pair-scoring sidecar
+contract](#ml-pair-scoring-sidecar-contract-outbound-ml-pair-url) at the
+bottom of this page. When `serve` runs with
 `--mcp` the allow-list grows by exactly one pair, `POST /mcp`; with
 the flag off a request for that path is a stranger to the allow-list
 above and is answered 404 before the body is read, the same as
