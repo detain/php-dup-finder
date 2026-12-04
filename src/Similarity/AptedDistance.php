@@ -51,7 +51,9 @@ use Phpdup\Util\IdentifierIds;
  * The DP itself is budget-banded (engine-009, second half): cells whose
  * positional lower bound |r − c| already exceeds the budget cannot lie
  * on an accepting alignment, so they are never computed and read back as
- * the saturation value. Every cell is held in the capped domain
+ * the saturation value — and, since engine-S08 (engine-010), they are
+ * never even allocated: forestDp's grid fills the band window, not the
+ * matrix. Every cell is held in the capped domain
  * min(true, budget + 1), which is exact for every result the class
  * reports: a pair accepted above threshold carries its true cost
  * unchanged. A band-exceeding pair is never reported as a laundered
@@ -334,13 +336,17 @@ final class AptedDistance
      * This ensures all treedist band cells for the current key-root pair
      * are written before the abort decision is made.
      *
-     * The grid is allocated lazily (engine-009): the old
-     * `array_fill(0, $n, array_fill(0, $m, 0))` paid a full n·m hash
-     * table on every pair — ~0.55M entries at the 800-node gate size the
-     * Clusterer admits — for cells the band never touches. A missing
-     * cell now reads as the saturation value $cap, which is exactly its
-     * capped true value (unwritten cells are out-of-band by construction
-     * and therefore exceed the budget).
+     * The grid is band-sliced (engine-009's band, engine-S08's
+     * allocation): the original `array_fill(0, $n, array_fill(0, $m, 0))`
+     * paid a full n·m hash table on every pair — ~0.55M entries at the
+     * 800-node gate size the Clusterer admits — for cells the band never
+     * touches. engine-S08 (engine-010) narrows the forestDp window
+     * itself: a per-key-root call no longer fills rows×cols cells, only
+     * the rows×(2·budget+1) cells the band loop can ever read (plus the
+     * two O(rows)/O(cols) base vectors). A cell missing from its row's
+     * slice reads as the saturation value $cap, which is exactly what
+     * the dense grid held there: unwritten cells are out-of-band by
+     * construction and therefore exceed the budget.
      *
      * @param array{labels: list<string>, ll: list<int>, kr: list<int>, costs: list<int>, worst: int} $T1
      * @param array{labels: list<string>, ll: list<int>, kr: list<int>, costs: list<int>, worst: int} $T2
@@ -420,17 +426,43 @@ final class AptedDistance
         $lastCol = $cols - 1;
         $m2 = count($L2);
 
-        // Dense, saturated rows: out-of-band cells already hold $cap, so
-        // the hot loop reads every neighbour plainly instead of probing
-        // with `??` per cell. The base row/column are the running
-        // insert/delete costs, saturated like every other cell (they obey
-        // fd[r][0] ≥ r = |r − 0|, so the capped representation is
-        // consistent with the band bound). The `max(0, …)` calls assert
-        // non-negativity for psalm — both expressions are mathematically
-        // ≥ 0 (iL is the leftmost-leaf index of $i, and $r/$c start at 1)
-        // but psalm can't prove it from the loop bounds alone.
-        $fd = array_fill(0, $rows, array_fill(0, $cols, $cap));
-        $fd[0][0] = 0;
+        // engine-S08 (engine-010): band-slice allocation. The dense
+        // `array_fill(0, $rows, array_fill(0, $cols, $cap))` this
+        // replaces filled rows×cols cells on every key-root call, while
+        // the band loop below only ever computes rows×(2·budget+1) of
+        // them — at production thresholds the fill touched 3–6× the
+        // cells ever read, so allocation, not computation, set the
+        // wall-time floor. Each row now materialises exactly its band
+        // window as a packed slice:
+        //
+        //   lo(r) = max(1, r − budget),  hi(r) = min(lastCol, r + budget)
+        //   $band[r][c − lo(r)] = cell (r, c) for c ∈ lo(r)..hi(r)
+        //
+        // plus the base column $fd0[r] (cell (r, 0): the saturated
+        // insert-cost prefix) and row 0's in-band cells, stored as
+        // $band[0]. The offset-indexed read rule is the plain probe
+        // `$slice[$c − $lo] ?? $cap` — a column missing from the window
+        // reads the saturation value, which is EXACTLY what the dense
+        // grid held there. Out-of-band cells were never loop-written in
+        // the dense grid (they kept the array_fill $cap), and the only
+        // other never-looped cells — the base row 0 beyond its band —
+        // saturate to $cap identically because every scaled insert cost
+        // is ≥ 1 (prefix ≥ c ≥ budget + 1 = $cap). Every read therefore
+        // returns the identical integer the dense grid returned:
+        // behaviour is preserved cell for cell, and the dense-reference
+        // equivalence pin in AptedDistanceTest replays that proof over a
+        // seeded fixture set. The slice grid is call-local (fresh arrays
+        // per key-root call), so per-row lazy saturation can never read
+        // a stale cell from a previous call — the hazard the
+        // shared-scratch alternative would have to defend. The
+        // `max(0, …)` calls in the base loops assert non-negativity for
+        // psalm — both expressions are mathematically ≥ 0 (iL is the
+        // leftmost-leaf index of $i, and $r/$c start at 1) but psalm
+        // can't prove it from the loop bounds alone.
+        /** @var array<int, int> $fd0 cell (r, 0) for every row (base column) */
+        $fd0 = [0];
+        /** @var array<int, array<int, int>> $band row r → packed cells for its band window */
+        $band = [];
         // Windowed copies of the memoised costs, indexed by the local
         // (positive) row/column so the inner loop never offsets by a
         // derived index — same shape the pre-engine-009 loop used, only
@@ -444,24 +476,35 @@ final class AptedDistance
             if ($run > $cap) {
                 $run = $cap;
             }
-            $fd[$r][0] = $run;
+            $fd0[$r] = $run;
+        }
+        // No loop ever reads a B cost past the last row's window edge:
+        // c ≤ cHi(rows − 1) = min(lastCol, rows − 1 + budget).
+        $needB = $rows - 1 + $budget;
+        if ($needB > $lastCol) {
+            $needB = $lastCol;
         }
         $costB = [];
         $run = 0;
-        for ($c = 1; $c < $cols; $c++) {
+        $rowZero = [];
+        for ($c = 1; $c <= $needB; $c++) {
             $absJ = max(0, $jL + $c - 1);
             $costB[$c] = $C2[$absJ];
             $run += $costB[$c];
             if ($run > $cap) {
                 $run = $cap;
             }
-            $fd[0][$c] = $run;
+            if ($c <= $budget) {   // row 0's window is columns [1, min(lastCol, budget)]
+                $rowZero[] = $run;
+            }
         }
+        $band[0] = $rowZero;
 
         // A row whose whole band is empty holds only cells with
         // |r − c| > budget, i.e. values ≥ $cap; starting each row's
         // running minimum at $cap reproduces the old exact-domain min()
-        // without visiting those cells.
+        // without visiting those cells (its slice stays empty and every
+        // read of it saturates).
         $observedMin = $cap;
         for ($r = 1; $r < $rows; $r++) {
             $abs_i = $iL + $r - 1;
@@ -475,47 +518,68 @@ final class AptedDistance
                 $cHi = $lastCol;
             }
 
-            $rowRef =& $fd[$r];
-            $above = $fd[$r - 1];
+            $above = $band[$r - 1];
+            $loA = $r - 1 - $budget;   // lo(r − 1) = max(1, (r − 1) − budget)
+            if ($loA < 1) {
+                $loA = 1;
+            }
+            // Rolling cell (r, c − 1): the dense grid's left-neighbour
+            // read — the base column at the window's left edge, and
+            // out-of-band saturation one step before it.
+            $left = $cLo === 1 ? $fd0[$r] : $cap;
             // engine-009 band: only |r − c| ≤ budget can host a cell at or
             // under budget; everything else is already known > budget.
             $rowAligned = $LL1[$abs_i] === $iL;
             $prevR = $rowAligned ? 0 : $LL1[$abs_i] - $iL;
+            $prevLo = $prevR - $budget;  // lo(prevR) = max(1, prevR − budget)
+            if ($prevLo < 1) {
+                $prevLo = 1;
+            }
+            $slice = [];
             $tdRow =& $treedist[$abs_i];   // null until this row's first write
             $rowMin = $cap;
             for ($c = $cLo; $c <= $cHi; $c++) {
                 $abs_j = $jL + $c - 1;
                 $costB_c = $costB[$c];
 
-                $del = $above[$c] + $costA_r;
-                $ins = $rowRef[$c - 1] + $costB_c;
+                $del = ($above[$c - $loA] ?? $cap) + $costA_r;
+                $ins = $left + $costB_c;
 
                 if ($rowAligned && $LL2[$abs_j] === $jL) {
                     // Substitution cost: 0 if labels match, max(costA, costB) otherwise.
                     $subCost = $L1[$abs_i] === $L2[$abs_j] ? 0 : ($costA_r > $costB_c ? $costA_r : $costB_c);
-                    $sub = $above[$c - 1] + $subCost;
+                    // Cell (r − 1, c − 1): the base column when c == 1,
+                    // otherwise always inside the above row's window.
+                    $sub = ($c === 1 ? $fd0[$r - 1] : ($above[$c - 1 - $loA] ?? $cap)) + $subCost;
                     $best = self::min3($del, $ins, $sub);
                     if ($best > $cap) {
                         $best = $cap;
                     }
-                    $rowRef[$c] = $best;
+                    $slice[] = $best;
                     if ($tdRow === null) {
                         $tdRow = array_fill(0, $m2, $cap);
                     }
                     $tdRow[$abs_j] = $best;
                 } else {
-                    $sub = $fd[$prevR][$LL2[$abs_j] - $jL] + ($tdRow === null ? $cap : $tdRow[$abs_j]);
+                    // Zhang-Shasha forest jump into cell (prevR, ll) of
+                    // the same sliced grid: base column, window offset,
+                    // or $cap when the cell lies out of that row's band.
+                    $ll = $LL2[$abs_j] - $jL;
+                    $sub = ($ll === 0 ? $fd0[$prevR] : ($band[$prevR][$ll - $prevLo] ?? $cap))
+                        + ($tdRow === null ? $cap : $tdRow[$abs_j]);
                     $best = self::min3($del, $ins, $sub);
                     if ($best > $cap) {
                         $best = $cap;
                     }
-                    $rowRef[$c] = $best;
+                    $slice[] = $best;
                 }
+                $left = $best;
                 if ($best < $rowMin) {
                     $rowMin = $best;
                 }
             }
-            unset($rowRef, $tdRow);
+            unset($tdRow);
+            $band[$r] = $slice;
             if ($rowMin < $observedMin) {
                 $observedMin = $rowMin;
             }

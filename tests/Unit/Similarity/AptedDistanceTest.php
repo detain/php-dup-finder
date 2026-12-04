@@ -861,4 +861,481 @@ final class AptedDistanceTest extends TestCase
             'semantic tight-band arm must terminate at the explicit refusal/0.0 contract (LOW-1 pre-existing false rejection — never a truncated fraction)'
         );
     }
+
+    // ------------------------------------------------------------------
+    // engine-S08 (engine-010) — band-slice allocation equivalence pins
+    // ------------------------------------------------------------------
+
+    /**
+     * Deterministic alphabet for the seeded fixture trees: ordinary
+     * php-parser expression nodes only (no parse round-trip needed —
+     * flatten() walks getSubNodeNames(), so any Node subgraph is a valid
+     * Zhang-Shasha input).
+     *
+     * @return array<int, array{0: int, 1: int}> [seed, node-budget] per tree
+     */
+    private static function engineS08TreeSpecs(): array
+    {
+        return [
+            [101, 8], [102, 11], [103, 14], [104, 7],
+            [105, 10], [106, 13], [107, 9], [108, 12],
+        ];
+    }
+
+    private static function growExpression(int $budget): \PhpParser\Node
+    {
+        if ($budget <= 2) {
+            // Leaves: variables and literals drawn from a small vocab so
+            // unrelated trees still collide on labels sometimes.
+            switch (mt_rand(1, 5)) {
+                case 1: return new \PhpParser\Node\Expr\Variable(['x', 'y', 'z'][mt_rand(0, 2)]);
+                case 2: return new \PhpParser\Node\Scalar\Int_(mt_rand(0, 3));
+                case 3: return new \PhpParser\Node\Scalar\String_(['a', 'b'][mt_rand(0, 1)]);
+                case 4: return new \PhpParser\Node\Expr\ConstFetch(new \PhpParser\Node\Name(['true', 'null'][mt_rand(0, 1)]));
+                default: return new \PhpParser\Node\Expr\Variable(['x', 'y', 'z'][mt_rand(0, 2)]);
+            }
+        }
+        switch (mt_rand(1, 6)) {
+            case 1:
+            case 2:
+                $ops = [
+                    \PhpParser\Node\Expr\BinaryOp\Mul::class,
+                    \PhpParser\Node\Expr\BinaryOp\Plus::class,
+                    \PhpParser\Node\Expr\BinaryOp\Concat::class,
+                    \PhpParser\Node\Expr\BinaryOp\Equal::class,
+                ];
+                $k = mt_rand(1, intdiv($budget - 1, 2));
+                $cls = $ops[mt_rand(0, 3)];
+                return new $cls(self::growExpression($k), self::growExpression($budget - 1 - $k));
+            case 3:
+                $argc = mt_rand(1, min(3, max(1, intdiv($budget - 1, 2))));
+                $args = [];
+                $left = $budget - 1;
+                for ($a = 0; $a < $argc; $a++) {
+                    $k = $a === $argc - 1 ? max(1, $left) : max(1, intdiv($left, $argc - $a));
+                    $args[] = new \PhpParser\Node\Arg(self::growExpression($k));
+                    $left -= $k;
+                }
+                return new \PhpParser\Node\Expr\FuncCall(new \PhpParser\Node\Name('f' . mt_rand(1, 3)), $args);
+            case 4:
+                $cnt = mt_rand(1, min(3, max(1, intdiv($budget - 1, 2))));
+                $items = [];
+                $left = $budget - 1;
+                for ($a = 0; $a < $cnt; $a++) {
+                    $k = $a === $cnt - 1 ? max(1, $left) : max(1, intdiv($left, $cnt - $a));
+                    $items[] = new \PhpParser\Node\ArrayItem(self::growExpression($k));
+                    $left -= $k;
+                }
+                return new \PhpParser\Node\Expr\Array_($items);
+            case 5:
+                return new \PhpParser\Node\Expr\Assign(
+                    new \PhpParser\Node\Expr\Variable(['x', 'y'][mt_rand(0, 1)]),
+                    self::growExpression($budget - 2)
+                );
+            default:
+                return new \PhpParser\Node\Expr\BooleanNot(self::growExpression($budget - 1));
+        }
+    }
+
+    /**
+     * @return array<int, array{0: string, 1: \PhpParser\Node, 2: \PhpParser\Node}> label + tree pair
+     */
+    private static function engineS08Pairs(): array
+    {
+        $trees = [];
+        foreach (self::engineS08TreeSpecs() as $idx => [$seed, $budget]) {
+            mt_srand($seed);
+            $trees[$idx] = self::growExpression($budget);
+        }
+        $pairs = [];
+        foreach ([[0, 0], [1, 1], [2, 2], [3, 3], [0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [0, 7]] as $pi => [$x, $y]) {
+            $pairs[$pi] = ["t$x~t$y", $trees[$x], $trees[$y]];
+        }
+        return $pairs;
+    }
+
+    /**
+     * Deep-copy the tree (see deepCopyNode) and rename the first
+     * Variable (or bump the first Int_) so the copy is the same shape at
+     * the same depths with exactly one differing leaf label: TED = 1,
+     * the sketch gate (which buckets (type, depth)) stays silent, and
+     * the accepted score sits strictly inside (0, 1). Returns null if no
+     * mutable leaf exists.
+     */
+    private static function leafRenamedCopy(\PhpParser\Node $root): ?\PhpParser\Node
+    {
+        $copy = self::deepCopyNode($root);
+        $stack = [$copy];
+        while ($stack !== []) {
+            $node = array_pop($stack);
+            if ($node instanceof \PhpParser\Node\Expr\Variable && is_string($node->name)) {
+                $node->name = 'zz';
+                return $copy;
+            }
+            if ($node instanceof \PhpParser\Node\Scalar\Int_) {
+                $node->value = $node->value + 7;
+                return $copy;
+            }
+            foreach ($node->getSubNodeNames() as $sub) {
+                $val = $node->$sub;
+                if ($val instanceof \PhpParser\Node) {
+                    $stack[] = $val;
+                } elseif (is_array($val)) {
+                    foreach ($val as $v) {
+                        if ($v instanceof \PhpParser\Node) {
+                            $stack[] = $v;
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Deep-copy a node subtree. php-parser v5 dropped NodeAbstract's
+     * deep __clone (plain `clone` is SHALLOW — children stay shared), so
+     * the test rebuilds its own copy over the generator's closed node
+     * alphabet; any other node fails loudly rather than silently
+     * aliasing. flatten() only walks subnodes, so attribute bags do not
+     * need to survive.
+     */
+    private static function deepCopyNode(\PhpParser\Node $node): \PhpParser\Node
+    {
+        $copy = static fn (\PhpParser\Node $n): \PhpParser\Node => self::deepCopyNode($n);
+        if ($node instanceof \PhpParser\Node\Expr\Variable) {
+            return new \PhpParser\Node\Expr\Variable($node->name);
+        }
+        if ($node instanceof \PhpParser\Node\Scalar\Int_) {
+            return new \PhpParser\Node\Scalar\Int_($node->value);
+        }
+        if ($node instanceof \PhpParser\Node\Scalar\String_) {
+            return new \PhpParser\Node\Scalar\String_($node->value);
+        }
+        if ($node instanceof \PhpParser\Node\Name) {
+            $cls = $node::class;
+            return new $cls($node->toString());
+        }
+        if ($node instanceof \PhpParser\Node\Expr\ConstFetch) {
+            return new \PhpParser\Node\Expr\ConstFetch($copy($node->name));
+        }
+        if ($node instanceof \PhpParser\Node\Arg) {
+            return new \PhpParser\Node\Arg($copy($node->value));
+        }
+        if ($node instanceof \PhpParser\Node\ArrayItem) {
+            return new \PhpParser\Node\ArrayItem($copy($node->value));
+        }
+        if ($node instanceof \PhpParser\Node\Expr\Array_) {
+            return new \PhpParser\Node\Expr\Array_(array_map($copy, $node->items));
+        }
+        if ($node instanceof \PhpParser\Node\Expr\FuncCall) {
+            return new \PhpParser\Node\Expr\FuncCall($copy($node->name), array_map($copy, $node->args));
+        }
+        if ($node instanceof \PhpParser\Node\Expr\Assign) {
+            return new \PhpParser\Node\Expr\Assign($copy($node->var), $copy($node->expr));
+        }
+        if ($node instanceof \PhpParser\Node\Expr\BooleanNot) {
+            return new \PhpParser\Node\Expr\BooleanNot($copy($node->expr));
+        }
+        if ($node instanceof \PhpParser\Node\Expr\BinaryOp\Mul
+            || $node instanceof \PhpParser\Node\Expr\BinaryOp\Plus
+            || $node instanceof \PhpParser\Node\Expr\BinaryOp\Concat
+            || $node instanceof \PhpParser\Node\Expr\BinaryOp\Equal) {
+            $cls = $node::class;
+            return new $cls($copy($node->left), $copy($node->right));
+        }
+        throw new \LogicException('deepCopyNode: unexpected node ' . $node::class);
+    }
+
+    /**
+     * Faithful transcription of the PRE-engine-S08 dense algorithm (the
+     * rows×cols `array_fill` grid, verbatim from the engine-S08 review
+     * base): the offset-indexed band slice must return the identical
+     * integer for every read, so a differential over this reference on
+     * the seeded fixture set IS the accessor-agreement proof — any slice
+     * arithmetic bug moves a read, which moves a cell, which moves this
+     * returned cost.
+     *
+     * @param array{labels: list<string>, ll: list<int>, kr: list<int>, costs: list<int>, worst: int} $T1
+     * @param array{labels: list<string>, ll: list<int>, kr: list<int>, costs: list<int>, worst: int} $T2
+     */
+    private static function denseForestDp(int $i, int $j, array $T1, array $T2, array &$treedist, int $budget, int $cap): int
+    {
+        $LL1 = $T1['ll'];       $L1 = $T1['labels'];  $C1 = $T1['costs'];
+        $LL2 = $T2['ll'];       $L2 = $T2['labels'];  $C2 = $T2['costs'];
+        $iL = $LL1[$i];
+        $jL = $LL2[$j];
+        $rows = $i - $iL + 2;
+        $cols = $j - $jL + 2;
+        $lastCol = $cols - 1;
+        $m2 = count($L2);
+
+        $fd = array_fill(0, $rows, array_fill(0, $cols, $cap));
+        $fd[0][0] = 0;
+        $costA = [];
+        $run = 0;
+        for ($r = 1; $r < $rows; $r++) {
+            $absI = max(0, $iL + $r - 1);
+            $costA[$r] = $C1[$absI];
+            $run += $costA[$r];
+            if ($run > $cap) {
+                $run = $cap;
+            }
+            $fd[$r][0] = $run;
+        }
+        $costB = [];
+        $run = 0;
+        for ($c = 1; $c < $cols; $c++) {
+            $absJ = max(0, $jL + $c - 1);
+            $costB[$c] = $C2[$absJ];
+            $run += $costB[$c];
+            if ($run > $cap) {
+                $run = $cap;
+            }
+            $fd[0][$c] = $run;
+        }
+
+        $observedMin = $cap;
+        for ($r = 1; $r < $rows; $r++) {
+            $abs_i = $iL + $r - 1;
+            $costA_r = $costA[$r];
+            $cLo = max(1, $r - $budget);
+            $cHi = min($lastCol, $r + $budget);
+
+            $rowRef = $fd[$r];
+            $above = $fd[$r - 1];
+            $rowAligned = $LL1[$abs_i] === $iL;
+            $prevR = $rowAligned ? 0 : $LL1[$abs_i] - $iL;
+            $tdRow = $treedist[$abs_i] ?? null;
+            $rowMin = $cap;
+            for ($c = $cLo; $c <= $cHi; $c++) {
+                $abs_j = $jL + $c - 1;
+                $costB_c = $costB[$c];
+
+                $del = $above[$c] + $costA_r;
+                $ins = $rowRef[$c - 1] + $costB_c;
+
+                if ($rowAligned && $LL2[$abs_j] === $jL) {
+                    $subCost = $L1[$abs_i] === $L2[$abs_j] ? 0 : ($costA_r > $costB_c ? $costA_r : $costB_c);
+                    $sub = $above[$c - 1] + $subCost;
+                    $best = min($del, $ins, $sub);
+                    if ($best > $cap) {
+                        $best = $cap;
+                    }
+                    $rowRef[$c] = $best;
+                    if ($tdRow === null) {
+                        $tdRow = array_fill(0, $m2, $cap);
+                    }
+                    $tdRow[$abs_j] = $best;
+                } else {
+                    $sub = $fd[$prevR][$LL2[$abs_j] - $jL] + ($tdRow === null ? $cap : $tdRow[$abs_j]);
+                    $best = min($del, $ins, $sub);
+                    if ($best > $cap) {
+                        $best = $cap;
+                    }
+                    $rowRef[$c] = $best;
+                }
+                if ($best < $rowMin) {
+                    $rowMin = $best;
+                }
+            }
+            $fd[$r] = $rowRef;
+            if ($tdRow !== null) {
+                $treedist[$abs_i] = $tdRow;
+            }
+            if ($rowMin < $observedMin) {
+                $observedMin = $rowMin;
+            }
+        }
+        return $observedMin;
+    }
+
+    /**
+     * Dense ted() wrapper mirroring the pre-S08 key-root loop (OVER_BUDGET
+     * sentinel = -1, same as the class's private constant).
+     *
+     * @param array{labels: list<string>, ll: list<int>, kr: list<int>, costs: list<int>, worst: int} $T1
+     * @param array{labels: list<string>, ll: list<int>, kr: list<int>, costs: list<int>, worst: int} $T2
+     */
+    private static function denseTed(array $T1, array $T2, int $budget): int
+    {
+        $n = count($T1['labels']);
+        $m = count($T2['labels']);
+        $cap = $budget + 1;
+        $treedist = [];
+        foreach ($T1['kr'] as $i) {
+            foreach ($T2['kr'] as $j) {
+                $rowMin = self::denseForestDp($i, $j, $T1, $T2, $treedist, $budget, $cap);
+                if ($rowMin > $budget) {
+                    return -1; // OVER_BUDGET
+                }
+            }
+        }
+        $final = $treedist[$n - 1][$m - 1] ?? $cap;
+        return $final > $budget ? -1 : $final;
+    }
+
+    /**
+     * engine-S08 acceptance 2 — the offset-indexed band-slice accessor
+     * agrees with the dense reference on a seeded fixture set: every
+     * (pair × threshold × cost-config) arm replays the production ted()
+     * (reflection-invoked on the SAME memoised tuples the class feeds
+     * itself) against the transcribed dense grid, and the returned costs
+     * must be bit-identical — in-band equality is the stored-cell
+     * equality, out-of-band equality is the accessor's `?? $cap`
+     * saturation matching the dense grid's never-written array_fill
+     * cells. Non-vacuity: the roster must contain narrow-band arms that
+     * both ACCEPT (exact value survives the slice) and saturate to
+     * OVER_BUDGET (the refusal path is slice-sensitive too), and the
+     * public threshold-0.0 similarity must equal the dense-derived score.
+     */
+    public function testBandSliceAccessorAgreesWithDenseReferenceOnSeededFixtures(): void
+    {
+        $semantic = new EditCostModel(EditCostModel::MODEL_SEMANTIC);
+        $configs = [
+            'default'    => [null, false],
+            'semantic'   => [$semantic, false],
+            'unnumbered' => [null, true],
+            'sem-unnum'  => [$semantic, true],
+        ];
+        $tupleOf = new \ReflectionMethod(AptedDistance::class, 'tupleOf');
+        $tupleOf->setAccessible(true);
+        $ted = new \ReflectionMethod(AptedDistance::class, 'ted');
+        $ted->setAccessible(true);
+
+        $arms = 0;
+        $narrowArms = 0;
+        $narrowAccepted = 0;
+        $narrowRefused = 0;
+        foreach ($configs as $config => [$model, $unnumbered]) {
+            $d = new AptedDistance($model, $unnumbered);
+            foreach (self::engineS08Pairs() as [$label, $a, $b]) {
+                $t1 = $tupleOf->invoke($d, $a);
+                $t2 = $tupleOf->invoke($d, $b);
+                $n = count($t1['labels']);
+                $m = count($t2['labels']);
+                $worst = $n >= $m ? $t1['worst'] : $t2['worst'];
+                foreach ([0.0, 0.5, 0.85, 0.95, 0.99] as $threshold) {
+                    $budget = (int)ceil((1.0 - $threshold) * $worst);
+                    $sliceCost = $ted->invoke($d, $t1, $t2, $budget);
+                    $denseCost = self::denseTed($t1, $t2, $budget);
+                    $this->assertSame(
+                        $denseCost,
+                        $sliceCost,
+                        "band slice disagrees with the dense reference: '$label' [$config] at threshold $threshold"
+                    );
+                    $arms++;
+                    // Narrow = the slice window is genuinely smaller than
+                    // the matrix (rows×(2·budget+1) < rows×cols for some
+                    // row), i.e. this arm actually exercised saturation.
+                    if ($budget < max($n, $m)) {
+                        $narrowArms++;
+                        if ($sliceCost === -1) {
+                            $narrowRefused++;
+                        } elseif ($budget < min($n, $m)) {
+                            $narrowAccepted++;
+                        }
+                    }
+                }
+
+                // Public seam at threshold 0.0 (no sketch gate, budget =
+                // worst ⇒ the widest band the class admits): the reported
+                // similarity must equal the dense-derived score on both
+                // arms — accepted value or explicit refusal (an unrelated
+                // small-tree pair's true distance can exceed the larger
+                // tree's cost sum, and the class documents refusal there,
+                // never a laundered fraction).
+                $public = $d->similarity($a, $b, 0.0);
+                $exactDense = self::denseTed($t1, $t2, $worst);
+                $this->assertSame(
+                    $exactDense === -1 ? AptedDistance::REFUSE : 1.0 - $exactDense / $worst,
+                    $public,
+                    "public threshold-0.0 seam for '$label' [$config] disagrees with the dense reference"
+                );
+            }
+        }
+        $this->assertGreaterThanOrEqual(200, $arms, 'seeded fixture set must be this large');
+        $this->assertGreaterThan(0, $narrowArms, 'roster never produced a band narrower than the matrix (vacuous saturation pin)');
+        $this->assertGreaterThan(0, $narrowAccepted, 'no narrow-band arm was ACCEPTED — the exact-value side of the slice is unexercised');
+        $this->assertGreaterThan(0, $narrowRefused, 'no narrow-band arm saturated to OVER_BUDGET — the refusal side of the slice is unexercised');
+    }
+
+    /**
+     * engine-S08 notes — "per-row lazy saturation must never read a
+     * stale cell from a previous call". The chosen shape keeps the slice
+     * grid call-local (fresh $band/$fd0 per forestDp invocation), so the
+     * hazard is structural rather than temporal; this pin proves it at
+     * the observable seam: interleaving pairs (including pairs that
+     * share tree objects through the instance memos) in two opposite
+     * orders on two instances must answer identically. A scratch grid
+     * that bled cells between calls, or a memo-sensitive slice bound to
+     * per-call state wrongly, would order-perturb these scores.
+     */
+    public function testBandSliceScoresAreOrderIndependentAcrossInterleavedPairs(): void
+    {
+        $trees = [];
+        foreach (self::engineS08TreeSpecs() as $idx => [$seed, $budget]) {
+            mt_srand($seed);
+            $trees[$idx] = self::growExpression($budget);
+        }
+        // Pairs deliberately share nodes (t0 twice, t1 twice, …) so both
+        // the tuple memos AND the per-call grids are warm in mixed order.
+        $pairDefs = [[0, 0], [0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [0, 7], [1, 1], [2, 2], [7, 7]];
+        $pairs = [];
+        foreach ($pairDefs as $k => [$x, $y]) {
+            $pairs["p$k"] = [$trees[$x], $trees[$y]];
+        }
+        // Mutation arms give NON-degenerate accepted scores (cost 1 under
+        // a narrow band, same-size so the sketch gate stays silent), so
+        // order-independence is pinned on real values, not only on
+        // 1.0/0.0 saturation bookends.
+        foreach ([0, 3, 5, 7] as $k) {
+            $mut = self::leafRenamedCopy($trees[$k]);
+            if ($mut !== null) {
+                $pairs["m$k"] = [$trees[$k], $mut];
+            }
+        }
+
+        $keysForward = array_keys($pairs);
+        $resultsA = [];
+        $resultsB = [];
+        $dA = new AptedDistance();
+        $dB = new AptedDistance();
+        foreach ($keysForward as $key) {
+            [$a, $b] = $pairs[$key];
+            $resultsA[$key] = $dA->similarity($a, $b, 0.85);
+        }
+        foreach (array_reverse($keysForward) as $key) {
+            [$a, $b] = $pairs[$key];
+            $resultsB[$key] = $dB->similarity($a, $b, 0.85);
+        }
+        ksort($resultsA);
+        ksort($resultsB);
+        $this->assertSame(
+            $resultsA,
+            $resultsB,
+            'band-slice scores must not depend on the interleaving order of prior key-root calls'
+        );
+        // Non-vacuity: at least one pair sits strictly between the
+        // saturation bookends, so the comparison above actually has
+        // band-sensitive values to lose.
+        $interior = 0;
+        foreach ($resultsA as $sim) {
+            if ($sim > AptedDistance::REFUSE && $sim < 1.0) {
+                $interior++;
+            }
+        }
+        $this->assertGreaterThan(0, $interior, 'roster has no accepted non-perfect score (order pin would be vacuous)');
+
+        // Re-running each pair warm on the SAME instance must also be
+        // stable (second call = memo-warm inputs, fresh grids).
+        foreach ($keysForward as $key) {
+            [$a, $b] = $pairs[$key];
+            $this->assertSame(
+                $resultsA[$key],
+                $dA->similarity($a, $b, 0.85),
+                "memo-warm re-run of '$key' must reproduce the cold answer"
+            );
+        }
+    }
 }
