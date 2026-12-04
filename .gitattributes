@@ -9,14 +9,21 @@
 #   src/  bin/  profiles/  composer.json  LICENSE  README.md
 #   build-phar.php  (the single phar build path)
 #   .phpdup-cache-key.version  (cache-identity roster — NOT read at
-#                               runtime: the persistence layer folds the
-#                               compiled FingerprintIdMode::CACHE_IDENTITY;
-#                               this file is its byte-exact on-disk mirror,
-#                               the roster other tooling and CI guards
-#                               point at without loading PHP. Not dev
-#                               metadata — do not export-ignore it; the
-#                               archived bytes are pinned to the constant
-#                               in tests/Unit/Cli/FingerprintIdModeConfigTest.php)
+#                               runtime: no executing src/ path opens it;
+#                               cache keys derive from the stores' own
+#                               compiled stamps (IndexStore / ClusterCache
+#                               under Persistence/ still ride their
+#                               pre-fold stamps — PRE_FOLD_STORE_TOKENS
+#                               pins that today), and this constant is
+#                               the line-of-succession those stamps fold
+#                               onto when their era-bump riders land.
+#                               This file is the constant's byte-exact
+#                               on-disk mirror, the roster other tooling
+#                               and CI guards are meant to point at
+#                               without loading PHP. Not dev metadata —
+#                               do not export-ignore it; the archived
+#                               bytes are pinned to the constant in
+#                               tests/Unit/Cli/FingerprintIdModeConfigTest.php)
 
 # --- dev-only directories ---
 /bench/                   export-ignore

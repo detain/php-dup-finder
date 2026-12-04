@@ -69,13 +69,19 @@ final class FingerprintIdMode
     /**
      * Repository-root file mirroring {@see CACHE_IDENTITY} as one line
      * plus a trailing newline. Its presence (or content) is NOT read at
-     * runtime: the stores below fold the compiled constant; this file is
-     * the on-disk roster other tooling, CI guards and future cache
-     * generations can point at without depending on PHP loading this
-     * class — so it is deliberately not export-ignored and ships in
-     * `git archive`/composer dist. The statement above is the one truth
-     * .gitattributes shares (once-207 cured a "read at RUNTIME" claim
-     * there); ship-proof pinned in
+     * runtime: no executing src/ path opens it (belt
+     * testNoSrcPathReadsTheRootTokenFileAtRuntime). Cache keys derive
+     * from the stores' own compiled stamps — IndexStore / ClusterCache
+     * under Persistence/ still ride their pre-fold stamps, pinned by
+     * PRE_FOLD_STORE_TOKENS — and this constant is the single line-of-
+     * succession those stamps fold onto when their era-bump riders land
+     * (testStoreBumpsMustFoldTheRosterEra watches for that landing).
+     * This file is the on-disk roster other tooling, CI guards and
+     * future cache generations can point at without depending on PHP
+     * loading this class — so it is deliberately not export-ignored and
+     * ships in `git archive`/composer dist. The statement above is the
+     * one truth .gitattributes shares (once-207 cured a "read at
+     * RUNTIME" claim there); ship-proof pinned in
      * tests/Unit/Cli/FingerprintIdModeConfigTest.php.
      */
     public const ROOT_TOKEN_FILE = '.phpdup-cache-key.version';
