@@ -242,6 +242,56 @@ final class BaselineAppendixTest extends TestCase
         }
     }
 
+    public function testHtmlBaselineSectionSubstitutesInvalidUtf8FieldsNeverVanishes(): void
+    {
+        // once-127 (S58): the nine ENT_QUOTES-only sites in
+        // renderBaselineSection() blanked the WHOLE field on any invalid
+        // UTF-8 byte — htmlspecialchars drops the entire string when
+        // substitution is not asked for, so evidence vanished from the
+        // report silently. Every field now rides the file's one esc
+        // venue (ENT_QUOTES | ENT_SUBSTITUTE): the offending byte arrives
+        // as a visible U+FFFD and the text around it survives.
+        $bad = "\xFF"; // invalid UTF-8 as a lone continuation-prefixed byte
+        $sub = "\u{FFFD}";
+        [$report, $root] = $this->htmlPair([
+            $this->row("Faaa{$bad}bbb", "regis{$bad}try", [
+                'status' => "acce{$bad}pted",
+                'note' => "kept {$bad} mirror",
+                'accepted_at' => "2026-11-21T08:00:00{$bad}+00:00",
+                'git_sha' => "abc123def{$bad}456",
+                'files' => ["src/k{$bad}er.php"],
+            ]),
+            $this->row('Frsf7777', 'directive', [
+                'resurfaced' => true,
+                'accepted_id' => "Fold{$bad}777",
+                'directive_file' => "src/{$bad}evil.php",
+                'directive_line' => 3,
+            ]),
+        ]);
+        try {
+            (new HtmlReporter())->writeTo($report, $root);
+            $html = (string)file_get_contents("$root/index.html");
+
+            $this->assertStringNotContainsString($bad, $html, 'the raw offending byte never rides the wire');
+
+            // finding_id / source / status / accepted_at / files / note / git_sha
+            $this->assertStringContainsString("Faaa{$sub}bbb", $html);
+            $this->assertStringContainsString("regis{$sub}try", $html);
+            $this->assertStringContainsString("acce{$sub}pted", $html);
+            $this->assertStringContainsString("2026-11-21T08:00:00{$sub}+00:00", $html);
+            $this->assertStringContainsString("src/k{$sub}er.php", $html);
+            $this->assertStringContainsString("kept {$sub} mirror", $html);
+            // substr(git_sha, 0, 12) cuts at "abc123def\xFF45" — inside the
+            // truncated window the byte is visible, the text is not dropped.
+            $this->assertStringContainsString("git abc123def{$sub}45", $html);
+            // accepted_id (resurfaced arm) / directive_file (directive arm)
+            $this->assertStringContainsString("Fold{$sub}777", $html);
+            $this->assertStringContainsString("src/{$sub}evil.php", $html);
+        } finally {
+            $this->rrmdir($root);
+        }
+    }
+
     /** @param array<int, array<string, mixed>> $appendix @return array{Report, string} */
     private function htmlPair(array $appendix = []): array
     {

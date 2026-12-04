@@ -51,6 +51,14 @@ use SebastianBergmann\Diff\Output\StrictUnifiedDiffOutputBuilder;
  * output, including the documented raw-control-byte posture, is
  * byte-identical to the S40 era.
  *
+ * once-127 (S58): the promise above is now uniform at the emission level,
+ * not just by the PHP >= 8.1 default — the last nine explicit-flag sites
+ * (the baseline appendix's ENT_QUOTES-only family) route through one
+ * private esc() venue carrying ENT_QUOTES | ENT_SUBSTITUTE. Invalid UTF-8
+ * in scanned provenance renders as the visible U+FFFD with its
+ * surrounding text intact; pre-fix a single offending byte blanked the
+ * entire field silently, and evidence disappeared from the report.
+ *
  * once-104 (S84): affordance truth on the shipped surface — every
  * visible instruction names a control that exists (the index hint
  * points at the ⎘ button; the holes help quotes the export button's
@@ -344,15 +352,15 @@ final class HtmlReporter
             . "</tr></thead><tbody>\n";
 
         foreach ($rows as $row) {
-            $id = htmlspecialchars((string)($row['finding_id'] ?? '?'), ENT_QUOTES);
-            $status = htmlspecialchars((string)($row['status'] ?? 'accepted'), ENT_QUOTES);
-            $source = htmlspecialchars((string)($row['source'] ?? 'registry'), ENT_QUOTES);
+            $id = self::esc((string)($row['finding_id'] ?? '?'));
+            $status = self::esc((string)($row['status'] ?? 'accepted'));
+            $source = self::esc((string)($row['source'] ?? 'registry'));
             $resurfaced = ($row['resurfaced'] ?? false) === true;
             $absent = ($row['absent'] ?? false) === true;
 
             $state = $status;
             if ($resurfaced) {
-                $acceptedId = htmlspecialchars((string)($row['accepted_id'] ?? '?'), ENT_QUOTES);
+                $acceptedId = self::esc((string)($row['accepted_id'] ?? '?'));
                 $state = '<strong class="resurfaced">resurfaced</strong>'
                     . " <span class=\"muted\">(accepted as <code>$acceptedId</code> — re-accept or remove)</span>";
             } elseif ($absent) {
@@ -360,28 +368,28 @@ final class HtmlReporter
             }
 
             $when = isset($row['accepted_at']) && is_string($row['accepted_at'])
-                ? htmlspecialchars($row['accepted_at'], ENT_QUOTES)
+                ? self::esc($row['accepted_at'])
                 : '—';
             $members = (int)($row['members'] ?? 0);
 
             $files = (array)($row['files'] ?? []);
             $fileHtml = [];
             foreach (array_slice($files, 0, 6) as $file) {
-                $fileHtml[] = '<code>' . htmlspecialchars((string)$file, ENT_QUOTES) . '</code>';
+                $fileHtml[] = '<code>' . self::esc((string)$file) . '</code>';
             }
             if (count($files) > 6) {
                 $fileHtml[] = '<span class="muted">+' . (count($files) - 6) . ' more</span>';
             }
 
             $note = isset($row['note']) && is_string($row['note'])
-                ? htmlspecialchars($row['note'], ENT_QUOTES)
+                ? self::esc($row['note'])
                 : '';
             if ($source === 'directive' && isset($row['directive_file'])) {
-                $note .= ' <span class="muted">@' . htmlspecialchars((string)$row['directive_file'], ENT_QUOTES)
+                $note .= ' <span class="muted">@' . self::esc((string)$row['directive_file'])
                     . ':' . (int)($row['directive_line'] ?? 0) . '</span>';
             }
             $sha = isset($row['git_sha']) && is_string($row['git_sha'])
-                ? ' <span class="muted">git ' . htmlspecialchars(substr($row['git_sha'], 0, 12), ENT_QUOTES) . '</span>'
+                ? ' <span class="muted">git ' . self::esc(substr($row['git_sha'], 0, 12)) . '</span>'
                 : '';
 
             $html .= "<tr><td><code>$id</code></td><td>$state</td><td>$source</td>"
@@ -717,6 +725,22 @@ final class HtmlReporter
             return is_string($tokens[$j]) && $tokens[$j] === '=';
         }
         return false;
+    }
+
+    /**
+     * The one escape venue for explicitly-flagged emissions (once-127):
+     * ENT_QUOTES keeps hostile bytes from opening or closing markup and
+     * ENT_SUBSTITUTE makes invalid UTF-8 (legacy Latin-1 provenance,
+     * TPL-04) arrive as the visible U+FFFD marker instead of blanking the
+     * whole string — pre-8.1-style ENT_QUOTES-only calls silently dropped
+     * an ENTIRE field on one offending byte, so evidence vanished from
+     * the baseline appendix. The rest of the file rides the same posture
+     * through the PHP >= 8.1 default (which includes ENT_SUBSTITUTE) or
+     * the once-069 (S60) sites spelling it out.
+     */
+    private static function esc(string $text): string
+    {
+        return htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     }
 
     private static function htmlSpan(string $class, string $text): string
