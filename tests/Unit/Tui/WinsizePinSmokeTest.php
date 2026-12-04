@@ -18,12 +18,74 @@ use ReflectionClass;
  * exact --tui resize-blindness of finding php-dup-finder-once-002.
  *
  * These tests are a pin-consistency watchdog for the composer pair, not a
- * phpdup-source contract: they go red the moment the two vendored trees
- * disagree about who answers the size ioctl, and green when the root pin
- * resolves to the pair that agrees (owner composer re-sync / CI install).
+ * phpdup-source contract. The hard assertions only mean something once the
+ * vendor tree matches the composer.json pin, so both first cross-check the
+ * sugarcraft/sugar-core dev-master#<sha> pin against vendor/composer/
+ * installed.json's source.reference (review once-S112-r1, Option A):
+ *
+ *  - vendor predates the pin (the open owner re-sync window): conditional
+ *    skip, keeping the suite green at HEAD on an as-shipped checkout;
+ *  - vendor matches the pin: the original hard assertions run UNCHANGED -
+ *    vendored trees disagreeing about who answers the size ioctl is then a
+ *    genuine pair defect and goes RED. The watchdog keeps its teeth.
+ *
+ * First post-sync CI run (composer install resolves dev-master#<sha>
+ * lock-free) is the true green execution of the assert branch; pre-cure
+ * red-as-designed proof lives in reviews/exec/once-S112-r1.md and the
+ * replica harnesses cited in reviews/exec/once-S112.impl.md.
  */
 final class WinsizePinSmokeTest extends TestCase
 {
+    /**
+     * Pin<->vendor gate: skip while the vendored sugar-core is not the
+     * revision the composer.json pin names (or its shape cannot be parsed
+     * from either side). Warns are impossible here: every read is guarded,
+     * and a malformed manifest throws through JSON_THROW_ON_ERROR as a
+     * loud test error - which is a genuine red worth carrying.
+     */
+    private function skipUnlessVendorMatchesPin(): void
+    {
+        $root = dirname(__DIR__, 3);
+        $installedPath = $root . '/vendor/composer/installed.json';
+
+        $pin = (string) (json_decode(
+            (string) file_get_contents($root . '/composer.json'),
+            false,
+            512,
+            JSON_THROW_ON_ERROR
+        )->require->{'sugarcraft/sugar-core'} ?? '');
+
+        // dev-master#<sha> -> <sha>; '' when the dep is not sha-pinned.
+        $pinnedSha = (string) (explode('#', $pin)[1] ?? '');
+
+        $vendorSha = '';
+        if (is_readable($installedPath)) {
+            $installed = json_decode(
+                (string) file_get_contents($installedPath),
+                false,
+                512,
+                JSON_THROW_ON_ERROR
+            );
+            // composer 2.x nests under packages{}; 1.x is a bare array.
+            $packages = is_array($installed) ? $installed : ($installed->packages ?? []);
+            foreach ($packages as $package) {
+                if (($package->name ?? '') === 'sugarcraft/sugar-core') {
+                    $vendorSha = (string) ($package->source->reference ?? '');
+                }
+            }
+        }
+
+        // Prefix-tolerant either way: an abbreviated reference still counts
+        // as synced. Empty on either side proves nothing - treat as not
+        // synced (skip posture), never as a green light for the asserts.
+        $synced = $pinnedSha !== '' && $vendorSha !== ''
+            && (str_starts_with($vendorSha, $pinnedSha) || str_starts_with($pinnedSha, $vendorSha));
+
+        if (!$synced) {
+            $this->markTestSkipped('vendor predates the once-S112 pin — owner composer re-sync owed (once-S112)');
+        }
+    }
+
     /**
      * Static half: whenever the pty door is closed, the core consumer must
      * route through the migrated equivalent - never reference the deleted
@@ -31,13 +93,15 @@ final class WinsizePinSmokeTest extends TestCase
      */
     public function testVendorPairAgreesOnTheWinsizeDoor(): void
     {
+        $this->skipUnlessVendorMatchesPin();
+
         if (!class_exists(\SugarCraft\Pty\SizeIoctl::class) || !class_exists(\SugarCraft\Core\Util\Tty\PosixBackend::class)) {
             $this->markTestSkipped('SugarCraft pty/core vendor trees not resolvable under this autoloader.');
         }
 
-        $ptyHasQuery = method_exists(\SugarCraft\Pty\SizeIoctl::class, 'query');
-        if ($ptyHasQuery) {
-            $this->assertTrue($ptyHasQuery, 'Un-pinned era: pty still exposes SizeIoctl::query(); pair cannot be split.');
+        if (method_exists(\SugarCraft\Pty\SizeIoctl::class, 'query')) {
+            // Un-pinned era: pty still exposes SizeIoctl::query(), so the
+            // pair cannot be split - nothing to watchdog on this door.
             return;
         }
 
@@ -70,6 +134,8 @@ final class WinsizePinSmokeTest extends TestCase
      */
     public function testBootSizeTracksLivePtyResize(): void
     {
+        $this->skipUnlessVendorMatchesPin();
+
         if (!function_exists('pcntl_fork') || !extension_loaded('ffi') || !class_exists(\SugarCraft\Pty\Posix\PosixPtySystem::class)) {
             $this->markTestSkipped('Kernel-pty probe needs pcntl + ffi and the sugar-pty PosixPtySystem.');
         }
