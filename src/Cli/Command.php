@@ -1437,11 +1437,37 @@ HELP;
         $mlPairUrlOpt = $input->getOption('ml-pair-url');
         if ($mlPairUrlOpt !== null) {
             $url = (string)$mlPairUrlOpt;
-            if ($url !== ''
-                && !\Phpdup\Ml\MlClient::isAllowedUrl(rtrim($url, '/') . '/score-pair')
-            ) {
-                $output->writeln('<error>phpdup: --ml-pair-url must be an http(s) URL with a non-empty host (and not 0.0.0.0)</error>');
-                return null;
+            if ($url !== '') {
+                // once-S42 (php-dup-finder-once-108): the pair leg admits
+                // through MlPairClient's OWN family-aware door, not
+                // MlClient::isAllowedUrl()'s blocking resolver walk — the
+                // CLI path performs ZERO resolver round-trips (the door is
+                // shape + bit-matrix only; hostname resolution stays
+                // deferred to the client's one memoized dial-time check,
+                // {@see \Phpdup\Ml\MlPairClient::pairEndpointDecision()}).
+                // allowPrivate=true here is a POLICY DEFERRAL, not an
+                // opt-in: this leg parses before ConfigLoader::load() can
+                // merge ml_pair_allow_private, so the CLI refuses only what
+                // BOTH policies refuse (scheme/host grammar, bracket
+                // mismatch, numeric shorthands, reserved non-routable
+                // space); private families pass here and are adjudicated
+                // against the MERGED policy at the Config door, which runs
+                // the same static and surfaces refusals through execute()'s
+                // friendly load-catch (exit 2). The opt-in itself stays a
+                // root-config key with no argv spelling, so the relabel
+                // renames only the URL token — the config-key names in the
+                // guidance sentences stay truthful.
+                $refusal = \Phpdup\Ml\MlPairClient::pairUrlAdmissionError(
+                    rtrim($url, '/') . '/score-pair',
+                    true,
+                );
+                if ($refusal !== null) {
+                    $output->writeln(sprintf(
+                        '<error>phpdup: %s</error>',
+                        str_replace('ml_pair_url', '--ml-pair-url', $refusal),
+                    ));
+                    return null;
+                }
             }
             $overrides['ml_pair_url'] = $url;
         }
