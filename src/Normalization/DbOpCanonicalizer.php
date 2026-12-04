@@ -138,23 +138,15 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
     private const MAX_SIGNATURE_COLUMNS = 12;
 
     /**
-     * Receiver-name evidence for the generic name tier: lower-cased
-     * variable / property names that identify a database-ish object at
-     * a glance (`$db`, `$pdo`, `$this->connection`, `$repository`, …).
-     * Deliberately excludes generic container words like `store`,
-     * `cache` or `logger` — those are exactly the non-DB receivers the
-     * gate exists to protect.
+     * Receiver-name evidence for the generic name tier. Single source
+     * is {@see DbOpRegistry::DEFAULT_RECEIVER_EVIDENCE_NAMES} — this
+     * alias is kept for the public vocabulary reference and the
+     * docblocks that name it (engine-005 lift); it is the *same list*,
+     * not a parallel one.
      *
      * @var list<string>
      */
-    public const DEFAULT_RECEIVER_EVIDENCE_NAMES = [
-        'db', 'dbc', 'dbh', 'dbal', 'pdo', 'dsn', 'conn', 'connection',
-        'link', 'mysqli', 'pgsql', 'postgres', 'sqlite', 'sqlsrv', 'odbc',
-        'em', 'entitymanager', 'repository', 'repo', 'dao', 'mapper',
-        'query', 'builder', 'querybuilder', 'qb', 'stmt', 'statement',
-        'sth', 'cursor', 'resultset', 'doctrine', 'eloquent',
-        'model', 'entity', 'record', 'table',
-    ];
+    public const DEFAULT_RECEIVER_EVIDENCE_NAMES = DbOpRegistry::DEFAULT_RECEIVER_EVIDENCE_NAMES;
 
     /** @var array<string,true> Lower-cased evidence names, ready for isset(). */
     private readonly array $receiverEvidenceNames;
@@ -253,7 +245,7 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
         // class docblock.
         if (
             $this->registry->requiresReceiverEvidence($node->name->name)
-            && !$this->classSegmentIsEvidence($node->class)
+            && !DbOpRegistry::classSegmentIsEvidence($node->class, $this->receiverEvidenceNames)
         ) {
             return null;
         }
@@ -300,10 +292,11 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
         // (`get` / `all` / `save`) are ordinary method names on cache
         // stores, loggers and collections — folding them on name alone
         // fabricates EXACT DB clones of non-DB code. Refuse the fold
-        // unless the receiver side carries DB evidence.
+        // unless the receiver side carries DB evidence (the lifted
+        // registry oracle, shared with TrinityCollapser per engine-005).
         if (
             $this->registry->requiresReceiverEvidence($methodName)
-            && !$this->hasReceiverEvidence($node)
+            && !DbOpRegistry::hasReceiverEvidence($node, $this->receiverEvidenceNames)
         ) {
             return null;
         }
@@ -700,107 +693,11 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
         return null;
     }
 
-    /**
-     * Evidence oracle for the generic name tier, instance calls (see
-     * the class docblock). Three strict arms; each carries actual DB
-     * signal. Deliberately NOT the table-extraction helper: any
-     * static-rooted chain yields a non-null "entity" there (the
-     * class-name fallback is right for labelling, wrong for
-     * evidence), which let `Cache::tags('x')->get($k)` re-fold to the
-     * bug's fabricated EXACT hash (engine-003 F-3).
-     *
-     *   1. **Seed literal** — a `table()` / `from()` / `into()` call
-     *      with a string-literal argument anywhere in the receiver
-     *      chain (`DB::table('users')->…->get()`, `$x->table('users')->get()`).
-     *   2. **Receiver name** — a variable or property hop along the
-     *      chain (`$db`, `$this->connection`, `$repository`) whose
-     *      name is in {@see $receiverEvidenceNames} — whole-word.
-     *   3. **Evidence class seed** — the chain bottoms out at a
-     *      static call whose class' last segment is itself an
-     *      evidence name (`Model::where(…)->get()`). Domain models
-     *      whose class name has not been admitted via the evidence
-     *      seam (`User::where(…)->get()`) stay unfolded, which is the
-     *      lossless direction until the config wiring leg feeds them.
-     *
-     * Stops at anything that is not a plain property/method/array hop
-     * (function-call results, expressions); no hop, no evidence.
-     */
-    private function hasReceiverEvidence(Node\Expr $node): bool
-    {
-        $cursor = $node;
-        for ($i = 0; $i < 10; $i++) {
-            $var = $cursor->var ?? null;
-            if ($var === null) {
-                return false;
-            }
-            if ($var instanceof Node\Expr\Variable && is_string($var->name)) {
-                return isset($this->receiverEvidenceNames[strtolower($var->name)]);
-            }
-            if ($var instanceof Node\Expr\PropertyFetch || $var instanceof Node\Expr\NullsafePropertyFetch) {
-                if (
-                    $var->name instanceof Node\Identifier
-                    && isset($this->receiverEvidenceNames[strtolower($var->name->name)])
-                ) {
-                    return true;
-                }
-                $cursor = $var;
-                continue;
-            }
-            if ($var instanceof Node\Expr\MethodCall || $var instanceof Node\Expr\NullsafeMethodCall) {
-                if ($this->seedLiteralIn($var) !== null) {
-                    return true;
-                }
-                $cursor = $var;
-                continue;
-            }
-            if ($var instanceof Node\Expr\ArrayDimFetch) {
-                $cursor = $var;
-                continue;
-            }
-            if ($var instanceof Node\Expr\StaticCall) {
-                return $this->seedLiteralIn($var) !== null
-                    || $this->classSegmentIsEvidence($var->class);
-            }
-            return false;
-        }
-        return false;
-    }
-
-    /**
-     * The table name when $call is a builder seed — `table('users')` /
-     * `from('users')` / `into('users')` with a string-literal first
-     * argument — otherwise null. Used as the strict structural
-     * evidence arm and mirroring the seed verbs
-     * {@see extractTableFromBuilderChain()} extracts.
-     */
-    private function seedLiteralIn(
-        Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall|Node\Expr\StaticCall $call
-    ): ?string {
-        if (!$call->name instanceof Node\Identifier) {
-            return null;
-        }
-        if (!in_array(strtolower($call->name->name), ['table', 'from', 'into'], true)) {
-            return null;
-        }
-        $arg0 = $call->args[0] ?? null;
-        if ($arg0 instanceof Node\Arg && $arg0->value instanceof Node\Scalar\String_) {
-            return $arg0->value->value;
-        }
-        return null;
-    }
-
-    /**
-     * Whether a static-call class is an evidence-bearing name by its
-     * last segment (`App\Models\Repository` → `repository`). Dynamic
-     * class expressions carry no name signal and are refused.
-     */
-    private function classSegmentIsEvidence(Node\Name|Node\Expr $class): bool
-    {
-        if (!$class instanceof Node\Name) {
-            return false;
-        }
-        return isset($this->receiverEvidenceNames[strtolower($this->lastSegment($class->toString()))]);
-    }
+    // Receiver-evidence judgement lives in the lifted oracle
+    // (DbOpRegistry::hasReceiverEvidence() / classSegmentIsEvidence(),
+    // engine-005) so TrinityCollapser shares one definition; this
+    // class supplies the instance-side evidence set (defaults +
+    // constructor seam) at the two gate call sites.
 
     /**
      * Return the SQL extracted from the first scalar-string-like

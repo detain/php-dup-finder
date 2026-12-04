@@ -294,6 +294,110 @@ final class TrinityCollapserTest extends TestCase
     }
 
     /**
+     * engine-005 read arm: the generic name tier (`get`/`all`) is
+     * consultable through requiresReceiverEvidence() — a tier verb
+     * without DB receiver evidence never classifies as a trinity
+     * read. The DI-container repro: `$container->get('mailer')` is
+     * service wiring, not a DB read, so the read→setter→save run must
+     * stay unfolded instead of collapsing to a fabricated
+     * `__DB_UPSERT__` clone.
+     */
+    public function testGenericTierReadWithoutEvidenceDoesNotCollapse(): void
+    {
+        $code = '<?php function wire($container){
+            $svc = $container->get("mailer");
+            $svc->setName("primary");
+            $svc->save();
+        }';
+        $tokens = $this->canonicalTokens($code, trinity: true);
+        $this->assertNotContains('Name|n:__DB_UPSERT__', $tokens,
+            'a generic-tier read without receiver evidence must not classify as a trinity read');
+        // The whole wiring run stays visible in the canonical stream.
+        $this->assertContains('Identifier|id:__CALL_get', $tokens);
+        $this->assertContains('Identifier|id:__CALL_setName', $tokens);
+        $this->assertContains('Identifier|id:__CALL_save', $tokens);
+
+        // DB-evidence control (acceptance clause 1): the non-tier read
+        // `User::find($id)` + bound `$user->save()` still collapses.
+        $control = '<?php function f($id) {
+            $user = User::find($id);
+            $user->name = "Bob";
+            $user->save();
+        }';
+        $controlTokens = $this->canonicalTokens($control, trinity: true);
+        $this->assertContains('Name|n:__DB_UPSERT__', $controlTokens,
+            'the DB-evidence control trinity must still collapse');
+    }
+
+    /** Static face of the same gate: `Config::get()` facade wiring is not a DB read. */
+    public function testGenericTierStaticReadWithoutEvidenceDoesNotCollapse(): void
+    {
+        $code = '<?php function wire($x){
+            $svc = Config::get("mailer");
+            $svc->setName("primary");
+            $svc->save();
+        }';
+        $tokens = $this->canonicalTokens($code, trinity: true);
+        $this->assertNotContains('Name|n:__DB_UPSERT__', $tokens,
+            'a tier verb on a non-evidence class must not classify as a trinity read');
+    }
+
+    /**
+     * Recall guard for the same gate: tier verbs that DO carry
+     * evidence still classify as reads — receiver name, builder-seed
+     * literal, evidence class seed (static and chained). Mirrors the
+     * three arms of the shared DbOpRegistry oracle.
+     */
+    public function testGenericTierReadWithEvidenceStillCollapses(): void
+    {
+        $receiverName = '<?php function f($db, $id) {
+            $user = $db->get("users", $id);
+            $user->name = "Bob";
+            $user->save();
+        }';
+        $seedLiteral = '<?php function f($id) {
+            $user = DB::table("users")->get($id);
+            $user->name = "Bob";
+            $user->save();
+        }';
+        $evidenceClass = '<?php function f() {
+            $m = Model::all();
+            $m->setName("x");
+            $m->save();
+        }';
+        $chainedEvidenceClass = '<?php function f($id) {
+            $u = Model::where("id", $id)->get();
+            $u->name = "Bob";
+            $u->save();
+        }';
+        $this->assertContains('Name|n:__DB_UPSERT__', $this->canonicalTokens($receiverName, trinity: true),
+            'evidence receiver name must still admit the tier read');
+        $this->assertContains('Name|n:__DB_UPSERT__', $this->canonicalTokens($seedLiteral, trinity: true),
+            'table-seed literal in the chain must still admit the tier read');
+        $this->assertContains('Name|n:__DB_UPSERT__', $this->canonicalTokens($evidenceClass, trinity: true),
+            'evidence class seed must still admit the static tier read');
+        $this->assertContains('Name|n:__DB_UPSERT__', $this->canonicalTokens($chainedEvidenceClass, trinity: true),
+            'chain bottoming out at an evidence class must still admit the tier read');
+    }
+
+    /**
+     * Doctrine pin for the engine-005 lift: the oracle consulted here
+     * is the single lifted definition on DbOpRegistry — no parallel
+     * receiver-evidence walk may reappear in this namespace.
+     */
+    public function testReceiverEvidenceOracleIsLiftedNotCopied(): void
+    {
+        $source = (string) file_get_contents(
+            dirname(__DIR__, 3) . '/src/Normalization/TrinityCollapser.php',
+        );
+        $this->assertStringNotContainsString(
+            'function hasReceiverEvidence',
+            $source,
+            'TrinityCollapser must consume the lifted DbOpRegistry oracle, not carry its own',
+        );
+    }
+
+    /**
      * End-to-end face of engine-005: the lost-update function and the
      * correct one must not canonicalise to the same stream (they used to
      * both fold to `__DB_UPSERT__('user')` → reported 1.00 EXACT).

@@ -16,7 +16,7 @@ use PhpParser\NodeVisitorAbstract;
  * **The pattern**
  *
  * ```php
- * $user = User::find($id);          // read     (any DbOpRegistry::OP_READ)
+ * $user = User::find($id);          // read     (DbOpRegistry::OP_READ, generic tier gated — engine-005)
  * $user->name = 'Bob';              // mutate   (property or setter, 1+ times)
  * $user->save();                    // save     (DbOpRegistry::OP_WRITE)
  * ```
@@ -37,6 +37,12 @@ use PhpParser\NodeVisitorAbstract;
  *     `Model::firstWhere(...)`.
  *   - Instance call: `$em->find(User::class, $id)`,
  *     `$repo->findOneBy([...])`, `$db->table('users')->find($id)`.
+ *
+ * Reads whose method name sits in the registry's generic name tier
+ * (`get` / `all`) additionally require DB receiver evidence through
+ * the shared {@see DbOpRegistry::hasReceiverEvidence()} oracle —
+ * `$container->get('mailer')` is DI wiring, not a DB read
+ * (engine-005; mirrors the {@see DbOpCanonicalizer} gate).
  *
  * **Recognised mutate variants**
  *
@@ -118,9 +124,22 @@ final class TrinityCollapser extends NodeVisitorAbstract
         Node\Expr\Print_::class,
     ];
 
+    /**
+     * Receiver-evidence set consulted through the lifted registry
+     * oracle ({@see DbOpRegistry::hasReceiverEvidence()}) for generic
+     * tier read names — engine-005. The default vocabulary; the
+     * constructor seam that extends it lives on {@see DbOpCanonicalizer}
+     * (config wiring is a booked follow-up), so the collapser consumes
+     * the shared default map.
+     *
+     * @var array<string,true>
+     */
+    private readonly array $receiverEvidenceNames;
+
     public function __construct(
         private readonly DbOpRegistry $registry = new DbOpRegistry(),
     ) {
+        $this->receiverEvidenceNames = DbOpRegistry::defaultReceiverEvidenceNames();
     }
 
     /**
@@ -262,6 +281,13 @@ final class TrinityCollapser extends NodeVisitorAbstract
      * If $expr is a recognised DB read call, return
      * `[op, entity]`; otherwise null.
      *
+     * Generic name-tier reads (`get`/`all`, engine-005): a tier name
+     * classifies as a read only when the call carries DB receiver
+     * evidence — the same oracle {@see DbOpCanonicalizer} consults
+     * before folding a `__DB_READ__` token. Without it,
+     * `$container->get('mailer')` (DI wiring, `Config::get()` facades)
+     * was read arm #1 of a fabricated `__DB_UPSERT__` trinity.
+     *
      * @return array{0:string,1:?string}|null
      */
     private function classifyRead(Node\Expr $expr): ?array
@@ -269,6 +295,16 @@ final class TrinityCollapser extends NodeVisitorAbstract
         if ($expr instanceof Node\Expr\StaticCall && $expr->name instanceof Node\Identifier) {
             $op = $this->registry->lookupMethod($expr->name->name);
             if ($op !== DbOpRegistry::OP_READ) {
+                return null;
+            }
+            // Tier verb on a static: the class' last segment is the
+            // evidence candidate (`Model::all()` folds,
+            // `Config::get()` does not) — mirroring the canonicalizer's
+            // static gate.
+            if (
+                $this->registry->requiresReceiverEvidence($expr->name->name)
+                && !DbOpRegistry::classSegmentIsEvidence($expr->class, $this->receiverEvidenceNames)
+            ) {
                 return null;
             }
             $entity = $expr->class instanceof Node\Name
@@ -282,6 +318,15 @@ final class TrinityCollapser extends NodeVisitorAbstract
         ) {
             $op = $this->registry->lookupMethod($expr->name->name);
             if ($op !== DbOpRegistry::OP_READ) {
+                return null;
+            }
+            // Tier verb on an instance chain: receiver walk for seed
+            // literal / evidence name / evidence class seed — the
+            // lifted shared oracle (engine-005).
+            if (
+                $this->registry->requiresReceiverEvidence($expr->name->name)
+                && !DbOpRegistry::hasReceiverEvidence($expr, $this->receiverEvidenceNames)
+            ) {
                 return null;
             }
             // Doctrine: $em->find(User::class, $id) — first arg may be a class const.

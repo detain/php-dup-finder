@@ -3,9 +3,11 @@ declare(strict_types=1);
 
 namespace Phpdup\Normalization;
 
+use PhpParser\Node;
+
 /**
  * Registry of DB-call → canonical-op mappings used by
- * {@see DbOpCanonicalizer}.
+ * {@see DbOpCanonicalizer} and {@see TrinityCollapser}.
  *
  * The registry classifies every recognised database call into a small
  * set of canonical operations (`db.read`, `db.write`, `db.delete`,
@@ -44,9 +46,15 @@ namespace Phpdup\Normalization;
  * with no parallel list to drift out of sync (engine-003 half B,
  * r1 L-7): {@see self::genericNameTier()} and
  * {@see self::requiresReceiverEvidence()} read the same metadata, and
- * {@see DbOpCanonicalizer} refuses to fold a call for a tier member
- * unless the receiver (instance chains) or the class name (static
- * calls) carries DB evidence. A `customMethodOps` entry for a tier
+ * both folding engines refuse a call for a tier member unless the
+ * receiver (instance chains) or the class name (static calls) carries
+ * DB evidence: {@see DbOpCanonicalizer} for `__DB_*__` tokens, and
+ * {@see TrinityCollapser::classifyRead()} for trinity reads
+ * (engine-005). The evidence oracle itself is the single lifted
+ * definition {@see self::hasReceiverEvidence()} /
+ * {@see self::classSegmentIsEvidence()} — one implementation, both
+ * callers, one vocabulary ({@see self::DEFAULT_RECEIVER_EVIDENCE_NAMES}).
+ * A `customMethodOps` entry for a tier
  * name exempts that name **only when the mapping differs from the
  * stock classification** — re-stating `get => db.read` adds no
  * information and must not switch the gate off, because bundled
@@ -119,14 +127,50 @@ final class DbOpRegistry
      * An instance call carrying a flagged name is only rewritten into
      * a `__DB_*__` synthetic when the receiver chain supplies DB
      * evidence (builder seed literal or a recognised DB receiver
-     * name) — see {@see DbOpCanonicalizer}. Static tier calls consult
-     * the same predicate with the class' last segment as the name
-     * candidate. A `customMethodOps` (db_symbols profile) entry
+     * name) — see {@see self::hasReceiverEvidence()}, the single
+     * oracle shared by {@see DbOpCanonicalizer} and
+     * {@see TrinityCollapser}. Static tier calls consult the same
+     * predicate with the class' last segment as the name candidate
+     * ({@see self::classSegmentIsEvidence()}). A `customMethodOps`
+     * (db_symbols profile) entry
      * exempts the name only when its op differs from the stock
      * classification on the entry below; a verbatim re-statement
      * keeps the gate.
      */
     public const ENTRY_FLAG_GENERIC = 'generic';
+
+    /**
+     * Receiver-name evidence for the generic name tier: variable /
+     * property names that identify a database-ish object at a glance
+     * (`$db`, `$pdo`, `$this->connection`, `$repository`, …). The
+     * single vocabulary behind {@see self::hasReceiverEvidence()} and
+     * {@see self::classSegmentIsEvidence()} — both folding engines
+     * consult the same list (engine-005 lift). Deliberately excludes
+     * generic container words like `store`, `cache` or `logger` —
+     * those are exactly the non-DB receivers the gate exists to
+     * protect (engine-003, engine-005).
+     *
+     * Stored lower-cased: consumers match with `isset()` on
+     * lower-cased names (whole-word).
+     *
+     * @var list<string>
+     */
+    public const DEFAULT_RECEIVER_EVIDENCE_NAMES = [
+        'db', 'dbc', 'dbh', 'dbal', 'pdo', 'dsn', 'conn', 'connection',
+        'link', 'mysqli', 'pgsql', 'postgres', 'sqlite', 'sqlsrv', 'odbc',
+        'em', 'entitymanager', 'repository', 'repo', 'dao', 'mapper',
+        'query', 'builder', 'querybuilder', 'qb', 'stmt', 'statement',
+        'sth', 'cursor', 'resultset', 'doctrine', 'eloquent',
+        'model', 'entity', 'record', 'table',
+    ];
+
+    /**
+     * Memoised lower-cased isset-map of {@see self::DEFAULT_RECEIVER_EVIDENCE_NAMES}
+     * for callers without a customised evidence set (TrinityCollapser).
+     *
+     * @var array<string,true>|null
+     */
+    private static ?array $defaultEvidenceMap = null;
 
     /**
      * Stock method names → `[canonical-op, ...entry flags]`
@@ -516,6 +560,144 @@ final class DbOpRegistry
         $names = array_keys($this->genericTier);
         sort($names, SORT_STRING);
         return $names;
+    }
+
+    /**
+     * The default receiver-evidence set as a lower-cased `isset()`
+     * map — the vocabulary {@see self::hasReceiverEvidence()} and
+     * {@see self::classSegmentIsEvidence()} consume when a caller has
+     * no customised set (the {@see DbOpCanonicalizer} seam is the only
+     * extender today). Memoised; derived from
+     * {@see self::DEFAULT_RECEIVER_EVIDENCE_NAMES}, the one list.
+     *
+     * @return array<string,true>
+     */
+    public static function defaultReceiverEvidenceNames(): array
+    {
+        if (self::$defaultEvidenceMap === null) {
+            self::$defaultEvidenceMap = array_fill_keys(
+                array_map('strtolower', self::DEFAULT_RECEIVER_EVIDENCE_NAMES),
+                true,
+            );
+        }
+        return self::$defaultEvidenceMap;
+    }
+
+    /**
+     * Evidence oracle for the generic name tier, instance calls (see
+     * the {@see self::ENTRY_FLAG_GENERIC} doctrine). Lifted verbatim
+     * from {@see DbOpCanonicalizer} so {@see TrinityCollapser} shares
+     * the single definition — engine-005, "no parallel list to drift".
+     *
+     * Three strict arms; each carries actual DB signal. Deliberately
+     * NOT the table-extraction helper: any static-rooted chain yields
+     * a non-null "entity" there (the class-name fallback is right for
+     * labelling, wrong for evidence), which let
+     * `Cache::tags('x')->get($k)` re-fold to the bug's fabricated
+     * EXACT hash (engine-003 F-3).
+     *
+     *   1. **Seed literal** — a `table()` / `from()` / `into()` call
+     *      with a string-literal argument anywhere in the receiver
+     *      chain (`DB::table('users')->…->get()`, `$x->table('users')->get()`).
+     *   2. **Receiver name** — a variable or property hop along the
+     *      chain (`$db`, `$this->connection`, `$repository`) whose
+     *      name is in `$evidenceNames` — whole-word.
+     *   3. **Evidence class seed** — the chain bottoms out at a
+     *      static call whose class' last segment is itself an
+     *      evidence name (`Model::where(…)->get()`). Domain models
+     *      whose class name has not been admitted via the evidence
+     *      seam (`User::where(…)->get()`) stay unfolded, which is the
+     *      lossless direction until the config wiring leg feeds them.
+     *
+     * Stops at anything that is not a plain property/method/array hop
+     * (function-call results, expressions); no hop, no evidence.
+     *
+     * @param array<string,true> $evidenceNames Lower-cased receiver-name
+     *                                          evidence set (built from
+     *                                          {@see self::DEFAULT_RECEIVER_EVIDENCE_NAMES}
+     *                                          plus any seam extras).
+     */
+    public static function hasReceiverEvidence(Node\Expr $node, array $evidenceNames): bool
+    {
+        $cursor = $node;
+        for ($i = 0; $i < 10; $i++) {
+            $var = $cursor->var ?? null;
+            if ($var === null) {
+                return false;
+            }
+            if ($var instanceof Node\Expr\Variable && is_string($var->name)) {
+                return isset($evidenceNames[strtolower($var->name)]);
+            }
+            if ($var instanceof Node\Expr\PropertyFetch || $var instanceof Node\Expr\NullsafePropertyFetch) {
+                if (
+                    $var->name instanceof Node\Identifier
+                    && isset($evidenceNames[strtolower($var->name->name)])
+                ) {
+                    return true;
+                }
+                $cursor = $var;
+                continue;
+            }
+            if ($var instanceof Node\Expr\MethodCall || $var instanceof Node\Expr\NullsafeMethodCall) {
+                if (self::seedLiteralIn($var) !== null) {
+                    return true;
+                }
+                $cursor = $var;
+                continue;
+            }
+            if ($var instanceof Node\Expr\ArrayDimFetch) {
+                $cursor = $var;
+                continue;
+            }
+            if ($var instanceof Node\Expr\StaticCall) {
+                return self::seedLiteralIn($var) !== null
+                    || self::classSegmentIsEvidence($var->class, $evidenceNames);
+            }
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * Whether a static-call class is an evidence-bearing name by its
+     * last segment (`App\Models\Repository` → `repository`). Dynamic
+     * class expressions carry no name signal and are refused. The
+     * static-call face of the same oracle consumed by
+     * {@see self::hasReceiverEvidence()}.
+     *
+     * @param array<string,true> $evidenceNames
+     */
+    public static function classSegmentIsEvidence(Node\Name|Node\Expr $class, array $evidenceNames): bool
+    {
+        if (!$class instanceof Node\Name) {
+            return false;
+        }
+        $parts = explode('\\', $class->toString());
+        $last = strtolower((string)end($parts));
+        return isset($evidenceNames[$last]);
+    }
+
+    /**
+     * The table name when $call is a builder seed — `table('users')` /
+     * `from('users')` / `into('users')` with a string-literal first
+     * argument — otherwise null. Used as the strict structural
+     * evidence arm and mirroring the seed verbs
+     * {@see DbOpCanonicalizer::extractTableFromBuilderChain()} extracts.
+     */
+    private static function seedLiteralIn(
+        Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall|Node\Expr\StaticCall $call
+    ): ?string {
+        if (!$call->name instanceof Node\Identifier) {
+            return null;
+        }
+        if (!in_array(strtolower($call->name->name), ['table', 'from', 'into'], true)) {
+            return null;
+        }
+        $arg0 = $call->args[0] ?? null;
+        if ($arg0 instanceof Node\Arg && $arg0->value instanceof Node\Scalar\String_) {
+            return $arg0->value->value;
+        }
+        return null;
     }
 
     /**
