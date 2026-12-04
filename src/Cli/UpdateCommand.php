@@ -842,12 +842,19 @@ HELP
      *
      * Parse, don't guess: BOTH sides must yield a numeric version core or
      * the outcome is TARGET_UNKNOWN. That arm is load-bearing — plain
-     * `version_compare('unknown', '0.1.0')` returns -1, so feeding the
-     * placeholder tag straight in would "refuse" every release-less reply
-     * as a phantom downgrade, and a source build reporting 'dev-master'
-     * must not be gated by a number game either. Uncomparable targets are
-     * not waved through trustingly: the signature, manifest-tag binding
-     * and hash checks downstream still decide the install.
+     * `version_compare('unknown', Version::STRING)` returns -1, so
+     * feeding the placeholder tag straight in would "refuse" every
+     * release-less reply as a phantom downgrade, and a source build
+     * reporting 'dev-master' must not be gated by a number game either.
+     * Uncomparable targets are not waved through trustingly: the
+     * signature, manifest-tag binding and hash checks downstream still
+     * decide the install.
+     *
+     * Since once-S55 (php-dup-finder-once-124) the two sides are the
+     * same identity language: Version::STRING is bound to the release
+     * tag by the version-parity CI job, so the TARGET_SAME leg — the
+     * honest "already up to date" no-op — is provable in real installs,
+     * not an artifact of fake test versions.
      *
      * @return self::TARGET_OLDER|self::TARGET_SAME|self::TARGET_NEWER|self::TARGET_UNKNOWN
      */

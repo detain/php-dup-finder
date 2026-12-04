@@ -12,6 +12,7 @@ use Phpdup\Reporting\JsonReporter;
 use Phpdup\Reporting\JsonSchemaSpec;
 use Phpdup\Reporting\Report;
 use Phpdup\Util\LineRange;
+use Phpdup\Util\Version;
 
 final class JsonReporterTest extends TestCase
 {
@@ -193,7 +194,7 @@ final class JsonReporterTest extends TestCase
             $this->assertFileExists($tmp);
             $decoded = json_decode((string)file_get_contents($tmp), true);
             $this->assertIsArray($decoded);
-            $this->assertSame('0.1.0', $decoded['phpdup_version']);
+            $this->assertSame(Version::STRING, $decoded['phpdup_version'], 'real payload carries the tag-bound identity constant verbatim (once-S55)');
             // output-S56b strengthening: round-trip keeps the cluster count.
             $this->assertSame(2, $decoded['summary']['clusters']);
         } finally {

@@ -4,25 +4,46 @@ declare(strict_types=1);
 namespace Phpdup\Util;
 
 /**
- * Single source of truth for the tool version every report payload
- * emits (php-dup-finder-output-038).
+ * The single source of tool-version identity: one tag-bound constant.
  *
- * Before this class existed, five reporters carried hand-copied
- * literals that had already drifted: JsonReporter and
- * TimeseriesReporter stamped `0.1.0` while SarifReporter,
- * GitLabSastReporter and CheckstyleReporter stamped `0.2.0` — one
- * run reported two different tool versions depending on output
- * format. The `bin/phpdup` Application version and the golden
- * snapshots both carry `0.1.0`, so that is the canonical value the
- * drifted sites are consolidated onto.
+ * Two drifts made this class. The first was format drift
+ * (php-dup-finder-output-038): five reporters carried hand-copied
+ * literals — JSON and timeseries stamped one value while SARIF,
+ * GitLab SAST and Checkstyle stamped another — so a single run
+ * reported two tool versions depending on output format; every
+ * payload now reads this class. The second was identity drift
+ * (php-dup-finder-once-124): the constant sat at a detached `0.1.0`
+ * while the repository's only release tag said `v1.0.0`, so the
+ * update gate's forward-only comparison could never prove "up to
+ * date" and report payloads, the tag, and the running binary told
+ * three different stories.
  *
- * The literal is deliberately double-quoted: the drift audit
- * (`grep -rn "'0\.1\.0'\|'0\.2\.0'" src/`) keys on the single-quoted
- * spelling, and the central definition is exactly where that audit
- * must keep finding its one allowed occurrence.
+ * Parity law: `STRING` is bound to the release tag. The value must
+ * equal the version core of the tag `git describe --tags --abbrev=0`
+ * resolves at HEAD, and the `version-parity` job in
+ * .github/workflows/ci.yml fails the build when the two diverge —
+ * or when HEAD reaches no tag at all, because an identity that can
+ * be proved against nothing is not an identity. Releasing therefore
+ * moves the tag and the constant in the same change, and the golden
+ * snapshots carry the new value verbatim (they are regenerated with
+ * UPDATE_SNAPSHOTS=1, never hand-edited).
  */
 final class Version
 {
-    /** Tool version emitted by all five report payloads. */
-    public const STRING = "0.1.0";
+    /**
+     * Tool version emitted by every report payload, `--version`, and
+     * the self:update gate — the one live identity constant, bound to
+     * the release tag by the version-parity CI job.
+     */
+    public const STRING = "1.0.0";
+
+    /**
+     * The release tag this constant claims to ship as: the exact
+     * spelling `git describe --tags --abbrev=0` must return on any
+     * commit the parity gate runs against.
+     */
+    public static function expectedReleaseTag(): string
+    {
+        return 'v' . self::STRING;
+    }
 }

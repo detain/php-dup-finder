@@ -22,6 +22,14 @@ use Phpdup\Util\Version;
  * Checkstyle stamped 0.2.0, so one run reported two different tool
  * versions depending on output format. Every payload must now carry
  * Version::STRING verbatim.
+ *
+ * once-S55 (php-dup-finder-once-124) closed the other half of the
+ * split: the constant is tag-bound, and the CI version-parity job
+ * fails the build when the nearest reachable release tag is not
+ * expectedReleaseTag(). The contract that function owes the gate is
+ * pinned below; the tag comparison itself lives in the workflow
+ * (a phar/source-distribution checkout may carry no git metadata,
+ * so the unit suite pins the shape, the gate pins the value).
  */
 final class VersionTest extends TestCase
 {
@@ -32,6 +40,23 @@ final class VersionTest extends TestCase
             Version::STRING,
             'the tool version is a plain X.Y.Z string in every payload',
         );
+    }
+
+    /**
+     * once-S55 (php-dup-finder-once-124): the constant is no longer a
+     * free-floating literal — it is bound to the release tag. The CI
+     * version-parity job compares `git describe --tags --abbrev=0`
+     * against expectedReleaseTag() and fails when they diverge; the
+     * legs below pin the shape of that claim: the v-prefixed spelling
+     * the gate receives, and that STRING itself stays a plain numeric
+     * core a tag can carry (the tagVersion() grammar in UpdateCommand
+     * requires it, and so does every SemVer release tool).
+     */
+    public function testIdentityIsTagBound(): void
+    {
+        $this->assertSame('v' . Version::STRING, Version::expectedReleaseTag());
+        $this->assertMatchesRegularExpression('/^v\d+(\.\d+)*$/', Version::expectedReleaseTag());
+        $this->assertMatchesRegularExpression('/^\d+(\.\d+)*$/', Version::STRING);
     }
 
     /**

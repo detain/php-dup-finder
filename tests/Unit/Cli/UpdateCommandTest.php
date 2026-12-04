@@ -1543,6 +1543,59 @@ final class UpdateCommandTest extends TestCase
         $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
     }
 
+    /**
+     * once-S55 (php-dup-finder-once-124): the equal-target no-op driven
+     * with the REAL production identity instead of the 9.9.9 fixtures
+     * above. Before the parity law the constant (`0.1.0`) and the sole
+     * tag (`v1.0.0`) could never meet, so "Already up to date" was
+     * machinery no real install could ever reach — provably dead outside
+     * tests. Now Version::STRING equals the tag core (pinned by the CI
+     * version-parity job against `git describe`), which makes this exact
+     * input pair what a current build sees from GitHub's releases/latest:
+     * exit 0, the honest no-op echo, zero transfer, untouched phar bytes.
+     * The pin is written against the constants, so it re-proves itself
+     * on every future bump instead of rotting into a baked literal.
+     */
+    public function testUpToDateLegIsReachableWithTheRealTagBoundIdentity(): void
+    {
+        $command = $this->s99Command(Version::expectedReleaseTag(), Version::STRING);
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput([]), $output);
+        $flat   = self::flatten($output->fetch());
+
+        $this->assertSame(0, $exit, 'a tag-bound identity meets its own release: the no-op must fire');
+        $this->assertStringContainsString('Already up to date', $flat);
+        $this->assertStringContainsString('Nothing was downloaded or replaced', $flat);
+        $this->assertStringNotContainsString('Refusing to downgrade', $flat);
+        $this->assertSame(0, $command->downloadCalls, 'the no-op must short-circuit every download leg');
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+    }
+
+    /**
+     * The forward leg of the same identity: from the real running
+     * constant, a clearly-newer tag must pass the gate (no refusal, no
+     * false "up to date") and proceed to asset resolution, where the
+     * empty fake payload ends the run at the missing-asset arm — the
+     * exit code and message prove the gate decided NEWER, not a guess.
+     */
+    public function testForwardUpdateFromTheRealIdentityPassesTheGate(): void
+    {
+        $command = $this->s99Command('v999.0.0', Version::STRING);
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput([]), $output);
+        $flat   = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit, 'a newer target advances past the gate to the asset arms');
+        $this->assertStringNotContainsString('Refusing to downgrade', $flat);
+        $this->assertStringNotContainsString('Already up to date', $flat);
+        $this->assertStringContainsString('not found in release v999.0.0', $flat, 'the refusal is the honest missing-asset one, naming the newer tag');
+        $this->assertStringContainsString('phpdup.phar', $flat);
+        $this->assertSame(0, $command->downloadCalls);
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+    }
+
     public function testRunningVersionIdentityStaysSingleSourced(): void
     {
         // once-S30 §7.3 routed here: the no-Application fallback must

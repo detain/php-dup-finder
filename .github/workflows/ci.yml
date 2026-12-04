@@ -228,6 +228,46 @@ jobs:
           name: coverage-${{ matrix.php }}
           path: coverage.xml
 
+  # once-S55 (php-dup-finder-once-124): version identity has ONE source.
+  # Version::STRING is tag-bound: the version-parity law says the nearest
+  # reachable release tag must equal Version::expectedReleaseTag(). Before
+  # this gate the three-way split (constant "0.1.0", sole tag v1.0.0,
+  # runtime "unknown" paths) was nothing's job to notice, and the
+  # update gate's "already up to date" leg could never fire in a real
+  # install because running 0.1.0 never equals a v1.0.0 target. Fail
+  # loud when describe/tag and the constant diverge — and fail the same
+  # way when HEAD reaches no tag at all, because an identity provable
+  # against nothing is not an identity. Releasing moves tag and constant
+  # together in one change; this leg is the enforcement.
+  version-parity:
+    name: Version parity (tag ↔ Version::STRING)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # git describe only sees tags the clone fetched; the default
+          # shallow checkout carries none, which would make this leg
+          # fire a false "no tag" alarm on every run.
+          fetch-depth: 0
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+      - name: Compare the nearest release tag to the version constant
+        run: |
+          set -euo pipefail
+          tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+          expected="$(php -r 'require "src/Util/Version.php"; echo Phpdup\Util\Version::expectedReleaseTag();')"
+          if [ -z "$tag" ]; then
+            echo "::error::once-S55 version-parity: HEAD has no reachable tag, so the identity Version::STRING = '${expected#v}' cannot be proved against any release. Tag the commit or move HEAD onto a tagged lineage."
+            exit 1
+          fi
+          if [ "$tag" != "$expected" ]; then
+            echo "::error::once-S55 version-parity: identity drift — nearest tag is '$tag' but src/Util/Version.php claims '$expected'. Bump the tag and Version::STRING together (goldens regenerate with UPDATE_SNAPSHOTS=1); the constant and the release must tell one story."
+            exit 1
+          fi
+          echo "version identity holds: $tag == Version::expectedReleaseTag() == $expected"
+
   static-analysis:
     name: Static analysis
     runs-on: ubuntu-latest
