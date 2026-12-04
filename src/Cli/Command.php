@@ -181,7 +181,7 @@ class Command extends SymfonyCommand
             ->addOption('auto-tune', null, InputOption::VALUE_NONE, 'Probe the corpus before analysis and pick min-block-size / max-df / min-impact based on size; --exact-only is forced on for very large trees. The probe counts the tree the run will actually scan (profile and --config excludes applied, exclude_reset honored). Suggestions fill gaps only: a knob explicitly set on the command line, by --profile, or in the --config file is never overwritten, and the printed rationale claims only what was applied.')
             ->addOption('profile', null, InputOption::VALUE_REQUIRED, 'Apply a project profile (' . implode('|', ProfileRegistry::bundled()->listAvailable()) . '|auto) to seed framework-aware excludes + tuning. db-aware-* profiles ship symbol-equivalence packs for various ORMs. "auto" sniffs the scan path for known markers. Explicit CLI flags + --config win over profile values.')
             ->addOption('min-safety', null, InputOption::VALUE_REQUIRED, 'Drop clusters whose refactor-safety score (0..1) is below this threshold. 0 = report all (default).')
-            ->addOption('score-mode', null, InputOption::VALUE_REQUIRED, 'Scoring stance for cross-repo clones: global|per-repo|typed (default: ' . $defaults->scoreMode . '.
+            ->addOption('score-mode', null, InputOption::VALUE_REQUIRED, 'Scoring stance for cross-repo clones: global|per-repo|typed (default: ' . $defaults->scoreMode . ').
                 global = legacy math, byte-identical to every stored baseline. per-repo = the >3-namespaces
                 penalty in confidence/safety is evaluated on the namespace spread within the densest member
                 repo, so a subsystem mirrored across packages is no longer double-penalized for its mirroring.
@@ -194,7 +194,7 @@ class Command extends SymfonyCommand
                 fraction hole, the report marks it re_expressed and surfaces its longest hole-free statement
                 run (hole_fragment) instead of dressing the wreck up as a clean function. Evidence is
                 annotated, never dropped. Equivalently: config key max_hole_coverage (root-only).')
-            ->addOption('ted-weights', null, InputOption::VALUE_REQUIRED, 'Tree-edit cost model: default|semantic. semantic weights method calls / control flow heavier than literals.')
+            ->addOption('ted-weights', null, InputOption::VALUE_REQUIRED, 'Tree-edit cost model: default|semantic (default: ' . $defaults->tedWeights . '). semantic weights method calls / control flow heavier than literals.')
             ->addOption('db-aware', null, InputOption::VALUE_NONE, 'ORM-/DB-aware semantic dedup: rewrite recognised database calls (Eloquent,
                 Doctrine, PDO, mysqli, pg_*, raw SQL) to canonical __DB_<OP>__ tokens during
                 normalisation so equivalent ORM and raw-SQL variants cluster together. Off by
@@ -216,21 +216,21 @@ class Command extends SymfonyCommand
                 rides the existing architectural-findings surface (SymbolDuplication merged/shadow rows with the
                 measured similarities); the JSON summary shape is unchanged. Magic "__" names pair only
                 through the twin-class route. Off by default — the default report is untouched.')
-            ->addOption('scorer', null, InputOption::VALUE_REQUIRED, 'Scoring tier set: default | ir. "ir" enables the IR-tier fallback — when AST
+            ->addOption('scorer', null, InputOption::VALUE_REQUIRED, 'Scoring tier set: default | ir (default: ' . $defaults->scorer . '). "ir" enables the IR-tier fallback — when AST
                 Jaccard / TED / containment all reject a pair, lift both blocks to the canonical IR
                 (Phpdup\\Ir\\IrLifter) and Jaccard their token bags. Pairs at or above --ir-threshold
                 form edges weighted by the IR similarity. When the flag is absent the config-file /
                 built-in scorer applies.')
-            ->addOption('ir-threshold', null, InputOption::VALUE_REQUIRED, 'IR-tier multiset-Jaccard threshold (0..1). Pairs at or above this score form edges. Default 0.85.')
+            ->addOption('ir-threshold', null, InputOption::VALUE_REQUIRED, 'IR-tier multiset-Jaccard threshold (0..1). Pairs at or above this score form edges (default: ' . number_format($defaults->irThreshold, 2) . ').')
             ->addOption('ml-pair-url', null, InputOption::VALUE_REQUIRED, 'External pair-similarity ML sidecar URL. Empty = disabled. When set, a final tier runs
                 after the structural-hash, AST Jaccard + TED, containment, and IR tiers have
                 all rejected a pair. Posts a PairFeatures vector to
                 <URL>/score-pair and accepts pairs at or above --ml-pair-threshold. Returns null
                 on transport failure so unavailability never breaks the run. http(s) only.')
             ->addOption('ml-pair-threshold', null, InputOption::VALUE_REQUIRED, 'Similarity threshold (0..1) for the ML pair tier. Pairs whose model-returned
-                similarity meets this value emit edges. Default 0.80.')
-            ->addOption('fail-on-impact', null, InputOption::VALUE_REQUIRED, 'Exit code 3 when any single cluster impact is >= N (canonical per-cluster maximum formula; the shipped GitHub action fail-on-impact input enforces the same rule). 0 = disabled.')
-            ->addOption('max-clusters', null, InputOption::VALUE_REQUIRED, 'Exit code 3 when cluster count exceeds N. 0 = disabled. CI gate for max cluster count.');
+                similarity meets this value emit edges (default: ' . number_format($defaults->mlPairThreshold, 2) . ').')
+            ->addOption('fail-on-impact', null, InputOption::VALUE_REQUIRED, 'Exit code 3 when any single cluster impact is >= N (canonical per-cluster maximum formula; the shipped GitHub action fail-on-impact input enforces the same rule). ' . $defaults->failOnImpact . ' = disabled.')
+            ->addOption('max-clusters', null, InputOption::VALUE_REQUIRED, 'Exit code 3 when cluster count exceeds N. ' . $defaults->maxClusters . ' = disabled. CI gate for max cluster count.');
 
         // ── Output / reports ───────────────────────────────────────────────
         $this
