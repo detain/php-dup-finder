@@ -695,3 +695,47 @@ jobs:
           name: text-tier-acceptance-evidence
           path: bench/results/text-tier-evidence.json
           if-no-files-found: ignore
+
+  # once-S119 (php-dup-finder-once-015): the Golden-fixtures table in
+  # docs/JETBRAINS_PLUGIN.md pins the three tests/Golden/*.json blob ids
+  # for plugin-side parser regression suites. Those ids have ALREADY
+  # drifted once — once-S55's payload re-bind moved all three blobs under
+  # a table re-anchored by once-S95 — because a pin that lives only in
+  # prose is a comment waiting to rot. Bind the table to disk truth:
+  # extract each pinned 40-hex id from the table rows and fail loud, by
+  # fixture name, when it differs from `git ls-tree HEAD tests/Golden/`.
+  # A fixture missing from HEAD, or a row the extractor can no longer
+  # parse, fails the same way (vacuity guard: the gate cannot silently
+  # stop checking). Modelled on the once-S55 version-parity gate job.
+  golden-pin-parity:
+    name: Golden blob pins (docs ↔ git ls-tree)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare docs/JETBRAINS_PLUGIN.md blob pins to the committed trees
+        run: |
+          set -euo pipefail
+          truth="$(git ls-tree HEAD tests/Golden/ | awk '$4 ~ /\.json$/ {print $4 "=" $3}')"
+          drift=0
+          for fixture in notify-exact.json optional-near-dups.json sql-exact.json; do
+            wanted="$(printf '%s\n' "$truth" | sed -n "s|^tests/Golden/${fixture}=||p")"
+            pinned="$(sed -n "s/^| \`${fixture}\` | \`\([0-9a-f]\{40\}\)\` |.*$/\1/p" docs/JETBRAINS_PLUGIN.md)"
+            if [ -z "$wanted" ]; then
+              echo "::error::once-S119 golden-pin-parity: tests/Golden/${fixture} is not in the HEAD tree — the docs table lists a fixture the repo no longer carries."
+              drift=1
+              continue
+            fi
+            if [ -z "$pinned" ]; then
+              echo "::error::once-S119 golden-pin-parity: no 40-hex blob pin for ${fixture} extracted from the docs/JETBRAINS_PLUGIN.md Golden-fixtures table — the table shape changed underneath this gate."
+              drift=1
+              continue
+            fi
+            if [ "$wanted" != "$pinned" ]; then
+              echo "::error::once-S119 golden-pin-parity: pin drift — docs/JETBRAINS_PLUGIN.md says ${fixture} = ${pinned} but git ls-tree HEAD says ${wanted}. Re-pin the table to disk truth (or restore the golden)."
+              drift=1
+            fi
+          done
+          if [ "$drift" -ne 0 ]; then
+            exit 1
+          fi
+          echo "golden pins hold: all three docs/JETBRAINS_PLUGIN.md blob ids equal git ls-tree HEAD tests/Golden/"

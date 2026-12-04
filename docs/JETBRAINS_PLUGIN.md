@@ -14,7 +14,11 @@
 > the local exit-code table collapsed into a link-anchor of the single
 > source-of-truth [docs/CLI.md § Exit codes](CLI.md#exit-codes); the
 > plugin-relevant reading below was re-verified against shipped code at
-> that tip.)
+> that tip.) (once-S119, 2026-12-04: Golden-fixtures blob ids
+> re-anchored to `git ls-tree HEAD` after once-S55's payload re-bind
+> moved the goldens; the goldens' schema label corrected 1.7→1.8, the
+> probe-era 1.7 qualifiers marked historical, and a `golden-pin-parity`
+> CI gate added binding the table to disk truth.)
 
 ## How the plugin invokes phpdup
 
@@ -184,7 +188,8 @@ declarations and NEVER mint a `holes[]` entry (holes stay divergences);
 | `degraded` | bool | Trailing since 1.5. |
 | `present_in_members` | list&lt;int&gt; | `optional_block` holes only; member indices with a genuine VALUE row. |
 
-Hole value semantics (schema 1.7): an `observed[]` entry is either a
+Hole value semantics (settled by the schema 1.7 correction; 1.8 is an
+additive bump and left them untouched): an `observed[]` entry is either a
 raw source fragment or `null`. `null` means the member's row is an
 ABSENCE — a structural gap, a never-gathered observation, or a
 verified optional-segment absence (one canonical marker since 1.7; no
@@ -200,7 +205,8 @@ whatever the kind of absence, never appear.
 The `__cap` sentinel (output-S57): a routed cluster (more members than
 the anti-unifier walks, 32) whose walk found zero divergences carries
 one synthetic whole-template hole stating that the un-walked tail was
-never observed. Real probe bytes (34 identical methods, schema 1.7):
+never observed. Real probe bytes (34 identical methods; captured under schema 1.7 —
+hole rows carry identically into 1.8):
 
 ```json
 {
@@ -368,17 +374,21 @@ old consumers unharmed. Continue to ignore unknown trailing keys, always
 ## Golden fixtures (digest reference)
 
 The three committed end-to-end payloads under `tests/Golden/` are the
-canonical machine-readable examples of a real schema-1.7 report —
+canonical machine-readable examples of a real schema-1.8 report —
 regenerated only by the sanctioned golden-serial lanes. Their git blob
-ids on current master (re-anchored by once-S95 against
-`git ls-tree master tests/Golden/`; the once-S39-era snapshot ids at
-`b1aa72c` live on in git history):
+ids on current master (re-anchored by once-S119 against
+`git ls-tree HEAD tests/Golden/`; once-S55's payload re-bind moved all
+three blobs under the once-S95-era table, and the `golden-pin-parity`
+gate in `.github/workflows/ci.yml` now fails CI whenever this table
+drifts from `git ls-tree` — the ids are a checked contract, not a
+comment; the once-S39-era snapshot ids at `b1aa72c` live on in git
+history):
 
 | Fixture | Blob id |
 |---------|---------|
-| `notify-exact.json` | `e7490074ecfb4c6f116cec78a28d10af0072b51d` |
-| `optional-near-dups.json` | `6f42ebcc79a23a0ae04fb8c8476f07974474cbf1` |
-| `sql-exact.json` | `16889d068f4cf0b637d3626f51c4102483e69488` |
+| `notify-exact.json` | `f0789e975988b5020f4f254d6168cae3fcddae81` |
+| `optional-near-dups.json` | `f809569e1fc514cb74c90ea6d64c932673a16051` |
+| `sql-exact.json` | `2e82d34ac3b0d1869e6dfa13be0163a3f08ba855` |
 
 A plugin-side parser regression suite should pin against these bytes,
 not against hand-typed examples.
