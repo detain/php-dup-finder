@@ -253,6 +253,17 @@ final class BlockExtractor
     private int $lastOversizedDrops = 0;
 
     /**
+     * engine-016: witness rows for the engine-004 depth prune of the MOST
+     * RECENT extract() — one row per pruned top-level statement. Scalar
+     * fields only, so a row already obeys the SOCKETPAIR law for whoever
+     * later streams it (the 'oversized'/'skipped' row staging in
+     * PreprocessWorker is the emission precedent).
+     *
+     * @var list<array{file: string, position: int, line: int}>
+     */
+    private array $lastPrunedTooDeep = [];
+
+    /**
      * Statement lists the most recent extract() collected for the §5c
      * shared miner (empty unless 'fragment' ∈ allowedKinds): per list the
      * live statement nodes, the owner-kind label, the namespace/class
@@ -300,6 +311,27 @@ final class BlockExtractor
     }
 
     /**
+     * Top-level statements the engine-004 depth prune dropped during the
+     * MOST RECENT extract() (engine-016): each row names the file, the
+     * statement's position in the input list, and its start line (-1 when
+     * the parse carried none). The prune itself is the right degradation
+     * (traversal is recursive; an over-deep statement segfaults the whole
+     * worker — see extract()'s engine-004 note), but until now it escaped
+     * every count: hostile corpora could skip their most pathological
+     * constructs with zero witness. This is the coverage-loss channel in
+     * the same disclosure neighbourhood as oversizedDrops() and
+     * {@see \Phpdup\Scanning\FileScanner::skipNotes()}. Fresh-extraction
+     * semantics only, same as oversizedDrops(): cache-reused files never
+     * re-extract, so their historical prunes are not recounted.
+     *
+     * @return list<array{file: string, position: int, line: int}>
+     */
+    public function prunedTooDeep(): array
+    {
+        return $this->lastPrunedTooDeep;
+    }
+
+    /**
      * The §5c miner's per-file product for the MOST RECENT extract():
      * every executable statement list the walker collected (declaration,
      * branch and top-level-bucket lists — class-like bodies are NOT
@@ -336,13 +368,25 @@ final class BlockExtractor
         // every other statement of the file keeps full extraction
         // semantics — strictly more detection than the segfault baseline,
         // and the pipeline now survives to analyse the rest of the corpus.
+        // engine-016 adds the WITNESS, not a behavior change: every pruned
+        // statement records a file + position + line row on
+        // prunedTooDeep() so the coverage loss is countable where it used
+        // to be invisible (MAX_DEPTH itself stays exactly as the segfault
+        // law demands — do not raise it here).
         $traversable = [];
-        foreach ($stmts as $stmt) {
+        $pruned = [];
+        foreach ($stmts as $position => $stmt) {
             if (CacheBlob::exceedsDepth([$stmt])) {
+                $pruned[] = [
+                    'file' => $file,
+                    'position' => $position,
+                    'line' => $stmt->getStartLine(),
+                ];
                 continue;
             }
             $traversable[] = $stmt;
         }
+        $this->lastPrunedTooDeep = $pruned;
 
         $blocks = [];
         $oversized = 0;
@@ -1027,7 +1071,7 @@ final class BlockExtractor
         $traversable = [];
         foreach ($topStmts as $stmt) {
             if (CacheBlob::exceedsDepth([$stmt])) {
-                continue; // same depth-prune extract() applies
+                continue; // same depth-prune extract() applies; NO witness row here — this is loader relocation over an already-extracted file, and extract() recorded the prune once (double-count law)
             }
             $traversable[] = $stmt;
         }

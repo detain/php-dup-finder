@@ -147,6 +147,106 @@ final class BlockExtractorTest extends TestCase
         $this->assertContains('arrow', $kinds, 'a small arrow declaration must pass minSize like other declarations');
     }
 
+    public function testDeepChainFixtureIsSkippedAndCollectedInWitnessChannel(): void
+    {
+        // engine-016 (FUZZ-02 E2E): the 2000-deep if-chain below parses
+        // cleanly (the parser is iterative) yet every node it could ever
+        // mint nests past CacheBlob::MAX_DEPTH, so the engine-004 prune
+        // drops the whole statement. Pre-fix that was the perfect crime:
+        // zero parse errors, zero blocks, zero oversizedDrops — the file
+        // only ever surfaced as "1 file produced no comparable blocks".
+        // The size ceiling is deliberately raised far above the chain so
+        // the depth budget is the ONLY load-bearing guard (same discipline
+        // as testOverDeepStatementIsPrunedButSiblingsSurvive). The sha256
+        // pins the fixture CONTENT, not a /tmp path: the generation
+        // discipline must stay byte-stable or this test goes loud.
+        $code = self::deepChainFixture();
+        $this->assertSame(self::DEEP_CHAIN_FIXTURE_SHA256, hash('sha256', $code));
+
+        $parser = (new ParserFactory())->createForNewestSupportedVersion();
+        $ast = $parser->parse($code) ?? [];
+        $extractor = new BlockExtractor(minSize: 1, maxSize: 200000);
+        $blocks = $extractor->extract('deep-chain-2000.php', $ast);
+
+        $this->assertSame([], $blocks, 'the over-deep chain contributes no blocks (correct degradation)');
+        $this->assertSame(0, $extractor->oversizedDrops(), 'the depth prune is not a size drop — the old ledger stayed silent');
+        $this->assertSame(
+            [['file' => 'deep-chain-2000.php', 'position' => 0, 'line' => 2]],
+            $extractor->prunedTooDeep(),
+            'the coverage loss gets a file + statement-position witness'
+        );
+    }
+
+    public function testDepthWitnessCarriesEveryPrunedStatementPosition(): void
+    {
+        // Mixed corpus honesty: siblings keep FULL extraction semantics
+        // (the engine-004 promise) and the witness records ONLY the
+        // pruned statement, at its position in the input list and its
+        // start line.
+        $code = "<?php\nfunction keep(): int { \$t = 0; for (\$i = 0; \$i < 9; ++\$i) { if (\$i > 3) { \$t += \$i; } } return \$t; }\n"
+            . str_repeat('if($x){', 2000) . 'echo 1;' . str_repeat('}', 2000) . "\n"
+            . "function also_keep(): int { return 1 + 2; }\n";
+
+        $parser = (new ParserFactory())->createForNewestSupportedVersion();
+        $ast = $parser->parse($code) ?? [];
+        $extractor = new BlockExtractor(minSize: 1, maxSize: 200000);
+        $blocks = $extractor->extract('mixed.php', $ast);
+
+        $names = [];
+        foreach ($blocks as $b) {
+            $names[$b->name ?? $b->kind] = true;
+        }
+        $this->assertArrayHasKey('keep', $names);
+        $this->assertArrayHasKey('also_keep', $names);
+        $this->assertSame([['file' => 'mixed.php', 'position' => 1, 'line' => 3]], $extractor->prunedTooDeep());
+    }
+
+    public function testDepthWitnessFollowsFreshExtractionSemantics(): void
+    {
+        // Same run-scope honesty as oversizedDrops(): the channel describes
+        // the MOST RECENT extract() only — a clean re-run clears it, so a
+        // consumer streaming rows per file never recounts history.
+        $parser = (new ParserFactory())->createForNewestSupportedVersion();
+        $extractor = new BlockExtractor(minSize: 1, maxSize: 200000);
+
+        $extractor->extract('deep.php', $parser->parse(self::deepChainFixture()) ?? []);
+        $this->assertCount(1, $extractor->prunedTooDeep());
+
+        $extractor->extract('clean.php', $parser->parse("<?php\nfunction z(): int { return 1; }\n") ?? []);
+        $this->assertSame([], $extractor->prunedTooDeep(), 'a clean extraction resets the channel');
+    }
+
+    public function testNormalCorpusMintsNoDepthWitness(): void
+    {
+        // Acceptance: count-only disclosure — nothing is newly emitted for
+        // ordinary files (Golden byte-identity is the corpus-side twin of
+        // this pin).
+        $parser = (new ParserFactory())->createForNewestSupportedVersion();
+        $ast = $parser->parse(<<<'PHP'
+        <?php
+        function alpha() { for ($i = 0; $i < 10; $i++) { echo $i; } }
+        class Repo { public function find($id) { if ($id) { return $id; } else { return null; } } }
+        PHP) ?? [];
+        $extractor = new BlockExtractor(minSize: 1, maxSize: 2000);
+        $blocks = $extractor->extract('virtual.php', $ast);
+
+        $this->assertNotEmpty($blocks);
+        $this->assertSame([], $extractor->prunedTooDeep());
+    }
+
+    /**
+     * The FUZZ-02 hostile-depth fixture: a 2000-deep if-chain on one line
+     * (opens, body, closes) — legal PHP the (iterative) parser survives and
+     * the recursive NodeTraverser must never meet. Generation discipline is
+     * pinned by DEEP_CHAIN_FIXTURE_SHA256.
+     */
+    private static function deepChainFixture(): string
+    {
+        return "<?php\n" . str_repeat('if($x){', 2000) . 'echo 1;' . str_repeat('}', 2000) . "\n";
+    }
+
+    private const DEEP_CHAIN_FIXTURE_SHA256 = '7c7b77a1cc4c7f15cc64a79d5da66f3cf0a08e5c0c3c09efe7e6975193f1cc96';
+
     private function specimenNodes(): array
     {
         $parser = (new ParserFactory())->createForNewestSupportedVersion();
