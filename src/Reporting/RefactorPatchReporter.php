@@ -628,7 +628,7 @@ final class RefactorPatchReporter
      * cluster that survived the member scan can still rest on template
      * evidence phpdup itself does not trust.
      *
-     *  - Hole-coverage floor: {@see HoleCoverage::coverage()} measured above
+     *  - Hole-coverage floor: {@see HoleCoverage::coverageLazy()} measured above
      *    {@see Config::$maxHoleCoverage} — the SAME predicate the JSON and
      *    CLI reports use to mark a cluster `re_expressed` (threshold
      *    semantics consumed from the S26 era, not re-invented). A template
@@ -647,9 +647,11 @@ final class RefactorPatchReporter
     private function evidenceRefusal(Cluster $cluster, Config $config): ?string
     {
         // Beyond the "no signature" gate the template is guaranteed non-null,
-        // so coverage() cannot be null here; the belt mirrors the consumer
-        // precedent (CliReporter, JsonReporter) rather than trusting it.
-        $coverage = HoleCoverage::coverage($cluster);
+        // so the lazy read cannot answer null here; the belt mirrors the
+        // consumer precedent (CliReporter, JsonReporter) rather than
+        // trusting it. output-S17: coverageLazy is the shared arm — same
+        // measurement, provable-zero shortcut, at-most-one tally per run.
+        $coverage = HoleCoverage::coverageLazy($cluster);
         if ($coverage !== null && $coverage > $config->maxHoleCoverage) {
             return 'hole coverage ' . sprintf('%.2f', $coverage)
                  . ' exceeds max_hole_coverage ' . sprintf('%.2f', $config->maxHoleCoverage)

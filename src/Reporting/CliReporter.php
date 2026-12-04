@@ -533,7 +533,10 @@ final class CliReporter
                 );
                 $out->writeln('  ' . ($decorated ? $theme->muted->render($note) : $note));
             }
-            $coverage = HoleCoverage::coverage($c);
+            // output-S17 (php-dup-finder-output-026): the shared lazy/
+            // memo arm — hole-less templates skip the AST tally and a
+            // cluster already measured this run is never walked twice.
+            $coverage = HoleCoverage::coverageLazy($c);
             if ($coverage !== null && $coverage > $config->maxHoleCoverage) {
                 $span = HoleCoverage::fragmentSpan($c);
                 $out->writeln(sprintf(

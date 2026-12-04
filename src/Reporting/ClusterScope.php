@@ -5,6 +5,7 @@ namespace Phpdup\Reporting;
 
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
+use Phpdup\Refactor\HoleCoverage;
 
 /**
  * Item 5.1 — cluster-level scope arithmetic over the repo labels
@@ -67,6 +68,10 @@ use Phpdup\Extraction\Block;
  * W4-B FunctionNameRegistry law states for report-run state: fresh
  * per run(), NEVER static across runs. The walk counter and the
  * ClusterScopeTest pins hold every arm of this law honest.
+ *
+ * output-S17 (php-dup-finder-output-026): the window swap doubles as the
+ * single opener for HoleCoverage's run-scoped coverage memo as well —
+ * one call, both memos, one invalidation contract (see beginRun()).
  */
 final class ClusterScope
 {
@@ -121,12 +126,20 @@ final class ClusterScope
      * members), so every cluster pays at most one walk for the whole
      * run. Calling it again invalidates ALL memoized spreads — the
      * next read recomputes from the members as they are NOW, which
-     * is what makes the cross-run restamp case safe.
+     * is what makes the cross-run restamp case safe. output-S17: the
+     * same swap resets HoleCoverage's coverage memo (beginRun chain) —
+     * both run memos always open and invalidate together.
      */
     public static function beginRun(): void
     {
         self::$spreadMemo    = new \SplObjectStorage();
         self::$memberWalkCount = 0;
+        // output-S17 (php-dup-finder-output-026): one window-opener for
+        // BOTH run memos — HoleCoverage's coverage-tally memo resets in
+        // lockstep, so no reporter can serve a previous run's coverage
+        // across a cluster-cache replay while the spread memo reads
+        // fresh (the same re-entry law as the paragraph above).
+        HoleCoverage::beginRun();
     }
 
     /**

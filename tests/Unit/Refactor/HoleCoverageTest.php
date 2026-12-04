@@ -12,6 +12,8 @@ use Phpdup\Parsing\AstParser;
 use Phpdup\Refactor\AntiUnifier;
 use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\HoleCoverage;
+use Phpdup\Reporting\CliReporter;
+use Phpdup\Reporting\RefactorPatchReporter;
 
 /**
  * Item 5.4(c): the coverage measurement + fragment span + canonical
@@ -298,6 +300,125 @@ final class HoleCoverageTest extends TestCase
             return [$out, $c->holePaths];
         };
         $this->assertSame($harvest($stamped), $harvest($unstamped));
+    }
+
+    // ── output-S17 (php-dup-finder-output-026): shared lazy/memo coverage ────
+
+    public function testCoverageLazyAnswersZeroWithoutTallyOnHolelessTemplate(): void
+    {
+        // Guarded arm: the provable-zero shortcut mirroring
+        // JsonReporter::coverageOf (output-S41) — a template with NO hole
+        // paths can only tally [total ≥ 1, covered = 0]. Neutering the
+        // shortcut makes the counter read 1, not 0; the VALUE stays 0.0
+        // either way, so the counter is the arm that carries the finding.
+        $cluster = $this->clusterFor([
+            'function a() { x(); y(); }',
+            'function a() { x(); y(); }',
+        ]);
+        (new AntiUnifier())->unify($cluster);
+        $this->assertSame([], $cluster->holePaths, 'fixture must be hole-less for this arm');
+        $this->assertInstanceOf(\PhpParser\Node::class, $cluster->generalizedAst);
+
+        HoleCoverage::beginRun();
+        $this->assertSame(0, HoleCoverage::coverageTallies(), 'beginRun() zeroes the tally counter');
+        $this->assertSame(0.0, HoleCoverage::coverageLazy($cluster));
+        $this->assertSame(0, HoleCoverage::coverageTallies(), 'the lazy arm dispatched NO tally walk');
+        // Behaviour-identical: the walk the shortcut skipped answers the same.
+        $this->assertSame(HoleCoverage::coverage($cluster), HoleCoverage::coverageLazy($cluster));
+    }
+
+    public function testCoverageLazyPaysOneTallyPerClusterAcrossReporterInstantiations(): void
+    {
+        // Guarded arm: the run memo serving two fresh reporter
+        // instantiations (--refactor-patch + --apply at ReportStage's
+        // sink legs, and the CLI buffer + final renders). Without the
+        // memo the second counter assert reads 2 (the finding's repeat
+        // pattern), not 1.
+        $cluster = $this->clusterFor([
+            'function a($s) { if ($s > 1) { x(); } y(); z(); }',
+            'function a($s) { if ($s > 2) { x(); } y(); z(); }',
+        ]);
+        (new AntiUnifier())->unify($cluster);
+        $this->assertNotSame([], $cluster->holePaths, 'this arm needs hole paths present');
+        $expected = HoleCoverage::coverage($cluster);
+        $this->assertNotNull($expected);
+        $this->assertGreaterThan(0.0, $expected);
+
+        HoleCoverage::beginRun();
+        $first = HoleCoverage::coverageLazy($cluster); // instance A
+        $this->assertSame(1, HoleCoverage::coverageTallies(), 'the first read walks the template once');
+        $second = HoleCoverage::coverageLazy($cluster); // instance B, same run
+        $this->assertSame(1, HoleCoverage::coverageTallies(),
+            'later reads inside the window ride the memo — at most one tally per cluster per run');
+        $this->assertSame($expected, $first, 'a memo miss serves exactly the fresh-walk answer');
+        $this->assertSame($first, $second, 'a memo hit is byte-equal to the compute');
+    }
+
+    public function testCoverageLazyNullAstDelegatesAndRidesTheMemo(): void
+    {
+        // Guarded arm: the no-template case stays the CALLEE'S answer,
+        // not the lazy one (mirrors JsonReporterWindowTest's null-
+        // delegation pin) — and the null rides the memo like any float,
+        // so the per-cluster-per-window dispatch total is still one.
+        $cluster = new Cluster('NOAST', [], 1.0, false);
+        $cluster->holePaths = ['__P0' => [0]]; // holes WITHOUT an AST: delegation is mandatory
+
+        HoleCoverage::beginRun();
+        $this->assertNull(HoleCoverage::coverageLazy($cluster));
+        $this->assertSame(1, HoleCoverage::coverageTallies(), 'the null answer counts as the dispatched compute it is');
+        $this->assertNull(HoleCoverage::coverageLazy($cluster));
+        $this->assertSame(1, HoleCoverage::coverageTallies(), 'the memo serves the null too');
+    }
+
+    public function testCoverageMemoWindowSwapInvalidatesStaleAnswers(): void
+    {
+        // Guarded arm: the beginRun() invalidation — THE determinism
+        // contract (ClusterScope's restamp arm, template half: a Watch
+        // re-unification hands the SAME Cluster object to the next run
+        // with rewritten evidence). Neutering the window swap leaves run
+        // 2 serving run 1's memoized fraction and this pin goes RED on
+        // the stale value.
+        $cluster = $this->clusterFor([
+            'function a($s) { if ($s > 1) { x(); } y(); z(); }',
+            'function a($s) { if ($s > 2) { x(); } y(); z(); }',
+        ]);
+        (new AntiUnifier())->unify($cluster);
+        $this->assertNotSame([], $cluster->holePaths);
+
+        HoleCoverage::beginRun();
+        $run1 = HoleCoverage::coverageLazy($cluster);
+        $this->assertNotNull($run1);
+        $this->assertGreaterThan(0.0, $run1, 'run 1 measures the holes it was given');
+
+        // In-process rewrite of the evidence (public-mutable by design).
+        $cluster->holePaths = [];
+
+        HoleCoverage::beginRun(); // run 2 opens
+        $this->assertSame(0, HoleCoverage::coverageTallies(), 'the swap zeroes the counter');
+        $this->assertSame(0.0, HoleCoverage::coverageLazy($cluster),
+            'no previous-run answer leaks across the window boundary');
+    }
+
+    public function testReportConsumersCallTheSharedHelperNotTheRawWalker(): void
+    {
+        // output-S17 grep-gone invariant (source-level arm, S34 doctrine:
+        // a counter cannot reach this). Neither report surface may
+        // dispatch a raw coverage() walk — the string must be absent from
+        // both files, docblocks included; both carry the named helper.
+        $expectations = [
+            CliReporter::class           => 1, // the per-cluster stance arm
+            RefactorPatchReporter::class => 2, // the F1b gate + its @see prose
+        ];
+        foreach ($expectations as $class => $lazySites) {
+            $src = (string)file_get_contents((new \ReflectionClass($class))->getFileName());
+            $this->assertSame(0, substr_count($src, 'HoleCoverage::coverage('),
+                $class . ': the raw coverage dispatch must be gone (grep-gone invariant)');
+            $this->assertSame($lazySites, substr_count($src, 'HoleCoverage::coverageLazy('),
+                $class . ': exactly the named helper sites, no more, no less');
+        }
+        $own = (string)file_get_contents((new \ReflectionClass(HoleCoverage::class))->getFileName());
+        $this->assertSame(1, substr_count($own, 'self::coverage($cluster)'),
+            'HoleCoverage dispatches the walker from exactly one seam (compute)');
     }
 
     /** @param list<string> $functions @return list<Block> */

@@ -111,6 +111,47 @@ final class CliReporterHonestyTest extends TestCase
         $this->assertStringNotContainsString('re-expressed:', $rendered);
     }
 
+    // ── output-S17 (php-dup-finder-output-026): the stance rides the shared helper ─
+
+    public function testStanceAcrossFreshReportersPaysOneTallyPerClusterPerRun(): void
+    {
+        // Guarded arm: the REAL call site. Two fresh CliReporter
+        // instantiations inside one run window (the shape ReportStage's
+        // buffer + final renders take, and what the --refactor-patch /
+        // --apply twin sinks share) must total EXACTLY one coverage
+        // tally for the cluster — de-memoising the helper reads 2 here.
+        // The memo-served render must also be byte-identical.
+        $cluster  = $this->pairCluster();
+        $coverage = HoleCoverage::coverage($cluster);
+        $this->assertNotNull($coverage);
+        $this->assertGreaterThan(0.0, $coverage, 'fixture must leave measurable hole coverage');
+
+        HoleCoverage::beginRun();
+        $first = $this->render($cluster, $coverage / 2);
+        $this->assertSame(1, HoleCoverage::coverageTallies(), 'the first stance-read dispatches the tally');
+        $second = $this->render($cluster, $coverage / 2);
+        $this->assertSame(1, HoleCoverage::coverageTallies(), 'the fresh second reporter rides the run memo');
+        $this->assertSame($first, $second, 'a memo-served render is byte-identical');
+        $this->assertStringContainsString('re-expressed:', $first, 'the stance still prints through the shared arm');
+    }
+
+    public function testHolelessTemplateStaysSilentWithoutDispatchingATally(): void
+    {
+        // Guarded arm: the provable-zero leg now guards the CLI stance
+        // too — a hole LIST with no template-relative paths answers 0.0
+        // (the exact value the walk would compute, 0/N by IEEE) without
+        // ever walking the template AST. Reverting to the raw dispatch
+        // makes the counter assert read 1, not 0.
+        $cluster = $this->pairCluster();
+        $cluster->holePaths = [];
+
+        HoleCoverage::beginRun();
+        $rendered = $this->render($cluster, 0.0);
+        $this->assertSame(0, HoleCoverage::coverageTallies(), 'no hole paths, no AST walk (the S41 mirror)');
+        $this->assertStringNotContainsString('re-expressed:', $rendered);
+        $this->assertSame(0.0, HoleCoverage::coverage($cluster), 'same answer the walk gives');
+    }
+
     public function testSummaryOnlyStaysSilentOnHonestyNotes(): void
     {
         $cluster = $this->pairCluster();

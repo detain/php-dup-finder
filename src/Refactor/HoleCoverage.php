@@ -32,6 +32,16 @@ use PhpParser\Node;
  * ({@see \Phpdup\Reporting\RefactorPatchReporter}, php-dup-finder-output-020):
  * one measurement, one knob, evidence that is annotated in reports and
  * refused at apply — never silently trusted.
+ *
+ * output-S17 (php-dup-finder-output-026) lifts JsonReporter's lazy
+ * coverage guard (output-S41's provable-zero leg) into this class as
+ * {@see self::coverageLazy()} — the shared read for every per-cluster
+ * report consumer — and gives it a run-scoped memo, opened in lockstep
+ * with {@see \Phpdup\Reporting\ClusterScope::beginRun()}, so a hole-less
+ * template never walks the AST and each cluster's tally is computed at
+ * most once per run across every reporter instantiation. The raw
+ * {@see self::coverage()} walker stays public and un-memoized: it is the
+ * measurement itself; coverageLazy is the posture around it.
  */
 final class HoleCoverage
 {
@@ -48,6 +58,101 @@ final class HoleCoverage
         $holes    = self::holeKeys($cluster);
         [$total, $covered] = self::tally($template, NodePath::root(), $holes);
         return $total > 0 ? $covered / $total : 0.0;
+    }
+
+    /**
+     * Run-scoped coverage memo of the open window, keyed by cluster
+     * IDENTITY (SplObjectStorage keeps its keys alive, so two clusters
+     * can never alias a slot while both exist). Null outside every
+     * window: pure compute path, attach nothing. Same determinism law
+     * as {@see \Phpdup\Reporting\ClusterScope}'s spread memo — and the
+     * two memos share one lifecycle: ClusterScope::beginRun() resets
+     * both, so no reporter can serve a previous run's coverage across a
+     * cluster-cache replay / Watch / Server re-entry.
+     *
+     * @var \SplObjectStorage<Cluster, float|null>|null
+     */
+    private static ?\SplObjectStorage $coverageMemo = null;
+
+    /** Actual coverage() dispatches since the window opened (since
+     *  process start when no window has ever been opened). */
+    private static int $coverageTallyCount = 0;
+
+    /**
+     * output-S17: open a fresh coverage-memo window — swap in empty
+     * storage and zero the tally counter. Called by
+     * {@see \Phpdup\Reporting\ClusterScope::beginRun()} alongside the
+     * spread-memo reset (ReportStage::run() opens exactly one window
+     * per run). Calling it again invalidates ALL memoized coverage —
+     * the next read recomputes from the cluster as it is NOW.
+     */
+    public static function beginRun(): void
+    {
+        self::$coverageMemo       = new \SplObjectStorage();
+        self::$coverageTallyCount = 0;
+    }
+
+    /**
+     * Honest observability counter: coverage() tallies actually
+     * dispatched since the current window opened (reset by beginRun();
+     * since process start when none). Incremented ONLY inside
+     * compute(), so the provable-zero arm and memo hits can never
+     * inflate it — and a vacuous always-zero read is impossible while
+     * the HoleCoverageTest pins stay green. Mirrors
+     * {@see \Phpdup\Reporting\ClusterScope::memberWalks()}.
+     */
+    public static function coverageTallies(): int
+    {
+        return self::$coverageTallyCount;
+    }
+
+    /**
+     * The shared lazy/memo coverage read for report surfaces —
+     * output-S17 (php-dup-finder-output-026) lifts JsonReporter's
+     * output-S41 guard into this class so CliReporter and the F1b
+     * apply gate stop paying the AST walk they can never need, and
+     * every reporter instantiation in a run shares the tally it must
+     * pay. The answer is by construction the SAME value
+     * {@see self::coverage()} gives — behaviour-identical, cost-cut:
+     *
+     *  - provable-zero: a template carrying NO hole paths can only
+     *    ever tally [total ≥ 1, covered = 0] (a Node root counts
+     *    itself), so the answer is the float 0.0 WITHOUT the walk
+     *    (0/N === 0.0 exactly, IEEE) and no tally is dispatched;
+     *  - run memo: inside an open window each cluster's tally
+     *    computes AT MOST ONCE; later reads serve the stored answer.
+     *    Null-template clusters delegate (the callee's own guard
+     *    answers null) and the null rides the memo too.
+     *
+     * Hole-list re-walks (fragmentSpan, isDegraded) stay OUTSIDE this
+     * leg — cheap scans were never the finding; the AST tally is.
+     */
+    public static function coverageLazy(Cluster $cluster): ?float
+    {
+        if ($cluster->generalizedAst instanceof Node && $cluster->holePaths === []) {
+            return 0.0;
+        }
+        $memo = self::$coverageMemo;
+        if ($memo === null) {
+            return self::compute($cluster);
+        }
+        if ($memo->contains($cluster)) {
+            return $memo[$cluster];
+        }
+        $coverage       = self::compute($cluster);
+        $memo[$cluster] = $coverage;
+        return $coverage;
+    }
+
+    /**
+     * The one dispatch seam: counts the tally, walks the template.
+     * The ONLY site the counter increments (S15-vacuity discipline —
+     * every skip stays visible as a missing increment).
+     */
+    private static function compute(Cluster $cluster): ?float
+    {
+        self::$coverageTallyCount++;
+        return self::coverage($cluster);
     }
 
     /**
