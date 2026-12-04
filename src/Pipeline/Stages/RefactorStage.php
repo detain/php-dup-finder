@@ -195,7 +195,8 @@ final class RefactorStage implements CooperativeStageInterface
         // applied back to the parent's Cluster instances in O(1).
         //
         // once-S102 (php-dup-finder-once-127, DET-06): ids are content-
-        // derived (Clusterer::contentClusterId) and the stage cannot prove
+        // derived (minted via Reporting\FindingId::forMembers() in
+        // Clusterer) and the stage cannot prove
         // them unique — a hand-built or cache-replayed state may carry the
         // same content at several positions under one id. The map therefore
         // keeps every co-id twin and applies each
