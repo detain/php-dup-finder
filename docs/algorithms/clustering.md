@@ -183,21 +183,39 @@ through long "daisy chains" of near-threshold matches (a≈b≈c≈d with every
 edge barely passing, but a vs d clearly different). Greedy medoid-ball
 splitting tightens that:
 
-- **Medoid** = the cluster member with the highest sum of edge similarities
-  to other members (the "most central" clone). Deterministic pick:
-  remaining-degree descending, then `structuralHash` ascending, then scan
-  order (engine-052 keeps the degrees as incremental counters).
-- **Ball** = the medoid plus every remaining member whose edge to the
-  medoid is at or above the tier floor. The ball becomes its own cluster
-  when it holds at least `minSplitSize` members.
-- **Similarity** per sub-cluster = min pairwise similarity inside the
-  sub-cluster; a sub-cluster's similarity is thus ≥ its parent component's.
-  (With splitting off, component similarity remains the min over ALL
-  member pairs — the legacy "daisy chain" measure.)
+- **Medoid** = the member with the most still-remaining neighbours — a
+  neighbour *count* (degree), never a sum of edge similarities.
+  `Clusterer::pickMedoid()` (`src/Clustering/Clusterer.php:1152-1168`)
+  ranks remaining-degree descending, then `structuralHash` ascending with
+  first-wins on equal hash (scan order), so the partition never depends on
+  edge arrival order. engine-052 pre-maintains the degrees as incremental
+  counters inside `splitComponent()`, making each round O(k) instead of an
+  O(k²) rescan over every member's adjacency list.
+- **Ball** = the medoid plus every still-remaining member adjacent to it
+  in the materialized edge list (`Clusterer.php:1011-1025`). Every such
+  edge already passed its composite tier's floor when it was scored, so
+  "no member below its medoid threshold" holds by construction — there is
+  no separate threshold re-check. The ball stands as its own cluster once
+  it holds at least `minSplitSize` members (`Clusterer.php:1038-1041`).
+- **Similarity** per sub-cluster = the group's weakest member-vs-medoid
+  *anchor edge*: a running `min` over `$group['anchors']`, where an
+  attached residue straggler contributes its group-link tether instead
+  (`Clusterer.php:1104-1111`) — never a min over all member pairs of the
+  sub-cluster. Because every anchor is an accepted component edge, a
+  sub-cluster's similarity is ≥ its parent component's running minimum.
+  A group whose members share one `structuralHash` reports 1.0 and is
+  stamped exact (`Clusterer.php:1113-1124`).
+- **Component similarity** (pre-split — used with splitting off, and as
+  the residue measure below) = a per-component running minimum
+  accumulated by `Clusterer::cluster()` during the union-find edge walk,
+  in O(edges) with an O(1) lookup at emission (`Clusterer.php:673-675`,
+  `:743-765`); the old O(k²) all-member-pair rescan is gone.
 - **Residue handling** (the old-behaviour escape hatch): a ball below
-  `minSplitSize` dissolves into a residue pool; ≥ 2 residues form one
-  legacy-semantics cluster (weakest-edge-on-connecting-path similarity);
-  a lone straggler tethers to the group holding its strongest edge.
+  `minSplitSize` dissolves into a residue pool. ≥ 2 residues form one
+  cluster carrying that pre-split running-min similarity (`$legacyMinSim`);
+  a lone straggler tethers to the group holding its strongest accepted
+  edge (ties → earliest group) and contributes that edge's score as its
+  group-link anchor (`Clusterer.php:1047-1081`).
 
 The split consumes only the materialized edge list (`Cluster::$pairs`),
 so membership runs on the composite tier truth that actually accepted
