@@ -1050,6 +1050,133 @@ final class BaselineStoreTest extends TestCase
         }
     }
 
+    /**
+     * output-010 (output-S19): a BaselineDisposition note can carry raw
+     * non-UTF-8 bytes — a latin-1 note typed on an operator's terminal.
+     * The old raw json_encode() returned false on such a payload and the
+     * `=== false` arm killed the WHOLE write: one dirty note destroyed
+     * every gate entry. Through the Json venue the hostile byte lands
+     * substituted to U+FFFD in its note and the rest of the document
+     * still writes.
+     */
+    public function testWriteBaselineSubstitutesInvalidUtf8NoteBytesAndKeepsWholeWrite(): void
+    {
+        $path = $this->tmpDir . '/latin1-baseline.json';
+        $store = new BaselineStore();
+        $clusters = [$this->clusterWithHashes('Faaa', 2)];
+
+        // "\xe9" is 'é' in latin-1 — not a valid UTF-8 lead byte.
+        $dispositions = [
+            'Faaa' => new \Phpdup\Reporting\BaselineDisposition(
+                findingId: 'Faaa',
+                status: 'accepted',
+                note: "intentional caf\xe9 mirror",
+                acceptedAt: '2026-11-28T00:00:00+00:00',
+                files: ['src/Old.php'],
+                memberHashes: ['sha256:old'],
+            ),
+            'Fbbb' => new \Phpdup\Reporting\BaselineDisposition(
+                findingId: 'Fbbb',
+                status: 'unresolved',
+                note: 'clean neighbour row',
+            ),
+        ];
+
+        $store->writeBaseline($clusters, $path, $dispositions); // must NOT throw
+
+        $bytes = (string)file_get_contents($path);
+        $this->assertStringNotContainsString("\xe9", $bytes, 'the raw latin-1 byte never reaches the file');
+        $raw = json_decode($bytes, true);
+        $this->assertNotNull($raw, 'the landed document is valid JSON');
+
+        // The substitution is positional: U+FFFD sits exactly where \xe9 was.
+        $this->assertSame('intentional caf' . "\u{FFFD}" . ' mirror', $raw['dispositions']['Faaa']['note']);
+
+        // Every other row survived the write the old code refused.
+        $this->assertSame(4, $raw['version']);
+        $this->assertSame('accepted', $raw['dispositions']['Faaa']['status']);
+        $this->assertSame('clean neighbour row', $raw['dispositions']['Fbbb']['note']);
+
+        // And the gate read still works on the substituted document.
+        $entries = $store->readBaseline($path);
+        $this->assertCount(1, $entries);
+        $this->assertSame('Faaa', $entries[0]['id']);
+        $this->assertCount(2, $entries[0]['member_hashes']);
+    }
+
+    /**
+     * output-010 acceptance, second half: the venue only ADDS the safety
+     * flags. A fully valid-UTF-8 baseline must serialize byte-for-byte as
+     * the historical raw json_encode(JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)
+     * did — byte-frozen v3/v4 consumers and the Golden corpus depend on it.
+     */
+    public function testWriteBaselineCleanPayloadStaysByteIdenticalThroughTheJsonVenue(): void
+    {
+        $path = $this->tmpDir . '/clean-baseline.json';
+        $store = new BaselineStore();
+        $clusters = [$this->clusterWithHashes('Faaa', 2), $this->clusterWithHashes('Fbbb', 1)];
+        $dispositions = [
+            'Faaa' => new \Phpdup\Reporting\BaselineDisposition(
+                findingId: 'Faaa',
+                status: 'accepted',
+                note: 'protocol twins under src/A.php',
+                acceptedAt: '2026-11-28T00:00:00+00:00',
+                gitSha: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+                files: ['src/A.php'],
+                mtimes: ['src/A.php' => 1764316800],
+                memberHashes: ['sha256:x'],
+            ),
+        ];
+
+        $store->writeBaseline($clusters, $path, $dispositions);
+        $bytes = (string)file_get_contents($path);
+
+        // Formatting flags survived the venue hop: pretty-print indent
+        // per level, and path slashes stay unescaped (never \/).
+        $this->assertMatchesRegularExpression('/^    "version": 4,$/m', $bytes);
+        $this->assertStringContainsString('"src/A.php"', $bytes);
+        $this->assertStringNotContainsString('\\/', $bytes);
+
+        // Byte-identity pin: re-encoding the parsed document with the
+        // CALLER flags alone reproduces the file exactly — the shape the
+        // old raw encode wrote. Any dropped or added flag breaks this.
+        $this->assertSame(
+            json_encode(json_decode($bytes, true), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
+            $bytes,
+        );
+    }
+
+    /**
+     * output-010 grep-gone invariant: BaselineStore carried the LAST raw
+     * json_encode call in src/Reporting/ — every serializer in that
+     * directory rides the Json venue now. Token-level census so prose
+     * about the old defect in a docblock stays legal: a CALL is the bug.
+     */
+    public function testNoRawJsonEncodeCallSurvivesInReporting(): void
+    {
+        $dir = dirname(__DIR__, 3) . '/src/Reporting';
+        $this->assertDirectoryExists($dir, 'the venue census must run inside the repository');
+
+        $files = glob($dir . '/*.php');
+        $this->assertNotEmpty($files, 'the src/Reporting census saw no files');
+
+        $offenders = [];
+        foreach ($files as $file) {
+            foreach (\PhpToken::tokenize((string)file_get_contents($file)) as $token) {
+                if ($token->is(T_STRING) && strtolower($token->text) === 'json_encode') {
+                    $offenders[] = basename($file);
+                }
+            }
+        }
+
+        $this->assertSame(
+            [],
+            $offenders,
+            'raw json_encode() calls in src/Reporting/ bypass the Json venue '
+            . '(JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE, output-010)',
+        );
+    }
+
     private function clusterWithHashes(string $id, int $members): Cluster
     {
         $blocks = [];

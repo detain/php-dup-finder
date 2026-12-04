@@ -5,6 +5,7 @@ namespace Phpdup\Reporting;
 
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
+use Phpdup\Util\Json;
 use Phpdup\Util\PathCanonical;
 
 /**
@@ -71,6 +72,14 @@ use Phpdup\Util\PathCanonical;
  * truncated baseline, and a failed write leaves the previous file
  * intact with no temp residue.
  *
+ * Encode posture (output-010, step output-S19): the payload serializes
+ * through {@see Json} like every other src/Reporting/ sink — the venue
+ * forces JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE on top of
+ * the pretty-print/unescaped-slash flags, so a latin-1 byte in one
+ * disposition note lands as a substituted U+FFFD instead of returning
+ * false and killing the whole gate document. Clean payloads write
+ * byte-identically to the historical raw encode.
+ *
  * Read posture (once-055, step once-S50): an empty, whitespace-only or
  * bare `[]`/`{}` baseline file is INVALID INPUT, not a runtime death —
  * the refusal names the repair (delete → first-run auto-baseline, or
@@ -112,7 +121,9 @@ final class BaselineStore
      * Replaces $path if it exists — atomically, never in place: the
      * bytes land in an exclusive temp that is flocked, fsynced and only
      * then renamed over the target (once-056), so a concurrent reader
-     * sees either the old complete file or the new complete file.
+     * sees either the old complete file or the new complete file. The
+     * JSON itself rides {@see Json} (output-010): invalid-UTF-8 note
+     * bytes substitute to U+FFFD, never a whole-write death at false.
      *
      * @param list<Cluster> $clusters
      * @param array<string, BaselineDisposition> $dispositions decisions to
@@ -150,10 +161,12 @@ final class BaselineStore
             mkdir($dir, 0o775, true);
         }
 
-        $json = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-        if ($json === false) {
-            throw new \RuntimeException('Failed to encode baseline JSON: ' . json_last_error_msg());
-        }
+        // output-010: the Json venue adds JSON_THROW_ON_ERROR |
+        // JSON_INVALID_UTF8_SUBSTITUTE on top of the formatting flags, so
+        // one latin-1 byte in a disposition note substitutes to U+FFFD
+        // instead of returning false and dying the WHOLE write; the old
+        // `=== false` arm is unreachable under the throwing contract.
+        $json = Json::encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
 
         $this->writeAtomically($json, $path);
     }
