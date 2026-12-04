@@ -1,4 +1,4 @@
-# Release Signing Process
+# Release signing process
 
 phpdup's self-update verifies release artifacts against a **signed release
 manifest** before installation. This document describes the integrity model
@@ -62,7 +62,7 @@ Verified against `api.github.com` the day this section was last re-checked:
   requirements are not resolvable transitively. Install from source until
   upstream tags land (README "Composer — not supported yet").
 
-## How It Works
+## How it works
 
 1. **Signing** (release workflow, `build-and-sign` job):
    - On a `v*` tag push, GitHub Actions builds the PHAR and writes
@@ -106,7 +106,7 @@ Verified against `api.github.com` the day this section was last re-checked:
 legs entirely and prints a loud banner on both the output and **stderr**. Never
 use it for a production install.
 
-## Offline Verification Mode
+## Offline verification mode
 
 The same code path can verify already-downloaded files without network and
 without running from a phar — this is what the CI round-trip gate drives, and
@@ -178,7 +178,7 @@ no external dial).
   download`) and check the bytes locally with the offline `--verify-*` mode
   above.
 
-## Setting Up HMAC_SECRET_KEY
+## Setting up HMAC_SECRET_KEY
 
 > **Status (interim symmetric scheme):** the `VERIFICATION_KEY` constant in
 > `src/Cli/UpdateCommand.php` ships the build placeholder in the tracked
@@ -224,11 +224,11 @@ constant is used. When the override differs from the compiled key, every
 stderr) naming the env var, so a masked compiled key can never verify
 silently and CI/dev verdicts stay explainable.
 
-## Making a Signed Release
+## Making a signed release
 
 ```bash
 # 1. Ensure HMAC_SECRET_KEY is configured as a repository secret; the
-#    VERIFICATION_KEY constant stays at its placeholder (see "Setting Up
+#    VERIFICATION_KEY constant stays at its placeholder (see "Setting up
 #    HMAC_SECRET_KEY" — the secret never enters the tree)
 # 2. Move the version identity with the release: `Util/Version.php::STRING`
 #    must equal the tag's version core — the version-parity job in
@@ -242,12 +242,12 @@ git push origin v1.2.3
 #   - publish the GitHub release with all six assets only if the gate passed
 ```
 
-## Key Rotation
+## Key rotation
 
 1. Generate a new random secret (e.g. `openssl rand -hex 32`).
 2. Replace the `HMAC_SECRET_KEY` repository secret. Nothing in the tracked
    tree changes — `VERIFICATION_KEY` holds the placeholder before and after
-   the rotation, because the secret is workflow-side only (see "Setting Up
+   the rotation, because the secret is workflow-side only (see "Setting up
    HMAC_SECRET_KEY").
 3. Tag and push the new release; the round-trip gate blocks publication if
    the sign and verify legs drift apart (both read the same repository
@@ -290,7 +290,7 @@ and no workflow or client change is authorised by this document alone.
   browser and compare the sha256 against a value obtained through a second
   channel; for a live update, the designed placeholder refusal stands.
 
-## Security Notes — honest limits of the current scheme
+## Security notes — honest limits of the current scheme
 
 - **HMAC is symmetric, and that is structural.** The verification key *is*
   the signing secret: any configuration in which live verification
