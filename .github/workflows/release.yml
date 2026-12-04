@@ -1,9 +1,34 @@
 name: Release
 
+# once-S56 (php-dup-finder-once-125) — supply-chain hardening of the
+# release/signing workflow, the crown-jewel path:
+#   * EVERY action ref below is pinned to a full 40-character commit SHA.
+#     Mutable refs are gone — no floating major tags (v7/v4/v2/v3) and no
+#     branch heads (main/master), including the third-party actions on the
+#     signing path (shivammathur/setup-php) and the publish path
+#     (softprops/action-gh-release). A force-push or tag-move upstream can
+#     no longer silently change the code that builds or signs a release.
+#   * Least-privileged `permissions:` stanzas scope the built-in
+#     GITHUB_TOKEN per job (see each stanza's justification comment).
+#
+# The pinned SHAs are the commits the floating tags carried on 2026-12-04
+# (verified with `git ls-remote`, annotated tags peeled to their commits);
+# each `uses:` line's trailing comment names that version. To upgrade,
+# resolve the new tag to its commit, review the action's release notes,
+# and replace the SHA — never reintroduce a mutable ref here.
+
 on:
   push:
     tags:
       - 'v*'
+
+# Default for every job: read-only repository access. Only `publish`
+# escalates (to contents: write), and only because creating a GitHub
+# release and attaching assets requires it. id-token, attestations and
+# security-events are deliberately NOT granted anywhere: this workflow
+# mints no OIDC tokens, no build attestations and uploads no scan results.
+permissions:
+  contents: read
 
 jobs:
   # once-S05 (php-dup-finder-once-005) — fail-closed signing rebuild:
@@ -21,13 +46,22 @@ jobs:
   build-and-sign:
     name: Build & Sign PHAR
     runs-on: ubuntu-latest
+    # once-S56: the signing job stays read-only by design. It compiles the
+    # PHAR, hashes it and HMACs the manifest entirely on the runner with a
+    # step-scoped secret; none of those steps touch the repository through
+    # the token, so contents: read (inherited explicitly here for audit)
+    # is the whole requirement.
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up PHP
-        uses: shivammathur/setup-php@v2
+        # Third-party action on the signing path — this is precisely the
+        # once-125 crown risk: pinned to the commit its v2 tag carried.
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.3'
           extensions: phar
@@ -154,7 +188,7 @@ jobs:
           php -r "echo hash_hmac_file('sha256', 'phpdup.release.json', (string) getenv('HMAC_SECRET_KEY'));" > phpdup.release.json.sig
 
       - name: Stage workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-assets
           path: |
@@ -177,13 +211,18 @@ jobs:
     name: Verify self:update round-trip (sign -> verify -> tamper refusal)
     runs-on: ubuntu-latest
     needs: build-and-sign
+    # once-S56: read-only like the build. The gate consumes artifacts and
+    # runs the verifier offline; the HMAC secret it borrows is a step env,
+    # not a token scope, so no permission beyond contents: read is justified.
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.3'
 
@@ -191,7 +230,7 @@ jobs:
         run: composer install --no-interaction --no-dev
 
       - name: Fetch staged release assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-assets
 
@@ -234,15 +273,24 @@ jobs:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     needs: roundtrip-verify
+    # once-S56: the ONLY write-scoped job — softprops/action-gh-release
+    # creates the release object and attaches assets through the built-in
+    # GITHUB_TOKEN, which requires contents: write. Nothing wider is
+    # granted (no pull-requests: write: this job never comments; it runs
+    # only on tag pushes).
+    permissions:
+      contents: write
 
     steps:
       - name: Fetch staged release assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-assets
 
       - name: Upload Release Assets
-        uses: softprops/action-gh-release@v3
+        # Third-party action pinned to the commit its v3 tag carried
+        # (once-125: no mutable refs on the publish path).
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             phpdup.phar
