@@ -106,7 +106,8 @@ the field names" into a parameterised function.
    - `optional_blocks.max_per_cluster` (default 3) bounds how many
      optional holes a cluster can carry. When the alignment would push
      the count past the cap, the ENTIRE divergent array collapses into
-     one `subtree` hole instead of shipping seven boolean parameters
+     one `subtree` hole instead of shipping more optional `bool`
+     parameters than the `max_per_cluster` cap admits
      (output-S26 rework).
    - `optional_blocks.min_segment_length` is documented and threaded
      but NOT enforced (see Inputs) — once wired it will suppress

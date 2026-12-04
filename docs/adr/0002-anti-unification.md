@@ -87,7 +87,7 @@ template statement. Hole values are the canonical absence row
 never a printable impostor in the data) for members that
 omit the segment, and the seed's repr for members that have it.
 
-Three shipped caveats ride on this section (verified 2026-11):
+The shipped caveats ride on this section (verified 2026-11):
 
 - **The alignment is statement-list-gated.** If either side's array
   is not a statement list, or `optional_blocks.enabled` is off, the
@@ -97,7 +97,8 @@ Three shipped caveats ride on this section (verified 2026-11):
   born here plus those already standing exceed
   `optional_blocks.max_per_cluster` (default 3), this alignment
   degrades to the whole-array `subtree` hole instead of shipping a
-  seven-boolean signature.
+  signature with more optional `bool` parameters than
+  `optional_blocks.max_per_cluster` admits.
 - **Extra member statements cannot become holes.** Holes are
   template-relative; a member holding statements the template
   lacks silently under-represents that member. When such extras
