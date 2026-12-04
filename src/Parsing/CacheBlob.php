@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Parsing;
 
 use PhpParser\Node;
+use Phpdup\Util\Framing;
 
 /**
  * Storage format and decode screening for the disk caches.
@@ -50,6 +51,12 @@ use PhpParser\Node;
  *    privacy leg did not, so the blob can sit 0644 on a umask-zero
  *    fs — is no more silent than a refused write. One venue, one
  *    aggregate warning; the run still never aborts on a cache leg.
+ *  - **Size admission before buffering** (engine-S16, engine-018).
+ *    {@see self::read()} refuses a file whose `filesize()` exceeds the
+ *    shared frame ceiling {@see self::MAX_BLOB_BYTES} before allocating
+ *    a single byte of it — mirroring how `Framing` refuses an announced
+ *    length before buffering a payload. A planted multi-gigabyte blob
+ *    is a stat-and-refuse, never an OOM-abort of the screening path.
  */
 final class CacheBlob
 {
@@ -78,6 +85,25 @@ final class CacheBlob
      * file cacheable while never entering the crash zone.
      */
     public const MAX_DEPTH = 1000;
+
+    /**
+     * Ceiling for one cache blob this class will buffer on read, in bytes.
+     *
+     * engine-S16 (engine-018): the number is deliberately NOT a local
+     * invention — it names {@see Framing::MAX_FRAME_BYTES}, the same
+     * ceiling the forked-wire drain enforces before buffering an
+     * announced length (once-S166/UP-07's one-truth doctrine applied to
+     * the disk side). The margin is real, not assumed: the largest
+     * honest AST payload measured over this repo's src/ plus the whole
+     * nikic/php-parser library is ~10.5 MiB (the Php8.php grammar table),
+     * so no corpus file reaches the cap today. A hypothetical blob past
+     * the cap degrades to a permanent cold miss — never a false hit,
+     * never an OOM — and a write-side twin of this gate is the place to
+     * make the posture symmetric if honest giants ever appear. The
+     * alternative reading, accepting it, means allocating the file's
+     * gigabytes just to let {@see self::unframe()} reject the shape.
+     */
+    public const MAX_BLOB_BYTES = Framing::MAX_FRAME_BYTES;
 
     private function __construct()
     {
@@ -226,10 +252,25 @@ final class CacheBlob
         self::$writeFailures = 0;
     }
 
-    /** Read a file and unwrap its frame; null on any missing/unframable blob. */
+    /**
+     * Read a file and unwrap its frame; null on any missing/unframable
+     * blob.
+     *
+     * engine-S16 (engine-018): admission happens on the STAT, before
+     * any allocation — a planted giant blob is refused by its
+     * `filesize()`, never buffered. This mirrors the wire posture
+     * (Framing refuses an announced length before buffering payload);
+     * the residual path-API race (a swap between stat and read) can at
+     * worst restore the pre-step behavior, and an unstatable file fails
+     * closed to a miss like any other absent blob.
+     */
     public static function read(string $file): ?string
     {
         if (!is_file($file)) {
+            return null;
+        }
+        $size = filesize($file);
+        if ($size === false || $size > self::MAX_BLOB_BYTES) {
             return null;
         }
         $blob = @file_get_contents($file);
