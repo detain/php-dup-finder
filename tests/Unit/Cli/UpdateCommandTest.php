@@ -265,6 +265,121 @@ final class UpdateCommandTest extends TestCase
         $this->assertStringContainsString('pinned to the signed manifest', $output->fetch());
     }
 
+    // ------------------------------------------------------------------
+    // once-S101 — the env key override announces itself (once-213/REL-06)
+    // ------------------------------------------------------------------
+
+    public function testEnvKeyOverridePrintsLoudNoticeAtEntry(): void
+    {
+        // The override used to be silent: a CI box and a dev box could
+        // disagree about what verified while the bytes claimed success.
+        // The banner rides the execute() entry chokepoint — the offline
+        // route proves it fires even on the path that skips the phar guard.
+        putenv(self::KEY_ENV . '=' . self::RAW_KEY);
+        $artifact = $this->makeArtifact();
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+
+        $command = new UpdateCommand();
+        $app = new Application('phpdup', '0.0.0');
+        $app->add($command);
+
+        $output = new BufferedOutput();
+        $exit = $command->run(new ArrayInput([
+            '--verify-artifact' => $artifact,
+            '--verify-manifest' => $manifest,
+            '--verify-signature' => $sig,
+        ]), $output);
+        $messages = $output->fetch();
+
+        $this->assertSame(0, $exit);
+        $this->assertStringContainsString(
+            '*** ' . self::KEY_ENV . ' IS SET — COMPILED VERIFICATION KEY OVERRIDDEN ***',
+            $messages,
+        );
+        $this->assertStringContainsString('not the key compiled into this build', $messages);
+        $this->assertLessThan(
+            (int)strpos($messages, 'Offline verification passed'),
+            (int)strpos($messages, 'COMPILED VERIFICATION KEY OVERRIDDEN'),
+            'the notice must precede the work it qualifies',
+        );
+    }
+
+    public function testEnvKeyOverrideNoticeLandsOnErrorStream(): void
+    {
+        // Same convention as --dev-allow-unsigned: in-band styled lines plus
+        // a raw mirror on the error stream when one is reachable.
+        putenv(self::KEY_ENV . '=' . self::RAW_KEY);
+        $artifact = $this->makeArtifact();
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+
+        $command = new UpdateCommand();
+        $app = new Application('phpdup', '0.0.0');
+        $app->add($command);
+
+        $stderr = new BufferedOutput();
+        $output = new S05ConsoleOutput($stderr);
+        $exit = $command->run(new ArrayInput([
+            '--verify-artifact' => $artifact,
+            '--verify-manifest' => $manifest,
+            '--verify-signature' => $sig,
+        ]), $output);
+
+        $this->assertSame(0, $exit);
+        $errorStream = $stderr->fetch();
+        $this->assertStringContainsString(
+            '*** ' . self::KEY_ENV . ' IS SET — COMPILED VERIFICATION KEY OVERRIDDEN ***',
+            $errorStream,
+            'the override notice must hit the error stream, not only the in-band output',
+        );
+        $this->assertStringNotContainsString('<', $errorStream, 'stderr lines are raw, no markup tags leak');
+        $this->assertStringContainsString('COMPILED VERIFICATION KEY OVERRIDDEN', $output->fetch());
+    }
+
+    public function testEnvKeyEqualToCompiledKeyStaysSilent(): void
+    {
+        // An override that merely repeats the compiled constant masks
+        // nothing — the banner must not fire.
+        putenv(self::KEY_ENV . '=' . UpdateCommand::VERIFICATION_KEY_PLACEHOLDER);
+        $artifact = $this->makeArtifact();
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+
+        $command = new UpdateCommand();
+        $app = new Application('phpdup', '0.0.0');
+        $app->add($command);
+
+        $output = new BufferedOutput();
+        $exit = $command->run(new ArrayInput([
+            '--verify-artifact' => $artifact,
+            '--verify-manifest' => $manifest,
+            '--verify-signature' => $sig,
+        ]), $output);
+        $messages = $output->fetch();
+
+        $this->assertSame(1, $exit, 'env placeholder key cannot verify a RAW_KEY signature — refusal expected');
+        $this->assertStringNotContainsString('OVERRIDDEN', $messages);
+    }
+
+    public function testNoEnvKeyStaysSilent(): void
+    {
+        // Zero-move belt: with no override set, the entry path must say
+        // nothing about the env var.
+        $artifact = $this->makeArtifact();
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+
+        $command = new UpdateCommand();
+        $app = new Application('phpdup', '0.0.0');
+        $app->add($command);
+
+        $output = new BufferedOutput();
+        $command->run(new ArrayInput([
+            '--verify-artifact' => $artifact,
+            '--verify-manifest' => $manifest,
+            '--verify-signature' => $sig,
+        ]), $output);
+
+        $this->assertStringNotContainsString(self::KEY_ENV, $output->fetch());
+    }
+
     public function testManifestTagMismatchRefused(): void
     {
         // A signed manifest for another tag must not be replayed onto this
@@ -578,6 +693,33 @@ final class UpdateCommandTest extends TestCase
         $this->assertStringContainsString('MISSING', $messages);
         $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
         $this->assertSame([], $this->scratchGlob('*.tmp.*'));
+    }
+
+    public function testDryRunKeyLineDisclosesEnvOverride(): void
+    {
+        // once-S101: the dry-run asset table must not claim 'configured'
+        // without disclosing the configured key came from the env, not
+        // from this build.
+        $artifact = $this->makeArtifact();
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        putenv(self::KEY_ENV . '=' . self::RAW_KEY);
+        $command = $this->s05Command($artifact, $manifest, $sig);
+
+        $output = new BufferedOutput();
+        $exit = $command->run(new ArrayInput(['--dry-run' => true]), $output);
+        $messages = $output->fetch();
+
+        $this->assertSame(0, $exit);
+        $this->assertStringContainsString(
+            'COMPILED VERIFICATION KEY OVERRIDDEN',
+            $messages,
+            'the entry banner fires on the dry-run route too',
+        );
+        $this->assertStringContainsString('configured (raw-string form)', $messages);
+        $this->assertStringContainsString(
+            '[via ' . self::KEY_ENV . ' override — compiled key masked]',
+            $messages,
+        );
     }
 
     // ------------------------------------------------------------------

@@ -188,6 +188,13 @@ For dev/CI experiments the verification key can also be supplied without a
 rebuild via the environment override `PHPDUP_UPDATE_VERIFICATION_KEY`
 (raw string, same form as the secret).
 
+**Precedence:** a non-empty `PHPDUP_UPDATE_VERIFICATION_KEY` **overrides the
+compiled `VERIFICATION_KEY` constant**; with no override set, the compiled
+constant is used. When the override differs from the compiled key, every
+`self:update` run prints a loud banner first (in-band and mirrored raw to
+stderr) naming the env var, so a masked compiled key can never verify
+silently and CI/dev verdicts stay explainable.
+
 ## Making a Signed Release
 
 ```bash

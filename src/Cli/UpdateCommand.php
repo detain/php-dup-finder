@@ -130,6 +130,9 @@ class UpdateCommand extends SymfonyCommand
     /** Dev/CI override for the verification key (raw string, never a path). */
     private const VERIFICATION_KEY_ENV = 'PHPDUP_UPDATE_VERIFICATION_KEY';
 
+    /** once-S101: the override announcement fires at most once per run. */
+    private bool $envKeyOverrideNoticed = false;
+
     #[\Override]
     protected function configure(): void
     {
@@ -255,6 +258,15 @@ HELP
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $io = new SymfonyStyle($input, $output);
+
+        // -----------------------------------------------------------------
+        // -1. Key-source announcement (once-S101, fixes once-213/REL-06):
+        //     an environment key that masks this build's compiled key says
+        //     so here — the entry chokepoint every route below passes
+        //     (offline verify, phar guard, dry-run, live install), so no
+        //     display site can be spliced or skipped to silence it.
+        // -----------------------------------------------------------------
+        $this->noticeVerificationKeyOverride($io, $output);
 
         // -----------------------------------------------------------------
         // 0. Offline verify mode (release-workflow round-trip gate): runs
@@ -430,7 +442,10 @@ HELP
                 '  sig:      ' . ($signatureUrl !== null ? 'present' : 'MISSING — a live install would be refused'),
                 '  key:      ' . ($this->verificationKeyIsPlaceholder()
                     ? 'PLACEHOLDER — a live install would be refused'
-                    : 'configured (raw-string form)'),
+                    : 'configured (raw-string form)')
+                    . ($this->verificationKeyIsEnvOverridden()
+                        ? ' [via ' . self::VERIFICATION_KEY_ENV . ' override — compiled key masked]'
+                        : ''),
             ]);
             $io->success('Dry-run complete — no files were written.');
             return 0;
@@ -1203,7 +1218,9 @@ HELP
 
     /**
      * Resolve the HMAC verification key: raw-string env override wins,
-     * otherwise the compiled-in constant (once-S05).
+     * otherwise the compiled-in constant (once-S05). When the override is
+     * actually masking a different compiled key, it announces itself once
+     * per run at the execute() entry (once-S101) — never silently.
      */
     protected function resolveVerificationKey(): string
     {
@@ -1212,6 +1229,18 @@ HELP
             return $env;
         }
         return self::VERIFICATION_KEY;
+    }
+
+    /**
+     * True when the env key is set to something OTHER than the compiled
+     * constant — i.e. it masks a key choice this build did not make
+     * (once-S101). An override equal to the compiled key masks nothing
+     * and stays silent.
+     */
+    private function verificationKeyIsEnvOverridden(): bool
+    {
+        $env = getenv(self::VERIFICATION_KEY_ENV);
+        return is_string($env) && $env !== '' && $env !== self::VERIFICATION_KEY;
     }
 
     /** True while the resolved key is the build placeholder or empty. */
@@ -1242,6 +1271,42 @@ HELP
             'The artifact was NOT checked against a signed release manifest.',
             'A hostile or corrupted release would be installed verbatim.',
             'This flag is for development rigs only — never for production installs.',
+        ];
+        foreach ($lines as $line) {
+            $io->writeln('<bg=red;fg=white>' . $line . '</>');
+        }
+        if ($output instanceof ConsoleOutputInterface) {
+            $stderr = $output->getErrorOutput();
+            foreach ($lines as $line) {
+                $stderr->writeln($line);
+            }
+        }
+    }
+
+    /**
+     * Loud banner for PHPDUP_UPDATE_VERIFICATION_KEY (once-S101, fixes
+     * once-213/REL-06): the env override silently replaced this build's
+     * compiled key, so a CI box and a dev box could disagree about what
+     * verified while the bytes claimed success. Same announce convention
+     * as devUnsignedBanner(): in-band styled lines plus raw mirror on the
+     * error stream when one is reachable. Fires at most once per run and
+     * stays silent when the env key merely repeats the compiled constant.
+     */
+    private function noticeVerificationKeyOverride(SymfonyStyle $io, OutputInterface $output): void
+    {
+        if ($this->envKeyOverrideNoticed) {
+            return;
+        }
+        if (!$this->verificationKeyIsEnvOverridden()) {
+            return;
+        }
+        $this->envKeyOverrideNoticed = true;
+
+        $lines = [
+            '*** ' . self::VERIFICATION_KEY_ENV . ' IS SET — COMPILED VERIFICATION KEY OVERRIDDEN ***',
+            'This run verifies signatures against the environment-supplied key,',
+            'not the key compiled into this build. Without the override a',
+            'different verdict is possible (CI/dev divergence). See docs/RELEASE.md.',
         ];
         foreach ($lines as $line) {
             $io->writeln('<bg=red;fg=white>' . $line . '</>');
