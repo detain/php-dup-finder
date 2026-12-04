@@ -462,7 +462,13 @@ HELP
         // 3. Download phar to a temp file
         // -----------------------------------------------------------------
         $io->section("Downloading {$tagName}…");
-        $tmpFile = $outPath ?? ($pharPath . '.tmp.' . bin2hex(random_bytes(8)));
+        // once-S38 (php-dup-finder-once-062): --out used to download straight
+        // onto the final path, which made step 5's rename a self-rename whose
+        // failure branch stranded the artifact at the target. The download
+        // now always lands in a same-directory temp — same filesystem, so the
+        // final rename stays a real atomic replace — and every failure
+        // branch, the rename one included, unlinks it.
+        $tmpFile = ($outPath ?? $pharPath) . '.tmp.' . bin2hex(random_bytes(8));
 
         $ok = $this->downloadFile($pharUrl, $tmpFile, $io);
         if (!$ok) {
@@ -551,7 +557,11 @@ HELP
         $io->section('Installing…');
 
         if ($outPath !== null) {
-            if (!rename($tmpFile, $outPath)) {
+            // @-suppressed: the refusal below is the user-facing signal — the
+            // raw PHP warning over a handled rename failure is noise (the
+            // once-S38 leg forces this branch on a real filesystem).
+            if (!@rename($tmpFile, $outPath)) {
+                @unlink($tmpFile); // once-S38: a refused install leaves no *.phar.* temp
                 return $this->failed($io, "Could not move downloaded phar to: {$outPath}");
             }
             chmod($outPath, 0755 & ~umask());
@@ -991,7 +1001,11 @@ HELP
             return false;
         }
 
-        $outHandle = fopen($dest, 'wb');
+        // @-suppressed once-S38: an unwritable destination (e.g. a locked
+        // --out dir) yields false below and the caller prints the honest
+        // refusal — the bare fopen warning over a handled failure was
+        // exactly what the read-only-target leg exposed.
+        $outHandle = @fopen($dest, 'wb');
         if ($outHandle === false) {
             fclose($handle);
             return false;

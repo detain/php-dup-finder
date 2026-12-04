@@ -43,6 +43,15 @@ use Symfony\Component\Console\Style\SymfonyStyle;
  * and the whole matrix runs through the REAL execute() body with the
  * transport injected as a fake (S99UpdateCommand) — plus one leg over
  * the forked loopback server with the REAL transport.
+ *
+ * once-S38 legs (php-dup-finder-once-062): --out installs through a real
+ * same-directory temp + final rename. Forced rename failure (directory
+ * squatting the destination) must unlink the temp — no *.phar.* residue
+ * in the /tmp mirror; a read-only target dir refuses with zero residue;
+ * and a positive control proves the atomic rename completes, so the two
+ * failure legs cannot pass on a globally broken rename. All legs drive
+ * the mocked file:// transport under scratch — `phpdup update` is never
+ * run against this checkout.
  */
 final class UpdateCommandTest extends TestCase
 {
@@ -60,7 +69,18 @@ final class UpdateCommandTest extends TestCase
         putenv(self::KEY_ENV);
         unset($_ENV[self::KEY_ENV], $_SERVER[self::KEY_ENV]);
         if ($this->s36Scratch !== null) {
+            // once-S38 legs add mirror subdirectories (one deliberately
+            // read-only, one with the destination squatted by a directory):
+            // lift modes, sweep one level deep, then remove all.
             foreach (glob($this->s36Scratch . '/*') ?: [] as $f) {
+                if (is_dir($f)) {
+                    @chmod($f, 0700);
+                    foreach (glob($f . '/*') ?: [] as $inner) {
+                        @unlink($inner);
+                    }
+                    @rmdir($f);
+                    continue;
+                }
                 @unlink($f);
             }
             @rmdir($this->s36Scratch);
@@ -1396,6 +1416,91 @@ final class UpdateCommandTest extends TestCase
         $this->assertSame('7.7.7', $withApp->runningVersionViaParent(), 'under an Application its version wins');
     }
 
+    // ------------------------------------------------------------------
+    // once-S38 — --out atomic install: the failure branch consumes its
+    // own temp (php-dup-finder-once-062). Real-filesystem legs under the
+    // /tmp scratch mirror only; `phpdup update` is NEVER run against this
+    // checkout and no leg touches the network (file:// transport).
+    // ------------------------------------------------------------------
+
+    public function testOutInstallCompletesThroughARealRenameAndLeavesNoTemp(): void
+    {
+        // Positive control for the two failure legs below: with --out the
+        // download must land in a same-directory temp and the final rename
+        // must complete onto the target. Were the rename itself broken, the
+        // "no residue" assertions below would pass vacuously.
+        $outDir   = $this->outMirror('s38-good');
+        $out      = $outDir . '/phpdup.phar';
+        $artifact = $this->makeArtifact('s38-good-remote.phar');
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+
+        $command = $this->s05Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--output' => $out]), $output);
+
+        $this->assertSame(0, $exit);
+        $this->assertStringContainsString('written to:', self::flatten($output->fetch()));
+        $this->assertStringEqualsFile($out, (string)file_get_contents($artifact), 'the renamed temp carries the verified bytes');
+        $this->assertSame([], glob($outDir . '/*.phar.*'), 'a completed install leaves no temp behind');
+    }
+
+    public function testOutRenameFailureUnlinksThePharTemp(): void
+    {
+        // The :554-556 pin itself, forced on a REAL filesystem: the download
+        // temp sits in a writable mirror dir, while the destination path is
+        // squatted by an existing DIRECTORY — rename(file → dir) fails
+        // (EISDIR/ENOTDIR), and the refusal branch must consume its own
+        // temp. Before once-S38 it returned straight to failed(), stranding
+        // phpdup.phar.tmp.<hex> next to the target: deleting the @unlink
+        // turns the glob pin red.
+        $outDir   = $this->outMirror('s38-locked');
+        $out      = $outDir . '/phpdup.phar';
+        mkdir($out);
+        $artifact = $this->makeArtifact('s38-locked-remote.phar');
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+
+        $command = $this->s05Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--output' => $out]), $output);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('Could not move downloaded phar to', self::flatten($output->fetch()));
+        $this->assertSame([], glob($outDir . '/*.phar.*'), 'the failed rename branch must leave NO *.phar.* temp (once-S38)');
+        $this->assertDirectoryExists($out, 'the squatted destination is the user\'s own, never consumed by the cleanup');
+    }
+
+    public function testOutReadOnlyTargetDirRefusesWithNoPharResidue(): void
+    {
+        // The acceptance's read-only-target mirror in /tmp: with the target
+        // dir unwritable there is nowhere to create the temp, so the honest
+        // refusal is the download failure — and once the lock is lifted the
+        // mirror is provably swept of any *.phar.* residue.
+        $outDir = $this->outMirror('s38-readonly', 0500);
+        if (@file_put_contents($outDir . '/probe', 'x') !== false) {
+            @unlink($outDir . '/probe');
+            $this->markTestSkipped('environment bypasses directory write permissions (root); read-only leg is not observable');
+        }
+        $out      = $outDir . '/phpdup.phar';
+        $artifact = $this->makeArtifact('s38-readonly-remote.phar');
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+
+        $command = $this->s05Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--output' => $out]), $output);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('Download of phar failed.', self::flatten($output->fetch()));
+        @chmod($outDir, 0700);
+        $this->assertSame([], glob($outDir . '/*.phar.*'), 'a locked target dir never sees a *.phar.* temp');
+        $this->assertFileDoesNotExist($out, 'nothing lands at the final path when the temp cannot exist');
+    }
+
     // -- helpers ---------------------------------------------------------
 
     private function scratchDir(): string
@@ -1410,6 +1515,18 @@ final class UpdateCommandTest extends TestCase
     private function scratchFile(string $name): string
     {
         return $this->scratchDir() . '/' . $name;
+    }
+
+    /**
+     * Writable mirror directory for the once-S38 --out legs — always under
+     * the /tmp scratch root, never the checkout. $mode lets a leg lock the
+     * dir down (0500) to force the refusal shape it pins.
+     */
+    private function outMirror(string $name, int $mode = 0700): string
+    {
+        $dir = $this->scratchFile($name);
+        $this->assertNotFalse(mkdir($dir, $mode));
+        return $dir;
     }
 
     /** @return list<string> */
