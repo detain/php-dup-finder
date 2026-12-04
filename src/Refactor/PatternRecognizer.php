@@ -34,6 +34,18 @@ use Phpdup\Clustering\Cluster;
  * structs also serve {@see \Phpdup\Architecture\Analyzers\SolidAnalyzer}
  * (same file, one shared collector per the plan).
  *
+ * Memo policy (output-S13, php-dup-finder-output-014): that shared
+ * collector used to WALK the same member AST twice per report run —
+ * once from tag() (Refactor stage), once from violatesSrp() (Report
+ * stage).  collectFacts now rides a run-scoped memo keyed by AST
+ * object IDENTITY, so one walk serves every reader in the window
+ * ({@see beginRun()}).  Determinism law inherited from
+ * {@see \Phpdup\Reporting\ClusterScope}: fresh per run, never static
+ * across runs — and the keys are WeakMap object references, never
+ * bare spl_object_id ints, because Block::$ast is public-mutable and
+ * a lazy reload can re-attach a different tree (see the property
+ * docblock for why identity keying makes that structurally safe).
+ *
  * Full tag inventory, matching what tag() emits:
  *
  *   --- hole-shape based (no AST needed) ---
@@ -92,6 +104,76 @@ use Phpdup\Clustering\Cluster;
  */
 final class PatternRecognizer
 {
+    /**
+     * Run-scoped facts memo (output-S13): member-AST object → the
+     * MemberFacts struct computed from it, ONE walk per AST per report
+     * run however many readers (tag() detectors, SolidAnalyzer) ask.
+     *
+     * Keyed by AST object IDENTITY through a WeakMap — deliberately not
+     * by a bare spl_object_id int: ids are recycled by the garbage
+     * collector, so an id-keyed store could serve the OLD tree's facts
+     * to a freshly parsed tree that reuses the number (exactly the
+     * lazy-reload hazard Block::$ast's public mutability allows —
+     * BlockAstLoader::resolve re-attaches a NEW parse-tree object each
+     * time it reloads, so a replaced AST is a new key by construction,
+     * and a dropped key's entry disappears with the object).  While a
+     * window is open the memo also pins its keys alive (WeakMap holds
+     * strong refs while the map itself lives), which is fine inside one
+     * run — every such AST is itself held by a live Block — and the
+     * whole map is swapped on beginRun(), so nothing survives a
+     * run/watch boundary.  Null outside every window (ClusterScope
+     * posture): reads then compute fresh and attach nothing.
+     *
+     * @var \WeakMap<Node, MemberFacts>|null
+     */
+    private static ?\WeakMap $factsMemo = null;
+
+    /** Actual collectFacts walks computed since the window opened. */
+    private static int $factsWalkCount = 0;
+
+    /**
+     * Constructing the recognizer opens a fresh memo window.  Every
+     * serial report run constructs exactly one instance when the
+     * Refactor stage pumps (RefactorStage::iterSerial), and each
+     * parallel refactor batch constructs one inside the worker
+     * (RefactorWorker::process) — the constructor is therefore a real
+     * per-run boundary, which keeps the reset seam inside this file
+     * instead of requiring an edit to the stage drivers.
+     */
+    public function __construct()
+    {
+        self::beginRun();
+    }
+
+    /**
+     * Open a fresh run window: swap in an empty memo and zero the walk
+     * counter (the ClusterScope determinism law — see the class
+     * docblock).  Called by the constructor; public so tests and any
+     * future run-boundary seam can invalidate explicitly.  Calling it
+     * again discards ALL memoized facts — the next read recomputes
+     * from the AST as it is NOW.
+     */
+    public static function beginRun(): void
+    {
+        self::$factsMemo      = new \WeakMap();
+        self::$factsWalkCount = 0;
+    }
+
+    /**
+     * Honest observability counter: number of facts walks actually
+     * computed since the current run window opened (reset by
+     * beginRun(); since process start when no window has been
+     * opened).  Increments ONLY inside computeFacts(), so the memo's
+     * whole point — one walk per distinct member AST across tag() and
+     * SolidAnalyzer, never two — is measurable through it and a
+     * vacuous always-zero or always-grow read is impossible while the
+     * PatternRecognizerTest pins stay green.
+     */
+    public static function factWalks(): int
+    {
+        return self::$factsWalkCount;
+    }
+
     public function tag(Cluster $cluster): void
     {
         // One collecting walk per loaded member; null marks an unloaded
@@ -776,14 +858,41 @@ final class PatternRecognizer
     }
 
     /**
-     * The single collecting walk (output-042): one pre-order descent of
-     * the member AST gathering every node family the AST-based detectors
-     * (here and in SolidAnalyzer) query.  Document order matches the
-     * NodeFinder traversals this replaced, so every per-bucket scan sees
-     * the same sequence it used to.
+     * The single collecting walk (output-042), memoized per run since
+     * output-S13: one pre-order descent of the member AST gathering
+     * every node family the AST-based detectors (here and in
+     * SolidAnalyzer) query.  Document order matches the NodeFinder
+     * traversals this replaced, so every per-bucket scan sees the same
+     * sequence it used to — and a memo hit serves the very same
+     * MemberFacts a fresh walk would build for this exact object
+     * (public signature and returned values unchanged; only the walk
+     * count dropped).  Outside any window (no recognizer constructed
+     * yet, e.g. library callers) every read computes fresh and
+     * attaches nothing, byte-identical to pre-memo behavior.
      */
     public static function collectFacts(Node $memberAst): MemberFacts
     {
+        $memo = self::$factsMemo;
+        if ($memo === null) {
+            return self::computeFacts($memberAst);
+        }
+        $facts = $memo[$memberAst] ?? null;
+        if ($facts !== null) {
+            return $facts;
+        }
+        $facts            = self::computeFacts($memberAst);
+        $memo[$memberAst] = $facts;
+        return $facts;
+    }
+
+    /**
+     * The walk itself — the ONLY place gather() runs, and the ONLY
+     * place the facts walk counter increments.
+     */
+    private static function computeFacts(Node $memberAst): MemberFacts
+    {
+        self::$factsWalkCount++;
+
         $nodes = [];
         self::gather($memberAst, $nodes);
 

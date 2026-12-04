@@ -29,6 +29,14 @@ use PhpParser\Node;
  * (document order preserved) rather than the lower-cased
  * MemberFacts::methodNames() roster, because camelCase word
  * boundaries only exist before lower-casing.
+ *
+ * Since output-S13 that collector call is free here: the report-run
+ * facts memo (keyed by AST identity, opened when the run constructs
+ * its PatternRecognizer) means violatesSrp reads the very MemberFacts
+ * tag() already collected, so a member AST is walked ONCE per run
+ * across the two consumers instead of twice.  This class remains the
+ * ONLY external call site of collectFacts; the memo is invisible to
+ * it by design.
  */
 final class SolidAnalyzer implements ArchitecturalAnalyzer
 {

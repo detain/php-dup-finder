@@ -10,6 +10,8 @@ use PhpParser\Node\Name;
 use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt\Function_;
 use PHPUnit\Framework\TestCase;
+use Phpdup\Architecture\Analyzers\SolidAnalyzer;
+use Phpdup\Architecture\Finding;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
@@ -551,6 +553,117 @@ final class PatternRecognizerTest extends TestCase
         $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
         (new PatternRecognizer())->tag($cluster);
         $this->assertNotContains('validation-chain', $cluster->patternTags);
+    }
+
+    // ---------------------------------------------------------------
+    // output-S13: run-scoped facts memo (php-dup-finder-output-014) —
+    // one collectFacts walk per member AST across tag() and
+    // SolidAnalyzer, keyed by AST identity, reset per run.
+    // ---------------------------------------------------------------
+
+    public function testTagThenSolidAnalyzerWalksEachMemberAstOnce(): void
+    {
+        // Body mixes a persistence verb (query) and a side-effect verb
+        // (notify) so violatesSrp actually reaches collectFacts; the
+        // same member is listed twice so tag() itself would double-walk
+        // without the memo.  Both arms are non-vacuous only because
+        // the pre-memo walk counts are the documented 2 and 3.
+        $blocks  = $this->blocksFromCode(
+            '<?php function both($db, $bus) { $db->query("SELECT id FROM t"); $bus->notify($x); return 1; }'
+        );
+        $m       = $blocks[0];
+        $this->assertNotNull($m->ast);
+        $cluster = new Cluster('TEST', [$m, $m], 1.0, false);
+
+        $recognizer = new PatternRecognizer(); // constructing opens a fresh window
+        $this->assertSame(0, PatternRecognizer::factWalks(), 'constructor opens a zeroed window');
+
+        $recognizer->tag($cluster);
+        $this->assertSame(1, PatternRecognizer::factWalks(),
+            'tag() walks the one distinct member AST once even though the member repeats (pre-memo: 2)');
+
+        $findings = (new SolidAnalyzer())->analyze($cluster);
+        $this->assertSame(1, PatternRecognizer::factWalks(),
+            'SolidAnalyzer rides the memo: zero extra walks for ASTs tag() already collected (pre-memo: 2)');
+        $codes = array_map(static fn (Finding $f): string => $f->code, $findings);
+        $this->assertContains('srp-mixed-concerns', $codes,
+            'guard: SRP really fired, so violatesSrp demonstrably reached collectFacts');
+    }
+
+    public function testDistinctMemberAstsNeverAlias(): void
+    {
+        // Identity keys: two DIFFERENT trees must stay two walks — the
+        // memo may dedupe readers, never collide members.
+        $a = $this->blocksFromCode('<?php function one($x) { return "one"; }');
+        $b = $this->blocksFromCode('<?php function two($y) { $h->post("https://x.example/u"); return $y; }');
+        $this->assertNotNull($a[0]->ast);
+        $this->assertNotNull($b[0]->ast);
+        $cluster = new Cluster('TEST', [$a[0], $b[0]], 1.0, false);
+
+        $recognizer = new PatternRecognizer();
+        $recognizer->tag($cluster);
+        $this->assertSame(2, PatternRecognizer::factWalks(),
+            'distinct member ASTs are distinct memo keys');
+    }
+
+    public function testOpenWindowServesTheIdenticalFactsInstance(): void
+    {
+        $blocks = $this->blocksFromCode('<?php function f($d) { $d->exec("DELETE FROM t"); return 1; }');
+        $ast    = $blocks[0]->ast;
+        $this->assertNotNull($ast);
+
+        PatternRecognizer::beginRun();
+        $first = PatternRecognizer::collectFacts($ast);
+        $again = PatternRecognizer::collectFacts($ast);
+
+        $this->assertSame($first, $again, 'same AST in-window serves the very same struct');
+        $this->assertSame(1, PatternRecognizer::factWalks(), 'the second read never walked');
+    }
+
+    public function testBeginRunInvalidatesEveryStaleEntry(): void
+    {
+        // The watch-cycle law: a new run must NOT serve the previous
+        // run's memo — and the recomputed facts must equal it value-
+        // for-value (the memo is a cache, not a transform).
+        $blocks = $this->blocksFromCode('<?php function f($d) { $d->exec("DELETE FROM t"); return 1; }');
+        $ast    = $blocks[0]->ast;
+        $this->assertNotNull($ast);
+
+        PatternRecognizer::beginRun();
+        $runOne = PatternRecognizer::collectFacts($ast);
+        $this->assertSame(1, PatternRecognizer::factWalks());
+
+        PatternRecognizer::beginRun();
+        $this->assertSame(0, PatternRecognizer::factWalks(), 'beginRun zeroes the seam counter');
+        $runTwo = PatternRecognizer::collectFacts($ast);
+        $this->assertSame(1, PatternRecognizer::factWalks(),
+            'the fresh window recomputes instead of leaking the old entry');
+        $this->assertNotSame($runOne, $runTwo, 'no object survives the window swap');
+        $this->assertSame($runOne->strings, $runTwo->strings, 'recomputed value-identical (strings)');
+        $this->assertSame($runOne->methodNames(), $runTwo->methodNames(), 'recomputed value-identical (method names)');
+        $this->assertSame($runOne->hasConcat, $runTwo->hasConcat, 'recomputed value-identical (concat flag)');
+    }
+
+    public function testReloadedAstObjectIsANewKeyNotTheOldFacts(): void
+    {
+        // Block::$ast is public-mutable; a lazy reload re-attaches a
+        // DIFFERENT tree object (BlockAstLoader::resolve parses fresh).
+        // The entry for the retired tree must never answer for its
+        // replacement — even while both are alive in the same window.
+        $old = $this->blocksFromCode('<?php function f() { return "one"; }')[0]->ast;
+        $new = $this->blocksFromCode('<?php function f() { return "two"; }')[0]->ast;
+        $this->assertNotNull($old);
+        $this->assertNotNull($new);
+
+        PatternRecognizer::beginRun();
+        $factsOld = PatternRecognizer::collectFacts($old);
+        $block    = $this->blocksFromCode('<?php function f() { return "one"; }')[0];
+        $block->ast = $new; // the reload ride: same Block, different AST object
+
+        $factsNew = PatternRecognizer::collectFacts($block->ast);
+        $this->assertNotSame($factsOld, $factsNew, 'a replaced AST object is a new key');
+        $this->assertSame(['one'], $factsOld->strings, 'retired tree keeps its own facts');
+        $this->assertSame(['two'], $factsNew->strings, 'the live reload walks its own bytes');
     }
 
     private function blockWithDbCall(string $funcName, string $table): Block
