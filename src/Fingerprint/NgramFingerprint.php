@@ -35,18 +35,39 @@ use Phpdup\Util\IdentifierIds;
  * of php-dup-finder-engine-034, landed value-preserving in engine-S33;
  * see windows() for the byte-algebra argument and the handoff law
  * (item 7.1 hoisted the roll mint out of fingerprint() verbatim).
+ *
+ * Since engine-S28 (php-dup-finder-engine-030) the stamp fold and the
+ * mode-gated strip run AS THE ROLLING PASS READS tokens — one closure,
+ * one pass from the raw stream to the gram digests. Before the fusion
+ * fingerprint() copied the whole stream once for foldStamps and a
+ * second time for strip (two full array allocations per block) before
+ * the join; the element-wise composition strip(fold(t)) is unchanged,
+ * only the intermediate arrays are gone.
  */
 final class NgramFingerprint
 {
     /**
      * Gram width. Declared (not promoted) so the type can carry the
-     * constructor's own floor: every window arithmetic in fingerprint()
-     * indexes with `$i + $this->n`, and only a proven non-negative
-     * offset is a legal list index.
+     * constructor's own floor: every window arithmetic indexes with
+     * `$i + $n`, and only a proven non-negative offset is a legal list
+     * index.
      *
      * @var int<2, max>
      */
     private readonly int $n;
+
+    /**
+     * Per-element fold applied by the rolling pass as it reads tokens
+     * (engine-S28 fold-on-read). Built once at construction from the
+     * mode: the stamp fold runs in BOTH numbering modes (Engine-S02a —
+     * a name stamp carries identifier identity, not tier information);
+     * the counter strip is the mode-gated item-1.1 knob. The
+     * unnumbered closure composes them in exactly the sequence the two
+     * standalone array_map lanes used to run: strip(fold(t)).
+     *
+     * @var \Closure(string): string
+     */
+    private readonly \Closure $tokenFold;
 
     public function __construct(
         int $n = 5,
@@ -64,6 +85,9 @@ final class NgramFingerprint
             throw new \InvalidArgumentException('n must be >= 2');
         }
         $this->n = $n;
+        $this->tokenFold = $unnumbered
+            ? static fn(string $token): string => IdentifierIds::strip(IdentifierIds::foldStamps($token))
+            : static fn(string $token): string => IdentifierIds::foldStamps($token);
     }
 
     /**
@@ -156,21 +180,15 @@ final class NgramFingerprint
         // pre-S33 path: the same list<string> from the same serializer.
         $tokens = SubtreeHasher::takeCanonicalStream($node)
             ?? AstSerializer::tokens($node);
-        // Engine-S02a name stamps (`__CALL_send`) carry identifier
-        // identity, not tier information: aggressive mode's similarity
-        // contract has always been vocabulary-agnostic, so the fold
-        // applies in BOTH numbering modes (the exact tier is the one
-        // that went name-honest). Counter un-numbering below stays the
-        // mode-gated item-1.1 knob.
-        $tokens = array_map([IdentifierIds::class, 'foldStamps'], $tokens);
-        if ($this->unnumbered) {
-            // Coarsening the identifier alphabet can only merge gram keys
-            // (multiset Jaccard is monotone under token identification),
-            // which is the whole point of item 1.1. Numbered mode never
-            // touches the array → byte-identical grams.
-            $tokens = array_map([IdentifierIds::class, 'strip'], $tokens);
-        }
-        return $this->bagFromStream($tokens);
+        // engine-S28 (php-dup-finder-engine-030): no standalone fold
+        // copies here any more — $this->tokenFold runs fold (both
+        // modes) and the mode-gated strip element-wise as the rolling
+        // pass reads, so the raw stream goes straight into the join.
+        // Coarsening the identifier alphabet can only merge gram keys
+        // (multiset Jaccard is monotone under token identification),
+        // which is the whole point of item 1.1; numbered mode never
+        // strips → byte-identical grams.
+        return $this->bagFromStream($tokens, $this->tokenFold);
     }
 
     /**
@@ -203,25 +221,33 @@ final class NgramFingerprint
      * tier's harvest seeds and text bags — engine-034's byte-algebra
      * argument (see below) holds verbatim for any token content.
      *
+     * Optional fold-on-read (engine-S28, php-dup-finder-engine-030):
+     * $onRead is applied to each token as the pass reads it — before
+     * its length feeds the offset table, before its bytes enter the
+     * join — and NEVER to the <EOS> pad sentinels. The result is
+     * identical to pre-mapping the whole array:
+     *   windows($t, $n, $f) === windows(array_map($f, $t), $n)
+     * because the fold preserves element count and the offset walk
+     * measures post-fold bytes either way. Fingerprinters pass their
+     * stamp fold through here so a block's raw token stream is read
+     * exactly once; null (the token tier, harvest seeds) keeps the
+     * stream verbatim, as item 7.1 requires.
+     *
      * @param list<string> $tokens
      * @param int<2, max>  $n
+     * @param \Closure(string): string|null $onRead per-token fold applied on read
      * @return list<string> xxh64 digest per window, in stream order
      */
-    public static function windows(array $tokens, int $n): array
+    public static function windows(array $tokens, int $n, ?\Closure $onRead = null): array
     {
         if ($n < 2) {
             throw new \InvalidArgumentException('n must be >= 2');
         }
-        $count = count($tokens);
-        if ($count < $n) {
-            // pad with sentinels so very short blocks still produce ngrams
-            $tokens = array_pad($tokens, $n, '<EOS>');
-            $count  = $n;
-        }
         // Roll-window gram minting (engine-S33, engine-034's second
-        // half): join the stream ONCE and cut every window out of it,
-        // instead of paying an array_slice plus an n-element implode per
-        // gram. The bytes are identical by pure byte algebra —
+        // half; S28's fold rides this same walk): join the stream ONCE
+        // and cut every window out of it, instead of paying an
+        // array_slice plus an n-element implode per gram. The bytes are
+        // identical by pure byte algebra —
         //   substr(implode($sep, $tokens), $start[$i],
         //        $start[$i + $n] - $start[$i] - $sepLen)
         //     === implode($sep, array_slice($tokens, $i, $n))
@@ -235,23 +261,50 @@ final class NgramFingerprint
         // {@see \Phpdup\Tests\Unit\Fingerprint\NgramFingerprintTest::legacyBag()}
         // over the fixtures and a seeded generated corpus.
         //
+        // The join itself now accumulates token-by-token (append form:
+        // every written cell carries its separator, the extra trailing
+        // separator byte is outside every slice because $start[count]
+        // keeps the pre-S28 value — virtual trailing cell — and the
+        // window length subtracts $sepLen), which is what lets the fold
+        // happen at read time instead of in a copied intermediate array.
+        //
         // What this removes is the per-gram overhead: one n-slot array
         // allocation (n zval copies) plus implode's element walk, G
         // times per block, replaced by one O(1)-per-token offset pass
-        // and one memcpy per gram. The hash() call still dominates the
-        // loop; the win is the walk-sharing above and these G dropped
-        // allocations — measured and disclosed in the step's report
-        // (engine-034's 20-40% preprocess-CPU estimate is a claim to
-        // check, not to assert).
+        // and one memcpy per gram — and, since S28, two full-stream
+        // array copies per block. The hash() call still dominates the
+        // loop; the win is the walk-sharing above, these G dropped
+        // allocations, and the dropped folds — measured and disclosed
+        // in the step's report (engine-034's 20-40% preprocess-CPU
+        // estimate is a claim to check, not to assert).
         $sep    = Delimiters::NGRAM_SEP;
         $sepLen = strlen($sep);
-        $stream = implode($sep, $tokens);
+        $eos    = '<EOS>';
+        $eosLen = strlen($eos) + $sepLen;
+
+        $stream = '';
         /** @var list<int> $start byte offset of token $k; sentinel at index $count */
         $start  = [];
         $offset = 0;
         foreach ($tokens as $token) {
+            if ($onRead !== null) {
+                $token = $onRead($token);
+            }
             $start[]  = $offset;
+            $stream  .= $token . $sep;
             $offset  += strlen($token) + $sepLen;
+        }
+        $count = count($start);
+        if ($count < $n) {
+            // pad with sentinels so very short blocks still produce ngrams
+            // (the fold never rewrites a pad — the old shape padded after
+            // mapping too, so the sentinel bytes are identical here)
+            do {
+                $start[]  = $offset;
+                $stream  .= $eos . $sep;
+                $offset  += $eosLen;
+                $count++;
+            } while ($count < $n);
         }
         $start[] = $offset;
 
@@ -272,12 +325,15 @@ final class NgramFingerprint
      * --low-memory. Reached only through fingerprint()/fingerprintTokens()
      * so the Node path and the token path can never drift apart.
      *
-     * @param list<string> $tokens already-normalized stream
+     * @param list<string>                $tokens already-normalized stream
+     * @param \Closure(string): string|null $onRead fold-on-read for the
+     *                                            rolling pass (engine-S28);
+     *                                            null = verbatim stream
      * @return array<string|int,int>
      */
-    private function bagFromStream(array $tokens): array
+    private function bagFromStream(array $tokens, ?\Closure $onRead = null): array
     {
-        $keys = self::windows($tokens, $this->n);
+        $keys = self::windows($tokens, $this->n, $onRead);
 
         $bag = [];
         foreach ($keys as $key) {

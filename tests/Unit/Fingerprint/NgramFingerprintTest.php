@@ -72,10 +72,13 @@ final class NgramFingerprintTest extends TestCase
      * This is the byte-identity oracle the interning leg ships against;
      * the /tmp/opencode/engine-S18b-lane parity probe ran the same
      * comparison against the real pre-commit class over 8,614 blocks.
-     * With $unnumbered the oracle mirrors the live mode knob's strip
-     * step (src/Fingerprint/NgramFingerprint.php:140-146 — foldStamps
-     * first, then IdentifierIds::strip), so the unnumbered species of
-     * the interning pin is fenced here, not only in the /tmp probe
+     * With $unnumbered the oracle mirrors the live mode knob's fold
+     * (the Engine-S02a stamp fold first, then IdentifierIds::strip;
+     * since engine-S28 the live class runs this composition
+     * fold-on-read inside windows(), while this oracle deliberately
+     * keeps the standalone two-map shape it froze — the differential
+     * IS the fusion pin). The unnumbered species of the interning pin
+     * is fenced here, not only in the /tmp probe
      * (engine-S18b review r1, LOW-1).
      *
      * @return array<string,int>
@@ -444,6 +447,105 @@ final class NgramFingerprintTest extends TestCase
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // engine-S28 — fold-on-read fusion (php-dup-finder-engine-030)
+    // ------------------------------------------------------------------
+
+    public function testFoldOnReadWindowsAreIdenticalToTheTwoMapBuild(): void
+    {
+        // The acceptance differential for the fusion: the pre-S28 build
+        // (standalone foldStamps array_map, then strip array_map in
+        // unnumbered mode, then the fold-free rolling pass) vs the
+        // fused rolling pass (fold applied per token as it is read),
+        // over the fixture + generated corpus in every width. A pad,
+        // fold-composition, or offset-table drift reddens here first;
+        // the bag-level twin of this claim is the existing
+        // legacyBag() differential (testRollWindowBags…), whose oracle
+        // literally IS the old two-map shape.
+        $fold = static fn(string $t): string => \Phpdup\Util\IdentifierIds::foldStamps($t);
+        $both = static fn(string $t): string => \Phpdup\Util\IdentifierIds::strip(
+            \Phpdup\Util\IdentifierIds::foldStamps($t),
+        );
+        $checked = 0;
+        foreach ($this->s33CorpusNodes() as $node) {
+            $tokens = AstSerializer::tokens($node);
+            foreach ([false, true] as $unnumbered) {
+                $f = $unnumbered ? $both : $fold;
+                foreach ([2, 3, 5, 7] as $n) {
+                    $this->assertSame(
+                        NgramFingerprint::windows(array_map($f, $tokens), $n),
+                        NgramFingerprint::windows($tokens, $n, $f),
+                        'fold-on-read drifted from the two-map build (n=' . $n
+                            . ' unnumbered=' . var_export($unnumbered, true) . ')',
+                    );
+                    ++$checked;
+                }
+            }
+        }
+        $this->assertGreaterThan(400, $checked, 'fusion differential corpus collapsed');
+    }
+
+    public function testFoldOnReadIdentityHoldsForAdversarialMapperAndPadding(): void
+    {
+        // windows() keeps one formula for ANY content (item 7.1), so the
+        // fusion identity must survive mappers that resize tokens, drop
+        // in separators, and even rewrite the literal '<EOS>' — the pad
+        // sentinels are the ONE thing the mapper never sees, and the
+        // sub-window cases (len < n) prove the pad skips it: the mapper
+        // maps '<EOS>' to 'X', so a fused pass that folded its own pad
+        // would mint different digests than pre-map-then-pad.
+        $mapper = static function (string $t): string {
+            if ($t === '<EOS>') {
+                return 'X';
+            }
+            if ($t === '') {
+                return '<EOS>';
+            }
+            if (strlen($t) > 40) {
+                return 'shrunk';
+            }
+            return $t . $t;
+        };
+        $pool = [
+            'a', '', 'notify@x.org', 'x' . Delimiters::NGRAM_SEP . 'y', '<EOS>',
+            "\xC3\x28", 'id:__V2', str_repeat('t', 70), '🌯tail',
+        ];
+        mt_srand(20261204);
+        for ($case = 0; $case < 300; $case++) {
+            $tokens = [];
+            $len    = mt_rand(0, 12);
+            for ($k = 0; $k < $len; $k++) {
+                $tokens[] = $pool[mt_rand(0, count($pool) - 1)];
+            }
+            foreach ([2, 3, 5, 7] as $n) {
+                $this->assertSame(
+                    NgramFingerprint::windows(array_map($mapper, $tokens), $n),
+                    NgramFingerprint::windows($tokens, $n, $mapper),
+                    'fold-on-read identity broke on adversarial content',
+                );
+            }
+        }
+    }
+
+    public function testFingerprintCarriesNoStandaloneFoldCopies(): void
+    {
+        // Acceptance shape pin: the two full-stream array_map copies
+        // (and the array_pad the fused pad replaced) are gone from the
+        // class — comments stripped, code only. The fold itself must
+        // survive fused, not deleted: strip∘fold still runs per token.
+        $file = (new \ReflectionClass(NgramFingerprint::class))->getFileName();
+        $this->assertIsString($file);
+        $src = php_strip_whitespace($file);
+        $this->assertStringNotContainsString('array_map(', $src,
+            'a standalone token-map copy returned to NgramFingerprint (engine-030 regression)');
+        $this->assertStringNotContainsString('array_pad(', $src,
+            'the fused rolling pad regressed back to a copying array_pad');
+        $this->assertStringContainsString('IdentifierIds::foldStamps', $src,
+            'non-vacuity: the stamp fold must still run — fused, not dropped');
+        $this->assertStringContainsString('IdentifierIds::strip', $src,
+            'non-vacuity: the mode-gated strip must still run — fused, not dropped');
     }
 
     /**
