@@ -13,6 +13,8 @@ use Phpdup\Pipeline\Stages\RefactorStage;
 use Phpdup\Pipeline\Stages\ReportStage;
 use Phpdup\Pipeline\Stages\ScanningStage;
 use Phpdup\Reporting\JsonReporter;
+use Phpdup\Reporting\ReportWriteException;
+use Phpdup\Reporting\WritesReportFile;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\NullOutput;
 
@@ -232,6 +234,132 @@ final class ReportStageTest extends TestCase
             }
             @rmdir($cacheDir);
         }
+    }
+
+    /**
+     * once-S37 (php-dup-finder-once-061): the clusters.list refresh leg
+     * rides the loud WritesReportFile venue. Uncreatable cache dir — its
+     * name is held by a regular file, so mkdir can never succeed, for
+     * root or anyone else — must surface as a named refusal instead of
+     * a run that prints its verdict over a side-list that was never
+     * written. The historic @-suppressed pair returned quietly here.
+     */
+    public function testClusterIdCacheUncreatableDirSurfacesInsteadOfFalseSuccess(): void
+    {
+        $base     = sys_get_temp_dir() . '/phpdup_s37_file_' . uniqid();
+        $cacheDir = $base . '/cache';
+        try {
+            $state = $this->runPipelineToReport(
+                __DIR__ . '/../../../Fixtures/sql',
+                $cacheDir,
+                Config::defaults([])->exclude,
+                exactOnly: true,
+            );
+            $this->assertFileExists($cacheDir . '/clusters.list', 'precondition: ids are recorded');
+
+            // Hostile disk shape: swap the cache dir for a plain file.
+            @unlink($cacheDir . '/clusters.list');
+            @rmdir($cacheDir);
+            file_put_contents($cacheDir, 'a file wearing the cache dir name');
+
+            try {
+                (new ReportStage(limit: 50, showStats: false))->run($state, new NullOutput());
+                $this->fail('a refused cache dir must surface, not pass for a written list');
+            } catch (ReportWriteException $failure) {
+                $this->assertStringContainsString($cacheDir, $failure->getMessage());
+                $this->assertStringContainsString('creating directory', $failure->getMessage());
+            }
+        } finally {
+            // Clear either shape of the trap: dir-with-list (pre-swap) or plain file (post-swap).
+            foreach (glob($cacheDir . '/*') ?: [] as $c) {
+                @unlink($c);
+            }
+            @rmdir($cacheDir);
+            @unlink($cacheDir);
+            @rmdir($base);
+        }
+    }
+
+    /**
+     * once-S37, the DAC shape: an existing stale clusters.list that cannot
+     * be opened for writing (0400 under a writable dir) must throw through
+     * the venue's byte accounting — the "unwritable target surfaces the
+     * failure instead of a false success" acceptance pin. Skipped for root
+     * (root bypasses DAC), the posture WritesReportFileTest already keeps.
+     */
+    public function testClusterIdCacheUnwritableListFileSurfacesFailure(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('root bypasses DAC: a chmod-0400 list stays writable');
+        }
+        $base     = sys_get_temp_dir() . '/phpdup_s37_ro_' . uniqid();
+        $cacheDir = $base . '/cache';
+        $listPath = $cacheDir . '/clusters.list';
+        try {
+            $state = $this->runPipelineToReport(
+                __DIR__ . '/../../../Fixtures/sql',
+                $cacheDir,
+                Config::defaults([])->exclude,
+                exactOnly: true,
+            );
+            $this->assertFileExists($listPath, 'precondition: ids are recorded');
+
+            // Stale the bytes (the rewrite must be attempted), then refuse it.
+            file_put_contents($listPath, "STALE-OLD-ID\n");
+            chmod($listPath, 0o400);
+
+            try {
+                (new ReportStage(limit: 50, showStats: false))->run($state, new NullOutput());
+                $this->fail('an unwritable clusters.list must surface, not pass for a written list');
+            } catch (ReportWriteException $failure) {
+                $this->assertStringContainsString($listPath, $failure->getMessage());
+                $this->assertStringContainsString('Permission denied', $failure->getMessage());
+            }
+        } finally {
+            @chmod($listPath, 0o600);
+            foreach (glob($cacheDir . '/*') ?: [] as $c) {
+                @unlink($c);
+            }
+            @rmdir($cacheDir);
+            @rmdir($base);
+        }
+    }
+
+    /**
+     * once-S37 acceptance grep-ban pinned as a test: no @-suppressed
+     * file write survives anywhere on the report surface (pipeline stages
+     * + reporters), and ReportStage composes the one venue that replaces
+     * them. Read probes stay outside the ban on purpose: the swallowed-
+     * success class this step kills lives in the write leg.
+     */
+    public function testNoSuppressedFileWritesSurviveOnTheReportSurface(): void
+    {
+        $this->assertContains(WritesReportFile::class, class_uses(ReportStage::class));
+
+        $root      = dirname(__DIR__, 4);
+        $needle    = '@' . 'file_put_contents';
+        $offenders = [];
+        foreach ([$root . '/src/Pipeline/Stages', $root . '/src/Reporting'] as $dir) {
+            $walker = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+            );
+            /** @var \SplFileInfo $file */
+            foreach ($walker as $file) {
+                if (!$file->isFile() || $file->getExtension() !== 'php') {
+                    continue;
+                }
+                $source = file_get_contents($file->getPathname());
+                $this->assertIsString($source);
+                if (str_contains($source, $needle)) {
+                    $offenders[] = $file->getPathname();
+                }
+            }
+        }
+        $this->assertSame(
+            [],
+            $offenders,
+            'report-surface writes must route through the WritesReportFile venue (once-S37)',
+        );
     }
 
     /**

@@ -40,6 +40,7 @@ use Phpdup\Reporting\ScanWindow;
 use Phpdup\Reporting\SourceTextStore;
 use Phpdup\Reporting\TimeseriesReporter;
 use Phpdup\Reporting\ThemeAnalyzer;
+use Phpdup\Reporting\WritesReportFile;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -90,6 +91,12 @@ use Symfony\Component\Console\Output\OutputInterface;
  */
 final class ReportStage implements CooperativeStageInterface
 {
+    /**
+     * once-S37 (php-dup-finder-once-061): the stage's own clusters.list
+     * refresh rides the same loud-writing venue as every report sink.
+     */
+    use WritesReportFile;
+
     /**
      * Wall-clock window a reporting unit may run before the stage offers a
      * repaint to its driver. 25 ms bounds each pump well inside the 500 ms
@@ -1007,6 +1014,18 @@ final class ReportStage implements CooperativeStageInterface
      * unchanged. A stale non-empty list IS still aged out: the empty
      * payload differs from it and lands as a truncate.
      *
+     * once-S37 (php-dup-finder-once-061): the truncate/refresh leg sinks
+     * through the shared {@see WritesReportFile} venue, exactly like every
+     * other report writer. The historic suppressed `@mkdir` + unchecked
+     * raw-write pair reported success over a disk that took
+     * none of the bytes — the side-list silently vanished while the run
+     * printed its verdict. A refused directory or a short write now
+     * raises {@see \Phpdup\Reporting\ReportWriteException} naming the
+     * target, and the stage stops loudly instead of succeeding falsely.
+     * The compare-probe reads above stay @-suppressed on purpose: their
+     * only job is seeding the skip decision, and any read miss that
+     * matters is re-surfaced by the loud write leg beneath it.
+     *
      * @param list<\Phpdup\Clustering\Cluster> $clusters
      */
     private function writeClusterIdCache(string $cacheDir, array $clusters): void
@@ -1021,14 +1040,11 @@ final class ReportStage implements CooperativeStageInterface
         $path = $cacheDir . '/clusters.list';
         $current = @is_file($path) ? @file_get_contents($path) : null;
         if ($current === $payload) {
-            return;
+            return; // content-skip (shell-S40): nothing to rewrite
         }
         if ($current === null && $payload === '') {
-            return;
+            return; // never recorded, nothing to record (shell-S40)
         }
-        if (!@is_dir($cacheDir) && !@mkdir($cacheDir, 0o775, true)) {
-            return;
-        }
-        @file_put_contents($path, $payload);
+        $this->writeFile($path, $payload);
     }
 }
