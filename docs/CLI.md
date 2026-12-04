@@ -4,7 +4,7 @@ Standalone reference for every flag and sub-command in `bin/phpdup`.
 The high-level walkthroughs live in the project [README](../README.md);
 this file is the look-up table.
 
-The flag rows in this file are kept in mechanical parity with the live argv roster by `tests/Unit/Cli/DocFlagParityTest.php`: a registered flag with no row here, or a token here that never registers, fails the test.
+The flag rows in this file are kept in mechanical parity with the live argv roster by `tests/Unit/Cli/DocFlagParityTest.php`: a registered flag with no row here, or a token here that never registers, fails the test. One exception set is stated rather than hidden: the argv-deferral list `DocFlagParityTest::DEFERRED_ARGV_ROWS` — documented tokens whose `Command.php` registration has not landed yet, currently just `--ml-pair-allow-private` — passes the second rule by design, and each entry is decay-pinned: the belt fails if a deferred token registers but stays on the list, or if a still-deferred token loses its row.
 
 ```
 Usage:
