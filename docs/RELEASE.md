@@ -6,6 +6,11 @@ introduced by the once-S05 rebuild (php-dup-finder-once-005): every check
 **fails closed** — a placeholder key, a missing manifest, or a tampered
 artifact aborts the install with an explicit error instead of passing.
 
+The signing scheme described here is the **interim symmetric (HMAC) one**;
+the end design is the asymmetric ed25519 wire-up recorded in "Signing
+roadmap". No step in this document ever puts the signing secret into
+shipped bytes — doing so was the flaw php-dup-finder-once-027 names.
+
 ## Overview
 
 Each GitHub release published by the workflow attaches six files:
@@ -30,20 +35,25 @@ The manifest shape (schema 1):
 }
 ```
 
-## Current publication status (once-S12, 2026-11-22)
+## Current publication status (last verified against api.github.com 2026-12-04)
 
-Verified against `api.github.com` the day this section was written:
+Verified against `api.github.com` the day this section was last re-checked:
 
 - **No tag has been published through this workflow chain yet.** The only
   release, `v1.0.0`, predates the once-S05 signing rebuild and carries **no
-  assets** — so the README's `releases/latest/download/phpdup.phar` (and
-  `.sha256`) URLs currently return HTTP 404. They start working with the
-  first `v*` tag pushed once the `HMAC_SECRET_KEY` secret is configured (the
-  sign step refuses to run without it, so no gate-clean release — and no
-  assets — exists until then). Note that until the `VERIFICATION_KEY`
-  constant *also* carries the real key (owner action below), a published
-  phar installs fine but later live `self:update` runs still refuse on the
-  placeholder key.
+  assets** (the live API still answers `"assets": []`) — so the README's
+  `releases/latest/download/phpdup.phar` (and `.sha256`) URLs currently
+  return HTTP 404. They start working with the first `v*` tag pushed once
+  the `HMAC_SECRET_KEY` secret is configured (the sign step refuses to run
+  without it, so no gate-clean release — and no assets — exists until
+  then). The gate needs no key in the tree: the real secret reaches it only
+  through the `PHPDUP_UPDATE_VERIFICATION_KEY` step env (below). A
+  published phar then installs fine, but later live `self:update` runs
+  refuse on the compiled placeholder key **by design** — under the interim
+  symmetric scheme there is no key-safe way to lift that refusal, and
+  hand-editing the secret into the constant is the withdrawn path
+  (php-dup-finder-once-027). The ed25519 wire-up in "Signing roadmap" is
+  what makes live updates verify safely.
 - `phpdup self:update` against an asset-less release reports the missing
   `phpdup.phar` asset and exits 1 — honest refusal, not a client bug.
 - **`composer require --dev detain/php-dup-finder` does not resolve** from a
@@ -71,7 +81,11 @@ Verified against `api.github.com` the day this section was written:
    - Verifies the staged artifacts through the real `UpdateCommand` code path
      (offline mode below): good artifact → exit 0; tampered copy → exit 1;
      unset (placeholder) key → exit 1. The `publish` job only runs when all
-     three legs hold.
+     three legs hold. The two key-carrying legs receive the signing secret
+     via the `PHPDUP_UPDATE_VERIFICATION_KEY` step env, so the gate proves
+     sign↔verify agreement with the real secret **without** the secret ever
+     being compiled into shipped bytes; the placeholder leg deliberately
+     runs *without* the override to pin the refusal.
 
 3. **Verification** (`phpdup self:update`):
    - Fetches the release metadata, then downloads `phpdup.phar`,
@@ -166,27 +180,42 @@ no external dial).
 
 ## Setting Up HMAC_SECRET_KEY
 
-> **Status (once-S05 era):** the `VERIFICATION_KEY` constant in
-> `src/Cli/UpdateCommand.php` still ships the build placeholder, so every
-> live verification **refuses by design** until the release manager performs
-> the owner key action below. The **asymmetric (minisign/ed25519) migration —
-> generating the real keypair and its secret custody — is an open OWNER
-> action**; see "Security notes".
+> **Status (interim symmetric scheme):** the `VERIFICATION_KEY` constant in
+> `src/Cli/UpdateCommand.php` ships the build placeholder in the tracked
+> tree, so every live verification **refuses by design** — and that is the
+> honest posture, not a gap to close by hand. An earlier revision of this
+> document instructed the release manager to write the real secret into
+> that constant; that instruction is **withdrawn** (php-dup-finder-once-027
+> / REL-01): `build-phar.php` packs `src/` with plain uncompressed
+> `addFile` calls and the release build runs the builder without any
+> `--compress` flag, so a compiled secret is strings-extractable from every
+> shipped phar and turns every installer into an authority that can mint
+> valid manifests. The safe path to live verification is the asymmetric
+> migration in "Signing roadmap"; until it lands, configure the secret
+> **workflow-side only**.
 
 1. Go to **Settings → Secrets and variables → Actions** in the repository.
-2. Add repository secret `HMAC_SECRET_KEY`. Value: a long random string.
-   **Whatever string you store here is exactly what must go into
-   `VERIFICATION_KEY` below — raw, identical bytes, no encoding either side.**
-3. Replace the placeholder in `src/Cli/UpdateCommand.php`:
-   ```php
-   private const VERIFICATION_KEY = '<the exact HMAC_SECRET_KEY string>';
-   ```
+2. Add repository secret `HMAC_SECRET_KEY`. Value: a long random string
+   (e.g. `openssl rand -hex 32`). The workflow consumes it **raw, with no
+   encoding either side**, and only in two places: the sign step and the
+   two key-carrying legs of the round-trip gate (the gate's
+   placeholder-refusal leg deliberately runs without it).
+3. Leave `VERIFICATION_KEY` at its placeholder. The placeholder string
+   itself (`REPLACE_WITH_REAL_PUBLIC_KEY`) names the end state: under the
+   ed25519 roadmap the constant is replaced by a **public** key —
+   something that is safe to ship — never by the signing secret.
 4. Tag a release; the round-trip gate proves sign↔verify agreement with the
-   real key **before** `publish` can attach any assets.
+   real key (supplied through `PHPDUP_UPDATE_VERIFICATION_KEY`, never
+   compiled in) **before** `publish` can attach any assets. Live
+   `self:update` keeps its designed refusal until the roadmap lands; a
+   dev/CI rig may opt into verification with the environment override
+   below.
 
 For dev/CI experiments the verification key can also be supplied without a
 rebuild via the environment override `PHPDUP_UPDATE_VERIFICATION_KEY`
-(raw string, same form as the secret).
+(raw string, same form as the secret) — under the interim scheme this is
+the *only* sanctioned way to run verification with a real key, and it is
+what the release workflow's gate legs use.
 
 **Precedence:** a non-empty `PHPDUP_UPDATE_VERIFICATION_KEY` **overrides the
 compiled `VERIFICATION_KEY` constant**; with no override set, the compiled
@@ -198,53 +227,95 @@ silently and CI/dev verdicts stay explainable.
 ## Making a Signed Release
 
 ```bash
-# 1. Ensure HMAC_SECRET_KEY is configured and VERIFICATION_KEY is replaced
-# 2. Tag and push the release
+# 1. Ensure HMAC_SECRET_KEY is configured as a repository secret; the
+#    VERIFICATION_KEY constant stays at its placeholder (see "Setting Up
+#    HMAC_SECRET_KEY" — the secret never enters the tree)
+# 2. Move the version identity with the release: `Util/Version.php::STRING`
+#    must equal the tag's version core — the version-parity job in
+#    .github/workflows/ci.yml fails the build when the two diverge
+# 3. Tag and push the release
 git tag v1.2.3
 git push origin v1.2.3
 # GitHub Actions will then:
 #   - build the PHAR + sha256sum-format checksum sidecar + signed manifest (secret on the SIGN step)
-#   - run the sign -> verify round-trip gate (good / tampered / placeholder legs)
+#   - run the sign -> verify round-trip gate (good / tampered / placeholder legs; real key via step env, never in bytes)
 #   - publish the GitHub release with all six assets only if the gate passed
 ```
 
 ## Key Rotation
 
 1. Generate a new random secret (e.g. `openssl rand -hex 32`).
-2. Update the `HMAC_SECRET_KEY` repository secret **and** the
-   `VERIFICATION_KEY` constant in `src/Cli/UpdateCommand.php` to the identical
-   raw string. Clients still holding key K1 can never verify K2-signed bytes —
-   publish the first K2-compiled release while `HMAC_SECRET_KEY` still holds
-   K1 (the transition release), then switch the secret; installs predating the
-   transition release must be re-installed once out-of-band (rotate by
-   releasing, not by editing).
+2. Replace the `HMAC_SECRET_KEY` repository secret. Nothing in the tracked
+   tree changes — `VERIFICATION_KEY` holds the placeholder before and after
+   the rotation, because the secret is workflow-side only (see "Setting Up
+   HMAC_SECRET_KEY").
 3. Tag and push the new release; the round-trip gate blocks publication if
-   the two sides drifted apart.
+   the sign and verify legs drift apart (both read the same repository
+   secret, so a drift means the swap was half-applied).
+4. Interim-scheme caveats: K1-signed manifests can never verify against K2,
+   and installed clients hold no key to rotate — they hold the placeholder.
+   What must be re-pointed out-of-band: any rig that pinned a real key via
+   `PHPDUP_UPDATE_VERIFICATION_KEY` (set it to the new secret), and any
+   phar produced under the old withdrawn in-source instruction (upgrade or
+   replace it; it still embeds the retired key). Once the "Signing roadmap"
+   lands, private-key rotation becomes a signing-side custody swap whose
+   client-visible half is a public-key release — its exact key-transition
+   design belongs to that step.
+
+## Signing roadmap — the ed25519 wire-up (the final design)
+
+The symmetric scheme documented above is **interim transport protection,
+not the end state**. Treating it as final is what forced this document's
+withdrawn "write the secret into the constant" instruction: no key-safe
+symmetric configuration lets a shipped client verify, because the client
+would carry the very secret that mints valid manifests. The ed25519
+wire-up is recorded here as the follow-up — **its own step when funded** —
+and no workflow or client change is authorised by this document alone.
+
+- Generate an ed25519 keypair in a minisign-shaped envelope. The **public**
+  half compiles into the client (the placeholder constant literally reads
+  `REPLACE_WITH_REAL_PUBLIC_KEY`); the **private** half exists only as the
+  signing job's secret, held in owner-side custody outside the repository
+  and outside every artifact.
+- The sign step emits `ed25519-sign(manifest bytes, PRIVATE_KEY)`; the
+  client verifies with the embedded public half. A shipped phar then
+  carries nothing mintable — reading every byte of an installation confers
+  no signing authority — which closes exactly the gap once-027's raisers
+  (REL-01 / SUPPLY-02) describe.
+- The fail-closed arms (placeholder refusal, tamper refusal, round-trip
+  gate) carry over unchanged. Signature/manifest schema changes travel with
+  that step per the project's schema-bump law — not with this document.
+- Until it lands: treat `self:update` integrity as **transport protection,
+  not publisher authentication**. For a fresh install, download over the
+  browser and compare the sha256 against a value obtained through a second
+  channel; for a live update, the designed placeholder refusal stands.
 
 ## Security Notes — honest limits of the current scheme
 
-- **HMAC is symmetric.** The verification key *is* the signing secret. Once
-  `VERIFICATION_KEY` carries the real key, that key is embedded in every
-  shipped phar (uncompressed `src/` — strings-extractable). The check
-  therefore defends against network/release-storage attackers and torn or
-  replaced downloads, but **anyone who fully reads an installed phar can
-  mint signatures that pass**. This is the residual flaw the finding names
-  "symmetric-secret forging".
-- **The asymmetric migration fixes exactly this**: a minisign/ed25519 keypair
-  whose *public* half compiles into the phar while the private half stays in
-  owner-held CI secret custody (plan shared-resource: `[OWNER: generate
-  asymmetric keypair + secret custody]`). A phar-stub key-separation follow-up
-  is tracked as XP-09 (once-S102 window). Until that lands, treat
-  `self:update` integrity as **transport protection, not publisher
-  authentication** — for a fresh install, download over the browser and
-  compare the sha256 against a value obtained through a second channel.
+- **HMAC is symmetric, and that is structural.** The verification key *is*
+  the signing secret: any configuration in which live verification
+  succeeds under this scheme necessarily places the secret in the shipped
+  bytes (uncompressed `src/` in the phar — strings-extractable), which is
+  precisely why the in-source setup step was withdrawn and why the
+  constant deliberately keeps shipping the placeholder. The check defends
+  against network/release-storage attackers and torn or replaced downloads
+  — today, whenever a real key is supplied per-rig through
+  `PHPDUP_UPDATE_VERIFICATION_KEY` — but **anyone who holds the key can
+  mint signatures that pass** ("symmetric-secret forging", the finding's
+  name). That flaw is unfixable inside a symmetric scheme; "Signing
+  roadmap" is the fix, not a note beside it.
 - The placeholder now **fails closed**: before this rebuild a placeholder key
   plus an unset signing secret combined into releases that "verified" against
   nobody. Now a release whose signature does not verify against a real key
   cannot install, and an unsigned release is loud, opt-in, and dev-only.
-- If the secret is compromised: rotate immediately (above), and note that
-  installed copies still hold the old key — a forced offline upgrade is the
-  only clean remediation until the asymmetric scheme lands.
+- If the secret is compromised: rotate the repository secret (above) and
+  re-release. Live installs hold no key to revoke — they hold the
+  placeholder — but every rig that pinned the key via
+  `PHPDUP_UPDATE_VERIFICATION_KEY`, and every artifact built under the old
+  withdrawn in-source instruction, carries the retired secret and must be
+  re-pointed or replaced out-of-band. Until the roadmap lands, a leaked
+  secret means forgeable manifests: treat it as a release-pipeline
+  incident.
 
 ## Target selection truth (once-S99)
 
