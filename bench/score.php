@@ -21,6 +21,10 @@
  * price. All member paths are canonicalized to corpus-relative form
  * (ground truth is stored relative; tools emit absolute paths).
  *
+ * Runs that bench/run.php poisoned (exit outside the tool's ok set or
+ * a timeout) are excluded from scoring and disclosed with a `[skip]`
+ * line — a crashed tool must not surface as a 0.00-score row (once-S11).
+ *
  * Usage:
  *   php bench/score.php                           # latest run
  *   php bench/score.php bench/results/run-X.json  # specific run
@@ -68,6 +72,16 @@ $calc = new BenchmarkScoreCalculator();
 $scores = [];
 foreach ($run['rows'] as $row) {
     if (($row['corpus'] ?? '') !== 'synthetic-fuzz') {
+        continue;
+    }
+    // once-S11: a poisoned run (error set by bench/run.php) has no
+    // members to score — its row was nulled at the source. Scoring an
+    // empty member list would mint a fake 0.00 row for a tool that
+    // merely crashed, so poisoned rows are excluded from the table.
+    $error = $row['error'] ?? null;
+    if (is_string($error) && $error !== '') {
+        echo '[skip] ' . (string)($row['tool'] ?? '?')
+            . " — poisoned run ({$error}) excluded from scoring\n";
         continue;
     }
     $reported = $row['extra']['members'] ?? [];

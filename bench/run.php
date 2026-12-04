@@ -28,6 +28,19 @@
  * closure over shared members — so family-level scoring compares
  * like with like; the raw pair count is preserved as `extra.pairs`.
  *
+ * A run is POISONED — recorded as an error row, never an OK row with
+ * metrics — when the tool exits outside its per-tool ok set (once-S11,
+ * mirroring comparative.php's M-1 table):
+ *   - phpdup / phpdup-text accept ONLY rc 0. The CLI exits 0 even when
+ *     it reports findings and 1 only on a runtime error (docs/CLI.md
+ *     "Exit codes"), so rc 1 is a crash, not "duplicates found".
+ *   - phpcpd / pmd-cpd / jscpd / simian also accept rc 1 — that is
+ *     their "duplicates found" convention.
+ *   - timeout(1)'s 124 (TERM) and 137 (KILL) are always poisoned.
+ * Poisoned rows carry the error and NOTHING measurable: wall, peak and
+ * clusters are nulled, the output parse is skipped, and bench/score.php
+ * excludes them from detection scoring.
+ *
  * Usage:
  *   php bench/run.php                    # all corpora, all tools
  *   php bench/run.php --corpus=NAME      # single corpus
@@ -87,10 +100,11 @@ foreach ($corpora as $corpus) {
         }
         $rows[] = $row;
         echo sprintf(
-            "      wall=%s  rss=%s  clusters=%s\n",
+            "      wall=%s  rss=%s  clusters=%s%s\n",
             $row['wall_s'] === null ? '—' : sprintf('%.2fs', $row['wall_s']),
             $row['peak_mb'] === null ? '—' : sprintf('%.1fMB', $row['peak_mb']),
             $row['clusters'] === null ? '—' : (string)$row['clusters'],
+            $row['error'] === null ? '' : "  [{$row['error']}]",
         );
     }
 }
@@ -114,6 +128,7 @@ $md = $renderer->renderRunMarkdown(array_map(static function (array $r): array {
         'peak_mb'  => $r['peak_mb'],
         'clusters' => $r['clusters'],
         'extra'    => $r['extra'] ?? [],
+        'error'    => $r['error'] ?? null,
     ];
 }, $rows));
 file_put_contents($resultsDir . '/latest.md', $md);
@@ -186,7 +201,7 @@ function countTextFiles(string $dir): int
     return (int)trim($out[0] ?? '0');
 }
 
-/** @return list<array{name:string, cmd:list<string>, post:callable}> */
+/** @return list<array{name:string, present:bool, ok_rc:list<int>, skip_for:callable, cmd_for:callable, parse:callable}> */
 function discoverTools(string $root, string $toolsDir, string $nodeBin): array
 {
     $tools = [];
@@ -194,6 +209,7 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
     $tools[] = [
         'name'     => 'phpdup',
         'present'  => true,
+        'ok_rc'    => [0], // 0 = ok (findings included); 1 = runtime error, NOT "duplicates found" (docs/CLI.md Exit codes)
         'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
         'cmd_for'  => static function (string $corpus, string $tmp) use ($root): array {
             $jsonOut = $tmp . '/phpdup.json';
@@ -235,6 +251,7 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
     $tools[] = [
         'name'     => 'phpdup-text',
         'present'  => true,
+        'ok_rc'    => [0], // same CLI, same rule: 1 = runtime error (once-S11)
         'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles > 0 || $textFiles === 0,
         'cmd_for'  => static function (string $corpus, string $tmp) use ($root): array {
             $jsonOut = $tmp . '/phpdup-text.json';
@@ -271,6 +288,7 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
         $tools[] = [
             'name'     => 'phpcpd',
             'present'  => true,
+            'ok_rc'    => [0, 1], // phpcpd convention retained: 1 = duplicates found
             'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
             'cmd_for'  => static function (string $corpus, string $tmp) use ($launch): array {
                 $xml = $tmp . '/phpcpd.xml';
@@ -323,6 +341,7 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
         $tools[] = [
             'name'     => 'pmd-cpd',
             'present'  => true,
+            'ok_rc'    => [0, 1], // pmd convention retained (run with --no-fail-on-violation; 1 kept benign for duplicates rows)
             'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
             'cmd_for'  => static function (string $corpus, string $tmp) use ($pmd): array {
                 $xml = $tmp . '/pmd-cpd.xml';
@@ -373,6 +392,7 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
         $tools[] = [
             'name'     => 'jscpd',
             'present'  => true,
+            'ok_rc'    => [0, 1], // jscpd convention retained: 1 = duplicates found (v4 exits 1 on detection by default)
             'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
             'cmd_for'  => static function (string $corpus, string $tmp) use ($jscpd): array {
                 $jsonDir = $tmp . '/jscpd';
@@ -427,6 +447,7 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
         $tools[] = [
             'name'     => 'simian',
             'present'  => true,
+            'ok_rc'    => [0, 1], // simian convention retained: 1 = duplicates found
             'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
             'cmd_for'  => static function (string $corpus, string $tmp) use ($simian): array {
                 $log = $tmp . '/simian.txt';
@@ -453,7 +474,7 @@ function commandPath(string $name): ?string
 }
 
 /**
- * @param array{name:string, cmd_for:callable, parse:callable} $tool
+ * @param array{name:string, cmd_for:callable, parse:callable, ok_rc?:list<int>} $tool
  * @param array{name:string, path:string} $corpus
  * @return array{tool:string, wall_s:?float, peak_mb:?float, clusters:?int, extra:array<string,mixed>, error:?string}
  */
@@ -493,13 +514,33 @@ function runTool(array $tool, array $corpus, int $timeoutSec): array
 
     $extra = [];
     $error = null;
-    if ($rc === 124) {
+    // once-S11 (PD-BENCH-01): per-tool ok-exit table ported from
+    // comparative.php's M-1. "exit 1 = duplicates found" is the
+    // phpcpd/pmd-cpd/jscpd/simian convention, NOT phpdup's — phpdup
+    // exits 0 even with findings and 1 only on a runtime error
+    // (docs/CLI.md "Exit codes"), so the old blanket rc<=1 tolerance
+    // laundered a crashed phpdup run into an OK row full of garbage.
+    /** @var list<int> $okRc */
+    $okRc = $tool['ok_rc'] ?? [0]; // unknown tool: fail closed, rc 0 is the only safe answer
+    if ($rc === 124 || $rc === 137) {
+        // timeout(1) sends 124 on TERM, 137 on KILL — either way the
+        // measurement does not exist: mark it, never sample it.
         $error = "timeout-{$timeoutSec}s";
-    } elseif ($rc !== 0 && $rc !== 1) {
-        // exit 1 is often "found duplicates" — not an error.
+    } elseif (!in_array($rc, $okRc, true)) {
         $error = "exit-{$rc}";
     }
-    $parsed = ($tool['parse'])($stdoutText, $jsonOut, $extra);
+
+    $wallNum = round($wall, 3);
+    if ($error === null) {
+        $parsed = ($tool['parse'])($stdoutText, $jsonOut, $extra);
+    } else {
+        // Nothing measurable may survive an error/timeout row (L-2):
+        // a partial wall/peak of a killed run is not a measurement, and
+        // the half-written report of a crashed tool is not data.
+        $parsed  = ['clusters' => null, 'extra' => []];
+        $wallNum = null;
+        $peakMb  = null;
+    }
 
     // Cleanup temp output files but keep the json_out's data already
     // parsed; the dir itself goes.
@@ -507,7 +548,7 @@ function runTool(array $tool, array $corpus, int $timeoutSec): array
 
     return [
         'tool'     => $tool['name'],
-        'wall_s'   => round($wall, 3),
+        'wall_s'   => $wallNum,
         'peak_mb'  => $peakMb,
         'clusters' => $parsed['clusters'],
         'extra'    => $parsed['extra'] ?? [],

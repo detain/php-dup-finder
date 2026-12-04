@@ -22,8 +22,9 @@ final class BenchmarkResultsRendererTest extends TestCase
         $md = (new BenchmarkResultsRenderer())->renderRunMarkdown($rows);
         self::assertStringContainsString('# Comparative benchmark', $md);
         self::assertStringContainsString('## Corpus: `sample`', $md);
-        self::assertStringContainsString('| Tool | Wall (s) | Peak RSS (MB) | Clusters | Notes |', $md);
-        self::assertStringContainsString('| phpdup | 1.23 | 64.0 | 7 |', $md);
+        self::assertStringContainsString('| Tool | Error | Wall (s) | Peak RSS (MB) | Clusters | Notes |', $md);
+        // Ok rows carry '—' in the Error column (once-S11).
+        self::assertStringContainsString('| phpdup | — | 1.23 | 64.0 | 7 |', $md);
         self::assertStringContainsString('impact=219', $md);
         self::assertStringContainsString('5 PHP files', $md);
     }
@@ -40,7 +41,7 @@ final class BenchmarkResultsRendererTest extends TestCase
             'extra'    => [],
         ]];
         $md = (new BenchmarkResultsRenderer())->renderRunMarkdown($rows);
-        self::assertStringContainsString('| phpcpd | — | — | — | — |', $md);
+        self::assertStringContainsString('| phpcpd | — | — | — | — | — |', $md);
         // Header without files-count parenthetical.
         self::assertStringNotContainsString('(0 PHP files)', $md);
     }
@@ -122,7 +123,7 @@ final class BenchmarkResultsRendererTest extends TestCase
             'extra'    => ['filter' => 'a|b'],
         ]];
         $md = (new BenchmarkResultsRenderer())->renderRunMarkdown($rows);
-        self::assertStringContainsString('| php\\|dup | 1.23 | 64.0 | 7 | filter=a\\|b |', $md);
+        self::assertStringContainsString('| php\\|dup | — | 1.23 | 64.0 | 7 | filter=a\\|b |', $md);
         $header = self::findRow($md, 'Tool');
         $data = self::findRow($md, 'php\\|dup');
         self::assertNotSame('', $data);
@@ -162,8 +163,67 @@ final class BenchmarkResultsRendererTest extends TestCase
             'extra'    => ['note' => 'ok'],
         ]];
         $md = (new BenchmarkResultsRenderer())->renderRunMarkdown($rows);
-        self::assertStringContainsString('| phpdup | 0.50 | 10.0 | 1 | note=ok |', $md);
+        self::assertStringContainsString('| phpdup | — | 0.50 | 10.0 | 1 | note=ok |', $md);
         self::assertStringNotContainsString('\\|', $md);
+    }
+
+    public function testPoisonedExitRowCarriesErrorAndNoMetrics(): void
+    {
+        // once-S11: a crashed tool (phpdup rc 1 = runtime error) must
+        // show the reason and zero measurements — never an OK row.
+        $rows = [[
+            'corpus'   => 'synthetic-fuzz',
+            'files'    => 12,
+            'tool'     => 'phpdup',
+            'wall_s'   => null,
+            'peak_mb'  => null,
+            'clusters' => null,
+            'extra'    => [],
+            'error'    => 'exit-1',
+        ]];
+        $md = (new BenchmarkResultsRenderer())->renderRunMarkdown($rows);
+        self::assertStringContainsString('| phpdup | exit-1 | — | — | — | — |', $md);
+        self::assertStringNotContainsString('| phpdup | 0.00', $md);
+        $header = self::findRow($md, 'Tool');
+        $data   = self::findRow($md, 'exit-1');
+        self::assertNotSame('', $data);
+        self::assertSame(self::columnCount($header), self::columnCount($data));
+    }
+
+    public function testTimeoutRowCarriesErrorReason(): void
+    {
+        $rows = [[
+            'corpus'   => 'sample',
+            'files'    => 4,
+            'tool'     => 'phpcpd',
+            'wall_s'   => null,
+            'peak_mb'  => null,
+            'clusters' => null,
+            'extra'    => [],
+            'error'    => 'timeout-180s',
+        ]];
+        $md = (new BenchmarkResultsRenderer())->renderRunMarkdown($rows);
+        self::assertStringContainsString('| phpcpd | timeout-180s | — | — | — | — |', $md);
+    }
+
+    public function testErrorPipesAreEscapedInErrorColumn(): void
+    {
+        $rows = [[
+            'corpus'   => 'sample',
+            'files'    => 1,
+            'tool'     => 't',
+            'wall_s'   => null,
+            'peak_mb'  => null,
+            'clusters' => null,
+            'extra'    => [],
+            'error'    => 'exit-1|poisoned',
+        ]];
+        $md = (new BenchmarkResultsRenderer())->renderRunMarkdown($rows);
+        self::assertStringContainsString('exit-1\\|poisoned', $md);
+        $header = self::findRow($md, 'Tool');
+        $data   = self::findRow($md, 'exit-1');
+        self::assertNotSame('', $data);
+        self::assertSame(self::columnCount($header), self::columnCount($data));
     }
 
     /** First markdown table row (line starting with '|') containing $needle. */

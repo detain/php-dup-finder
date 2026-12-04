@@ -111,6 +111,18 @@ jscpd 5.x Rust binary pinned in `corpus-pins.txt` `[jscpd-rust]`.
 Missing tools show `—` in the results table; the harness never
 errors out because of an absent tool.
 
+Poisoned runs are disclosed, never laundered (once-S11 / PD-BENCH-01,
+mirroring `comparative.php`'s M-1 table). A tool run is poisoned when it
+exits outside its per-tool ok set: phpdup and phpdup-text accept **only**
+rc 0 — the CLI exits 0 even with findings and rc 1 means a runtime error
+(`docs/CLI.md`, "Exit codes") — while phpcpd, pmd-cpd, jscpd and simian
+also accept rc 1 (their "duplicates found" convention); timeout's 124
+and 137 are always poisoned. A poisoned row carries the reason in the
+`Error` column of `latest.md` and **nothing measurable**: wall, peak and
+clusters are nulled (a partial sample of a killed or crashed run is not a
+measurement), the output parse is skipped, and `bench/score.php` excludes
+such rows from detection scoring with a `[skip]` disclosure line.
+
 ## Detection-rate scoring
 
 The synthetic corpus has a known duplication plan written to

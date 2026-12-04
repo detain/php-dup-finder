@@ -16,6 +16,13 @@ final class BenchmarkResultsRenderer
     /**
      * Render the per-corpus, per-tool comparison table.
      *
+     * The `error` cell names the poison reason (`exit-N`, `timeout-Ns`)
+     * for a failed run and `—` for an ok run. A poisoned row carries no
+     * measurements — the harness nulls wall/peak/clusters and skips the
+     * output parse, so a crashed run can never show up as an OK row with
+     * (garbage) metrics (once-S11, mirroring comparative.php's status
+     * column).
+     *
      * @param list<array{
      *     corpus: string,
      *     files: int|null,
@@ -23,7 +30,8 @@ final class BenchmarkResultsRenderer
      *     wall_s: float|null,
      *     peak_mb: float|null,
      *     clusters: int|null,
-     *     extra: array<string, mixed>
+     *     extra: array<string, mixed>,
+     *     error?: string|null
      * }> $rows
      */
     public function renderRunMarkdown(array $rows, string $title = 'Comparative benchmark'): string
@@ -45,8 +53,8 @@ final class BenchmarkResultsRenderer
                 $out .= " (" . $files . " PHP files)";
             }
             $out .= "\n\n";
-            $out .= "| Tool | Wall (s) | Peak RSS (MB) | Clusters | Notes |\n";
-            $out .= "|------|---------:|--------------:|---------:|-------|\n";
+            $out .= "| Tool | Error | Wall (s) | Peak RSS (MB) | Clusters | Notes |\n";
+            $out .= "|------|-------|---------:|--------------:|---------:|-------|\n";
             foreach ($group as $r) {
                 $extra = [];
                 foreach ($r['extra'] as $k => $v) {
@@ -55,10 +63,12 @@ final class BenchmarkResultsRenderer
                     }
                     $extra[] = "{$k}={$v}";
                 }
-                $note = $extra === [] ? '—' : implode(', ', $extra);
+                $note  = $extra === [] ? '—' : implode(', ', $extra);
+                $error = $r['error'] ?? null;
                 $out .= sprintf(
-                    "| %s | %s | %s | %s | %s |\n",
+                    "| %s | %s | %s | %s | %s | %s |\n",
                     $this->escapeCell($r['tool']),
+                    $error === null ? '—' : $this->escapeCell($error),
                     $this->fmt($r['wall_s'], '%.2f'),
                     $this->fmt($r['peak_mb'], '%.1f'),
                     $r['clusters'] === null ? '—' : (string)$r['clusters'],
