@@ -1,74 +1,90 @@
 ---
 name: add-pipeline-stage
-description: Adds a new pipeline stage to phpdup's 5-stage cooperative pipeline (src/Pipeline/Stages/). Use when the user says 'add pipeline stage', 'new pipeline phase', 'extend the pipeline', 'add a stage between X and Y', or adds a new Stage enum case. Handles StageInterface vs CooperativeStageInterface choice, Stage enum updates, PipelineState field additions, ProgressListener wiring, and threading the stage into Command::execute's $buildPipeline closure with matching unit tests. Do NOT use for modifying existing stages (edit them in place), adding reporters (those slot into ReportStage), or adding new Clusterer phases (those go inside ClusterStage::iter()).
+description: Adds a new cooperative stage in src/Pipeline/Stages/ following the Scanning→Preprocess→Cluster→Refactor→Report family: StageInterface vs CooperativeStageInterface choice, the YIELD_EVERY constant family and the newer cost-not-count YIELD_BUDGET_SECONDS pump idiom, ProgressListener wiring with NullProgressListener fallback, PipelineState field additions, and threading into Command's buildPipelineFactory() stages array in canonical order. Use when user says 'add pipeline stage', 'new pipeline phase', 'extend the pipeline', or 'add a stage between X and Y'. Do NOT use for modifying existing stages (edit them in place), adding reporters (use add-reporter), or adding new Clusterer sub-phases (those go inside ClusterStage::iter()).
+paths:
+  - src/Pipeline/Stages/**
+  - src/Pipeline/Stage.php
+  - src/Pipeline/PipelineState.php
+  - src/Pipeline/Pipeline.php
+  - src/Pipeline/ProgressListener.php
+  - src/Cli/Command.php
+  - tests/Unit/Pipeline/Stages/**
 ---
-# Add a Pipeline Stage
+# add-pipeline-stage
 
-phpdup runs a fixed-order, cooperative 5-stage pipeline. Adding a stage means: declaring it in the `Stage` enum, writing the stage class under `src/Pipeline/Stages/`, mutating `src/Pipeline/PipelineState.php`, and wiring it into `src/Cli/Command.php`'s `$buildPipeline` closure. This skill replicates the exact patterns used by `src/Pipeline/Stages/ScanningStage.php`, `src/Pipeline/Stages/ClusterStage.php`, and `src/Pipeline/Stages/ReportStage.php`.
+phpdup runs a fixed-order, fully cooperative 5-stage pipeline. Adding a stage means: declaring it in the `Stage` enum, writing the stage class under `src/Pipeline/Stages/`, adding fields to `src/Pipeline/PipelineState.php`, and inserting it into the `stages:` array inside `src/Cli/Command.php`'s `buildPipelineFactory()`. This skill replicates the patterns live in `ScanningStage`, `PreprocessStage`, `ClusterStage`, `RefactorStage`, and `ReportStage`.
 
 ## Critical
 
-- **Stage order is load-bearing.** `Pipeline::iter()` walks `$stages` in array order; downstream stages read state written by upstream stages. Never insert a stage that reads `$state->blocks` before `PreprocessStage`, or `$state->clusters` before `RefactorStage`. Confirm prerequisites by reading the upstream stage's writes to `src/Pipeline/PipelineState.php`.
-- **Cooperative stages MUST yield `Stage::X` values, never anything else.** The `iter()` return type is `\Generator<int, Stage>` (see `src/Pipeline/CooperativeStageInterface.php`). Yielding a string or int will pass static analysis but break the TUI driver.
-- **Stage classes are `final` with `declare(strict_types=1);`** and namespace `Phpdup\Pipeline\Stages`. Match this exactly — Psalm runs at errorLevel 6.
-- **Never branch on whether a `ProgressListener` is null.** Always default-construct a `NullProgressListener` in the constructor and call methods on `$this->listener` unconditionally. See `src/Pipeline/Stages/ScanningStage.php` constructor for the canonical pattern.
-- **`composer.lock` is gitignored** (line 2 of `.gitignore`) — never `git add` it.
-- **PHP 8.1 floor.** No `:null` standalone return type. Use `:void`, `?T`, or union types.
+- **All five shipped stages are cooperative — `ReportStage` included.** Since once-S72 (php-dup-finder-once-087) the reporting tail runs through `CooperativeStageInterface` (`final class ReportStage implements CooperativeStageInterface`), so the TUI repaints during restamp/rank/coherence/architecture/sink work instead of freezing at the end. A plain `StageInterface` (synchronous `run()`, no `iter()`) is still supported by the driver — `Pipeline::iter()` does an `instanceof` check and calls `run()` as one chunk — but NO stage in `src/Pipeline/Stages/` uses that posture today. Default to cooperative for anything with loop-shaped or multi-unit work.
+- **The yield constant family is named `YIELD_EVERY`** — a `private const YIELD_EVERY` in each count-capped stage; no other name exists in `src/`. Real values: `ScanningStage` 16 (per file), `PreprocessStage` 32 (per cache lookup / worker record), `ClusterStage` 256 (per pair-scoring task unit), `RefactorStage` 4 (per cluster synthesis — heavy unit). Pick the bucket of the closest neighbour; do not invent a new constant name.
+- **Yield accounting follows COST, not raw item counts** (the once-S72 law, stated in the `CooperativeStageInterface` docblock): units of wildly different work share no honest constant count. When your stage's per-unit cost spans orders of magnitude — like the report sinks — use the `ReportStage` pump idiom instead of `YIELD_EVERY`: a wall-clock budget `private const YIELD_BUDGET_SECONDS = 0.025` with the deadline RE-ANCHORED AFTER EACH YIELD (`$pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;` right after `yield`), so driver time between pumps is never charged to the stage. Fast phases then yield rarely, slow phases often. Count-capped `YIELD_EVERY` stages keep their contracts; budgeting is the newer tool.
+- **Cooperative stages MUST yield `Stage::<Self>` enum cases — nothing else.** The `iter()` return type is `\Generator<int, Stage>` (see `src/Pipeline/CooperativeStageInterface`). The yielded value is the stage the work belongs to; drivers use it for sanity checks and multiplexing. Yielding a string or int passes static analysis and breaks the TUI driver.
+- **Cooperative stages are `final` with `declare(strict_types=1);`**, namespace `Phpdup\Pipeline\Stages`, and mark `name()`/`run()`/`iter()` with `#[\Override]` (the convention on all five live stages). Psalm runs at errorLevel 6, PHPStan at level 6 over `src/`.
+- **Never branch on whether a `ProgressListener` is null.** Constructor takes `?ProgressListener $listener = null` and assigns `$this->listener = $listener ?? new NullProgressListener();` (canonical: `ScanningStage` constructor). Call `$this->listener->onXxx(...)` unconditionally.
+- **Honour the soft-cancel contract.** Cooperative loops consult `$state->cancelled` between yields and break out cleanly so the Reporting stage can produce a partial report — `PreprocessStage`, `ClusterStage` and `RefactorStage` all do this, and their parallel venues hand `WorkerPool`/`runStreaming` a closure returning `$state->cancelled` (shell-S12) so workers poll it too. The ONE sanctioned exception is `ReportStage` itself: producing the partial report IS its job, so it runs regardless. `Pipeline::iter()` codifies the same exemption by skipping every non-Reporting stage once cancelled.
+- **Stage order is load-bearing.** `Pipeline::iter()` walks `$stages` in array order; downstream stages read state written by upstream stages. Never insert a stage that reads `$state->blocks` before `PreprocessStage`, or `$state->clusters` before `ClusterStage`'s output. Canonical order is fixed: Scanning → Preprocessing → Clustering → Refactoring → Reporting; nothing goes after Reporting.
+- **Mutate `PipelineState` directly — do not store cross-run state on `$this`.** Stages are constructed once per pipeline build and Watch/Server re-entry rebuilds generators against a fresh state; `ReportStage`'s pump state is deliberately in-generator-locals ("a Watch/Server re-entry builds a fresh generator, never inherits a stale window").
+- **`composer.lock` is gitignored** — never `git add` it. **PHP 8.1 floor** — no standalone `:null` return type; use `:void`, `?T`, or unions.
 
 ## Instructions
 
 ### Step 1 — Decide cooperative vs synchronous
 
-Use `CooperativeStageInterface` (yields mid-stage so the TUI can repaint) when the work is a loop with > ~50ms total runtime per file/unit:
+Almost always cooperative (`CooperativeStageInterface`): file walks (`ScanningStage`), per-file/per-block work (`PreprocessStage`), pair/edge streaming (`ClusterStage`), per-cluster synthesis (`RefactorStage`), and the whole reporting tail (`ReportStage`). In cooperative form `run()` is only a synchronous drain:
 
-- File walks (`src/Pipeline/Stages/ScanningStage.php`)
-- Per-file or per-block work (`src/Pipeline/Stages/PreprocessStage.php`)
-- Pair/edge streaming (`src/Pipeline/Stages/ClusterStage.php`)
-- Per-cluster synthesis (`src/Pipeline/Stages/RefactorStage.php`)
+```php
+public function run(PipelineState $state, OutputInterface $output): void
+{
+    foreach ($this->iter($state, $output) as $_) {
+        // synchronous drain — pattern from ScanningStage::run
+    }
+}
+```
 
-Use plain `StageInterface` (one synchronous chunk) for fast terminal work that doesn't benefit from a progress repaint, like emitting reports (`src/Pipeline/Stages/ReportStage.php`).
+Implement plain `StageInterface` (just `name()` + `run()`, work done inline) only for genuinely atomic steps with no repaint value — no shipped stage does this today, so justify it in review.
 
-**Verify before proceeding:** open the closest existing analogue under `src/Pipeline/Stages/` and confirm it implements the interface you chose.
+Decide the yield rhythm while you're here: uniform cheap units → `YIELD_EVERY` with the neighbour's bucket; wildly variable per-unit cost (anything touching artifact sinks or thousands of clusters) → the `ReportStage` `YIELD_BUDGET_SECONDS` re-anchor idiom.
+
+**Verify before proceeding:** open the closest existing analogue under `src/Pipeline/Stages/` and confirm the interface and yield shape you chose.
 
 ### Step 2 — Add the case to the `Stage` enum
 
-Edit `src/Pipeline/Stage.php`. Add the new case in the spot it belongs in the pipeline order, then update **all four** members: the case list, `label()`, `index()` (sequential, no gaps), and `ordered()`.
-
-Example — inserting `Validating` between `Clustering` and `Refactoring`:
+Edit `src/Pipeline/Stage.php`. Add the case in canonical position, then update **all four** members: the case list, `label()`, `index()` (sequential from 0, no gaps), and `ordered()`. Case values are lowercase snake (`case Indexing = 'indexing';`) — `--stage` parsing runs `Stage::tryFrom(strtolower(...))`, and `tests/Unit/Pipeline/StageTest.php` pins `index()`-vs-`ordered()` agreement and the canonical lowercase values.
 
 ```php
-case Validating = 'validating';
-// label():     self::Validating => 'Validating',
-// index():     self::Validating => 3,  (and bump Refactoring to 4, Reporting to 5)
-// ordered():   include self::Validating in the right slot
+case Indexing      = 'indexing';
+// label():   self::Indexing      => 'Indexing',
+// index():   self::Indexing      => 2,  (and bump Clustering to 3, Refactoring to 4, Reporting to 5)
+// ordered(): include self::Indexing in the right slot
 ```
 
-**Verify:** run `vendor/bin/phpunit tests/Unit/Pipeline/StageTest.php` — it asserts `index()` matches `ordered()` position. Fix any failures before continuing.
+Then update the two `--stage` touchpoints in `src/Cli/Command.php`: the `addOption('stage', ...)` help string hardcodes the value list (`scanning|preprocessing|clustering|refactoring|reporting`) — add yours; the refusal message is built live from `Stage::ordered()` so it self-heals.
+
+**Verify:** `vendor/bin/phpunit tests/Unit/Pipeline/StageTest.php` green before continuing.
 
 ### Step 3 — Add fields to `src/Pipeline/PipelineState.php`
 
-Add public mutable fields the new stage will write and downstream stages will read. Follow the existing field conventions:
+`PipelineState` is a deliberate plain mutable record — public fields, no getters/setters. Constructor is `__construct(public readonly Config $config)`; everything else is a defaulted public property. Follow existing conventions:
 
-- Counters: `public int $fooCount = 0;`
-- Collections: typed lists with PHPDoc `/** @var list<Foo> */`
-- Optional outputs: `public ?Foo $foo = null;`
-- Add a stage timing key to `$timings` if you'll record `microtime(true)` deltas (see `src/Pipeline/Stages/ClusterStage.php`'s `$state->timings['cluster']` pattern).
+- Collections: `/** @var list<Foo> */ public array $foos = [];`
+- Counters/optional outputs: `public int $xxxTotal = 0;`, `public ?Foo $xxx = null;`
+- Timings: add `['xxx' => 0.0]` to the `$timings` array initializer — today it carries `preprocess`, `cluster`, `refactor` (Scanning and Reporting do not mint timing keys). Record deltas in your stage with `microtime(true)` brackets, mirroring `ClusterStage`'s `$state->timings['cluster']` writes.
+- Reuse the live TUI fields rather than duplicating them: `$stage`, `$stageProgress` (0.0–1.0; the driver owns the 0.0/1.0 bookend writes, mid-stage values are yours), `$currentTask` (free-text label shown live), `$rssBytes`/`$peakBytes`, `$stageStartTime`, `$runStartedAt` (stamped by `Pipeline::iter()`), and the debug venue `$state->debug($output, ...)` / `pushDebugMessage()`.
 
-Do **not** introduce getters/setters — `src/Pipeline/PipelineState.php` is a deliberate plain mutable record.
+Do NOT add a stage-object reference or a `?XxxStage` field — stages communicate only through data.
 
-**Verify:** run `vendor/bin/psalm src/Pipeline/PipelineState.php` — it should be clean.
+**Verify:** `vendor/bin/psalm src/Pipeline/PipelineState.php` clean.
 
-### Step 4 — Add a `ProgressListener` method (only if you need TUI updates)
+### Step 4 — Add a `ProgressListener` method (only if you need per-unit TUI updates)
 
-If the stage emits per-unit progress the TUI should reflect, add a method to `src/Pipeline/ProgressListener.php` (e.g. `onValidatedBlock(int $validated, int $total): void;`). Then implement it as a no-op in `src/Pipeline/NullProgressListener.php` and as a state mutation in `src/Tui/PhpdupModel.php` (search for an existing `onPairScored` analogue).
+Existing hooks in `src/Pipeline/ProgressListener.php`: `onStageStart(Stage)`, `onStageEnd(Stage)` (both fired automatically by `Pipeline::iter()` — skip this step entirely if they cover you), `onFileScanned`, `onFilePreprocessed`, `onPairScored`, `onClusterRefactored`. If none fits, add `public function onXxx(int $done, int $total): void;` to the interface, a no-op to `src/Pipeline/NullProgressListener.php`, and a real state mutation to `src/Tui/PhpdupModel.php` (copy its `onPairScored` implementation shape).
 
-Skip this step if the stage only needs `onStageStart`/`onStageEnd` (those fire automatically from `Pipeline::iter()`).
-
-**Verify:** `vendor/bin/phpstan analyse` — it will flag any missing implementation in classes that implement `ProgressListener`.
+**Verify:** `vendor/bin/phpstan analyse` — it flags every missing implementation across `ProgressListener` implementors.
 
 ### Step 5 — Write the stage class
 
-Create the new stage file under `src/Pipeline/Stages/`. Use the cooperative template (drop `iter()` and call work directly in `run()` if synchronous):
+Create `src/Pipeline/Stages/XxxStage.php`. Cooperative scaffold with the `YIELD_EVERY` family shape (copied from the live `ScanningStage`/`RefactorStage` loops):
 
 ```php
 <?php
@@ -83,130 +99,147 @@ use Phpdup\Pipeline\ProgressListener;
 use Phpdup\Pipeline\Stage;
 use Symfony\Component\Console\Output\OutputInterface;
 
-final class ValidatingStage implements CooperativeStageInterface
+final class XxxStage implements CooperativeStageInterface
 {
-    private const YIELD_INTERVAL = 16;
+    /** Yield to the runtime after every N units so the TUI can repaint. */
+    private const YIELD_EVERY = 32;
 
     private readonly ProgressListener $listener;
 
     public function __construct(
-        private readonly bool $someFlag,
+        // user-tunable config FIRST (mirroring neighbouring stage ctors) ...
         ?ProgressListener $listener = null,
     ) {
         $this->listener = $listener ?? new NullProgressListener();
     }
 
+    #[\Override]
     public function name(): Stage
     {
-        return Stage::Validating;
+        return Stage::Xxx;
     }
 
+    #[\Override]
     public function run(PipelineState $state, OutputInterface $output): void
     {
         foreach ($this->iter($state, $output) as $_) {
-            // synchronous drain — pattern from ScanningStage::run
+            // synchronous drain
         }
     }
 
+    #[\Override]
     public function iter(PipelineState $state, OutputInterface $output): \Generator
     {
-        if (!$state->blocks) {
-            return; // no-op when prerequisite stage produced nothing — see ClusterStage line 48
+        if ($state->blocks === []) {
+            return; // early-return on missing prerequisite — see ClusterStage
         }
 
-        $state->currentTask = 'Validating clusters';
-        yield Stage::Validating; // pre-work frame so TUI shows the task label
-
+        $t0 = microtime(true);
+        $state->currentTask = 'Indexing blocks';
         $sinceYield = 0;
-        foreach ($state->clusters as $i => $cluster) {
-            // ... do work, mutate $state ...
-            $this->listener->onValidatedBlock($i + 1, count($state->clusters));
-            if (++$sinceYield >= self::YIELD_INTERVAL) {
+
+        foreach ($state->blocks as $i => $block) {
+            // ... do work, mutate $state->xxx ...
+
+            if ($state->cancelled) {
+                break; // soft-cancel: leave a consistent partial state for ReportStage
+            }
+
+            $this->listener->onXxx($i + 1, count($state->blocks));
+            if (++$sinceYield >= self::YIELD_EVERY) {
                 $sinceYield = 0;
-                yield Stage::Validating;
+                $state->stageProgress = min(0.999, ($i + 1) / max(1, count($state->blocks)));
+                yield Stage::Xxx;
             }
         }
 
-        $output->writeln(sprintf(
-            '<info>phpdup</info> validated %d cluster(s)',
-            count($state->clusters),
-        ));
+        $state->timings['xxx'] = microtime(true) - $t0;
+        $output->writeln(sprintf('<info>phpdup</info> indexed %d block(s)', $i + 1));
     }
 }
 ```
 
-Key conventions copied from existing stages:
-- Output prefix is exactly `<info>phpdup</info>` (see every existing stage).
-- Early-return via plain `return;` when prerequisite state is missing (`src/Pipeline/Stages/ClusterStage.php:48`, `src/Pipeline/Stages/ReportStage.php:52`).
-- `currentTask` is set before each long sub-phase, then yielded so the TUI repaints (`src/Pipeline/Stages/ClusterStage.php:54`).
-- Time-bracket the work with `microtime(true)` and stash deltas in `$state->timings['<key>']` only if `--stats` should report it.
+Conventions copied from the live stages:
 
-**Verify:** `vendor/bin/psalm` and `vendor/bin/phpstan analyse` both clean for the new file.
+- Output prefix is exactly `<info>phpdup</info>`.
+- Early-return via plain `return;` when the prerequisite product is absent — `ClusterStage::iter()` does `if (!$state->blocks) { return; }`. (Caution: `ReportStage` deliberately does NOT short-circuit on empty blocks any more — only `$state->files === []` — because a files-but-zero-comparable-blocks run must still print the verdict and write `--json`. Do not copy the old blocks-guard reflex into report-adjacent code.)
+- `$state->currentTask` is set before each long sub-phase so the TUI label changes at the next pump (every `ClusterStage` phase does this: 'Building block index', 'Generating candidate pairs…', 'Forming clusters from edges').
+- If the stage fans out to `WorkerPool`/`runStreaming`, pass the cancel probe (`fn(): bool => $state->cancelled`) the way `PreprocessStage`/`ClusterStage`/`RefactorStage` do (shell-S12) — the pool polls it between tasks.
+- If per-unit cost is wildly uneven, replace the `YIELD_EVERY` counter with the `ReportStage` cost pump instead:
 
-### Step 6 — Wire it into `src/Cli/Command.php`
+```php
+private const YIELD_BUDGET_SECONDS = 0.025; // doc it: bounds each pump inside the repaint cadence
+// constructor trailing param: ?\Closure $pumpClock = null → $this->pumpClock = $pumpClock ?? static fn(): float => microtime(true);
+$pump    = $this->pumpClock;
+$pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
+// ... per unit:
+if ($pump() >= $pumpDue) {
+    yield Stage::Xxx;
+    $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS; // RE-ANCHOR AFTER the yield: driver repaint time is not the stage's debt
+}
+```
 
-Find the `$buildPipeline` closure (around line 324). Add the new stage to the `stages: [...]` array in the correct order, mirroring how the surrounding stages are constructed. Pass `$listener` last (after positional config args), matching the signatures of existing stages:
+The injectable clock is what lets pins exercise both postures (frozen clock → zero yields; hot clock → yield per checkpoint) — follow `ReportStage::$pumpClock` if you take this route.
+
+**Verify:** `vendor/bin/phpstan analyse` and `vendor/bin/psalm` both clean for the new file.
+
+### Step 6 — Thread it into `Command::buildPipelineFactory()`
+
+In `src/Cli/Command.php`, find `buildPipelineFactory(array $opts): \Closure` — it returns `static function (?ProgressListener $listener) use ($opts): Pipeline` whose `new Pipeline(...)` call carries `stages: [...]` in canonical order plus `stopAfter: $opts['stopAfter']` and `listener: $listener`. Insert the construction in the correct slot, `$listener` last after the positional config args, mirroring the neighbours (compare how `PreprocessStage` takes `useCache/showStats/listener/maxMemoryMb/pluginExclusionNotes` positionally while `ReportStage` takes its long sink list by named args from `$opts['reportArgs']`):
 
 ```php
 stages: [
     new ScanningStage($listener),
-    new PreprocessStage($useCache, $showStats, $listener, $maxMemoryMb),
-    new ClusterStage($exactOnly, $maxMemoryMb, $listener),
-    new ValidatingStage($someFlag, $listener),  // ← new
-    new RefactorStage($useCache, $listener),
-    new ReportStage(...),
+    new PreprocessStage($opts['useCache'], $opts['showStats'], $listener, $opts['maxMemoryMb'], $opts['pluginExclusionNotes']),
+    new XxxStage($someArg, $listener),   // ← new, in canonical slot
+    new ClusterStage($opts['exactOnly'], $opts['maxMemoryMb'], $listener),
+    new RefactorStage($opts['useCache'], $listener),
+    new ReportStage(/* named reportArgs */),
 ],
 ```
 
-If the stage needs new CLI flags or config values, thread them through the command's configure method, `src/Cli/ConfigLoader.php`, and `src/Cli/Config.php` — but only if user-tunable. Hard-coded behaviour goes in the constructor as a literal.
+If the stage needs a CLI flag, add it via the `add-cli-flag` skill in a separate pass (it threads `Command` → `ConfigLoader` → `Config`); non-user-tunable behaviour is a constructor literal. Add the `use Phpdup\Pipeline\Stages\XxxStage;` import. Note: the Watch (`src/Watch/`) and Server (`src/Server/`) drivers build their pipelines the same way — grep for `new ClusterStage(` to find every assembly site that needs your stage slotted.
 
-**Verify:** `bin/phpdup analyze tests/Fixtures/sql --no-cache` runs end-to-end without errors and shows your stage's output line.
+**Verify:** `bin/phpdup analyze tests/Fixtures/sql` runs end-to-end, shows your stage's output line, and `bin/phpdup analyze --stage <your-case-value> tests/Fixtures/sql` halts after it (the `--stage` vocabulary derives from `Stage::tryFrom`, Step 2).
 
 ### Step 7 — Add the unit test
 
-Create the test file under `tests/Unit/Pipeline/Stages/`. Follow the `tests/Unit/Pipeline/Stages/ScanningStageTest.php` shape exactly:
+Create `tests/Unit/Pipeline/Stages/XxxStageTest.php` mirroring the neighbours (see `ScanningStageTest::testReportsName` / `testPopulatesFilesAndCounters`): `final class ... extends TestCase`, namespace `Phpdup\Tests\Unit\Pipeline\Stages`, `NullOutput`, hand-built `new PipelineState(Config::defaults([fixtureDir]))`, no TUI, no whole-pipeline run.
+
+At minimum:
 
 ```php
-<?php
-declare(strict_types=1);
-
-namespace Phpdup\Tests\Unit\Pipeline\Stages;
-
-use PHPUnit\Framework\TestCase;
-use Phpdup\Cli\Config;
-use Phpdup\Pipeline\PipelineState;
-use Phpdup\Pipeline\Stage;
-use Phpdup\Pipeline\Stages\ValidatingStage;
-use Symfony\Component\Console\Output\NullOutput;
-
-final class ValidatingStageTest extends TestCase
+public function testReportsName(): void
 {
-    public function testReportsName(): void
-    {
-        $this->assertSame(Stage::Validating, (new ValidatingStage(false))->name());
-    }
+    $this->assertSame(Stage::Xxx, (new XxxStage(false))->name());
+}
 
-    public function testNoOpOnEmptyInput(): void
-    {
-        $config = Config::defaults([__DIR__ . '/../../../Fixtures/sql']);
-        $state  = new PipelineState($config);
-        // do not populate $state->clusters
+public function testNoOpOnEmptyInput(): void
+{
+    $state = new PipelineState(Config::defaults([__DIR__ . '/../../../Fixtures/sql']));
+    (new XxxStage(false))->run($state, new NullOutput());
+    $this->assertSame([], $state->xxx); // post-state untouched by an empty-input run
+}
 
-        (new ValidatingStage(false))->run($state, new NullOutput());
+public function testYieldsStageValuesDuringIter(): void
+{
+    $state = /* populate prerequisite state with real fixture blocks */;
+    $yielded = iterator_to_array((new XxxStage(false))->iter($state, new NullOutput()), false);
+    $this->assertNotEmpty($yielded);
+    $this->assertContainsOnlyInstancesOf(Stage::class, $yielded);
+}
 
-        $this->assertSame([], $state->clusters);
-    }
-
-    // Add a positive test: hand-build the prerequisite state, run the stage,
-    // assert the post-state. Mirror ClusterStageTest for cooperative stages.
+public function testRespectsCancelled(): void
+{
+    $state->cancelled = true; // expect the loop to break out with a partial, consistent state
 }
 ```
 
-At minimum: a `testReportsName` and an empty-input no-op test. Add positive tests as needed. Use fixtures under `tests/Fixtures/`.
+Add positive tests that hand-build the prerequisite state and assert the exact post-state; `phpunit.xml` sets `failOnWarning`/`failOnNotice`, so keep output quiet and free of deprecations.
 
-**Verify:** `vendor/bin/phpunit --testsuite Unit --filter ValidatingStage` passes.
+**Verify:** `vendor/bin/phpunit --testsuite Unit --filter XxxStage` passes.
 
-### Step 8 — Run the full suite
+### Step 8 — Full QA gate
 
 ```bash
 vendor/bin/phpunit
@@ -214,29 +247,29 @@ vendor/bin/phpstan analyse
 vendor/bin/psalm
 ```
 
-If the new stage changes cluster output, refresh golden snapshots: `UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --testsuite Golden`. Diff the regenerated `tests/Golden/*.json` to confirm the changes are intentional before committing.
+If the stage changes final report shape (clusters, counts, JSON payload), `tests/Golden/*` will move: audit the diff, then refresh deliberately with `UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --testsuite Golden` — and a cluster-/summary-shape change additionally requires the `JsonSchemaSpec::SCHEMA_VERSION` bump per AGENTS.md. Never mass-refresh snapshots to make a failure disappear.
 
 ## Examples
 
-### Example 1 — Adding a `ValidatingStage` between Clustering and Refactoring
+### User says: "Add an indexing stage between preprocess and cluster that builds a BlockIndex up-front"
 
-**User says:** "Add a pipeline stage between clustering and refactoring that drops clusters whose minimum pairwise similarity is below 0.7."
+1. `Stage`: insert `case Indexing = 'indexing';` between `Clustering` neighbours' slots — here index 2, renumbering Clustering→3, Refactoring→4, Reporting→5 in `index()` and `ordered()`; add the `label()` arm. Update the `--stage` help string in `Command::configure()`.
+2. `PipelineState`: `$state->index` already exists (`public ?BlockIndex $index = null;`) — reuse it; add `'indexing' => 0.0` to `$timings` if `--stats` should show the phase.
+3. `ProgressListener`: no existing hook fits → `onBlockIndexed(int $indexed, int $total): void` + `NullProgressListener` no-op + `PhpdupModel` mutation.
+4. Stage class: `YIELD_EVERY = 32` (per-block work mirrors `PreprocessStage`'s bucket), early-return on `!$state->blocks`, soft-cancel check in the loop.
+5. `buildPipelineFactory()`: slot `new IndexingStage($listener)` between `PreprocessStage` and `ClusterStage`; check the Watch/Server assembly sites.
+6. Test: `testReportsName`, empty-input no-op, yields-`Stage::Indexing`, respects-cancel.
 
-**Actions taken:**
-1. Add `Validating = 'validating'` to `Stage` enum at index 3; bump `Refactoring` to 4, `Reporting` to 5.
-2. No new `src/Pipeline/PipelineState.php` fields needed — stage filters `$state->clusters` in place.
-3. No new `ProgressListener` method needed — `onStageStart`/`onStageEnd` is enough for filter work.
-4. Create the new stage file under `src/Pipeline/Stages/` implementing `StageInterface` (synchronous — filtering is fast). Constructor takes `float $minSimilarity`. `run()` does `$state->clusters = array_values(array_filter($state->clusters, fn($c) => $c->similarity >= $this->minSimilarity));` and writes one `<info>phpdup</info> dropped N cluster(s) below similarity 0.7` line.
-5. In `src/Cli/Command.php`, slot `new ValidatingStage(0.7)` between `ClusterStage` and `RefactorStage`.
-6. Add a `ValidatingStageTest` with `testReportsName`, `testFiltersBelowThreshold`, `testKeepsAtThreshold`.
-
-**Result:** `bin/phpdup analyze tests/Fixtures/sql` shows the new stage line; `vendor/bin/phpunit` passes; `tests/Golden/*.json` either unchanged (if no fixture cluster fell below threshold) or refreshed deliberately.
+Result: a new live-repaint phase; `bin/phpdup analyze --stage indexing src/` halts after building the index and still writes whatever the stage committed to `$state`.
 
 ## Common Issues
 
-- **`ArgumentCountError: Too few arguments to Pipeline::__construct`** — you forgot a positional arg in `src/Cli/Command.php`'s `new Pipeline(stages: [...])`. Open `src/Pipeline/Pipeline.php`, check the constructor signature; the call uses named args (`stages:`), so a typo in the name fails silently as a missing positional.
-- **TUI freezes mid-stage / progress bar doesn't move** — your cooperative stage isn't yielding often enough, or you're yielding the wrong type. Confirm: (a) `iter()` returns `\Generator<int, Stage>`, (b) every `yield` emits `Stage::YourCase`, never a string or int, (c) you yield at least every ~16 units of work. See `src/Pipeline/Stages/ScanningStage.php` `YIELD_INTERVAL`.
-- **`StageTest::testIndexMatchesOrderedPosition` fails** — your `index()` values have a gap or duplicate after inserting the new case. Renumber sequentially from 0, and ensure `ordered()` returns the cases in the same order as `index()` claims.
-- **`PipelineState::$foo` is undefined when downstream stage runs** — your stage's `run()` returned early (e.g. on empty input) without initialising `$state->foo`. Either initialise the field's default in `src/Pipeline/PipelineState.php`'s declaration (`public array $foo = [];`) or guarantee writes before any return. The `if (!$state->blocks) { return; }` early-return at `src/Pipeline/Stages/ClusterStage.php:48` works because `$state->clusters` defaults to `[]`.
-- **Golden snapshot tests fail with diff in clusters JSON** — your stage changed cluster ranking or membership. Audit the diff: if intentional, run `UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --testsuite Golden` and commit the regenerated `tests/Golden/*.json` alongside the stage code. If unintentional, your stage is mutating shared state it shouldn't.
-- **`composer.lock` shows up in `git status`** — `.gitignore` excludes it but a prior `git add -A` may have force-added it. Run `git rm --cached composer.lock` and re-stage the rest of your changes manually.
+- **TUI freezes mid-stage / progress bar doesn't move** → your loop never yields, or yields too coarsely. Confirm (a) `iter()` is `@return \Generator<int, Stage>`, (b) every `yield` emits `Stage::YourCase` — never an int or string, (c) the `YIELD_EVERY` bucket matches the closest neighbour stage. If per-unit cost is uneven, switch to the `ReportStage` `$pumpDue` re-anchor idiom (Step 5).
+- **`testIndexMatchesOrderedPosition` fails** → `index()` has a gap/duplicate or `ordered()` disagrees with `index()` after your insertion. Renumber sequentially from 0 and keep both lists in the same pipeline order.
+- **`--stage yourcase` is rejected** → the value must equal the enum's string value (`Stage::tryFrom(strtolower(...))`); check the spelling and confirm you updated the `addOption('stage')` help list so the docs match the parser.
+- **`PipelineState::$xxx` undefined when the downstream stage runs** → your early-return fired before initialising the field; give every field a safe default in its declaration (`public array $xxx = [];`), the way `ClusterStage`'s `!$state->blocks` guard is safe because `$state->clusters` defaults to `[]`.
+- **Run hangs at a `^C`** → your cooperative loop never consults `$state->cancelled` (or you run through `WorkerPool` without the cancel-probe closure). Break out between yields; only `ReportStage` is exempt.
+- **Stage runs its work twice in tests** → for cooperative stages `run()` must be ONLY the drain `foreach ($this->iter(...) as $_) {}` — never duplicate the body in both.
+- **Golden snapshots diff with no logical reason** → your stage made output order non-deterministic (e.g. forgot `sort($files)` after a walk — see `ScanningStage`'s deliberate sort). Sort before writing to `$state`; do not re-pin goldens over churn.
+- **`ArgumentCountError` / named-arg typo on `new Pipeline(...)` in `buildPipelineFactory()`** → the constructor is `(array $stages, ?Stage $stopAfter = null, ?ProgressListener $listener = null)` and the call site uses named args; a wrong name silently degrades to a missing positional.
+- **`composer.lock` shows in `git status`** → it is gitignored by design; `git rm --cached composer.lock` if a blanket add force-tracked it.
