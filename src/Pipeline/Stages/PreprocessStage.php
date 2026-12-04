@@ -812,8 +812,27 @@ final class PreprocessStage implements CooperativeStageInterface
      * members[] rows. (size is also emitted but content-derived, hence
      * equal under a hash tie; repo/scope are run-context off the file
      * path, equal by the file key, stamped after mint.) Ids are then
-     * rank-within-hash8-prefix, which isolates families from each
-     * other's presence entirely.
+     * rank-within-hash8-prefix, which makes ids independent of arrival
+     * order (distinct families that happen to collide on the 8 hash
+     * chars share one rank sequence — the historic byte contract the
+     * collision belt now pins honestly, alongside the once-064
+     * hardening below).
+     *
+     * once-064 (DET-03) hardens the eight-key collision boundary this
+     * mint sits on. A FULL tie — all eight keys equal, i.e. a genuine
+     * redeclaration, effectively unreachable from valid sources —
+     * keeps ARRIVAL order under the stable usort, and the prefix-keyed
+     * counter then labels the tied members positionally (p_0, p_1,
+     * ...). To make that label distinctness STRUCTURAL rather than
+     * incidental, every minted byte is registered in $mintedIds and a
+     * rank that would repeat (possible only if the counter or the
+     * comparator's totality regresses) takes a monotonic uid suffix in
+     * canonical order — scan-deterministic, arrival-independent, and
+     * inert on every reachable input today. The belt
+     * (PreprocessStageCanonicalIdCollisionBeltTest) constructs the
+     * real redeclaration shape, pins the positional bytes it mints,
+     * and pins the guard's presence so the boundary cannot be silently
+     * weakened.
      *
      * DETERMINISM BOUNDARY, stated exactly (the r2 review caught my r2
      * wording overclaiming twice — "kills every OBSERVABLE tie" / "no
@@ -827,7 +846,17 @@ final class PreprocessStage implements CooperativeStageInterface
      *   (ii) for an orbit that still ties under eight keys, the minted
      *       family labels and every members[]-field projection are
      *       host-independent, because tied members' emitted fields are
-     *       byte-equal and ids are positional labels within the family.
+     *       byte-equal and ids are positional labels within the family;
+     *   (iii) once-064 — `Cluster::$medoidId` rides this boundary: the
+     *       label `pickMedoid` breaks its final tie on (first member
+     *       in list) is a minted id, and the rank counter plus the
+     *       once-064 emit guard above make minted ids distinct for
+     *       EVERY input by construction — no tie-break can exceed the
+     *       boundary, and two members can never present the same
+     *       label. Within a full eight-key tie the members' emitted
+     *       fields are byte-equal, so the audit-md/diff medoid mark
+     *       cannot observe which physical sibling holds the label;
+     *       the belt constructs exactly this shape and pins it.
      *   NOT GUARANTEED — normalization-equality is the boundary, and the
      *       raw AST remains a downstream handle: default/aggressive
      *       modes fold LITERAL differences, so orbit members can have
@@ -862,10 +891,20 @@ final class PreprocessStage implements CooperativeStageInterface
             $b->file, $b->range->start, $b->range->end, $b->kind,
             $b->namespace ?? '', $b->class ?? '', $b->name ?? '', $b->structuralHash,
         ]);
+        /** @var array<string,int> $rankByPrefix next free rank within each hash8 prefix family */
         $rankByPrefix = [];
+        /** @var array<string,true> $mintedIds every id minted this call (once-064 emit guard) */
+        $mintedIds = [];
+        $collisionUid = 0;
         foreach ($blocks as $b) {
             $prefix = substr($b->structuralHash, 0, 8);
-            $b->id = $prefix . '_' . ($rankByPrefix[$prefix] = ($rankByPrefix[$prefix] ?? -1) + 1);
+            $ranked = $prefix . '_' . ($rankByPrefix[$prefix] = ($rankByPrefix[$prefix] ?? -1) + 1);
+            // once-064 (DET-03): structural distinctness at the eight-key
+            // collision boundary — a rank byte that would repeat takes a
+            // canonical-order uid suffix instead. Never fires on reachable
+            // input; see the method docblock.
+            $b->id = isset($mintedIds[$ranked]) ? $ranked . '_u' . ++$collisionUid : $ranked;
+            $mintedIds[$b->id] = true;
         }
         return $blocks;
     }
