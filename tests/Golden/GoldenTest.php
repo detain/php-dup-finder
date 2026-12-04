@@ -15,6 +15,8 @@ use Phpdup\Reporting\Ranker;
 use Phpdup\Reporting\Report;
 use Symfony\Component\Console\Output\NullOutput;
 
+require_once __DIR__ . '/../../bin/golden-normalize.php';
+
 /**
  * Golden-file regression tests.
  *
@@ -32,8 +34,13 @@ use Symfony\Component\Console\Output\NullOutput;
  * `--fail-on-skipped` Golden leg turns into a hard red, so an
  * unreviewed regeneration can never merge as green.
  *
- * Path / timing fields are stripped so snapshots stay portable across
- * machines and CI runners (see {@see normalize()}).
+ * Path fields are normalised to repo-relative form so snapshots stay
+ * portable across machines and CI runners (see {@see normalize()}).
+ * There are no timing fields stripped here — the claim that there were
+ * was the once-220 fiction: the payload carries no wall-clock (disk-
+ * verified against the committed goldens), so if a timing field ever
+ * rides it, it must enter the snapshots openly, not be hidden by the
+ * normalizer.
  */
 final class GoldenTest extends TestCase
 {
@@ -186,54 +193,25 @@ final class GoldenTest extends TestCase
     }
 
     /**
-     * Strip portable-but-irrelevant fields so snapshots stay stable
-     * across machines and clones:
+     * Normalise the freshly built payload to the snapshots' portable
+     * form: top-level config.paths (absolute) is dropped — the fixture
+     * name in the snapshot filename is enough to identify it — and
+     * absolute paths (cluster members, item 5.4 evidence tail) are made
+     * repo-relative.
      *
-     *   - top-level config.paths (absolute) is dropped — the fixture
-     *     name in the snapshot filename is enough to identify it.
-     *   - cluster member 'file' fields are made repo-relative.
+     * The logic lives in exactly one home — phpdup_golden_normalize() in
+     * bin/golden-normalize.php — shared with the CI artifact-smoke
+     * comparator bin/golden-compare.php (php-dup-finder-once-219: these
+     * used to be two copies that drifted).
      *
      * @param array<string,mixed> $payload
      * @return array<string,mixed>
      */
     private function normalize(array $payload): array
     {
-        if (isset($payload['config']['paths'])) {
-            unset($payload['config']['paths']);
-        }
-        if (isset($payload['clusters']) && is_array($payload['clusters'])) {
-            $repoRoot = realpath(__DIR__ . '/../..');
-            $base = $repoRoot !== false ? $repoRoot . '/' : '';
-            foreach ($payload['clusters'] as &$cluster) {
-                if (!is_array($cluster) || !isset($cluster['members']) || !is_array($cluster['members'])) {
-                    continue;
-                }
-                foreach ($cluster['members'] as &$member) {
-                    if (is_array($member) && isset($member['file']) && is_string($member['file']) && $base !== '') {
-                        if (str_starts_with($member['file'], $base)) {
-                            $member['file'] = substr($member['file'], strlen($base));
-                        }
-                    }
-                }
-                unset($member);
-                // Item 5.4: the evidence tail carries the same absolute
-                // paths the production report shows (template identity,
-                // diff peer + its ---/+++ headers). Relativize on the same
-                // rule so snapshots stay portable across checkouts.
-                if ($base !== '') {
-                    foreach (['template', 'evidence_diff'] as $key) {
-                        if (isset($cluster[$key]['file']) && is_string($cluster[$key]['file'])
-                            && str_starts_with($cluster[$key]['file'], $base)) {
-                            $cluster[$key]['file'] = substr($cluster[$key]['file'], strlen($base));
-                        }
-                        if (isset($cluster[$key]['diff']) && is_string($cluster[$key]['diff'])) {
-                            $cluster[$key]['diff'] = str_replace($base, '', $cluster[$key]['diff']);
-                        }
-                    }
-                }
-            }
-            unset($cluster);
-        }
-        return $payload;
+        $repoRoot = realpath(__DIR__ . '/../..');
+        $base = $repoRoot !== false ? $repoRoot . '/' : '';
+
+        return phpdup_golden_normalize($payload, $base, '');
     }
 }
