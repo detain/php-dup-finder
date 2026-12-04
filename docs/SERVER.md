@@ -146,7 +146,8 @@ phpdup serve: refusing to bind to non-loopback host '0.0.0.0' without --bind-pub
 ```
 
 Any startup refusal — a blocked host/token combination, an invalid
-`--serve-workers` value, a foreign-owned results directory, a failed
+`--serve-workers` value, a malformed `--trusted-proxy` list, a
+foreign-owned results directory, a failed
 socket bind — ends the process with exit `1`: `serve` refuses ride the
 runtime posture, never the invalid-input `2` door (classified in the
 single source-of-truth [docs/CLI.md § Exit codes](CLI.md#exit-codes)).
@@ -308,8 +309,9 @@ doors. Three checks, in this order:
    header it must be an `http://` URL whose authority is itself on
    the Host allow-list — that is, the page holding the request must
    have been served by this very daemon, same origin, same port.
-   Anything else (`Origin: null`, a foreign name, `https` behind a
-   proxy) answers `403 Forbidden`. The daemon never sends CORS
+   Anything else (`Origin: null`, a foreign name, or `https` unless
+   the request arrives proxy-attested — see `--trusted-proxy`
+   below) answers `403 Forbidden`. The daemon never sends CORS
    (`Access-Control-Allow-Origin`) on any response, so a same-
    machine page on a different port, and any remote page, has no
    fetch semantics to abuse here.
@@ -325,13 +327,55 @@ doors. Three checks, in this order:
    `-H 'Content-Type: application/json'` — every example in this
    document already carries it.
 
+**Proxy attestation (`--trusted-proxy`, once-S164 / NET-02).** A
+TLS-terminating reverse proxy fronting the loopback daemon rewrites
+`Host` to its own front name and browsers answer it with `https`
+origins — shapes the gate above refuses, which is exactly the
+contradiction this opt-in flag resolves instead of leaving the
+operator to discover at 3 a.m. Its value is a comma-separated list
+of the proxy's IP addresses. A request whose TCP peer matches one
+of them may present `X-Forwarded-Host`: the peer's attestation of
+the front authority the client addressed. Only the RIGHTMOST comma
+token is read — in a proxy chain that append-style header is the
+one the named proxy itself wrote, and any client-injected left-hand
+entries stay trivia, never authority. The attested authority joins
+the Host allow-list, and for that attested request the `Origin` leg
+also admits `https`: an Origin naming the attested front over
+`https` IS the deployment's own same-origin shape, because TLS
+lives at the proxy while the daemon's own wire stays plaintext
+(`X-Forwarded-Proto` is deliberately never read — the daemon makes
+no claim about a protocol it does not speak). The forwarded header
+is consulted ONLY for a declared peer with a non-empty list: from
+every other peer, and with the flag unset (the default), nothing
+about checks 1–3 moves and the refusal voices above stand
+byte-for-byte.
+
+Addresses are parsed at the door, never validated per request: the
+raw string must reduce to a list of IP literals
+(`ServeCommand::parseTrustedProxies()` — hostnames and garbage
+refuse STARTUP with the value echoed, the same posture as
+`--serve-workers`). An armed flag prints one startup line naming
+the trusted addresses — a security posture that changes silently is
+how operators end up believing a knob they never typed. And note
+what "trusted peer" means on a loopback bind: the TCP peer IS a
+loopback address, so declaring `127.0.0.1` attests that *any local
+process able to reach the daemon may front it as your proxy* — the
+flag widens header trust, not the documented local-trust boundary
+(loopback confines the network, not the uid); add `--token` and the
+bearer gate keeps even local forwarders authenticated.
+
 Public binds (`--bind-public`, which mandates `--token`) run this
-gate unenforced, by design. A browser's cross-site form can never
-set the bearer header, so the token already carries the whole
-defence there, and behind a reverse proxy the visible `Host` is the
-proxy's own — refusing it would refuse the deployment, so the
-operator's proxy layer owns host trust exactly as it owns TLS. An
-embedded host that constructs `Application` without authorities
+whole gate unenforced, by design — and `--trusted-proxy` is inert
+there for exactly that reason: an extension of a gate that never
+runs extends nothing (the startup line says so out loud rather
+than letting the flag read as armed). On a public bind the defence
+is the bearer token — a custom header no cross-site form can set —
+and host trust belongs to the proxy layer and the deployment
+topology, not to a loopback authority list. A loopback bind's
+`$trusted` set, by contrast, no longer contradicts the reverse-
+proxy promise: it now has an answer for the proxy's rewritten
+`Host`, and that answer is the flag above. An embedded host that
+constructs `Application` without authorities
 keeps that same posture: the hosting runtime supplies its own trust
 layer, and `Application::handle()` will refuse nothing that a
 confident front-end did not already vet.
@@ -340,7 +384,15 @@ Verified live at this document's commit (loopback bind, scratch
 port): cross-site Origin → `403`, foreign Host and rebinding-shaped
 Host → `400`, `text/plain` form POST → `415` before the body is
 read, same-origin JSON POST → `200`, and the playground-style
-in-page fetch (same origin) → `200`.
+in-page fetch (same origin) → `200`. With `--trusted-proxy
+127.0.0.1`: the foreign-Host request the loopback peer attests via
+`X-Forwarded-Host` → `200`, its `https` Origin naming the attested
+front → `200`, and a comma chain's client-injected left token
+stays trivia (rightmost attests); the identical attested-shape
+request against a daemon that declared a different address → `400`
+in the unchanged voice, as does every forwarded request against a
+flagless daemon; `--trusted-proxy proxy.internal` refuses startup
+(rc 1, raw value echoed) without ever binding the port.
 
 ### Path confinement
 
@@ -763,7 +815,14 @@ and none of this changes the serial-loop sizing guidance itself.
 
 For non-localhost deployments, put a reverse proxy (nginx / Caddy)
 in front and apply the usual hardening: TLS termination, rate
-limiting, and allow-list of source IPs where possible.
+limiting, and allow-list of source IPs where possible. When the
+daemon keeps its loopback bind and the proxy fronts it from the
+same host, name the proxy's address with `--trusted-proxy <ip>` so
+the request-trust gate accepts the rewritten `Host` and the
+`https` `Origin` the proxy brings — see "Request trust: Host,
+Origin and JSON shape" above. A proxy in front of a public bind
+needs nothing extra: the gate (and with it the flag) is loopback-
+side machinery, and there the bearer token owns the defence.
 
 ## Playground
 

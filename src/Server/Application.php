@@ -112,6 +112,16 @@ use Symfony\Component\Console\Output\NullOutput;
  *   mandated by `--bind-public`) keeps the gate unenforced: no
  *   cross-site form can set the bearer header, and the daemon never
  *   sends CORS, so no foreign origin can read a response body.
+ * - The reverse-proxy workflow on a loopback bind (once-S164, NET-02):
+ *   {@see $trustedProxies} declares the IP addresses of the operator's
+ *   fronting proxies. A request whose TCP peer matches one of them AND
+ *   carries an `X-Forwarded-Host` attestation has that attested
+ *   authority join the Host/Origin allow-list, and an `https` Origin
+ *   naming any listed authority is admitted (the proxy terminated TLS;
+ *   the daemon's own wire stays plaintext). The forwarded header is
+ *   read ONLY for a declared peer — the same request from any other
+ *   origin keeps the existing 400/403 refusals verbatim, and with the
+ *   list empty (the default) nothing about the gate's behaviour moves.
  * - Error sentences never map the filesystem (once-S97,
  *   php-dup-finder-once-122 / NET-11): the 400/500 wire bodies and the
  *   CHANNEL_FAIL job reason carry their sentence with absolute paths
@@ -260,6 +270,22 @@ final class Application
      *                                      route table byte-identical — an unarmed
      *                                      server answers `/mcp` with the ordinary
      *                                      `unknown route` 404.
+     * @param list<string>   $trustedProxies
+     *                                      once-S164 (NET-02): normalized IP
+     *                                      addresses of the operator's fronting
+     *                                      reverse proxies. When non-empty AND a
+     *                                      request's TCP peer matches one of them,
+     *                                      that peer's `X-Forwarded-Host`
+     *                                      attestation joins the trust gate's
+     *                                      authority list and an `https` Origin
+     *                                      naming any listed authority is admitted
+     *                                      (TLS terminated upstream). Default empty
+     *                                      — forwarded headers are never read and
+     *                                      the Host/Origin refusals stand exactly
+     *                                      as before the flag existed. Surfaced as
+     *                                      `serve`'s `--trusted-proxy` option,
+     *                                      startup-validated by
+     *                                      {@see \Phpdup\Cli\ServeCommand::parseTrustedProxies()}.
      */
     public function __construct(
         private readonly JobQueue $queue = new JobQueue(),
@@ -272,6 +298,7 @@ final class Application
         private readonly array $trustedAuthorities = [],
         private readonly bool $refuseJobsWithoutWorker = false,
         private readonly bool $mcpTools = false,
+        private readonly array $trustedProxies = [],
     ) {
         // Item 8.3: the agent tool surface is opt-in and stateless by
         // default — unarmed (the historic posture) every byte below stays
@@ -411,10 +438,21 @@ final class Application
      * @param string               $path    Request path (no query string).
      * @param string               $body    Raw request body.
      * @param array<string,string> $headers Request headers (lowercase keys).
+     * @param string|null          $peerAddress TCP peer name for the once-S164
+     *                                      proxy attestation (raw socket-layer
+     *                                      spelling; `ServeCommand` passes it,
+     *                                      an embedded transport that cannot
+     *                                      name the peer leaves it null and the
+     *                                      attestation is then simply impossible).
      * @return array{status:int, headers: array<string,string>, body: string}
      */
-    public function handle(string $method, string $path, string $body, array $headers = []): array
-    {
+    public function handle(
+        string $method,
+        string $path,
+        string $body,
+        array $headers = [],
+        ?string $peerAddress = null
+    ): array {
         // Bearer token authentication: when a token is configured, every
         // request must present a matching Authorization header.
         if ($this->token !== null) {
@@ -430,8 +468,17 @@ final class Application
         // POST is admitted only as application/json. ServeCommand applies
         // the same verdict pre-body at the HTTP layer; this leg is the
         // authoritative one an embedded host (no ServeCommand in sight)
-        // cannot skip.
-        $trust = self::requestTrustViolation($this->trustedAuthorities, $method, $headers);
+        // cannot skip. once-S164: the peer address rides through so the
+        // declared-proxy attestation is honoured identically here —
+        // otherwise a forwarded-Host request accepted at the HTTP door
+        // would be refused at this second gate (two doors, one verdict).
+        $trust = self::requestTrustViolation(
+            $this->trustedAuthorities,
+            $method,
+            $headers,
+            $this->trustedProxies,
+            $peerAddress
+        );
         if ($trust !== null) {
             return $this->json($trust['status'], ['error' => $trust['error']]);
         }
@@ -621,6 +668,69 @@ final class Application
     }
 
     /**
+     * The declared proxy addresses wired at construction (once-S164).
+     * `ServeCommand` consults this for its pre-body HTTP-layer gate so
+     * both layers attest-or-refuse on one list.
+     *
+     * @return list<string>
+     */
+    public function trustedProxies(): array
+    {
+        return $this->trustedProxies;
+    }
+
+    /**
+     * Reduce a socket peer name (or a bracketed address) to its bare
+     * lowercase IP — the one spelling both the `--trusted-proxy` list
+     * and the per-connection peer comparison speak (once-S164).
+     * `127.0.0.1:52123` and `[::1]:8080` (the shapes
+     * `stream_socket_get_name()` returns) reduce to `127.0.0.1` and
+     * `::1`; a bracketed value yields its inside, and anything without
+     * exactly one port separator (`::1` itself, or an already-bare
+     * list entry) passes through lowercased and trimmed.
+     */
+    public static function normalizeAddress(string $name): string
+    {
+        $value = strtolower(trim($name));
+        if ($value === '') {
+            return '';
+        }
+        if (str_starts_with($value, '[')) {
+            $close = strpos($value, ']');
+            return $close === false ? $value : substr($value, 1, $close - 1);
+        }
+        // An IPv4 peer name is the only unbracketed `ip:port` shape this
+        // server's sockets produce — the stream layer brackets IPv6
+        // names — so exactly one colon means a trailing port to drop.
+        if (substr_count($value, ':') === 1) {
+            return substr($value, 0, strrpos($value, ':'));
+        }
+
+        return $value;
+    }
+
+    /**
+     * The front authority a declared proxy attests via `X-Forwarded-Host`
+     * (once-S164), normalized to the lowercase authority spelling the
+     * Host/Origin legs compare, or null when the request carries no
+     * usable attestation. A proxy chain comma-appends upstream values;
+     * only the RIGHTMOST token was written by the operator's own (named,
+     * therefore trusted) proxy, so that token alone is read — any
+     * client-injected left-hand entries are trivia, never authority.
+     */
+    private static function forwardedHostAttestation(?string $header): ?string
+    {
+        if ($header === null || trim($header) === '') {
+            return null;
+        }
+
+        $parts = explode(',', $header);
+        $last = trim((string) end($parts));
+
+        return $last === '' ? null : strtolower($last);
+    }
+
+    /**
      * Host/Origin/Content-Type trust verdict (once-046), shared by
      * {@see self::handle()} and ServeCommand's pre-body HTTP layer so the
      * two gates refuse identically.
@@ -645,32 +755,79 @@ final class Application
      * for loopback binds, where the bearer gate is optional and these
      * checks carry the whole defence.
      *
+     * Reverse-proxy attestation (once-S164, NET-02): with a non-empty
+     * `$trustedProxies` list (the opt-in `--trusted-proxy` flag) and the
+     * request's TCP peer matching one of its addresses, the peer's
+     * `X-Forwarded-Host` attestation joins the authority list for the
+     * Host leg, and the Origin leg then also admits `https` — the proxy
+     * terminated TLS and names the deployment's real front. A forwarded
+     * header arriving from any other peer is never read: the refusals
+     * keep their existing voice, byte-for-byte. That is the whole
+     * trust transference — the operator's proxy attests the front host,
+     * and only peers the operator named get to speak for it.
+     *
      * @param list<string>         $trustedAuthorities Lowercase Host authorities.
      * @param array<string,string> $headers            Request headers (lowercase keys).
+     * @param list<string>         $trustedProxies     Normalized proxy peer addresses
+     *                                                 whose `X-Forwarded-Host` joins
+     *                                                 the authority list (default []:
+     *                                                 forwarded headers never read).
+     * @param string|null          $peerAddress        Raw TCP peer name as the socket
+     *                                                 layer reports it (`ip:port` /
+     *                                                 `[ipv6]:port`); null = peer
+     *                                                 unknown, attestation impossible.
      * @return array{status:int, error:string}|null null when the request is trusted
      */
-    public static function requestTrustViolation(array $trustedAuthorities, string $method, array $headers): ?array
-    {
+    public static function requestTrustViolation(
+        array $trustedAuthorities,
+        string $method,
+        array $headers,
+        array $trustedProxies = [],
+        ?string $peerAddress = null
+    ): ?array {
         if ($trustedAuthorities === []) {
             return null;
+        }
+
+        // once-S164 (NET-02): resolve the attestation BEFORE any verdict.
+        // The effective authority list is the bound set plus — only for a
+        // declared proxy peer carrying X-Forwarded-Host — the attested
+        // front. $viaTrustedProxy records that this very request arrived
+        // through the named proxy, which is what unlocks the https
+        // Origin shape below. Both guards empty-default straight through
+        // to today's lists: no flag, no peer, no forwarded line, no
+        // behaviour change anywhere.
+        $effective = $trustedAuthorities;
+        $viaTrustedProxy = false;
+        if ($trustedProxies !== [] && $peerAddress !== null
+            && in_array(self::normalizeAddress($peerAddress), $trustedProxies, true)) {
+            $attested = self::forwardedHostAttestation($headers['x-forwarded-host'] ?? null);
+            if ($attested !== null) {
+                $effective[] = $attested;
+                $viaTrustedProxy = true;
+            }
         }
 
         // HTTP/1.1 requires Host on every request; a browser never omits
         // it, so a missing one is as untrusted as a foreign one.
         $host = isset($headers['host']) ? strtolower(trim($headers['host'])) : '';
-        if ($host === '' || !in_array($host, $trustedAuthorities, true)) {
+        if ($host === '' || !in_array($host, $effective, true)) {
             return ['status' => 400, 'error' => 'Host is not the address this server is bound to'];
         }
 
         // Origin rides cross-site requests (and every non-GET); it must
         // name a trusted http authority of this very server, which is the
         // same-origin semantics the daemon offers — no CORS line is ever
-        // sent, so nothing wider exists. 'null', https (terminating
-        // proxies ride the token bind) and foreign names all refuse.
+        // sent, so nothing wider exists. 'null' and foreign names always
+        // refuse; `https` refuses too UNLESS this request arrived through
+        // a declared proxy's attestation (once-S164), where the https
+        // front origin naming any listed authority IS the deployment's
+        // own same-origin semantics — TLS lives at the proxy.
         if (isset($headers['origin'])) {
             $origin = strtolower(trim($headers['origin']));
-            if (preg_match('#^http://(.+)$#', $origin, $m) !== 1
-                || !in_array($m[1], $trustedAuthorities, true)) {
+            $pattern = $viaTrustedProxy ? '#^https?://(.+)$#' : '#^http://(.+)$#';
+            if (preg_match($pattern, $origin, $m) !== 1
+                || !in_array($m[1], $effective, true)) {
                 return ['status' => 403, 'error' => 'Origin is not the origin this server answers'];
             }
         }

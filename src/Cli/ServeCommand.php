@@ -71,6 +71,16 @@ use Symfony\Component\Console\Output\OutputInterface;
  *   bind mandates `--token` and keeps the gate unenforced: the bearer
  *   header is a custom shape no cross-site form can set, and behind a
  *   reverse proxy the visible Host is the proxy's, not the daemon's.
+ *   The loopback gate's TLS-terminating-proxy workflow is the opt-in
+ *   `--trusted-proxy` list (once-S164, NET-02): a request whose TCP peer
+ *   matches a declared address may attest the front through
+ *   `X-Forwarded-Host` (rightmost token, the named proxy's own write),
+ *   joining the Host allow-list and unlocking the matching `https`
+ *   Origin; from any other peer the header is never read. Addresses are
+ *   parsed at the door ({@see self::parseTrustedProxies()} — malformed
+ *   refuses startup), the armed/inert posture prints once at startup
+ *   ({@see self::trustedProxyNotice()}), and the default-off list leaves
+ *   every verdict above byte-identical.
  * - Scanned paths are confined to `--serve-root` via realpath canonicalization
  *   on BOTH `/analyze` and `/jobs`: absolute paths, `..` sequences and
  *   non-string elements are rejected with 400 before any job is minted. The
@@ -477,6 +487,19 @@ final class ServeCommand extends SymfonyCommand
                     . 'reimplementations_of_helper over a bounded retained-report '
                     . 'index. Off by default (historic route table unchanged); '
                     . 'see docs/adr/0004-agent-tool-surface.md.'
+            )
+            ->addOption(
+                'trusted-proxy',
+                null,
+                InputOption::VALUE_REQUIRED,
+                'Comma-separated IP addresses of a fronting reverse proxy '
+                    . '(e.g. a TLS-terminating nginx). Requests arriving from a '
+                    . 'declared address may present X-Forwarded-Host: the '
+                    . 'attested front joins the Host allow-list and an https '
+                    . 'Origin naming a listed authority is admitted. Off by '
+                    . 'default: forwarded headers are never read and the '
+                    . 'Host/Origin refusals stand byte-for-byte. '
+                    . 'See docs/SERVER.md, "Request trust".'
             );
     }
 
@@ -492,9 +515,19 @@ final class ServeCommand extends SymfonyCommand
      * option's own default so 3-arg callers keep working): it is admitted
      * before any `(int)` cast, so a word or a negative can never silently
      * mean "auto" at startup.
+     *
+     * `$trustedProxy` is the RAW `--trusted-proxy` string (default '' —
+     * the off posture keeps every 4-arg caller byte-compatible): parsed
+     * at the door, before the first bind, exactly like the two guards
+     * above (once-S164).
      */
-    public function validateConfig(bool $bindPublic, ?string $token, string $host, string $serveWorkers = '1'): ?string
-    {
+    public function validateConfig(
+        bool $bindPublic,
+        ?string $token,
+        string $host,
+        string $serveWorkers = '1',
+        string $trustedProxy = ''
+    ): ?string {
         if ($bindPublic && ($token === null || $token === '')) {
             return '--bind-public requires --token to be set (no authentication is enforced by default).';
         }
@@ -513,7 +546,49 @@ final class ServeCommand extends SymfonyCommand
             return "--serve-workers must be a non-negative integer (got '{$serveWorkers}'; 0 restores automatic CPU-count workers).";
         }
 
+        // once-S164 (NET-02): --trusted-proxy is parsed at the door, not
+        // validated per request — a typo'd proxy address must refuse
+        // STARTUP loudly (raw value echoed, shell-032 voice) rather than
+        // silently arm trust for the wrong host or silently never arm it.
+        // IP literals only (v4/v6, brackets tolerated); '' is the OFF
+        // posture, never an error.
+        if (self::parseTrustedProxies($trustedProxy) === null) {
+            return "--trusted-proxy must be a comma-separated list of proxy IP addresses "
+                . "(got '{$trustedProxy}'; e.g. 127.0.0.1 or 10.0.0.5,fd00::2).";
+        }
+
         return null;
+    }
+
+    /**
+     * Parse the raw `--trusted-proxy` string into a deduplicated list of
+     * normalized IP literals (once-S164), sharing the socket-layer
+     * spelling with {@see \Phpdup\Server\Application::normalizeAddress()}
+     * so the startup parse, the stored list and the per-connection peer
+     * comparison all speak one address form. The empty (default) string
+     * is the documented OFF posture and yields the empty list; ANY
+     * malformed element refuses the whole value (null) — a half-parsed
+     * trust list is the exact "silently wrong security knob" the
+     * shell-032 `--serve-workers` gate exists to forbid.
+     *
+     * @return list<string>|null null when malformed
+     */
+    public static function parseTrustedProxies(string $raw): ?array
+    {
+        if (trim($raw) === '') {
+            return [];
+        }
+
+        $addresses = [];
+        foreach (explode(',', $raw) as $entry) {
+            $address = \Phpdup\Server\Application::normalizeAddress($entry);
+            if ($address === '' || filter_var($address, FILTER_VALIDATE_IP) === false) {
+                return null;
+            }
+            $addresses[$address] = true;
+        }
+
+        return array_keys($addresses);
     }
 
     /**
@@ -540,8 +615,12 @@ final class ServeCommand extends SymfonyCommand
         // route table stays byte-identical to the historic server.
         $mcpTools = (bool)$input->getOption('mcp');
         $this->mcpRouteAllowed = $mcpTools;
+        // once-S164 (NET-02): reverse-proxy trust is opt-in too; the raw
+        // string rides validateConfig before anything else, and the
+        // parsed list is finalised only once the value is known good.
+        $trustedProxyRaw = (string)$input->getOption('trusted-proxy');
 
-        $error = $this->validateConfig($bindPublic, $token, $host, $serveWorkersRaw);
+        $error = $this->validateConfig($bindPublic, $token, $host, $serveWorkersRaw, $trustedProxyRaw);
         if ($error !== null) {
             $output->writeln("<error>phpdup serve: {$error}</error>");
             return 1;
@@ -618,6 +697,17 @@ final class ServeCommand extends SymfonyCommand
         // Host names a reverse proxy in front of it presents.
         $trusted = $this->isLoopback($host) ? Application::loopbackAuthorities($host, $port) : [];
 
+        // once-S164 (NET-02): --trusted-proxy extends the gate above to a
+        // named TLS-terminating proxy on a LOOPBACK bind — the forwarded
+        // attestation leg only ever runs while the gate is enforced, so
+        // the parsed list joins the Application only here; a public bind
+        // keeps the whole gate unenforced and the flag inert (the startup
+        // notice says so rather than letting the operator believe it).
+        // parseTrustedProxies already refused any malformed value at
+        // validateConfig above, so this leg only ever sees '' (off) or a
+        // clean IP list (parse-don't-validate).
+        $trustedProxies = self::parseTrustedProxies($trustedProxyRaw) ?? [];
+
         // Spawn background worker for async job processing. The serve root is
         // handed to the worker as a spawn argument so it can independently
         // re-validate dispatched job paths (defence in depth). From a phar
@@ -641,7 +731,8 @@ final class ServeCommand extends SymfonyCommand
                 $serveWorkers,
                 $trusted,
                 true,
-                $mcpTools
+                $mcpTools,
+                $trustedProxies
             );
         } else {
             $output->writeln("<info>phpdup serve</info> worker spawned (pid {$workerPid})");
@@ -655,7 +746,8 @@ final class ServeCommand extends SymfonyCommand
                 $serveWorkers,
                 $trusted,
                 false,
-                $mcpTools
+                $mcpTools,
+                $trustedProxies
             );
         }
 
@@ -664,6 +756,11 @@ final class ServeCommand extends SymfonyCommand
                 . '(analyze, job_status, find_clones, twins_of_directory, census_idiom, '
                 . 'reimplementations_of_helper); report projections are retained in-process '
                 . '(bounded: ' . \Phpdup\Server\ReportIndex::MAX_INDEXED_JOBS . ' jobs, 1h TTL).');
+        }
+
+        if ($trustedProxies !== []) {
+            $output->writeln('<comment>phpdup serve:</comment> '
+                . self::trustedProxyNotice($trustedProxies, $trusted !== []));
         }
 
         $address = self::bindAddress($host, $port);
@@ -829,6 +926,15 @@ final class ServeCommand extends SymfonyCommand
         // the header section alone, before any body byte is awaited.
         $headers = $this->extractHeaders($headerBlock);
 
+        // once-S164 (NET-02): the TCP peer name the proxy attestation is
+        // matched against, read from the accepted socket itself — the one
+        // identity a client cannot forge on the wire (headers are the
+        // forgeable layer by definition). A peer the socket cannot name
+        // stays null, and a null peer simply cannot match the list: the
+        // gate then speaks its no-flag verdict for this request.
+        $peerName = @stream_socket_get_name($client, true);
+        $peerAddress = $peerName === false ? null : $peerName;
+
         // once-046: the request-trust verdict runs PRE-BODY here — a DNS-
         // rebound or cross-site POST is refused without buffering a byte
         // of its (potentially 16 MiB) payload — using the exact same
@@ -838,7 +944,13 @@ final class ServeCommand extends SymfonyCommand
         // an `X-Host:`/`X-Origin:` decoy rides a different key and never
         // stands in for the real authority line (same anchoring law
         // contentLengths() enforces for Content-Length).
-        $trust = Application::requestTrustViolation($app->trustedAuthorities(), $method, $headers);
+        $trust = Application::requestTrustViolation(
+            $app->trustedAuthorities(),
+            $method,
+            $headers,
+            $app->trustedProxies(),
+            $peerAddress
+        );
         if ($trust !== null) {
             $this->writeStatus(
                 $client,
@@ -882,7 +994,7 @@ final class ServeCommand extends SymfonyCommand
         // respond() is crash-proof by contract (see its docblock): a throw
         // inside the application fails this request with 500 only.
         $response = $this->respond(
-            fn(): array => $app->handle($method, $path, $body, $headers)
+            fn(): array => $app->handle($method, $path, $body, $headers, $peerAddress)
         );
         $reason = self::HTTP_REASON[$response['status']] ?? 'Unknown';
         $payload  = "HTTP/1.1 {$response['status']} {$reason}\r\n";
@@ -1034,6 +1146,35 @@ final class ServeCommand extends SymfonyCommand
             . 'the analysis inline on the request loop; POST /analyze still answers '
             . 'synchronously — see docs/SERVER.md, "Async job posture", for what it '
             . 'takes to bring the background worker up.';
+    }
+
+    /**
+     * The startup twin of an armed `--trusted-proxy` (once-S164, NET-02):
+     * widening who may attest the front `Host` is a security-posture
+     * change, so the daemon says so at DEFAULT verbosity and once, naming
+     * the addresses it will match peers against — a flag whose effect
+     * lived only in per-request code paths is how operators end up
+     * believing a knob they never actually armed. `$gateEnforced` is the
+     * loopback truth: on a public bind the request-trust gate (and with
+     * it the attestation leg) never runs, and the notice says the flag is
+     * inert there instead of letting the startup line read like trust was
+     * granted. Byte-stable and path-free; docs/SERVER.md quotes it.
+     *
+     * @param list<string> $trustedProxies Parsed, normalized proxy addresses
+     */
+    public static function trustedProxyNotice(array $trustedProxies, bool $gateEnforced): string
+    {
+        if (!$gateEnforced) {
+            return '--trusted-proxy has no effect on this bind: the request-trust gate '
+                . 'runs only on a loopback bind (a public bind defers host trust to the '
+                . 'bearer token and the proxy layer) — see docs/SERVER.md, "Request trust".';
+        }
+
+        return 'trusting X-Forwarded-Host attestation from proxy peers: '
+            . implode(', ', $trustedProxies)
+            . ' — requests arriving from these addresses may carry the front host and an '
+            . 'https Origin through the trust gate; every other peer keeps the Host/Origin '
+            . 'refusals — see docs/SERVER.md, "Request trust".';
     }
 
     /**
