@@ -41,6 +41,20 @@
  * clusters are nulled, the output parse is skipped, and bench/score.php
  * excludes them from detection scoring.
  *
+ * VACUOUS-RUN REFUSAL (once-S110 / PD-BENCH-05): a sweep that silently
+ * measures nothing is a false green, never a pass. run.php exits 2 with a
+ * named [refuse] line when
+ *   - --corpus=NAME matches no directory under bench/corpora (the old
+ *     behaviour fell back to tests/Fixtures and still exited 0 — a typo'd
+ *     name never ran what you asked for);
+ *   - a corpus holds zero analyzable files (0 PHP, 0 text — e.g. an
+ *     empty or half-materialized directory): every skip_for would fire,
+ *     no row would exist, and exit 0 would certify an unmeasured sweep;
+ *   - an adapter would score zero input files (per-adapter files_for > 0
+ *     belt before the row runs, guarding against skip_for/files_for drift).
+ * Exit codes: 0 = run completed (rows may still carry per-tool error
+ * cells); 2 = vacuous-run refusal (nothing was run, nothing was written).
+ *
  * Usage:
  *   php bench/run.php                    # all corpora, all tools
  *   php bench/run.php --corpus=NAME      # single corpus
@@ -48,6 +62,11 @@
  *
  * Each tool gets a per-run wall-time cap so the harness can't be
  * deadlocked by a runaway invocation.
+ *
+ * Importing this file with `PHPDUP_BENCH_RUN_LIB` defined exposes the
+ * helpers WITHOUT running the sweep — the seam equivalent of
+ * bench/corpora.php's `PHPDUP_CORPORA_LIB`, used by
+ * tests/Integration/BenchVacuousRefusalTest.php.
  */
 declare(strict_types=1);
 
@@ -55,6 +74,12 @@ require_once dirname(__DIR__) . '/vendor/autoload.php';
 
 use Phpdup\Testing\BenchmarkResultsRenderer;
 use Phpdup\Testing\BenchmarkScoreCalculator;
+
+// Library seam (see header): defined constant => driver below is skipped,
+// helpers still bind, so tests can exercise discoverTools()/predicates.
+if (defined('PHPDUP_BENCH_RUN_LIB')) {
+    return;
+}
 
 $root        = dirname(__DIR__);
 $corporaDir  = $root . '/bench/corpora';
@@ -69,6 +94,9 @@ $label = $args['label']  ?? 'run-' . date('Ymd-His');
 $cap   = (int)($args['timeout'] ?? 180);
 
 $corpora = listCorpora($corporaDir, $only);
+if ($only !== null && $corpora === []) {
+    refuse("--corpus={$only} matches no directory under {$corporaDir} — refusing to fall through to the default corpus (typo'd path, once-S110)");
+}
 if ($corpora === []) {
     if (!is_dir($corporaDir) || $corpora === []) {
         echo "[fallback] no bench/corpora/ entries — using tests/Fixtures as the sole corpus\n";
@@ -82,13 +110,29 @@ echo "[info] corpora: " . implode(', ', array_column($corpora, 'name')) . "\n";
 
 $rows = [];
 foreach ($corpora as $corpus) {
-    $files     = countPhpFiles($corpus['path']);
+    $files     = countCorpusPhpFiles($corpus['path']);
     $textFiles = countTextFiles($corpus['path']);
+    if (corpusIsVacuous($files, $textFiles)) {
+        refuse(sprintf(
+            "corpus '%s' (%s) has zero analyzable files (0 PHP, 0 text) — refusing a vacuous-green benchmark run (once-S110)",
+            $corpus['name'],
+            $corpus['path'],
+        ));
+    }
     foreach ($tools as $tool) {
         $skipFor = $tool['skip_for'] ?? null;
         if ($skipFor !== null && $skipFor($files, $textFiles)) {
             echo "[skip] {$tool['name']} on {$corpus['name']} (corpus shape: {$files} PHP, {$textFiles} text files)\n";
             continue;
+        }
+        if (adapterIsVacuous($tool, $files, $textFiles)) {
+            refuse(sprintf(
+                "adapter '%s' is starved on corpus '%s': files_for(%d PHP, %d text) <= 0 but skip_for passed — skip_for/files_for drift (once-S110)",
+                $tool['name'],
+                $corpus['name'],
+                $files,
+                $textFiles,
+            ));
         }
         $shape = $textFiles > 0 ? "{$files} PHP + {$textFiles} text files" : "{$files} PHP files";
         echo "[run] {$tool['name']} on {$corpus['name']} ({$shape})\n";
@@ -175,7 +219,7 @@ function listCorpora(string $dir, ?string $only): array
     return $out;
 }
 
-function countPhpFiles(string $dir): int
+function countCorpusPhpFiles(string $dir): int
 {
     $rc = 0;
     $out = [];
@@ -201,7 +245,38 @@ function countTextFiles(string $dir): int
     return (int)trim($out[0] ?? '0');
 }
 
-/** @return list<array{name:string, present:bool, ok_rc:list<int>, skip_for:callable, cmd_for:callable, parse:callable}> */
+/**
+ * Refuse-and-exit (once-233 / PD-BENCH-05): a benchmark run that would score
+ * nothing must exit 2 with a named cause on STDERR, never a vacuous-green 0.
+ */
+function refuse(string $msg): never
+{
+    fwrite(STDERR, "[refuse] {$msg}\n");
+    exit(2);
+}
+
+function corpusIsVacuous(int $phpFiles, int $textFiles): bool
+{
+    return $phpFiles + $textFiles === 0;
+}
+
+/**
+ * Adapter-level assertion (once-233): once skip_for has passed, the tool must
+ * still have >0 files it can actually read. A missing/non-callable files_for,
+ * or one that resolves to <=0, is skip_for/files_for drift — refuse (fail closed).
+ *
+ * @param array<string, mixed> $tool
+ */
+function adapterIsVacuous(array $tool, int $phpFiles, int $textFiles): bool
+{
+    $filesFor = $tool['files_for'] ?? null;
+    if (!is_callable($filesFor)) {
+        return true;
+    }
+    return $filesFor($phpFiles, $textFiles) <= 0;
+}
+
+/** @return list<array{name:string, present:bool, ok_rc:list<int>, skip_for:callable, files_for:callable, cmd_for:callable, parse:callable}> */
 function discoverTools(string $root, string $toolsDir, string $nodeBin): array
 {
     $tools = [];
@@ -210,7 +285,8 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
         'name'     => 'phpdup',
         'present'  => true,
         'ok_rc'    => [0], // 0 = ok (findings included); 1 = runtime error, NOT "duplicates found" (docs/CLI.md Exit codes)
-        'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
+        'skip_for'  => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
+        'files_for' => static fn(int $phpFiles, int $textFiles): int => $phpFiles,
         'cmd_for'  => static function (string $corpus, string $tmp) use ($root): array {
             $jsonOut = $tmp . '/phpdup.json';
             return [
@@ -252,7 +328,8 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
         'name'     => 'phpdup-text',
         'present'  => true,
         'ok_rc'    => [0], // same CLI, same rule: 1 = runtime error (once-S11)
-        'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles > 0 || $textFiles === 0,
+        'skip_for'  => static fn(int $phpFiles, int $textFiles): bool => $phpFiles > 0 || $textFiles === 0,
+        'files_for' => static fn(int $phpFiles, int $textFiles): int => $textFiles,
         'cmd_for'  => static function (string $corpus, string $tmp) use ($root): array {
             $jsonOut = $tmp . '/phpdup-text.json';
             return [
@@ -289,7 +366,8 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
             'name'     => 'phpcpd',
             'present'  => true,
             'ok_rc'    => [0, 1], // phpcpd convention retained: 1 = duplicates found
-            'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
+            'skip_for'  => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
+        'files_for' => static fn(int $phpFiles, int $textFiles): int => $phpFiles,
             'cmd_for'  => static function (string $corpus, string $tmp) use ($launch): array {
                 $xml = $tmp . '/phpcpd.xml';
                 return [
@@ -342,7 +420,8 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
             'name'     => 'pmd-cpd',
             'present'  => true,
             'ok_rc'    => [0, 1], // pmd convention retained (run with --no-fail-on-violation; 1 kept benign for duplicates rows)
-            'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
+            'skip_for'  => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
+        'files_for' => static fn(int $phpFiles, int $textFiles): int => $phpFiles,
             'cmd_for'  => static function (string $corpus, string $tmp) use ($pmd): array {
                 $xml = $tmp . '/pmd-cpd.xml';
                 return [
@@ -393,7 +472,8 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
             'name'     => 'jscpd',
             'present'  => true,
             'ok_rc'    => [0, 1], // jscpd convention retained: 1 = duplicates found (v4 exits 1 on detection by default)
-            'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
+            'skip_for'  => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
+        'files_for' => static fn(int $phpFiles, int $textFiles): int => $phpFiles,
             'cmd_for'  => static function (string $corpus, string $tmp) use ($jscpd): array {
                 $jsonDir = $tmp . '/jscpd';
                 @mkdir($jsonDir, 0o775, true);
@@ -448,7 +528,8 @@ function discoverTools(string $root, string $toolsDir, string $nodeBin): array
             'name'     => 'simian',
             'present'  => true,
             'ok_rc'    => [0, 1], // simian convention retained: 1 = duplicates found
-            'skip_for' => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
+            'skip_for'  => static fn(int $phpFiles, int $textFiles): bool => $phpFiles === 0,
+        'files_for' => static fn(int $phpFiles, int $textFiles): int => $phpFiles,
             'cmd_for'  => static function (string $corpus, string $tmp) use ($simian): array {
                 $log = $tmp . '/simian.txt';
                 return [
