@@ -334,8 +334,8 @@ cheap last-chance for type-4-adjacent clones without paying tree cost.
 ## ML pair tier (`--ml-pair-url`, default off)
 
 The final fallback before rejection is an external pair-similarity
-model: `MlPairClient` POSTs an `PairFeatures` token-bag vector
-(from `PairFeatures::fromBlocks`) to `<url>/score-pair` and
+model: `MlPairClient` POSTs a `PairFeatures` token-bag vector
+(from `PairFeatures::extract()`) to `<url>/score-pair` and
 reads a similarity score back. At or above `ml_pair_threshold` (0.80) the
 pair gets an `ml` tier edge weighted by the score; **null** (server
 unreachable) means no edge is added — the pair is silently treated as a
@@ -458,8 +458,10 @@ and recorded as report-only rows, not silently "fixed" by prose:
 - No LSH or MinHash banding — candidate pairs are still generated
   from the full inverted index; `max_df` and `candidate_budget` are
   the current controls.
-- ML pair tier: no embedding cache — every unreachable pair returns null
-  with no last-good fallback; see `docs/ML.md`.
+- ML pair tier: no embedding cache — the client returns null for every
+  pair it cannot score (unreachable sidecar, total-deadline timeout, or
+  a verdict the domain fence rejects) and keeps no last-good fallback;
+  see `docs/ML.md`.
 
 ## Dated errata (2026-11-22, once-S68 doc-truth wave)
 
