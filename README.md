@@ -101,6 +101,43 @@ bin/phpdup analyze app/ --json dupes.json --html phpdup-report --min-impact 30
 bin/phpdup analyze app/ --exact-only --fail-on-impact 50
 ```
 
+### Project config (`phpdup.json`)
+
+`phpdup init` scaffolds a config file in the current directory, baked from
+the profile it auto-detects (`GENERIC` when no framework marker is present
+— pass `--profile=<name>` to choose one). Edit it afterwards; every field
+is listed in [`docs/CLI.md`](docs/CLI.md#configuration-file) and in the
+machine-readable [`docs/config-schema.json`](docs/config-schema.json).
+
+**A root `phpdup.json` is never auto-discovered.** Settings reach a run
+only through `-c`/`--config`, and no environment variable supplies a config
+path either. Without the flag, the file `init` wrote is inert — you get the
+built-in defaults, not your settings (`src/Cli/ConfigLoader.php`: the
+config layer runs only when `--config` names a file). So carry the flag on
+every command the config is meant to steer — the gate included. Run the
+flow from your project root (`init` writes to the current directory), with
+`bin/phpdup` standing for the launcher however you installed it — the
+checkout path or the phar on your `PATH`:
+
+```bash
+bin/phpdup init                                        # writes ./phpdup.json (current directory)
+bin/phpdup analyze -c phpdup.json --validate-config    # schema-check it: exit 2 names the offending key
+bin/phpdup analyze app/ -c phpdup.json                 # scan with your settings
+bin/phpdup analyze app/ -c phpdup.json --exact-only --fail-on-impact 50   # gate CI on them
+```
+
+The one config phpdup *does* find on its own is a dot-prefixed
+`.phpdup.json` **inside the tree being scanned** — a per-directory override
+admitted only for the keys that make sense per subtree (`exclude`,
+`exclude_reset`, `min_block_size`, `max_block_size`, `normalization_mode`,
+`ngram_size`, `kinds`, `db_aware`, `trinity_collapse`, `low_memory`); a
+root-only key in one of those files is refused loudly (exit 2), never
+silently ignored.
+
+For a key several layers name, the highest tier that speaks wins:
+**CLI flag > `-c` config file > `--profile` tier > built-in defaults** — see
+[`docs/CLI.md`](docs/CLI.md#configuration-precedence).
+
 ### View report
 
 ```bash
@@ -118,7 +155,7 @@ jq '.clusters | length' dupes.json
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config`, `-c` | — | Load settings from `phpdup.json` |
+| `--config`, `-c` | — | Load settings from a JSON config file — a root `phpdup.json` is **not** auto-discovered, so name it (`-c phpdup.json`); see [Project config](#project-config-phpdupjson) |
 | `--json FILE` | — | Structured JSON report |
 | `--html DIR` | — | Interactive HTML report |
 | `--min-impact N` | `20` | Minimum cluster impact to include — REMOVABLE DUPLICATED LINES (per-file interval-union coverage of the members × (members−1)/members), the line count a refactor could delete, not an AST-node count; default `20` measures 20 removable lines |
@@ -161,6 +198,7 @@ each topic to where it actually lives. Every link is checked in CI.
 
 - [Quick start](#quick-start) — install the phar, or from source
 - [Key CLI flags](#key-cli-flags) — the everyday table
+- [Project config](#project-config-phpdupjson) — `phpdup init`, and the `-c` the file needs to bind
 - [CLI reference](docs/CLI.md#cli-reference) — full flag and sub-command reference
 - [Sub-commands](docs/CLI.md#sub-commands) — `analyze` / `serve` / `init` / `self:update` / `completion`
 - [Tuning & Type-3 detection](docs/CLI.md#tuning) — thresholds, normalization modes, `--optional-blocks`, `--db-aware`, `--trinity-collapse`
