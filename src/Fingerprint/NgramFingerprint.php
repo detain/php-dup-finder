@@ -54,7 +54,7 @@ final class NgramFingerprint
         // Item 1.1 (§5a): drop the `__V1`/`__CALL5`-style first-occurrence
         // counters from tokens before bagging. MUST be flipped in lockstep
         // with AptedDistance's label mode (shared IdentifierIds helper);
-        // the mode also rides the PreprocessWorker toolFor key, the
+        // the mode also rides the `$toolFor` key in `PreprocessWorker::processStream()` (src/Parallel/PreprocessWorker.php:233), the
         // IndexStore config key and the ClusterCache config key, so a
         // cross-mode cache misfeed is impossible. false = byte-identical
         // legacy behaviour.

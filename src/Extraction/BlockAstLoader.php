@@ -683,7 +683,7 @@ final class BlockAstLoader
 
     /**
      * Normalizer mirror of the worker's per-effective-config tooling
-     * (PreprocessWorker.php toolFor(): same fingerprint fields, same
+     * (the `$toolFor` key in `PreprocessWorker::processStream()` (src/Parallel/PreprocessWorker.php:233): same fingerprint fields, same
      * global plugin registry, same low-memory node pool). Kept private
      * and read-only: this loader NEVER mints new hashes, it only re-checks
      * existing ones, so no cache/baseline format moves.
