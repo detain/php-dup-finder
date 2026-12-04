@@ -44,9 +44,38 @@ jobs:
           # yet would silently un-serve CI. Loading the extension here
           # turns that fd-leak fence into a standing CI fact instead of a
           # permanent skip.
-          extensions: hash, mbstring, gmp, inotify
+          # once-S57 (once-126): pcntl + posix join with the same intent —
+          # the fork/wire/signal arms state their preconditions via
+          # function_exists() and skip when absent (56 pcntl_*/posix_* gates
+          # + 69 skip statements across the WorkerPool / ClusterStage-
+          # Convergence / ServeCommandSweep / ApplicationTest reap families).
+          # The preflight step below now fails LOUD if a runner image ever
+          # drops either, instead of those arms silently un-serving.
+          extensions: hash, mbstring, gmp, inotify, pcntl, posix
           coverage: ${{ matrix.primary && 'pcov' || 'none' }}
           tools: composer:v2
+
+      - name: pcntl/posix preflight (once-S57 — fail loud, not silent skip)
+        # once-S57 (once-126): the fork/signal test arms self-gate on
+        # function_exists('pcntl_*'/'posix_*') + markTestSkipped, so a runner
+        # image that ever stopped loading pcntl or posix would make ~130 of
+        # those preconditions "pass" by skipping — the legs would silently
+        # un-serve and stay green. inotify (extensions leg above) and the
+        # endpoint probe (Network group below) already carry preflight
+        # discipline; pcntl/posix never got it. Assert the exact functions
+        # the arms gate on and fail the job loudly BEFORE any suite leg runs.
+        run: |
+          set -euo pipefail
+          missing="$(php -r '
+            $want = ["pcntl_fork", "pcntl_waitpid", "pcntl_signal", "pcntl_async_signals", "posix_kill", "posix_geteuid"];
+            $gone = [];
+            foreach ($want as $f) { if (!function_exists($f)) { $gone[] = $f; } }
+            echo implode(" ", $gone);')"
+          if [ -n "$missing" ]; then
+            echo "::error::once-S57 pcntl/posix preflight: required functions not loaded (missing: $missing) — the fork/signal test arms would all pass vacuously by skipping. Failing the leg loudly (fail-not-pass)."
+            exit 1
+          fi
+          echo "pcntl/posix preflight OK: pcntl_fork pcntl_waitpid pcntl_signal pcntl_async_signals posix_kill posix_geteuid loaded"
 
       - name: Validate composer.json
         # once-S11 (php-dup-finder-once-015) pins the 16 direct SugarCraft
