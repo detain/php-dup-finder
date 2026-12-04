@@ -1041,6 +1041,11 @@ final class ApplyEndToEndTest extends TestCase
         $fileLow = $tree . '/src/NotifyLow.php';
         $preHigh = (string) file_get_contents($fileHigh);
         $preLow = (string) file_get_contents($fileLow);
+        // once-S33 (php-dup-finder-once-057): the modes the sources arrive
+        // with are the modes their backups must inherit — capture them
+        // before the run, never re-read them off the rewritten members.
+        $modeHigh = substr(sprintf('%o', (int) fileperms($fileHigh)), -4);
+        $modeLow = substr(sprintf('%o', (int) fileperms($fileLow)), -4);
         $this->gitIn($dir, 'init', '-q');
         $this->gitIn($dir, 'add', '-A');
         $this->gitIn($dir, '-c', 'user.name=e2e', '-c', 'user.email=e2e@example.invalid', 'commit', '-q', '-m', 'clean baseline');
@@ -1056,14 +1061,14 @@ final class ApplyEndToEndTest extends TestCase
         $this->assertStringContainsString('# Applied: 1 clusters', $summary);
         $this->assertStringContainsString('# Verified member rewrites: 2 files', $summary);
 
-        foreach ([[$fileHigh, $preHigh], [$fileLow, $preLow]] as [$member, $original]) {
+        foreach ([[$fileHigh, $preHigh, $modeHigh], [$fileLow, $preLow, $modeLow]] as [$member, $original, $sourceMode]) {
             $backupPath = ApplyExtractor::backupPath($dir . '/refactored', $member);
             $this->assertFileExists($backupPath,
                 'the durable original for ' . basename($member) . ' lands under the named backup path');
             $this->assertSame($original, (string) file_get_contents($backupPath),
                 'the backup holds the EXACT pre-apply bytes — the undo is real');
-            $this->assertSame('0644', substr(sprintf('%o', (int) fileperms($backupPath)), -4),
-                'backups ride the generated-file mode (S52 family)');
+            $this->assertSame($sourceMode, substr(sprintf('%o', (int) fileperms($backupPath)), -4),
+                'once-S33: the backup inherits its source mode (the generated 0644 leg would downgrade a private source)');
             $this->assertNotSame((string) file_get_contents($member), (string) file_get_contents($backupPath),
                 'the backup is the original — distinct from the file the apply rewrote');
         }

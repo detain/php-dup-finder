@@ -2156,6 +2156,46 @@ final class ApplyExtractorTest extends TestCase
         }
         $this->assertPhpLints($file);
     }
+
+    // ---------------------------------------------------------------
+    // once-S33 (php-dup-finder-once-057): backups inherit their source's
+    // mode. The S52 chmod leg used to force every once-S04 backup onto
+    // GENERATED_FILE_MODE (0644) — so a 0600 source left a group-readable
+    // undo inside the group-readable 0775 target tree, widening the
+    // privacy of exactly the bytes the backup exists to protect. Backups
+    // now ride a fresh stat of their own member; the artifact and the
+    // bootstrap stub keep the measured generated mode.
+    // ---------------------------------------------------------------
+
+    public function testBackupsInheritTheirSourceModeNotTheGeneratedMode(): void
+    {
+        $dir = $this->makeScratchDir();
+        [$fileA, $fileB, $members] = $this->twoFileMembers($dir);
+        chmod($fileA, 0o600);
+        chmod($fileB, 0o640);
+
+        (new ApplyExtractor())->apply($this->applyReadyCluster('S33MODE', $members), $dir . '/out');
+
+        foreach ([[$fileA, '0600'], [$fileB, '0640']] as [$member, $expected]) {
+            $backup = ApplyExtractor::backupPath($dir . '/out', $member);
+            $this->assertFileExists($backup, 'the durable original for ' . basename($member) . ' lands');
+            $this->assertSame($expected, substr(sprintf('%o', (int) fileperms($backup)), -4),
+                "a {$expected} source's backup stays {$expected} — no downgrade to the generated mode");
+        }
+
+        // The companion laws the cure must not disturb: what this window
+        // GENERATES still rides GENERATED_FILE_MODE, and a rewritten member
+        // keeps the mode it arrived with.
+        $this->assertSame('0644', substr(sprintf('%o', (int) fileperms($dir . '/out/Refactored/S33MODE.php')), -4),
+            'the generated artifact keeps the measured mode');
+        $stub = $dir . '/out/Refactored/' . ApplyExtractor::BOOTSTRAP_FILE;
+        $this->assertSame('0644', substr(sprintf('%o', (int) fileperms($stub)), -4),
+            'the generated bootstrap stub keeps the measured mode');
+        $this->assertSame('0600', substr(sprintf('%o', (int) fileperms($fileA)), -4),
+            'the 0600 member keeps the mode it arrived with');
+        $this->assertSame('0640', substr(sprintf('%o', (int) fileperms($fileB)), -4),
+            'the 0640 member keeps the mode it arrived with');
+    }
 }
 
 /**

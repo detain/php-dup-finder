@@ -152,10 +152,13 @@ use Phpdup\Util\AstSerializer;
  * resolve refuses construction fail-closed. Roots-less library mode
  * stays the S38-pinned unconstrained-by-design posture, but it still
  * gets the absolute link refusals: no mode writes through a link. The
- * files this window GENERATES land chmod'ed to GENERATED_FILE_MODE
- * (0644, the cache-family measured mode; the once-S04 backups ride the
- * same mode — member files are rewritten in place and keep their own
- * modes — the finding names only generated files). Defended at entry
+ * files this window GENERATES (artifact, bootstrap stub) land chmod'ed to
+ * GENERATED_FILE_MODE (0644, the cache-family measured mode). The once-S04
+ * backups are NOT generated files: they carry the user's own bytes, so
+ * each one inherits its source member's mode instead of the generated one
+ * (once-S33 / php-dup-finder-once-057 — a 0600 source must not leave a
+ * group-readable 0644 undo behind inside the 0775 target dir). Member
+ * files are rewritten in place and keep their own modes. Defended at entry
  * only: a mid-window ancestor symlink swap is
  * not detectable through the portable write API — the byte-verify
  * proves content, not location — and the durable scan-side follow-up
@@ -518,12 +521,19 @@ final class ApplyExtractor
             $this->lintAppliedFiles($cluster, $functionPath, $bootstrapPath, array_keys($planned));
             // output-010 (S52) chmod leg: inside the window, while a
             // refused chmod can still be rolled back — the files this
-            // window GENERATES (artifact, stub, and the once-S04 backups)
-            // go to the measured mode before the window commits. A
-            // pre-existing generated file keeps its old bytes on rollback
-            // but a mode already raised to 0644 is not part of the byte
-            // snapshot (disclosed in the S52 report).
-            $this->chmodGenerated([$functionPath, $bootstrapPath, ...array_values($backups)]);
+            // window GENERATES (artifact, stub) go to the measured mode
+            // before the window commits. A pre-existing generated file
+            // keeps its old bytes on rollback but a mode already raised to
+            // 0644 is not part of the byte snapshot (disclosed in the S52
+            // report). once-S04 backups ride their own leg below: they hold
+            // the user's private bytes, not this window's generated ones.
+            $this->chmodGenerated([$functionPath, $bootstrapPath]);
+            // once-S33 (php-dup-finder-once-057) backup-mode leg: every
+            // backup takes the mode of the member file it preserves, so a
+            // 0600 source's undo stays 0600. Same inside-the-window
+            // posture as the leg above — a refused chmod aborts here and
+            // the rollback takes the tree back.
+            $this->chmodBackups($backups);
         } catch (\Throwable $failure) {
             throw $this->rollbackWriteWindow(
                 $cluster,
@@ -1467,10 +1477,12 @@ final class ApplyExtractor
      * output-010 (S52): put every file this window GENERATES on
      * GENERATED_FILE_MODE. Members are untouched — rewritten in place,
      * they keep the mode the repository gave them (the finding names only
-     * generated files). A refused chmod aborts the window from the inside:
-     * the throw rides the existing catch, the snapshots go back, and the
-     * loud refusal names the mode that could not be set — never a silent
-     * world-state downgrade of the tree.
+     * generated files). The once-S04 backups left this leg at once-S33:
+     * they are the user's own bytes, so they inherit their source's mode
+     * through {@see chmodBackups()} instead. A refused chmod aborts the
+     * window from the inside: the throw rides the existing catch, the
+     * snapshots go back, and the loud refusal names the mode that could
+     * not be set — never a silent world-state downgrade of the tree.
      *
      * @param list<string> $generatedPaths
      */
@@ -1484,6 +1496,52 @@ final class ApplyExtractor
                     $path,
                     substr(sprintf('%o', self::GENERATED_FILE_MODE), -4),
                     self::describeLastFailure($path),
+                ));
+            }
+        }
+    }
+
+    /**
+     * once-S33 (php-dup-finder-once-057): put every backup this window
+     * lands on the mode of the member file it preserves. A backup is not a
+     * generated file — it holds the user's own original bytes — so forcing
+     * it to GENERATED_FILE_MODE quietly widened their privacy: a 0600
+     * source left a group-readable 0644 undo inside the 0775 target tree.
+     * The mode comes from a fresh stat of the source member; members are
+     * rewritten in place, and the S52 member-mode leg pins that they keep
+     * the mode they arrived with, so that stat IS the source's mode. A
+     * member with no readable mode refuses the window rather than leaving
+     * the evidence on whatever the umask gave it, and a refused chmod
+     * aborts from the inside exactly like {@see chmodGenerated()}: the
+     * snapshots go back, the loud failure names the mode that was asked
+     * for. Only the permission bits ride (0o777 mask) — no setuid/sticky
+     * inheritance.
+     *
+     * @param array<string, string> $backups member file => backup path
+     */
+    private function chmodBackups(array $backups): void
+    {
+        foreach ($backups as $file => $backupPath) {
+            clearstatcache(true, $file);
+            error_clear_last();
+            $sourceMode = @fileperms($file);
+            if ($sourceMode === false) {
+                throw new \RuntimeException(sprintf(
+                    'no mode could be read from the member file %s (stat failed); refusing to leave its backup %s '
+                    . 'on the umask mode (%s)',
+                    $file,
+                    $backupPath,
+                    self::describeLastFailure($file),
+                ));
+            }
+            $mode = $sourceMode & 0o777;
+            error_clear_last();
+            if (!@chmod($backupPath, $mode)) {
+                throw new \RuntimeException(sprintf(
+                    'the backup file %s could not be set to mode %s (%s)',
+                    $backupPath,
+                    substr(sprintf('%o', $mode), -4),
+                    self::describeLastFailure($backupPath),
                 ));
             }
         }
