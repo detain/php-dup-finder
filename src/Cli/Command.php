@@ -493,6 +493,25 @@ HELP;
     #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
+        // once-S03 (php-dup-finder-once-009): `--plain` has promised "no ANSI
+        // colours" in its help text since day one, but the flag only ever
+        // gated the TUI leg (shouldRunTui); the CLI leg kept decorating, so
+        // a PTY-backed run with --plain still got full ANSI. The promise is
+        // now kept at the command level: --plain forces the Symfony stream
+        // output non-decorated for the whole run, so the <info>/<comment>
+        // tag renderers and every isDecorated()-gated arm (CliReporter's
+        // Theme::plain() switch) render bare text, byte-identical to the
+        // --no-ansi posture. The gate is deliberately decor-only — it does
+        // not touch the input's --ansi/--no-ansi handling and it does not
+        // alter TUI admission, so shouldRunTui() keeps its meaning. It sits
+        // here because this runs strictly after Application::configureIO has
+        // applied the flag-derived decor state: a later setDecorated(false)
+        // cannot be undone by Symfony, which is what makes the help's
+        // "Force plain" wording true for --plain --ansi as well.
+        if ($input->getOption('plain')) {
+            $output->setDecorated(false);
+        }
+
         $admitted = $this->admitAnalysis($input, $output);
         if (isset($admitted['code'])) {
             return $admitted['code'];
