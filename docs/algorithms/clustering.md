@@ -20,7 +20,9 @@ Blocks (structuralHash, ngramBag)
    |
    +-- no --> generate candidate pairs (inverted n-gram index,
               boilerplate n-grams above max_df skipped,
-              F3 mass-bound pre-filter [default on], budget applied)
+              F3 mass-bound pre-filter [default on], budget applied,
+              --symbols forced pairs prepended [default off],
+              fragment-suppression exclusions [only when fragments minted])
               |
               PairScoreWorker (forked or in-process) / serial engine:
               |
@@ -123,6 +125,14 @@ Steps:
     (default on) below — pairs the bound proves cannot reach any tier's
     threshold never enter scoring; when the filter is armed the budget
     counts the SURVIVING stream.
+
+    Two lanes flank that natural enumeration: the `--symbols`
+    forced-symbol lane PREPENDS name-bonded pairs ahead of it, and the
+    fragment-suppression rules EXCLUDE structurally-bonded pairs from
+    inside it (once-075 — both documented in their own sections below
+    the F3 filter). With the flag disarmed and the default kinds roster
+    minting no `fragment` blocks, neither lane touches the stream and
+    this step is the whole story.
 
 (3) **Jaccard similarity.** For candidate pairs, compute
     `|A ∩ B| / |A ∪ B|` over multiset n-gram fingerprints (bag sizes
@@ -283,6 +293,92 @@ planted clone families, 2,000 steamroller pairs, 200 singletons) keeps
 1,680 of 101,680 enumerated pairs — 60.5x — with 0 of 5,001 sampled
 kills accepted by full scoring and a 27.1s → 3.7s (7.3x) engine
 wall-clock while cluster fingerprints stay byte-identical.
+
+## Forced-symbol lane (`--symbols`, default off)
+
+The natural stream only ever proposes pairs whose n-gram bags MEET —
+two blocks sharing no surviving n-gram never get scored, however
+strongly their names agree. `--symbols` (root config
+`symbols_forced`) opens a second door. `ClusterStage` builds a
+`SymbolIndex` over the FINAL `BlockIndex` — after cohort expansion,
+master-side, so nothing crosses the worker wire
+(`src/Pipeline/Stages/ClusterStage.php:276-281`) — and hands it to the
+Clusterer as `forcedSymbols`. The same knob (`Config::$symbolsForced`)
+is bound into the cluster-cache key (`ClusterStage.php:141`): an armed
+run mints different cluster sets, so no snapshot may replay across
+postures.
+
+Which pairs get forced (`SymbolIndex::build()`,
+`src/Index/SymbolIndex.php:82-141`): three reason routes over
+symbol-bearing declarations — `name` (same case-folded function or
+method name across different owners), `class` (twin short class
+names), and `basename` (named blocks from files sharing a file
+basename) — minted in that priority order. Fragments and control
+blocks carry no symbol identity and are invisible to the index. Magic
+`__*` names never pair through the name/basename routes (language
+protocols, not duplication evidence); the class route is the
+deliberate exception — twin constructors of twin classes are the
+signal, not the magic name. Deterministic noise caps drop over-large
+groups whole, before any pair is minted (`SymbolIndex.php:201-212`):
+more than 12 distinct owner sites per key (`MAX_GROUP_SITES`) or more
+than 32 pooled blocks (`MAX_GROUP_BLOCKS`) is a quadratic flood, not
+evidence — a twin 60-method file pair would otherwise contribute
+~3,600 forced candidates from one key. The emitted list is canonical
+(`lo < hi` strcmp), deduped, and sorted by (reason, lo, hi), so the
+injection order never depends on index insertion order.
+
+Stream position and discipline (`Clusterer.php:428-445`): forced pairs
+yield FIRST — a deterministic sorted prefix ahead of the natural
+enumeration — and share the base `$seen` dedup map, so a pair the
+natural stream would also propose is consumed once, at its forced
+slot, and counted once against `candidateBudget`. They bypass every
+pre-filter — the inverted index, `max_df`, and the F3 mass bound are
+doors they never enter, and the fragment rules below cannot apply to
+them (forced pairs are named-declaration pairs only) — but NOT the
+scoring: each forced pair rides the regular pair-score cascade at its
+REAL similarity, so a below-floor pair contributes evidence (the
+SymbolDuplication merged/shadow architectural rows, see `docs/CLI.md`
+`--symbols`), never an edge. Disarmed (the default,
+`forcedSymbols = null`) the stream is byte-identical; under `--debug`
+the lane announces `symbols: injecting N forced candidate pairs`.
+
+## Fragment-suppression rules (candidate stream, fragment runs)
+
+When the kinds roster opts into `fragment` (item 2.1 — mined 3..40
+statement runs, opt-in only), the n-gram candidate stream gains three
+structural exclusions INSIDE the enumeration itself
+(`Clusterer.php:447-474` extent-map setup, `:529-566` per-pair
+guard). Unlike the F3 bound these are not a lossless pre-filter over
+a verdict the scorer would have reached anyway — they encode that
+certain bonds are structure, not duplication evidence:
+
+- **(i) Same-file overlapping runs.** Two fragments in the same file
+  whose line ranges overlap are nested or adjacent windows of ONE
+  statement list — the list re-presenting itself, which says nothing
+  the chain of rows does not already say.
+- **(ii) Key nesting.** A fragment's `fragmentKey` is the `'~'`-joined
+  per-statement structural keys of its run, so a key that starts (or
+  ends) with the other key plus the separator means one run literally
+  EXTENDS the other along the list — the nested-family class. The
+  suppression pass deliberately keeps a falling-support chain (5, 4,
+  3… sites) apart: nested bags share most of their mass (~0.9
+  measured), so an n-gram edge would re-dilute every row of the
+  chain. Exact-key twins (`$ka === $kb`) stay ALLOWED — the same run
+  mined from two different lists is precisely the finding.
+- **(iii) Fragment against its host.** A fragment paired with a
+  same-file non-fragment block whose range it overlaps: the window is
+  a CUT OF that declaration. Union-Find and the medoid split already
+  surface the block families; an n-gram edge here only drags
+  fragments into declaration components and dilutes the stitched
+  rows.
+
+Posture: the extent maps are built ONLY when the run actually minted
+fragments (default corpora pay one scan and a null check, and the
+enumeration stays byte-identical); the guard covers every arriving
+pair — base suggestions and R-4-guard-injected ones alike; and
+because the lane only REMOVES, the F3 section's ordered-subsequence
+law (budget and mass bound both counting the surviving stream) is
+untouched.
 
 ## APTED pre-filters
 
