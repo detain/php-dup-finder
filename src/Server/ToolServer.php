@@ -205,6 +205,9 @@ final class ToolServer
         }
 
         $exactOnly = self::boolArg($args, 'exact_only');
+        if ($exactOnly === null) {
+            return $this->refusal('exact_only must be a boolean');
+        }
 
         $response = ($this->submitJob)($list, $exactOnly);
         $decoded = json_decode($response['body'], true);
@@ -261,6 +264,13 @@ final class ToolServer
             return $this->refusal('find_clones requires a "job_id" (16-char lowercase hex, as returned by analyze)');
         }
 
+        // once-145: shape-gate the optional bool before any lazy-retention
+        // work, mirroring the HTTP door's refuse-before-mint posture.
+        $anchorOnly = self::boolArg($args, 'anchor_only');
+        if ($anchorOnly === null) {
+            return $this->refusal('anchor_only must be a boolean');
+        }
+
         $retained = $this->ensureRetained($jobId);
         if ($retained === 'gone') {
             return $this->refusal('job ' . $jobId . ' has no retained report (evicted or expired) — re-run analyze', $jobId);
@@ -282,7 +292,6 @@ final class ToolServer
         }
 
         $limit = self::limitArg($args);
-        $anchorOnly = self::boolArg($args, 'anchor_only');
 
         $rawHits = [];
         $byName = [];
@@ -762,12 +771,28 @@ final class ToolServer
     }
 
     /**
+     * Read an optional boolean tool argument through the HTTP door's
+     * truthiness grammar (once-145): the key is admitted only when absent
+     * or holding a real boolean — 'yes', '1', 'true', 'TRUE', explicit
+     * null and every other garbage are refused, never coerced — so a
+     * same-named input can no longer classify differently on `/mcp` than
+     * on `POST /analyze` / `POST /jobs`. The door's home of the rule is
+     * {@see Application::exactOnlyViolation()}; the refusal sentence is
+     * that helper's own, key-swapped, and the parity pin in
+     * ToolServerTest drives one table through both transports.
+     *
      * @param array<array-key,mixed> $args
+     * @return bool|null Null signals a shape violation: the caller refuses.
      */
-    private static function boolArg(array $args, string $key): bool
+    private static function boolArg(array $args, string $key): ?bool
     {
-        $value = $args[$key] ?? null;
-        return $value === true || $value === 1 || $value === 'true' || $value === '1';
+        if (!array_key_exists($key, $args)) {
+            return false;
+        }
+
+        $value = $args[$key];
+
+        return is_bool($value) ? $value : null;
     }
 
     /**

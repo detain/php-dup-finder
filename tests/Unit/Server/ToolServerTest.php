@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Phpdup\Tests\Unit\Server;
 
+use Phpdup\Server\Application;
 use Phpdup\Server\JobQueue;
 use Phpdup\Server\ReportIndex;
 use Phpdup\Server\ToolServer;
@@ -252,6 +253,56 @@ final class ToolServerTest extends TestCase
         // anchor_only keeps just the matched member.
         $anchor = $this->tool('find_clones', ['arguments' => ['job_id' => self::JOB, 'file' => 'src/a.php', 'line' => 12, 'anchor_only' => true]]);
         $this->assertCount(1, $anchor['clusters'][0]['members']);
+    }
+
+    /**
+     * once-145 parity pin: /mcp boolArg mirrors the HTTP door's truthiness
+     * grammar. One table drives both transports — every mistyped value is
+     * refused identically (HTTP 400 / MCP tool refusal, same sentence),
+     * every admitted value (real booleans, absent default) classifies the
+     * same on both. Inputs of the same name can no longer disagree.
+     */
+    public function testBoolArgMirrorsHttpDoorTruthinessGrammar(): void
+    {
+        /** @var list<mixed> $mistyped */
+        $mistyped = ['yes', '1', 'true', 'TRUE', 'false', 'FALSE', 'no', '0', 'on', 'off', '', 'garbage', 1, 0, -1, 1.5, null, [], ['x']];
+
+        foreach ($mistyped as $value) {
+            $label = is_scalar($value) ? var_export($value, true) : gettype($value);
+
+            $door = Application::exactOnlyViolation(['exact_only' => $value]);
+            $this->assertNotNull($door, 'the HTTP door must refuse ' . $label);
+
+            $mcp = $this->tool('analyze', ['arguments' => ['paths' => ['src/a.php'], 'exact_only' => $value]]);
+            $this->assertTrue($mcp['__isError__'], '/mcp must refuse exact_only ' . $label);
+            $this->assertSame($door['error'], $mcp['error'], 'both transports speak the same sentence for ' . $label);
+        }
+
+        // The same grammar arms the other bool argument, and the shape gate
+        // fires before any lazy-retention work (door's refuse-before-mint).
+        foreach ($mistyped as $value) {
+            $label = is_scalar($value) ? var_export($value, true) : gettype($value);
+            $anchor = $this->tool('find_clones', ['arguments' => ['job_id' => self::JOB, 'file' => 'src/a.php', 'line' => 12, 'anchor_only' => $value]]);
+            $this->assertTrue($anchor['__isError__'], 'find_clones must refuse anchor_only ' . $label);
+            $this->assertSame('anchor_only must be a boolean', $anchor['error']);
+        }
+
+        // Admitted truthiness: absent or a real boolean, identical verdicts.
+        $this->assertNull(Application::exactOnlyViolation([]));
+        $this->assertNull(Application::exactOnlyViolation(['exact_only' => true]));
+        $this->assertNull(Application::exactOnlyViolation(['exact_only' => false]));
+
+        $trueRun = $this->tool('analyze', ['arguments' => ['paths' => ['src/a.php'], 'exact_only' => true]]);
+        $this->assertFalse($trueRun['__isError__']);
+        $this->assertTrue($trueRun['body']['exact_only'], 'admitted true is forwarded untouched');
+
+        $falseRun = $this->tool('analyze', ['arguments' => ['paths' => ['src/a.php'], 'exact_only' => false]]);
+        $this->assertFalse($falseRun['__isError__']);
+        $this->assertFalse($falseRun['body']['exact_only'], 'admitted false is forwarded untouched');
+
+        $absentRun = $this->tool('analyze', ['arguments' => ['paths' => ['src/a.php']]]);
+        $this->assertFalse($absentRun['__isError__']);
+        $this->assertFalse($absentRun['body']['exact_only'], 'absent keeps the default full analysis');
     }
 
     public function testTwinsPrefersProducerRollups(): void
