@@ -86,7 +86,7 @@ final class AuditCommand extends Command
         // rewrite source are refused here explicitly.
         foreach (['tui' => '--tui', 'watch' => '--watch', 'apply' => '--apply'] as $option => $flag) {
             if ($input->getOption($option)) {
-                $output->writeln('<error>phpdup: phpdup audit never runs ' . $flag . ' — the audit layer is a headless judgment pass over the drive report</error>');
+                $output->writeln('<error>phpdup: audit never runs ' . $flag . ' — the audit layer is a headless judgment pass over the drive report</error>');
 
                 return 2;
             }
@@ -94,7 +94,7 @@ final class AuditCommand extends Command
 
         $auditPath = $input->getOption('audit');
         if (!is_string($auditPath) || $auditPath === '') {
-            $output->writeln('<error>phpdup: phpdup audit requires --audit FILE — the audit document is this command\'s deliverable</error>');
+            $output->writeln('<error>phpdup: audit requires --audit FILE — the audit document is this command\'s deliverable</error>');
             $output->writeln('Example: <info>phpdup audit src --audit=phpdup-audit.json</info>');
 
             return 2;

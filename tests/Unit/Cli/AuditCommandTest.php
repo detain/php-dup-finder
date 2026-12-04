@@ -133,6 +133,11 @@ final class AuditCommandTest extends TestCase
             $res = $this->drive(new AuditCommand(), [$flag => true]);
             $this->assertSame(2, $res['rc'], $flag . ' must refuse the audit invocation');
             $this->assertStringContainsString('never runs ' . $needle, $res['out']);
+            // once-156: the refusal legs carry exactly one 'phpdup: ' tool
+            // prefix — the double-prefixed voice ('phpdup: ' + 'phpdup')
+            // must never return.
+            $this->assertSame(1, substr_count($res['out'], 'phpdup: '), $flag . ' refusal prints one prefix');
+            $this->assertStringNotContainsString('phpdup: ' . 'phpdup', $res['out']);
         }
     }
 
@@ -146,7 +151,13 @@ final class AuditCommandTest extends TestCase
             '--workers' => 1,
         ], $command->getDefinition()), $out);
         $this->assertSame(2, $rc, 'no --audit FILE => no deliverable => invalid invocation');
-        $this->assertStringContainsString('requires --audit FILE', $out->fetch());
+        $text = $out->fetch();
+        $this->assertStringContainsString('requires --audit FILE', $text);
+        // once-156: the missing-deliverable leg carries exactly one
+        // 'phpdup: ' tool prefix (the Example line's 'phpdup audit' command
+        // spelling is prose, not a second prefix).
+        $this->assertSame(1, substr_count($text, 'phpdup: '), 'requires-audit refusal prints one prefix');
+        $this->assertStringNotContainsString('phpdup: ' . 'phpdup', $text);
 
         $res = $this->drive($command, ['--audit' => "evil\npath.json"]);
         $this->assertSame(2, $res['rc']);
