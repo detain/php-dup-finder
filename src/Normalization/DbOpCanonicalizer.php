@@ -31,9 +31,14 @@ use PhpParser\NodeVisitorAbstract;
  *   different columns" lands in the near-duplicate tiers instead of
  *   the fabricated type-1 EXACT class (engine-003 half B). The set
  *   rides a name token because aggressive mode erases literal values
- *   to `__STR`; the deliberately unterminated name (no trailing `__`)
- *   keeps it out of {@see \Phpdup\Semantic\DbOperationTagger}'s
- *   synthetic-op parse so it never mints a bogus op tag.
+ *   to `__STR`; the name is left unterminated (no trailing `__`) as
+ *   a shape belt, but that is only best-effort — an adversarial
+ *   column literally ending in `__` (e.g. `user__`) re-terminates
+ *   it. The guarantee lives parse-side: DbOperationTagger's
+ *   synthetic-op fallback validates the parsed segment against the
+ *   closed {@see \Phpdup\Normalization\DbOpRegistry::OPS} set, so a
+ *   `__DB_COLS_…` name never mints an op tag however it ends
+ *   (engine-S18 / engine-020).
  *
  *   - `$user->save()` / `$em->flush()` / `Model::create([...])` →
  *     `__DB_WRITE__("?", ...)` (table inferred from receiver when
@@ -397,12 +402,19 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
      *                               `__DB_COLS_<set>` instead of a
      *                               string literal, because the
      *                               aggressive literal pass erases
-     *                               string values to `__STR` — and
-     *                               is deliberately NOT terminated
-     *                               with `__`, so
+     *                               string values to `__STR`. The
+     *                               name is left unterminated (no
+     *                               trailing `__`) as a shape belt —
+     *                               but a member set ending in `__`
+     *                               re-terminates it, so the real
+     *                               invariant is parse-side:
      *                               {@see \Phpdup\Semantic\DbOperationTagger}
-     *                               's `__DB_<OP>__` fallback parse
-     *                               never mistakes it for an op tag.
+     *                               accepts a `__DB_…__` fallback
+     *                               parse only when the segment is
+     *                               one of the five registry ops
+     *                               (engine-S18 / engine-020); the
+     *                               `__DB_COLS_*` space therefore
+     *                               mints no op tag at any tail.
      */
     private function buildSynthetic(
         string $op,

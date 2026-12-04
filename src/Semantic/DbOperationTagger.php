@@ -49,6 +49,10 @@ use Phpdup\Normalization\DbOpRegistry;
  * {@see \Phpdup\Normalization\DbOpCanonicalizer::ATTR_OP}, which
  * the tagger picks up directly so the tag stream stays consistent
  * regardless of whether the input AST is original or canonicalised.
+ * The name-based fallback (attribute absent) is closed against
+ * {@see DbOpRegistry::OPS}: only the five canonical op tokens tag,
+ * never a `__DB_COLS_<set>` payload name whose member set happens
+ * to end in `__` (engine-S18 / engine-020).
  */
 final class DbOperationTagger
 {
@@ -98,6 +102,11 @@ final class DbOperationTagger
      *   2. Synthetic `__DB_<OP>__(…)` function names (parsed by the
      *      visible suffix when the attribute is missing — e.g. when
      *      the AST was deserialized without preserving attributes).
+     *      The parsed segment must be one of the five
+     *      {@see DbOpRegistry::OPS} to tag at all: names in the
+     *      `__DB_` payload-signature namespace that merely end in
+     *      `__` (engine-020) are structural tokens, not ops, and
+     *      contribute no tag.
      *   3. Registry lookup against the original method/function name.
      *
      * Accepts Node (not Node\Expr) because the {@see NodeFinder}
@@ -113,8 +122,23 @@ final class DbOperationTagger
         if ($call instanceof Node\Expr\FuncCall && $call->name instanceof Node\Name) {
             $name = $call->name->toString();
             if (str_starts_with($name, '__DB_') && str_ends_with($name, '__')) {
-                $op = strtolower(substr($name, 5, -2));
-                return 'db.' . $op;
+                // engine-S18 (engine-020): the shape match alone is
+                // not sufficient. The payload-signature name
+                // `__DB_COLS_<set>` rides the same `__DB_` namespace,
+                // and a member set ending in `__` (an adversarial
+                // column literally named `user__` joins as
+                // `foo_user__`) terminates the minted name in `__`
+                // too — the old unconditional suffix parse minted a
+                // bogus `db.cols_…` op tag which rode straight into
+                // the PairFeatures multiset (`tags` arm,
+                // src/Ml/PairFeatures.php) and onto the ML sidecar
+                // wire. The fallback is now closed against the
+                // registry's op set: only the five `__DB_<OP>__`
+                // tokens DbOpCanonicalizer::SYNTH_TOKENS can produce
+                // are ops; anything else in the `__DB_` name space is
+                // a structural payload token and contributes nothing.
+                $op = 'db.' . strtolower(substr($name, 5, -2));
+                return in_array($op, DbOpRegistry::OPS, true) ? $op : null;
             }
             return $this->registry->lookupFunction($name);
         }
