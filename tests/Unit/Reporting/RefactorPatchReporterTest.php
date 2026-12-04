@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Phpdup\Tests\Unit\Reporting;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PhpParser\Node;
 use PhpParser\NodeFinder;
@@ -205,6 +206,70 @@ final class RefactorPatchReporterTest extends TestCase
             glob(sys_get_temp_dir() . '/' . $attackerFile) ?: [],
             'the attacker-named file can exist neither in the tree nor on disk',
         );
+    }
+
+    // ── output-019: the cluster id rides the same boundary as the paths ──────
+
+    /** @return array<string,array{0: string, 1: string}> forged id => [id, byte name] */
+    public static function forgedClusterIdProvider(): array
+    {
+        return [
+            'newline + planted +-column line' => ["EVIL\n+exported via attacker hunk", 'newline (0x0A)'],
+            'carriage return'                 => ["EVIL\r+--- /dev/null", 'carriage return (0x0D)'],
+            'NUL byte'                        => ["EVIL\0pwned", 'NUL byte (0x00)'],
+            'escape byte'                     => ["EVIL\x1b[31mred", 'escape byte (0x1B)'],
+        ];
+    }
+
+    #[DataProvider('forgedClusterIdProvider')]
+    public function testAdversarialClusterIdIsRefusedAtBuildTime(string $forgedId, string $byteName): void
+    {
+        // Refuse is the pinned arm (consistent with the member-path
+        // boundary guard in buildPatch): the three stream seats — the
+        // "# … cluster" metadata row, the "+ * … cluster {id}" hunk line
+        // and the "f_{id}" fallback name — never see a forging byte
+        // because the id that carries one is refused before anything
+        // renders. The signature is set so a missing-reject regression
+        // cannot hide behind the "No signature" early return.
+        $cluster = new Cluster($forgedId, [$this->blk('x.php'), $this->blk('y.php')], 1.0, false);
+        $cluster->signature = 'function f(int $x): mixed';
+        try {
+            (new RefactorPatchReporter())->buildPatch($cluster);
+            $this->fail('buildPatch must refuse a cluster id carrying ' . $byteName);
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('RefactorPatchReporter', $e->getMessage());
+            $this->assertStringContainsString('cluster id', $e->getMessage());
+            $this->assertStringContainsString($byteName, $e->getMessage());
+            $this->assertStringNotContainsString("\n", $e->getMessage(), 'the diagnostic renders the byte visibly');
+            $this->assertStringNotContainsString("\r", $e->getMessage(), 'the diagnostic renders the byte visibly');
+        }
+    }
+
+    public function testForgedIdRefusalIgnoresAHandedSafeFilename(): void
+    {
+        // Slug::safe protects the FILENAME position only — a caller that
+        // pre-slugs the name must not smuggle a raw forged id into the
+        // stream seats. The boundary is on $cluster->id itself.
+        $cluster = new Cluster("bad\rid", [$this->blk('x.php'), $this->blk('y.php')], 1.0, false);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('cluster id');
+        (new RefactorPatchReporter())->buildPatch($cluster, 'already-slugged');
+    }
+
+    public function testRealHexIdRendersEveryStreamSeatUntouched(): void
+    {
+        // No behavior change for real ids: a content-shaped hex id prints
+        // byte-identical at every seat the guard protects (acceptance 2).
+        // The unparseable signature selects the f_{id} fallback-name arm —
+        // the third seat named by the finding.
+        $id = '0123456789abcdef';
+        $cluster = $this->namedCluster($id);
+        $cluster->signature = 'function (): mixed';
+        $patch = (new RefactorPatchReporter())->buildPatch($cluster);
+        $this->assertStringContainsString("# phpdup refactor patch — cluster {$id}", $patch);
+        $this->assertStringContainsString("+ * Auto-generated abstraction for phpdup cluster {$id}.", $patch);
+        $this->assertStringContainsString("return \\Refactored\\f_{$id}(", $patch);
+        $this->assertStringContainsString("Refactored/{$id}.php", $patch);
     }
 
     // ── output-038 / -043: memoized verdict + confined .patch surface ────────

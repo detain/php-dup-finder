@@ -429,6 +429,17 @@ final class RefactorPatchReporter
         foreach ($cluster->members as $member) {
             ControlText::reject($member->file, 'RefactorPatchReporter', 'member file path');
         }
+        // output-019: the id rides the same public seam into three
+        // stream-shaped seats — the "# … cluster" metadata row (defuseFormula
+        // only spreadsheets-defuses, it never rejects bytes), the
+        // "+ * … cluster {$id}" `+`-hunk line, and the "f_{$id}" fallback
+        // name the member hints print. Slug::safe guards the FILENAME
+        // position only; a raw LF/CR/NUL/ESC here forges patch structure
+        // exactly the SEC-03 proof did with member paths. Refuse is the
+        // arm, same boundary, same voice as the path loop above — and it
+        // is the id itself that is refused, so a caller handing in a
+        // pre-slugged $safeId cannot smuggle a forged raw id past the guard.
+        ControlText::reject($cluster->id, 'RefactorPatchReporter', 'cluster id');
 
         $safeId ??= Slug::safe($cluster->id);
         $store    ??= new SourceTextStore();
