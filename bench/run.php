@@ -72,6 +72,12 @@
  * Each tool gets a per-run wall-time cap so the harness can't be
  * deadlocked by a runaway invocation.
  *
+ * Generation provenance (once-S93 / PD-BENCH-07): every run JSON
+ * records the (phpdup_sha, generated_at) pair — the git sha of the
+ * tree that produced the rows and the UTC mint time — so
+ * bench/score.php ranks generations from metadata and never needs
+ * file mtime (which lies after copies, restores and checkouts).
+ *
  * Importing this file with `PHPDUP_BENCH_RUN_LIB` defined exposes the
  * helpers WITHOUT running the sweep — the seam equivalent of
  * bench/corpora.php's `PHPDUP_CORPORA_LIB`, used by
@@ -163,8 +169,13 @@ foreach ($corpora as $corpus) {
 }
 
 $jsonOut = $resultsDir . '/' . $label . '.json';
+// once-S93: mint the provenance pair score.php selects on. Fail-soft on
+// a non-git tree (a tarball checkout still records WHAT it does not
+// know), never silently omit the key.
+$phpdupSha = trim((string) @shell_exec('git -C ' . escapeshellarg($root) . ' rev-parse HEAD 2>/dev/null'));
 file_put_contents($jsonOut, json_encode([
     'generated_at' => gmdate('c'),
+    'phpdup_sha'   => $phpdupSha !== '' ? $phpdupSha : 'unknown (non-git runner tree)',
     'host'         => php_uname('n'),
     'php_version'  => PHP_VERSION,
     'rows'         => $rows,

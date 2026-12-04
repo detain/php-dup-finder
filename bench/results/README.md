@@ -45,6 +45,21 @@ Unlabelled `run-*.json`, `latest.md`, `detection-rate.md` are working
 output of `bench/run-all.sh` / `bench/score.php` and stay uncommitted
 unless promoted by naming them here.
 
+**Stale working artifacts on dev hosts (once-S93).** Some hosts still
+carry the Nov-21 `once-S09.json` and a `detection-rate.md` rendered
+before the provenance cure. They are gitignored leftovers, cited by
+nothing in this table, and safe to delete at any time; on the
+provenance selector they also behave honestly: `once-S09.json` carries
+`generated_at` but no sha, so it ranks as a legitimate (old) generation
+whose footer discloses "not recorded", while comparative-shaped files
+(`phpdup_sha`, deliberately NO timestamp per law 2) are never default
+candidates at all — `bench/score.php` refuses them with a documented
+`[skip]` reason and an entry in the `detection-rate.md` provenance
+footer. The two run-JSON producers differ on purpose: `bench/run.php`
+mints (`phpdup_sha`, `generated_at`) into every run JSON (once-S93);
+comparative's timestamp-free posture stands under law 2, and the score
+chain treats the two shapes accordingly.
+
 ## Follow-on rows booked for closeout (once-S85 r1, M-3)
 
 - `bench/audit-truth/schema.md` "Consumers" still advertises the RETIRED

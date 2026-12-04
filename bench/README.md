@@ -21,7 +21,9 @@ bench/
 │   │   └── .ground-truth.json    # JS/.tpl/YAML twin families (text tier)
 │   └── …                          # downloaded OSS corpora (.gitignored)
 ├── tools/                   # auto-downloaded (.gitignored)
-└── results/                 # per-run output (.gitignored)
+└── results/                 # per-run output (.gitignored; labelled
+                             # exemplars committed with git add -f,
+                             # see results/README.md law 5)
     ├── latest.md
     ├── detection-rate.md
     └── <label>.json
@@ -136,6 +138,15 @@ synthetic corpus we know the right answer, so any tool's miss / false
 positive is mechanically measurable. The OSS corpora are *speed*
 benchmarks only — there's no ground truth there.
 
+With no file argument, `bench/score.php` picks the generation to score
+by the run JSON's own provenance — `generated_at` newest first, ties by
+name, `phpdup_sha` recorded and compared (`bench/run.php` stamps the
+pair since once-S93). File mtime is never consulted: copies, restores
+and checkouts make it lie, and a stale generation wearing a fresh mtime
+must never become the scored one. Rejected candidates and
+foreign-generation losers are printed as `[skip]` / `[warn]` lines and
+reproduced in the `detection-rate.md` provenance footer.
+
 The text-twins corpus carries the same style of answer key
 (`.ground-truth.json` with 4 keyed families: JS type-1/2 trio, renamed
 `.tpl` pair, `.yml`↔`.yaml` pair, and a cross-language `.js`↔`.tpl`
@@ -169,10 +180,14 @@ others don't. Updated by hand as new features land.
 ## CI
 
 The benchmark suite is intentionally not part of `vendor/bin/phpunit`
-— it shells out to external tools and downloads corpora. The
-relevant outputs (`latest.md`, `detection-rate.md`) get committed
-periodically when we want to update the published numbers, but the
-matrix itself isn't gated.
+— it shells out to external tools and downloads corpora. `latest.md`
+and `detection-rate.md` are gitignored working renderings and are NOT
+"committed periodically" (an old claim in this section, contradicted by
+`bench/results/README.md`): published figures are backed by the
+LABELLED raw JSONs committed there with `git add -f`, and `detection-rate.md`
+regenerates on every `bench/score.php` run with a provenance footer
+naming the exact raw file, both shas and both timestamps (once-S93).
+The matrix itself isn't gated.
 
 One leg IS gated: the CI job `text-tier-bench`
 (.github/workflows/ci.yml, see docs/CI.md) runs
