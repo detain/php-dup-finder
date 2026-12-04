@@ -140,7 +140,7 @@ final class TuiRunner
         $restoreSignals = null;
         $timer          = $loop->addTimer(0.001, static function () use (&$restoreSignals, $model, $program): void {
             $restoreSignals = SignalHandler::install(static function () use ($model, $program): void {
-                $model->state->cancelled = true;
+                $model->state->cancellation->cancel();
                 $program->kill();
             });
         });

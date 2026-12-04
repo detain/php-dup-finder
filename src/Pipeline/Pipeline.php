@@ -60,7 +60,7 @@ final class Pipeline
             // Soft-cancel checkpoint: if the user pressed ^C since the
             // last stage finished, jump straight to the Reporting stage
             // so they get a partial report with whatever's been done.
-            if ($state->cancelled && $stage->name() !== Stage::Reporting) {
+            if ($state->isCancelled() && $stage->name() !== Stage::Reporting) {
                 continue;
             }
 

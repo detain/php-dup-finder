@@ -17,9 +17,10 @@ use Phpdup\Pipeline\PipelineState;
  * scope silently leaves async dispatch switched on for the suite.
  *
  * Inside a scope:
- *   - first SIGINT  → the sink fires: a PipelineState gets ->cancelled =
- *     true, a closure sink is invoked. Stages that poll the flag unwind
- *     and the caller renders whatever partial work survives.
+ *   - first SIGINT  → the sink fires: a PipelineState gets ->cancellation
+ *     (a sugar-async CancellationSource) cancelled, a closure sink is
+ *     invoked. Stages that poll the flag unwind and the caller renders
+ *     whatever partial work survives.
  *   - second SIGINT → the process dies NOW: every direct child is
  *     SIGKILLed (no orphaned pool workers or watch children), then
  *     exit(130) — the canonical SIGINT code the CLI has carried since
@@ -62,7 +63,7 @@ final class SignalHandler
                 exit(130);
             }
             if ($onCancel instanceof PipelineState) {
-                $onCancel->cancelled = true;
+                $onCancel->cancellation->cancel();
                 return;
             }
             $onCancel($signo);
@@ -113,6 +114,16 @@ final class SignalHandler
      * SIGKILL every direct child, then briefly drain the zombies so a
      * process census taken at our exit sees an empty child table
      * (once-S74 no-orphan-children precedent).
+     *
+     * once-S166 (UP-05/UP-01 census leg, owner ruling b): the fleet home
+     * for this shape is sugar-core's BoundedShutdown venue
+     * (Util/Proc/BoundedShutdown — the family's bounded teardown ladder,
+     * terminateBounded/terminateAndAwaitExit/hasExited). A
+     * killAllDirectChildren census arm is genuinely MISSING there today,
+     * so the re-fork cannot complete inside this step: the migration of
+     * this private census onto the upstream venue lands with once-S106,
+     * which already locks WorkerPool/ServeCommand/SignalHandler for the
+     * same BoundedShutdown adoption (see ADR-0005 and once-S106's row).
      */
     private static function reapDirectChildren(): void
     {

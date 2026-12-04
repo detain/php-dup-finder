@@ -38,7 +38,8 @@
     "sugarcraft/sugar-flexbox": "dev-master#0f44b8f2bf1c48f20f407b4eae0ff2facfd380f8",
     "sugarcraft/sugar-table": "dev-master#4c6edb9e40217b856a4c5164a8a77b286d1875a5",
     "sugarcraft/sugar-toast": "dev-master#c021e87f9e41aeb33626941631016acce9440419",
-    "sugarcraft/sugar-overlay": "dev-master#cd2768ee3fc751faea139e2f42644cb6b5bebe04"
+    "sugarcraft/sugar-overlay": "dev-master#cd2768ee3fc751faea139e2f42644cb6b5bebe04",
+    "sugarcraft/sugar-async": "dev-master#4775672b027a2ce7e6eb3b845d61f8962db8e281"
   },
   "require-dev": {
     "phpstan/phpstan": "^2.1",

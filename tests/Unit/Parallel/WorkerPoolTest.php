@@ -14,6 +14,7 @@ use Phpdup\Parallel\WorkerPool;
 use Phpdup\Server\AnalysisWorker;
 use Phpdup\Server\Application;
 use Phpdup\Util\Framing;
+use SugarCraft\Async\ForkChannel;
 
 final class WorkerPoolTest extends TestCase
 {
@@ -832,7 +833,7 @@ final class WorkerPoolTest extends TestCase
     //
     // Before shell-S12 the select loop was cancellation-unaware: a stalled
     // child left the pool spinning 1-second stream_select timeouts forever,
-    // because the consumer's state->cancelled poll lives at a yield
+    // because the consumer's state->isCancelled() poll lives at a yield
     // boundary that a stall never reaches. The optional $cancel probe is
     // now checked at the entry (start NOTHING) and at every select pulse
     // (end QUIETLY: verification pass skipped, children SIGTERMed + reaped
@@ -913,14 +914,14 @@ final class WorkerPoolTest extends TestCase
                         }
                     },
                     static function () use ($state): bool {
-                        return $state->cancelled;
+                        return $state->isCancelled();
                     },
                 ) as $record) {
                     $seen[] = $record;
                     // The exact CLI/TUI shape: SignalHandler's first Ctrl-C
-                    // flips state->cancelled; the pool owns noticing it
+                    // cancels state->cancellation; the pool owns noticing it
                     // while the children are wedged.
-                    $state->cancelled = true;
+                    $state->cancellation->cancel();
                 }
             } catch (\Throwable $e) {
                 $this->fail('a deliberate cancel must end the generator without error, got ' . $e::class . ': ' . $e->getMessage());
@@ -928,7 +929,7 @@ final class WorkerPoolTest extends TestCase
             $elapsed = microtime(true) - $start;
             $this->assertSame(['pre-stall'], $seen, 'streaming halts at the cancel, records before it survive');
             $this->assertLessThan(15.0, $elapsed, 'the pool returns promptly instead of waiting on the wedged children');
-            $this->assertTrue($state->cancelled, 'the exercise went through the real state->cancelled field');
+            $this->assertTrue($state->isCancelled(), 'the exercise went through the real state->isCancelled() field');
             $this->assertPoolLeftNoStrayChildren();
         });
     }
@@ -996,7 +997,7 @@ final class WorkerPoolTest extends TestCase
         // suite green (reviewer mutant M2). Same doctrine as the shell-S03
         // n-3 positional pin that closed a probe-only wiring: assert the
         // CALL SHAPE over the source — three arguments, the third bound to
-        // a closure reading the real state->cancelled field — never line
+        // a closure reading the real state->isCancelled() call — never line
         // numbers, so shell-S37's re-indent pass over these regions passes
         // untouched while any silent probe drop goes red here.
         foreach ([ClusterStage::class, PreprocessStage::class, RefactorStage::class] as $stageClass) {
@@ -1030,8 +1031,8 @@ final class WorkerPoolTest extends TestCase
                 $binding = $probe;
             }
             $this->assertMatchesRegularExpression('/\bfunction\b|\bfn\b/', $binding, $short . ': the probe must be a closure');
-            $this->assertStringContainsString('$state->cancelled', $binding,
-                $short . ': the probe must read the real state->cancelled field — the SignalHandler/TUI contract the pool is meant to see');
+            $this->assertStringContainsString('$state->isCancelled()', $binding,
+                $short . ': the probe must read the real state->isCancelled() call — the SignalHandler/TUI contract the pool is meant to see');
         }
     }
 
@@ -1252,11 +1253,29 @@ final class WorkerPoolTest extends TestCase
             $this->markTestSkipped('pcntl unavailable');
         }
 
-        $capacity = $this->measureSocketPairCapacity();
+        $pinning = function_exists('socket_import_stream');
+        $capacity = $this->measureSocketPairCapacity($pinning);
         if ($capacity >= self::PIPE_PROBE_CEILING_BYTES) {
             $this->markTestSkipped('measured socketpair capacity hit the probe ceiling — fixture would dominate memory');
         }
         $size    = $capacity * 2 + (4 << 20);
+        // once-S166 (UP-07): the pool's wire ceiling is now the shared
+        // ForkChannel constant (16 MiB), so on an auto-tuned host whose
+        // queue alone exceeds that, the old twice-the-queue fixture would
+        // become an ILLEGAL frame — encode refuses it by design now. Where
+        // ext-sockets allows, the probe (and the test pair) pin both queues
+        // small: the would-block/partial-write traversal is unchanged (the
+        // frame still exceeds twice the live queue), it is deterministic
+        // across kernels, and it fits under the cap everywhere. Where
+        // pinning is impossible and the host queue is huge, the honest arm
+        // is a stated skip — never a local widening of the adopted cap.
+        if ($size >= Framing::MAX_FRAME_BYTES) {
+            $this->markTestSkipped(
+                'socketpair queue (' . $capacity . ' B) cannot be shrunk below half the adopted '
+                    . Framing::MAX_FRAME_BYTES . '-byte wire cap on this host — a frame twice the '
+                    . 'queue would exceed lawful framing; backpressure is unpinnable without ext-sockets'
+            );
+        }
         $record  = ['kind' => 's13-slow-reader', 'blob' => $this->buildTaggedBlob($size)];
         $payload = serialize($record);
 
@@ -1269,6 +1288,11 @@ final class WorkerPoolTest extends TestCase
         $pair = @stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
         $this->assertIsArray($pair);
         [$childEnd, $parentEnd] = $pair;
+        if ($pinning) {
+            // Same small-queue posture the capacity probe measured under.
+            $this->pinSmallQueues($childEnd);
+            $this->pinSmallQueues($parentEnd);
+        }
         $this->assertTrue(
             stream_set_blocking($childEnd, false),
             'the writer end must be non-blocking: the would-block/wait arm is what this pin drives'
@@ -1350,11 +1374,19 @@ final class WorkerPoolTest extends TestCase
     private const PIPE_PROBE_CEILING_BYTES = 64 << 20;
 
     /** How many bytes an unread socketpair absorbs before fwrite would-blocks. */
-    private function measureSocketPairCapacity(): int
+    private function measureSocketPairCapacity(bool $pinSmall = false): int
     {
         $pair = @stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
         $this->assertIsArray($pair);
         [$a, $b] = $pair;
+        if ($pinSmall) {
+            // once-S166: the slow-reader fixture measures the queue it will
+            // actually face — pin both ends first where ext-sockets allows,
+            // so the probe answers the deterministic small-queue posture
+            // instead of the kernel's auto-tuned ceiling.
+            $this->pinSmallQueues($a);
+            $this->pinSmallQueues($b);
+        }
         $this->assertTrue(stream_set_blocking($b, false));
         $fill  = str_repeat('p', 262144);
         $bytes = 0;
@@ -1368,6 +1400,26 @@ final class WorkerPoolTest extends TestCase
         fclose($a);
         fclose($b);
         return $bytes;
+    }
+
+    /**
+     * Best-effort SO_SNDBUF/SO_RCVBUF pin (64 KiB each; Linux doubles the
+     * request). No-ops quietly when ext-sockets is absent or the kernel
+     * refuses — the caller's skip arm covers the unpinnable case.
+     *
+     * @param resource $stream
+     */
+    private function pinSmallQueues($stream): void
+    {
+        if (!function_exists('socket_import_stream')) {
+            return;
+        }
+        $socket = @socket_import_stream($stream);
+        if ($socket === false) {
+            return;
+        }
+        @socket_set_option($socket, SOL_SOCKET, SO_SNDBUF, 65536);
+        @socket_set_option($socket, SOL_SOCKET, SO_RCVBUF, 65536);
     }
 
     // ── once-S45 (php-dup-finder-once-049): child signal disarm — kill-switch real ──
@@ -1681,6 +1733,28 @@ final class WorkerPoolTest extends TestCase
             'the worker bound must NAME the shared ledger, not re-derive it from a sibling class');
         $this->assertStringNotContainsString('Application::MAX_BODY_BYTES + 1024', $workerSrc,
             'no private mirror of the line-cap derivation may survive in the worker');
+    }
+
+    public function testPoolFrameCeilingIsTheSugarAsyncForkChannelCeiling(): void
+    {
+        // once-S166 (UP-07, owner ruling b — adopt existing upstream
+        // equivalents): the 256 MiB vs 16 MiB split is resolved IN CODE.
+        // One dialect, one cap, one home — the pool's ceiling IS the
+        // family forked-channel codec's constant, sourced structurally so
+        // neither side can re-fork a private number unnoticed.
+        $this->assertSame(ForkChannel::MAX_FRAME_BYTES, Framing::MAX_FRAME_BYTES,
+            'the pool frame ceiling must be sugar-async ForkChannel\'s number (single truth)');
+
+        $framingSrc = (string) file_get_contents((string) (new \ReflectionClass(Framing::class))->getFileName());
+        $this->assertStringContainsString('public const MAX_FRAME_BYTES = ForkChannel::MAX_FRAME_BYTES;', $framingSrc,
+            'Framing must source the ceiling from ForkChannel, never carry a local literal');
+        $this->assertStringNotContainsString('256 * 1024', $framingSrc,
+            'the retired 256 MiB local ceiling may not reappear anywhere in the ledger');
+
+        // The serve-layer body admission already carried the same 16 MiB
+        // number — both phpdup wire ceilings and the family codec agree.
+        $this->assertSame(Application::MAX_BODY_BYTES, ForkChannel::MAX_FRAME_BYTES,
+            'the HTTP admission ceiling and the pool frame ceiling must hold the same adopted number');
     }
 
     public function testSharedLineCapStaysByteIdenticalAcrossLedgerWorkerAndHttpAdmission(): void

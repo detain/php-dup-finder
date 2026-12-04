@@ -250,7 +250,7 @@ final class SignalHandlerTest extends TestCase
             $state   = $this->freshState();
             $restore = SignalHandler::install($state);
             posix_kill(posix_getpid(), SIGINT);
-            $cancelled = $state->cancelled;
+            $cancelled = $state->isCancelled();
             $restore();
             exit($cancelled ? 0 : 91); // 91 = sink never ran
         });
@@ -258,7 +258,7 @@ final class SignalHandlerTest extends TestCase
         $this->assertSame(
             0,
             $outcome['code'],
-            'first SIGINT flips PipelineState->cancelled and lets the process live '
+            'first SIGINT cancels PipelineState->cancellation and lets the process live '
             . '(91 = handler never cancelled, 130 = it exited too early, 99 = fell through)'
         );
     }
@@ -323,7 +323,7 @@ final class SignalHandlerTest extends TestCase
             posix_kill(posix_getpid(), SIGINT); // press 1 of scope B — must NOT inherit A's count
             $closeB();
 
-            exit(($a->cancelled && $b->cancelled) ? 7 : 95); // 95 = a sink missed
+            exit(($a->isCancelled() && $b->isCancelled()) ? 7 : 95); // 95 = a sink missed
         });
 
         $this->assertSame(

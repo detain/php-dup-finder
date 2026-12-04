@@ -2192,7 +2192,7 @@ HELP;
             return ['exit' => 2, 'state' => $state];
         }
 
-        if ($state->cancelled) {
+        if ($state->isCancelled()) {
             $output->writeln('<comment>phpdup: cancelled by user — partial report rendered</comment>');
             return ['exit' => 130, 'state' => $state]; // canonical SIGINT exit code
         }

@@ -232,7 +232,7 @@ final class PreprocessStage implements CooperativeStageInterface
                     // only at this yield boundary, so breaking here abandons
                     // the rest of the loop - reused+toProcess can fall short
                     // of scanned on an aborted run. Partial report by design.
-                    if ($state->cancelled) {
+                    if ($state->isCancelled()) {
                         break;
                     }
                     $state->sampleMemory();
@@ -291,12 +291,12 @@ final class PreprocessStage implements CooperativeStageInterface
             $sinceYield        = 0;
 
             $state->debug($output, sprintf('preprocess: collecting results from workers... [%s]', MemoryDebug::getMemoryUsage()));
-            // shell-S12 (shell-041): hand the pool the state->cancelled
+            // shell-S12 (shell-041): hand the pool the state cancellation probe
             // probe. The yield-boundary poll below can only fire while
             // records flow; this lets the first Ctrl-C reach the pool
             // itself when a child stalls and none do.
             $cancel = static function () use ($state): bool {
-                return $state->cancelled;
+                return $state->isCancelled();
             };
 
             foreach ($pool->runStreaming($toProcess, $task, $cancel) as $row) {
@@ -438,7 +438,7 @@ final class PreprocessStage implements CooperativeStageInterface
                     // yield boundary abandons the rest of the streamed rows,
                     // so processed+skipped+parseErrors can fall short of the
                     // files handed to the pool. Partial report by design.
-                    if ($state->cancelled) {
+                    if ($state->isCancelled()) {
                         break;
                     }
                     $state->sampleMemory();
@@ -511,7 +511,7 @@ final class PreprocessStage implements CooperativeStageInterface
                 $factoryRuns[] = new TextFileTokens($f, $profile, TextTokenizer::tokenize($src, $profile));
                 if (++$sinceYield >= self::YIELD_EVERY) {
                     $sinceYield = 0;
-                    if ($state->cancelled) {
+                    if ($state->isCancelled()) {
                         break;
                     }
                     yield Stage::Preprocessing;

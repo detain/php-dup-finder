@@ -70,7 +70,7 @@ use Symfony\Component\Console\Output\OutputInterface;
  * cannot cross without owning the analyzers' internals.
  *
  * Deliberate deviation from the soft-cancel law: cooperative stages break
- * out cleanly when {@see PipelineState::$cancelled} is set, but ReportStage
+ * out cleanly when {@see PipelineState::$cancellation} is set, but ReportStage
  * NEVER aborts — it is precisely the partial report that a cancel is meant
  * to deliver (Pipeline::iter() codifies the same exemption by skipping
  * every OTHER stage once cancelled). The once-S75 SIGINT contract keeps the

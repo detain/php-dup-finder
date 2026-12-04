@@ -127,7 +127,7 @@ final class WatchRunner
         $restoreBoot = SignalHandler::install(function (): void {
             $this->cancelRequested = true;
             if ($this->liveState !== null) {
-                $this->liveState->cancelled = true;
+                $this->liveState->cancellation->cancel();
             }
         });
 
@@ -183,7 +183,7 @@ final class WatchRunner
                 $restoreSignals = SignalHandler::install(function () use ($stop): void {
                     $this->cancelRequested = true;
                     if ($this->liveState !== null) {
-                        $this->liveState->cancelled = true;
+                        $this->liveState->cancellation->cancel();
                     }
                     $stop();
                 });
@@ -223,7 +223,7 @@ final class WatchRunner
             // cancellation is adopted here; and while the pass runs, its
             // state is exposed so the sink reaches the pool immediately.
             if ($this->cancelRequested) {
-                $state->cancelled = true;
+                $state->cancellation->cancel();
             }
             $this->liveState = $state;
 

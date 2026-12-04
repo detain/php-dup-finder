@@ -1,0 +1,174 @@
+# ADR 0005 — Upstream homesteading: adopt-what-exists (owner ruling b)
+
+**Status**: accepted
+**Date**: 2026-12
+
+## Context
+
+The `once__UPSTREAM` scout (finding family `php-dup-finder-once-142`,
+UP-01..UP-15) censused machinery phpdup ships privately that either
+duplicates fleet doctrine or is fleet property still without a library
+home. The owner gate for the list was ruled on 2026-12-03 (plan
+§`once-S166`, OWNER_GATES row 11):
+
+> **b — adopt existing upstream equivalents in this program**
+> (Pager, FileWatcher re-fork, detectCpuCount, cancelled-bool,
+> framing-codec)
+
+Ruling b replaces the planned default (`file-upstream-issue-and-adapt`,
+which would have left today's behavior untouched). Its operative word
+is **existing**: each item is executed against what the pinned vendor
+checkout actually carries today — adopting the equivalent where it
+exists, recording honestly where it does not, and inventing no folds
+(census law). Every disposition below was re-derived from disk at lane
+start, not from the scout's prose.
+
+The pins named throughout are phpdup's own composer-pinned dev-master
+checkouts (`vendor/sugarcraft/*`, per the vcs block in `composer.json`):
+
+| package | pin |
+|---|---|
+| `sugarcraft/sugar-core` | `dev-master#743716bf50c6a515115c4ed4dd57ee3f006093b4` |
+| `sugarcraft/sugar-cli` | `dev-master#9db5a262eff06aa93fcc357928657e38d8dbb75d` |
+| `sugarcraft/sugar-async` | `dev-master#4775672b027a2ce7e6eb3b845d61f8962db8e281` |
+
+## Decision — one arm per item
+
+### UP-10 · cancelled bool → sugar-async `CancellationSource` — ADOPTED (code)
+
+`PipelineState::$cancelled` (a raw public bool ~40-ish read sites poll,
+set by three sinks) is replaced by the fleet's cancellation
+vocabulary: `SugarCraft\Async\CancellationSource` (token view:
+`CancellationToken`), pinned above. The state object now carries
+`public CancellationSource $cancellation`, and the poll sites keep
+their bool shape through the read seam `PipelineState::isCancelled()`
+— exactly the scout's "one-line swaps" posture.
+
+- Sinks (write `cancel()`): `SignalHandler::install()`'s
+  PipelineState arm, `WatchRunner` (boot latch + live-state +
+  per-pass adopt), `TuiRunner::runProgramScoped()`.
+- Reads (`isCancelled()`): `Pipeline::iter()`, `PreprocessStage`,
+  `ClusterStage`, `RefactorStage`, `Command::execute()`'s
+  cancelled-verdict, and the pool cancel probes built from the
+  state.
+- `composer.json`: `sugarcraft/sugar-async` is declared as a direct
+  requirement (pin above). It was already installed transitively
+  (via `sugar-forms`), so this makes an existing use honest rather
+  than adding a new fetch surface.
+
+**Observable behavior**: unchanged for every existing route — first
+SIGINT still unwinds cooperative stages and renders the partial
+report with the `phpdup: cancelled by user` notice (exit 130
+verdict); the second press still reaps direct children and exits 130.
+`cancel()` is idempotent, so the double-press taxonomy cannot
+disagree with itself. **New capability**: family code (and future
+phpdup consumers) can `onCancel()`-subscribe to a phpdup run, and a
+sugar-async-side `Retry`/`Timeouts` holder given the token can cancel
+the pipeline — the composition the raw bool forbade. Pinned by
+`PipelineTest::testCancellationRidesTheSugarAsyncSourceVocabulary()`
+(source type, idempotence, exactly-once callback).
+
+### UP-07 · framing-codec cap split → one truth — ADOPTED (code)
+
+The pool frame ceiling is no longer a local number:
+`Framing::MAX_FRAME_BYTES` is defined as
+`SugarCraft\Async\ForkChannel::MAX_FRAME_BYTES` (16 MiB, pin above),
+so "one dialect, one cap, one home" is a code fact across the family,
+not just inside phpdup (where once-S74 had already unified the two
+phpdup readers). Belt:
+`WorkerPoolTest::testPoolFrameCeilingIsTheSugarAsyncForkChannelCeiling()`
+pins numeric identity with the upstream constant, the structural
+`Framing.php` source line (no local literal may re-fork), and the
+agreement with `Application::MAX_BODY_BYTES` — the serve layer's HTTP
+admission already carried the same 16 MiB, so both phpdup wire
+ceilings and the family codec now hold one number.
+
+**Observable behavior**: the pool's refusal threshold moves from
+256 MiB down to 16 MiB, both directions (encode refuses oversized
+records; the drain refuses oversized announcements at header time).
+Legitimate pool records are per-block/per-pair/per-cluster rows —
+kilobytes to low megabytes — so no real shape changes verdict; the
+change lands entirely on synthetic oversize. One consequence had to
+be re-homed honestly: the shell-S13 slow-reader torture pin sized
+its fixture at *twice the measured kernel queue + 4 MiB*, which on an
+autotuned host (queues observed at 16.4 MiB here) is by definition
+now an ILLEGAL frame. The pin keeps its purpose (would-block and
+partial-write traversals) by pinning both socketpair queues small via
+`ext-sockets` before measuring, making the fixture deterministic and
+sub-cap on every host, with a stated-skip arm on hosts where neither
+pinning nor sub-cap framing is possible. It was never widened, and
+it never will be from app side — that is the point of the adoption.
+
+### UP-04 · `src/Cli/Pager.php` — no upstream equivalent exists; retain (adopt fate)
+
+The scout's claim was re-derived on the pinned checkouts: `sugar-cli`
+@9db5a26 ships AutoWidth/Banner/Frame/HelpText/Logo/Section/Stage/
+StatusLine/Theme(+Builder) — no pager; `sugar-widgets`' `Paginator` is
+a TUI pagination state machine (dots/pages), not a `$PAGER`
+integration; `symfony/console` carries no pager either. There is
+nothing to adopt today, so ruling b's only executable arm is the one
+the acceptance names: **Pager's fate is adopt — keep it in-tree, not
+delete** — which resolves the once-010 (f10) detail-pane dependency:
+the scroll/paginate remediation family (e.g. once-S61's clamp
+neighborhood `PhpdupModel.php:654-665`) may build on Pager's survival
+instead of a deletion. **Observable behavior: none** (file untouched,
+321 L as-is). The `sugar-cli` pager venue proposal stays an upstream
+conversation item; had it existed, this step would have moved Pager
+onto it, and the retained class is already shaped for that move (the
+scout rated it the family's reference implementation).
+
+### UP-05 · `src/Watch/FileWatcher.php` — no upstream watcher exists; retain; the census re-fork rides once-S106
+
+Re-derived: no vendor library ships a file watcher (the vendor tree's
+only inotify user is phpdup's own code; sugar-async ships the
+*primitive* — `Debounced`/`AsyncOps::debounce`, pin above — not the
+hint→debounce→diff loop). The watcher cannot adopt a venue that does
+not exist; deleting it would break `phpdup watch` outright, so the
+file is **retained** under the adopt fate, and `Debounced` is recorded
+here as the engine for its coalescing leg whenever a family watcher
+venue lands (a future step's job, ride-not-invent).
+
+The **reapDirectChildren census leg** — the no-orphan /proc walk
+private to `SignalHandler` — has a genuine upstream home for the
+ladder doctrine (`sugar-core` `Util/Proc/BoundedShutdown`, pin above:
+`terminateBounded`/`terminateAndAwaitExit`/`escalate`/`waitBounded`/
+`hasExited`/`reapIfExited`), but no `killAllDirectChildren`-style
+census arm exists there yet, so the migration cannot complete inside
+this step. It is **routed to once-S106**, the scheduled
+BoundedShutdown-adoption step that already locks
+`WorkerPool`/`ServeCommand`/`SignalHandler` for exactly this family;
+`SignalHandler::reapDirectChildren()`'s docblock carries the
+forward-reference annotation (this step's only SignalHandler change
+beyond the UP-10 sink line). **Observable behavior: none** for this
+item today — the census runs exactly as before; the S106 migration
+will disclose its own delta when it lands.
+
+### UP-06 · `detectCpuCount` third copy — honest zero (recorded, no fold)
+
+Re-derived at lane start per the acceptance rule: `grep -rn "function
+detectCpuCount" src/` finds exactly **ONE** definition
+(`src/Parallel/WorkerPool.php:340`; its cgroup/cpuinfo helpers are
+private statics of the same class). The second and third fleet copies
+the scout named (candy-code `Workflows/CpuCount`, candy-top
+`HostInfo`) live in **other repositories** — not src/ fold targets —
+and the sugar-core `Util/Cpu` venue does not exist at the pinned
+commit. There is nothing to adopt or fold here; recording this as a
+decision (rather than inventing a merge) is what the census law
+demands. **Observable behavior: none.**
+
+## Consequences
+
+- `SugarCraft\Async` moves from hidden-transitive to declared-direct;
+  the cancellation and framing items above are the only consumers so
+  far, and both name their pin in ADR + composer.
+- A cross-check guard belongs to any future cap edit: the belt tests
+  make `256 * 1024` in `Framing.php` and any local `MAX_FRAME_BYTES`
+  literal reds, so a silent re-split is structurally impossible
+  without editing this ADR's claim first.
+- The retain dispositions (UP-04/UP-05) are decisions, not
+  deferrals-by-accident: each names the exact upstream venue it would
+  adopt the moment that venue exists, and once-S106 owns the one leg
+  whose venue is real-but-incomplete.
+- Follow-up implementations ride their own steps (S106 for the
+  census/BoundedShutdown family; once-010's remediation family builds
+  on Pager's survival), per acceptance item 3.

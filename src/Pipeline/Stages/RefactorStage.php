@@ -81,7 +81,7 @@ final class RefactorStage implements CooperativeStageInterface
         $state->refactoredClusters = 0;
 
         $state->currentTask = sprintf('Anti-unifying %d clusters', $total);
-        if ($state->cancelled) {
+        if ($state->isCancelled()) {
             return;
         }
         yield Stage::Refactoring;
@@ -200,7 +200,7 @@ final class RefactorStage implements CooperativeStageInterface
 
             if (++$sinceYield >= self::YIELD_EVERY) {
                 $sinceYield = 0;
-                if ($state->cancelled) {
+                if ($state->isCancelled()) {
                     break;
                 }
                 $state->stageProgress = $total > 0
@@ -221,7 +221,7 @@ final class RefactorStage implements CooperativeStageInterface
         $state->currentTask = sprintf(
             'Refactoring %d clusters across %d workers', $total, $workers,
         );
-        if ($state->cancelled) {
+        if ($state->isCancelled()) {
             return;
         }
         yield Stage::Refactoring;
@@ -269,10 +269,10 @@ final class RefactorStage implements CooperativeStageInterface
         $pool       = new WorkerPool(workers: $workers);
         $sinceYield = 0;
         // shell-S12 (shell-041): same mid-stream contract as the other two
-        // runStreaming callers — the pool sees state->cancelled even while
+        // runStreaming callers — the pool sees state->isCancelled() even while
         // every refactor child is busy (or wedged) and no record arrives.
         $cancel = static function () use ($state): bool {
-            return $state->cancelled;
+            return $state->isCancelled();
         };
         foreach ($pool->runStreaming($state->clusters, $task, $cancel) as $enrichment) {
             $cid = $enrichment['id'] ?? null;
@@ -299,8 +299,10 @@ final class RefactorStage implements CooperativeStageInterface
 
             if (++$sinceYield >= self::YIELD_EVERY) {
                 $sinceYield = 0;
-                // @phpstan-ignore-next-line if.alwaysFalse — SignalHandler sets $state->cancelled on ^C, outside PHPStan's control-flow model
-                if ($state->cancelled) {
+                // SignalHandler cancels $state->cancellation on ^C, outside
+                // PHPStan's control-flow model — the read is a method call,
+                // so no alwaysFalse narrowing to ignore any more.
+                if ($state->isCancelled()) {
                     break;
                 }
                 $state->stageProgress = $total > 0

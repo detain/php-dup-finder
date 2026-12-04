@@ -4,12 +4,16 @@ declare(strict_types=1);
 namespace Phpdup\Util;
 
 use Phpdup\Server\Application;
+use SugarCraft\Async\ForkChannel;
 
 /**
  * Single ledger of the inter-process wire ceilings and the two
  * primitives that enforce them (once-S74 / php-dup-finder-once-089,
  * the UP-02 carry-over that adopts the hardened frame codec in one
- * shared home instead of a per-channel fork).
+ * shared home instead of a per-channel fork). once-S166/UP-07 completes
+ * the picture: the frame ceiling is no longer a local number at all —
+ * it names sugar-async's ForkChannel::MAX_FRAME_BYTES, so the pool's
+ * dialect and the family's forked-channel codec share ONE truth.
  *
  * Two channels speak two dialects: the forked worker pool streams
  * length-prefixed frames (a four-byte big-endian prefix followed by
@@ -53,16 +57,24 @@ final class Framing
      * enforced in BOTH directions (encode refuses to emit above it,
      * the drain loop refuses to buffer an announcement above it).
      *
-     * Legitimate pool records are per-block, per-pair or per-cluster
-     * rows — kilobytes to low megabytes — and the largest frame ever
-     * measured anywhere in the fleet is the 35 MiB synthetic
-     * slow-reader torture frame the shell-S13 write-window pins
-     * replay, so 256 MiB keeps about a seven-fold headroom over every
-     * real and benchmarked shape while capping the parent's
-     * worst-case residency at workers times the cap. Raising it is a
-     * deliberate policy edit, not a widening to dodge a refusal.
+     * once-S166 (UP-07, owner ruling b): this number no longer lives
+     * here. The same four-byte dialect ships in sugar-async's
+     * {@see ForkChannel}, and the two ceilings had drifted apart —
+     * phpdup's pool accepted 256 MiB while the family's forked-channel
+     * codec caps at 16 MiB, so a mixed-version relay silently
+     * disagreed about which frames are lawful. The split is resolved
+     * in code by naming the upstream constant as the single source:
+     * one dialect, one cap, one home. The adoption LOWERS the pool
+     * ceiling from 256 MiB to 16 MiB; legitimate pool records are
+     * per-block, per-pair or per-cluster rows — kilobytes to low
+     * megabytes — and the serve layer's HTTP body admission
+     * ({@see Application::MAX_BODY_BYTES}, which already sources the
+     * line cap below) carries the SAME 16 MiB number, so both phpdup
+     * wire ceilings and the family codec now agree. Raising it stays
+     * a deliberate policy edit — at the single upstream home, not a
+     * local widening.
      */
-    public const MAX_FRAME_BYTES = 256 * 1024 * 1024;
+    public const MAX_FRAME_BYTES = ForkChannel::MAX_FRAME_BYTES;
 
     /**
      * Ceiling for one newline-terminated wire line, shared by the

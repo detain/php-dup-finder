@@ -9,6 +9,7 @@ use Phpdup\Extraction\Block;
 use Phpdup\Index\BlockIndex;
 use Phpdup\Index\SequenceIndex;
 use Phpdup\Reporting\Report;
+use SugarCraft\Async\CancellationSource;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
@@ -140,12 +141,29 @@ final class PipelineState
     public ?Report $report = null;
 
     /**
-     * Soft-cancel flag: set by SignalHandler when the user presses ^C
-     * during a long run. Cooperative stages MUST consult this between
-     * yields and break out cleanly so the pipeline can produce a
-     * partial report instead of dropping out via SIGINT.
+     * Cooperative-cancellation contract (once-S166 / UP-10). This is the
+     * fleet's cancellation vocabulary — sugar-async's {@see CancellationSource}
+     * — replacing the raw public bool the pipeline used to poll. Set by
+     * SignalHandler when the user presses ^C during a long run; cooperative
+     * stages MUST consult {@see isCancelled()} between yields and break out
+     * cleanly so the pipeline can produce a partial report instead of dropping
+     * out via SIGINT. cancel() is idempotent (double-press is a no-op), so the
+     * second SIGINT that hard-exits 130 never races this flag into an
+     * inconsistent state. Consumers may subscribe via
+     * {@see $cancellation}->onCancel() for the moment of cancellation; the
+     * pipeline's own poll sites keep their bool shape through isCancelled().
      */
-    public bool $cancelled = false;
+    public CancellationSource $cancellation;
+
+    /**
+     * Bool-shaped read seam for the poll sites (stages, the pool cancel
+     * probe, the CLI verdict) — the flag itself lives in the shared
+     * source's token, so this can never disagree with cancel() callers.
+     */
+    public function isCancelled(): bool
+    {
+        return $this->cancellation->isCancelled();
+    }
 
     /** Ring buffer of recent debug messages. */
     public const DEBUG_BUFFER_SIZE = 100;
@@ -185,7 +203,14 @@ final class PipelineState
 
     private ?DebugLogger $debugLogger = null;
 
-    public function __construct(public readonly Config $config) {}
+    public function __construct(public readonly Config $config)
+    {
+        // One cancellation source per run: the SignalHandler sink, the
+        // TUI/watch abort paths, and every stage poll share this object
+        // (once-S166 / UP-10 — the sugar-async vocabulary replaces the
+        // old raw bool, so onCancel subscribers can join the contract).
+        $this->cancellation = new CancellationSource();
+    }
 
     public function setDebugLogger(DebugLogger $logger): void
     {

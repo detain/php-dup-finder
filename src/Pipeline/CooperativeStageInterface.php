@@ -28,7 +28,7 @@ use Symfony\Component\Console\Output\OutputInterface;
  * tool for phases whose per-unit cost spans orders of magnitude.
  *
  * Soft-cancel contract: a cooperative stage consults
- * {@see PipelineState::$cancelled} between yields and breaks out cleanly
+ * {@see PipelineState::$cancellation} between yields and breaks out cleanly
  * for a partial report — with the ONE sanctioned exception of ReportStage
  * itself: producing that partial report IS its job, so it runs (and keeps
  * yielding) whatever the cancel flag says. Pipeline::iter() codifies the

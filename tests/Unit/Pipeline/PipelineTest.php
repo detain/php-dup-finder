@@ -15,6 +15,7 @@ use Phpdup\Pipeline\Stages\ClusterStage;
 use Phpdup\Pipeline\Stages\PreprocessStage;
 use Phpdup\Pipeline\Stages\ReportStage;
 use Phpdup\Pipeline\Stages\ScanningStage;
+use SugarCraft\Async\CancellationSource;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\NullOutput;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -547,18 +548,18 @@ final class PipelineTest extends TestCase
     /**
      * Deliberate soft-cancel exception (documented on CooperativeStageInterface):
      * ReportStage IS the partial report a cancel is meant to deliver, so it
-     * runs to completion — and keeps yielding — even with $cancelled set.
+     * runs to completion — and keeps yielding — even with the cancellation source cancelled.
      */
     public function testReportStageDeliberatelyIgnoresSoftCancelForThePartialReport(): void
     {
         [$state, $dir] = $this->reportingFixtureState('cancel');
         try {
-            $state->cancelled = true;
+            $state->cancellation->cancel();
             $stage = new ReportStage(limit: 50, showStats: false, pumpClock: self::hotPumpClock());
             $yields = iterator_to_array($stage->iter($state, new NullOutput()), false);
 
             $this->assertNotNull($state->report, 'a soft-cancelled run still gets its partial report');
-            $this->assertTrue($state->cancelled, 'the stage must not consume the cancel flag');
+            $this->assertTrue($state->isCancelled(), 'the stage must not consume the cancel flag');
             $this->assertGreaterThanOrEqual(2, count($yields), 'a cancelled tail keeps pumping frames, never aborts');
         } finally {
             $this->rrmdir($dir);
@@ -585,6 +586,28 @@ final class PipelineTest extends TestCase
         } finally {
             $this->rrmdir($dir);
         }
+    }
+
+    public function testCancellationRidesTheSugarAsyncSourceVocabulary(): void
+    {
+        // once-S166 (UP-10, owner ruling b): the pipeline's cancel signal
+        // is sugar-async's CancellationSource — not a raw bool. The
+        // bool-shaped read survives as isCancelled(); cancel() is
+        // idempotent (a double SIGINT press can never disagree with
+        // itself); and onCancel subscribers join the same contract.
+        $state = new PipelineState(Config::defaults([__DIR__]));
+        $this->assertInstanceOf(CancellationSource::class, $state->cancellation);
+
+        $fired  = 0;
+        $state->cancellation->onCancel(static function () use (&$fired): void {
+            $fired++;
+        });
+
+        $this->assertFalse($state->isCancelled(), 'a fresh run carries no cancellation');
+        $state->cancellation->cancel();
+        $state->cancellation->cancel(); // idempotent — no state, no second callback
+        $this->assertTrue($state->isCancelled(), 'cancel() flips the shared token once');
+        $this->assertSame(1, $fired, 'onCancel subscribers fire exactly once');
     }
 
     /** The 0.6 no-files guard survives the generator conversion unchanged. */

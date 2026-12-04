@@ -308,7 +308,7 @@ final class ClusterStage implements CooperativeStageInterface
                 // boundary abandons the remaining pairs, so edges and
                 // scoredPairs can fall short of candidatePairs on an
                 // aborted run. Partial report by design.
-                if ($state->cancelled) {
+                if ($state->isCancelled()) {
                     break;
                 }
             }
@@ -598,11 +598,11 @@ final class ClusterStage implements CooperativeStageInterface
                         }
                     }
                 };
-                // shell-S12 (shell-041): the pool polls state->cancelled
+                // shell-S12 (shell-041): the pool polls state->isCancelled()
                 // between select wake-ups, so a stall during scoring no
                 // longer waits for the next arriving record to abort.
                 $cancel = static function () use ($state): bool {
-                    return $state->cancelled;
+                    return $state->isCancelled();
                 };
                 foreach ($pool->runStreaming($pending, $task, $cancel) as $row) {
                     if (is_array($row) && isset($row['__progress'])) {
@@ -617,7 +617,7 @@ final class ClusterStage implements CooperativeStageInterface
                         // yield boundary abandons the remaining streamed rows;
                         // scoredPairs/edges can fall short of candidatePairs on
                         // an aborted run. Partial report by design.
-                        if ($state->cancelled) {
+                        if ($state->isCancelled()) {
                             break;
                         }
                         $this->updateScoringProgress($state, $output);
@@ -639,7 +639,7 @@ final class ClusterStage implements CooperativeStageInterface
                         // yield boundary abandons the remaining chunks;
                         // scoredPairs/edges can fall short of candidatePairs on
                         // an aborted run. Partial report by design.
-                        if ($state->cancelled) {
+                        if ($state->isCancelled()) {
                             break;
                         }
                         $this->updateScoringProgress($state, $output);
@@ -658,7 +658,7 @@ final class ClusterStage implements CooperativeStageInterface
             // had nothing left to abandon once its single loop broke — the
             // windowed path must NOT refill-and-rescore after a cancel slipped
             // between windows, or aborting stops meaning "stop scoring".
-            if ($state->cancelled) {
+            if ($state->isCancelled()) {
                 break;
             }
 
@@ -748,7 +748,7 @@ final class ClusterStage implements CooperativeStageInterface
      */
     private function formClusters(array $edges, Clusterer $clusterer, BlockIndex $index, PipelineState $state, OutputInterface $output, float $tCluster, ?ClusterCache $clusterCache): void
     {
-        if ($state->cancelled) {
+        if ($state->isCancelled()) {
             return;
         }
 

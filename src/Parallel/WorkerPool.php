@@ -651,7 +651,7 @@ final class WorkerPool
                 // timeouts forever — the consumer's cancel poll sits at a
                 // yield boundary it could never reach. Every wake-up (data,
                 // timeout, or EINTR after the dispatched SIGINT flipped
-                // state->cancelled) passes this check first, so a cancel
+                // state->isCancelled() probe) passes this check first, so a cancel
                 // lands within one pulse.
                 if ($cancel !== null && $cancel()) {
                     $cancelledRun = true;
