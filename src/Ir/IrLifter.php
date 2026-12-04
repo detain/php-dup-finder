@@ -202,11 +202,19 @@ final class IrLifter
                 break; // first default is the else terminal; later ones fold into it
             }
         }
+
+        // engine-S29 (engine-031): the folded tails live as spans over
+        // ONE statement buffer instead of per-arm array_merge copies.
+        $tails = $this->layoutCaseTails($cases);
         $else = $defaultIndex === null
             ? null
-            : new BlockIr($this->liftStmtList($this->foldCaseStmts($cases, $defaultIndex)));
+            : new BlockIr($this->liftStmtSpan(
+                $tails['buf'],
+                $tails['starts'][$defaultIndex],
+                $tails['ends'][$defaultIndex],
+            ));
 
-        return $this->buildSwitchChain($subject, $cases, $else);
+        return $this->buildSwitchChain($subject, $cases, $else, $tails);
     }
 
     /**
@@ -217,24 +225,26 @@ final class IrLifter
      * empty trailing BlockIr residue).
      *
      * @param list<Node\Stmt\Case_> $cases
+     * @param array{buf: list<Node\Stmt>, starts: list<int>, ends: list<int>} $tails
      */
     private function buildSwitchChain(
         IrNode $subject,
         array $cases,
-        ?IrNode $else
+        ?IrNode $else,
+        array $tails
     ): IrNode {
-        $arms = [];
+        $armIndexes = [];
         foreach ($cases as $i => $case) {
-            if ($case->cond === null) {
-                continue; // the (first) default is the else terminal; duplicates fold into it
+            if ($case->cond !== null) {
+                $armIndexes[] = $i; // the default is the else terminal; duplicates fold into it
             }
-            $arms[] = [$case->cond, $this->foldCaseStmts($cases, $i)];
         }
         $chain = $else;
-        for ($k = count($arms) - 1; $k >= 0; $k--) {
+        for ($k = count($armIndexes) - 1; $k >= 0; $k--) {
+            $i = $armIndexes[$k];
             $chain = new BranchIr(
-                new CallIr(self::compareSymbol(), [$subject, $this->liftExpr($arms[$k][0])]),
-                new BlockIr($this->liftStmtList($arms[$k][1])),
+                new CallIr(self::compareSymbol(), [$subject, $this->liftExpr($cases[$i]->cond)]),
+                new BlockIr($this->liftStmtSpan($tails['buf'], $tails['starts'][$i], $tails['ends'][$i])),
                 $chain,
             );
         }
@@ -243,31 +253,63 @@ final class IrLifter
 
     /**
      * Fold PHP's physical fallthrough into each case's effective
-     * statement list: a case whose last statement is a bare `break;`
-     * ends there; otherwise the next physical case's folded body is
-     * appended (so cases after `default:` are kept, reached whenever
-     * execution falls through into them).
+     * statement list — as spans over one shared buffer rather than
+     * merged copies (engine-031). Each physical case appends its
+     * statements to the buffer exactly once (a trailing bare break
+     * never joins, see the elision policy below); the case's folded
+     * body is then the span [starts[i], ends[i]) ending at the first
+     * following terminator's truncated segment, or the buffer end.
      *
-     * Elision policy: only a trailing bare break is recognised as a
-     * terminator, and only that one is stripped — `break 2;` and
-     * breaks that are not the final statement keep their
-     * `call:break_` token and leave the case folding onward. Pinning
-     * this keeps the desugaring stable rather than clever.
+     * The old per-arm recursive `array_merge` fold re-materialised the
+     * entire downstream tail for every arm — O(N^2) fold passes
+     * (O(N^3) statement copies) on a fall-through-heavy switch. The
+     * layout costs one append per statement plus one boundary pass,
+     * and the arms lift in place from their spans.
+     *
+     * Elision policy (unchanged): only a trailing bare break is
+     * recognised as a terminator, and only that one is stripped —
+     * `break 2;` and breaks that are not the final statement keep
+     * their `call:break_` token and leave the case folding onward.
+     * Pinning this keeps the desugaring stable rather than clever.
      *
      * @param list<Node\Stmt\Case_> $cases
-     * @return list<Node\Stmt>
+     * @return array{buf: list<Node\Stmt>, starts: list<int>, ends: list<int>}
      */
-    private function foldCaseStmts(array $cases, int $i): array
+    private function layoutCaseTails(array $cases): array
     {
-        $stmts = $cases[$i]->stmts;
-        $last = $stmts === [] ? null : $stmts[count($stmts) - 1];
-        if ($last instanceof Node\Stmt\Break_ && $last->num === null) {
-            return array_slice($stmts, 0, count($stmts) - 1);
+        $buf = [];
+        $starts = [];
+        $ends = [];
+        $terminated = [];
+        foreach ($cases as $i => $case) {
+            $starts[$i] = count($buf);
+            $stmts = $case->stmts;
+            $last = $stmts === [] ? null : $stmts[count($stmts) - 1];
+            if ($last instanceof Node\Stmt\Break_ && $last->num === null) {
+                $stmts = array_slice($stmts, 0, count($stmts) - 1);
+                $terminated[$i] = true; // the bare break ends here and is never folded
+            } else {
+                $terminated[$i] = false;
+            }
+            foreach ($stmts as $stmt) {
+                $buf[] = $stmt;
+            }
+            $ends[$i] = count($buf);
         }
-        if (!isset($cases[$i + 1])) {
-            return $stmts; // falls off the end of the switch
+
+        // A non-terminated case falls through to the next case's span;
+        // walking backwards, every tail runs on to the end of the
+        // first following terminator's segment (or the buffer end).
+        $bound = count($buf);
+        for ($i = count($cases) - 1; $i >= 0; $i--) {
+            if ($terminated[$i]) {
+                $bound = $ends[$i];
+            } else {
+                $ends[$i] = $bound;
+            }
         }
-        return array_merge($stmts, $this->foldCaseStmts($cases, $i + 1));
+
+        return ['buf' => $buf, 'starts' => $starts, 'ends' => $ends];
     }
 
     /**
@@ -288,9 +330,22 @@ final class IrLifter
      */
     private function liftStmtList(array $stmts): array
     {
+        return $this->liftStmtSpan($stmts, 0, count($stmts));
+    }
+
+    /**
+     * Lift the statements in [$from, $to) of a shared list — the span
+     * form lets switch arms read their folded bodies straight out of
+     * one buffer (engine-031) instead of merged per-arm copies.
+     *
+     * @param list<Node\Stmt> $stmts
+     * @return list<IrNode>
+     */
+    private function liftStmtSpan(array $stmts, int $from, int $to): array
+    {
         $out = [];
-        foreach ($stmts as $stmt) {
-            $out[] = $this->liftNode($stmt);
+        for ($i = $from; $i < $to; $i++) {
+            $out[] = $this->liftNode($stmts[$i]);
         }
         return $out;
     }
