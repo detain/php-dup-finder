@@ -701,10 +701,51 @@ final class ConfigLoader
     private static function describeValue(mixed $value): string
     {
         if (is_string($value)) {
-            $shown = strlen($value) > 40 ? substr($value, 0, 40) . '…' : $value;
-            return "'$shown'";
+            return "'" . self::truncateForDisplay($value, 40) . "'";
         }
         return get_debug_type($value);
+    }
+
+    /**
+     * Cut a value to $maxChars display characters, appending an ellipsis
+     * only when something was dropped. The legacy byte-cut measured in
+     * bytes and could split a multi-byte character straddling the cut
+     * offset, putting an invalid UTF-8 sequence into the error line
+     * (shell-032). Length is now counted in UTF-8 codepoints.
+     *
+     * mbstring is the composer-declared primary; the /u-regex fallback
+     * keeps the cut correct on hosts built without it (upstream history
+     * in AGENTS.md), and the byte-cut survives as the last resort for
+     * malformed input: a "\xff" tail may orphan bytes at the cut but the
+     * helper never fatals, so the validation error itself stays
+     * deliverable.
+     */
+    private static function truncateForDisplay(string $value, int $maxChars): string
+    {
+        if (strlen($value) <= $maxChars) {
+            return $value; // cannot exceed the char budget in any encoding
+        }
+
+        if (function_exists('mb_substr') && mb_check_encoding($value, 'UTF-8')) {
+            if (mb_strlen($value, 'UTF-8') <= $maxChars) {
+                return $value; // multi-byte but short: the whole value fits
+            }
+            return mb_substr($value, 0, $maxChars, 'UTF-8') . '…';
+        }
+
+        // No usable mbstring path. A malformed subject makes preg_match()
+        // return false without a warning on PHP 8 (PREG_BAD_UTF8_ERROR);
+        // 0 means fewer than $maxChars + 1 codepoints exist; 1 means the
+        // captured head is a clean $maxChars-codepoint cut.
+        $matched = preg_match('/\A(.{' . $maxChars . '})(.)/us', $value, $m);
+        if ($matched === 1) {
+            return $m[1] . '…';
+        }
+        if ($matched === 0) {
+            return $value;
+        }
+
+        return substr($value, 0, $maxChars) . '…';
     }
 
     /**
