@@ -158,8 +158,7 @@ the field names" into a parameterised function.
 
 - Per-pair: O(n) where n is the seed's AST size — one walk.
 - Multi-seed: 3 × per-pair worst case (trial walks; the winner is
-  reused, pad + remap are O(holes × members) and O(holes × members)
-  single passes respectively).
+  reused, and pad + remap are each a single O(holes × members) pass).
 - LCS per statement-array: O(n × m) on the two array lengths, once per
   (seed, member) pair that has a length mismatch.
 - The optional-hole COUNT is bounded by `max_per_cluster` (step 3's
