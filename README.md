@@ -131,7 +131,7 @@ jq '.clusters | length' dupes.json
 | `--workers N`, `-j` | `0` | Worker count (`0` = auto-detect from CPU cores) |
 | `--auto-tune` | off | Probe corpus and pick size-appropriate defaults |
 | `--tui` | off | Show interactive SugarCraft dashboard |
-| `--watch` | off | Re-run analysis on file changes (poll-based) |
+| `--watch` | off | Re-run analysis on file changes (inotify-preferred; poll fallback when the inotify extension is unavailable) |
 
 Full reference: [`docs/CLI.md`](docs/CLI.md)
 
