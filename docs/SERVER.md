@@ -179,7 +179,13 @@ entry a client posts is confined beneath it (see
 from — or point `--serve-root` at — exactly the tree you intend it
 to be able to scan, and treat `--token` as non-negotiable: with a
 token set, every request without a matching bearer header is
-answered `401` before any other processing.
+answered `401` before any other processing. Keep in mind the daemon
+serves plaintext HTTP: `--bind-public` without a TLS-terminating
+proxy ships your bearer token in the clear to everyone on the
+segment, and the daemon does not throttle failed `401` attempts —
+use a long random token, and front public binds with a proxy that
+terminates TLS and rate limits (see [General advice](#general-advice)
+below).
 
 The flip side of that guard is the default it guards: a loopback
 server runs with **no token**, and "keep it local" has never meant
@@ -633,7 +639,10 @@ most 64 are queued.
 *stalled clients*, not *busy handlers*: exactly one request is in
 flight at a time, so a slow `/analyze` (a mid-size tree takes seconds)
 delays every queued client behind it until it completes — there is no
-per-request concurrency to size against.
+per-request concurrency to size against. The consequence is a sharing
+risk, not only a latency one: every authenticated caller can occupy
+the daemon for one full run (`POST /analyze` is synchronous by
+design) — treat the bearer as a sharing key, not a capacity control.
 
 | Deployment | Guidance |
 |------------|----------|
