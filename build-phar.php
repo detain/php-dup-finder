@@ -16,6 +16,11 @@ declare(strict_types=1);
  * bytes — so two checkouts of the same commit build a token-identical
  * stub.
  *
+ * The archive also carries the project's own root LICENSE at its top level
+ * (php-dup-finder-once-209, PKG-07): a redistributable "self-contained"
+ * artifact must ship its own license text, not only the bundled packages'
+ * license files preserved by the vendor filter below.
+ *
  * Usage:
  *   php -d phar.readonly=0 build-phar.php [--compress=gz|bz2] [--out=PATH] [--no-git]
  *
@@ -282,6 +287,7 @@ $counters = [
     'vendor_skipped'  => 0,
     'src_added'       => 0,
     'profiles_added'  => 0,
+    'license_added'   => 0,
     'bytes_skipped'   => 0,
 ];
 
@@ -398,7 +404,22 @@ foreach ($profileFiles as $profileFile) {
     $counters['profiles_added']++;
 }
 
-// 6g. Set the launcher stub. createDefaultStub() output begins with
+// 6g. Embed the root LICENSE (php-dup-finder-once-209, PKG-07). The docs
+// advertise the artifact as the "self-contained PHAR binary" and the
+// vendor filter above already carries every bundled package's license
+// text (once-096) — but the project's own MIT license was the one legal
+// file the archive never shipped. Fail loud rather than redistribute
+// license-free: .gitattributes lists LICENSE as runtime export surface
+// (once-097), so a tree reaching this line without it is broken input,
+// not a license-free build posture.
+if (!is_file(__DIR__ . '/LICENSE')) {
+    fwrite(STDERR, "build-phar: root LICENSE not found — a redistributable artifact must carry its own license text (php-dup-finder-once-209)\n");
+    exit(1);
+}
+$phar->addFile(__DIR__ . '/LICENSE', 'LICENSE');
+$counters['license_added']++;
+
+// 6h. Set the launcher stub. createDefaultStub() output begins with
 // '<?php', so the artifact as written here had NO shebang: ./phpdup.phar
 // died with ENOEXEC under execve even though the build chmods it 0755
 // and the docs promise a PATH-droppable binary (php-dup-finder-once-035).
@@ -427,7 +448,7 @@ if ($compress) {
 
 $size = filesize($outPath);
 fwrite(STDOUT, sprintf(
-    "build-phar: %s\n  size:    %s bytes (%.2f MB)\n  version: %s\n  commit:  %s\n  vendor:  %d files added, %d skipped (%s bytes saved)\n  src:     %d files added\n  profiles: %d files added\n",
+    "build-phar: %s\n  size:    %s bytes (%.2f MB)\n  version: %s\n  commit:  %s\n  vendor:  %d files added, %d skipped (%s bytes saved)\n  src:     %d files added\n  profiles: %d files added\n  license: %d file embedded\n",
     $outPath,
     number_format((int)$size),
     $size / 1024 / 1024,
@@ -438,6 +459,7 @@ fwrite(STDOUT, sprintf(
     number_format($counters['bytes_skipped']),
     $counters['src_added'],
     $counters['profiles_added'],
+    $counters['license_added'],
 ));
 fwrite(STDOUT, \sprintf("  walk-time: %.1fs (vendor)\n", $vendorWalkSeconds));
 
