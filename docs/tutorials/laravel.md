@@ -51,11 +51,19 @@ duplication. phpdup's `service-provider` + `container-registration`
 tags catch them:
 
 ```bash
-phpdup analyze app/Providers --pattern-detection
+# Pattern tagging needs no flag: recognition runs in the refactor
+# stage of every analysis and rides every report surface.
+phpdup analyze app/Providers --json providers.json
+
+# Keep only the clusters tagged as container registrations:
+jq '.clusters[] | select(.pattern_tags | index("container-registration"))' providers.json
 ```
 
-The clusters typically have `config-driven` holes — extract a
-single shared registration helper.
+The clusters typically carry `service-provider` /
+`container-registration` in their `pattern_tags` array (the CLI
+detail cards print the same list under `patterns:`), and typically
+have `config-driven` holes — extract a single shared registration
+helper.
 
 ## Detecting "fat controllers"
 
