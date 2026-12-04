@@ -32,7 +32,7 @@ final class ExternalSort
         private readonly int $runSize = 100_000,
     ) {
         if ($tempDir !== '' && !is_dir($tempDir)) {
-            @mkdir($tempDir, 0o775, true);
+            @mkdir($tempDir, 0o700, true);
         }
     }
 
