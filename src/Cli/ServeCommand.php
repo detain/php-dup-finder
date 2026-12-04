@@ -121,11 +121,15 @@ use Symfony\Component\Console\Output\OutputInterface;
  *   claim is still held refuses startup (a live serve owns that name —
  *   no adoption race, no shared tree); an unclaimed one is adopted and
  *   re-armed. The claim is what "no stale lock" means for `serve`.
- * - Security posture of the default bind (once-S71, docs/SERVER.md
- *   "Security"): a tokenless serve is reachable by EVERY user on this
- *   machine — loopback confines the network, not the uid — and such a run
- *   now prints an explicit SECURITY warning line at startup naming that
- *   fact, the serve-root confinement, and the `--token` remedy. The
+ * - Security posture of the default bind (once-S71, consequence named
+ *   by once-S50, docs/SERVER.md "Security"): a tokenless serve is
+ *   reachable by EVERY user on this machine — loopback confines the
+ *   network, not the uid — and reach is read: the tokenless
+ *   `GET /api/jobs` enumerates every retained job id, and each id
+ *   feeds `/api/jobs/{id}/result` with the server's own privileges.
+ *   Such a run prints an explicit SECURITY warning line at startup
+ *   naming that consequence, the serve-root confinement, and the
+ *   `--token` remedy. The
  *   posture itself is unchanged (documented-local): tokenless loopback
  *   stays the default, and authentication stays mandatory for any public
  *   bind (`--bind-public` refuses to start without `--token`).
@@ -1897,8 +1901,13 @@ final class ServeCommand extends SymfonyCommand
      * (a real `--token`) and confined (a non-empty `--serve-root`).
      *
      * The honesty the findings asked for comes in two arms:
-     * - tokenless (once-S71): "keep it local" historically meant "reachable
-     *   by every user on this machine" — unauthenticated reach is named;
+     * - tokenless (once-S71; consequence added by once-S50, once-118):
+     *   "keep it local" historically meant "reachable by every user on
+     *   this machine" — unauthenticated reach is named, and the naming
+     *   now states what reach buys: `GET /api/jobs` enumerates every
+     *   retained job id, and each id feeds `GET /api/jobs/{id}/result`,
+     *   so for a local caller reach into the daemon is read of every
+     *   result this uid produced;
      * - tokened-but-unconfined (once-S49, once-116): an empty `--serve-root`
      *   disables path confinement for EVERY caller, so `--bind-public
      *   --token X --serve-root ''` lets any token holder scan any path this
@@ -1928,9 +1937,11 @@ final class ServeCommand extends SymfonyCommand
         }
 
         return 'SECURITY: serving without --token — every user on this machine can reach this '
-            . 'server unauthenticated (loopback confines the network, not the other users). '
-            . $confine . '. Pass --token to require a bearer header on every route, or run '
-            . 'behind a proxy that authenticates. See docs/SERVER.md, "Security".';
+            . 'server unauthenticated (loopback confines the network, not the other users), '
+            . 'and reach is read: GET /api/jobs enumerates every retained job id, and each '
+            . 'listed id opens GET /api/jobs/{id}/result — the full result bytes this uid '
+            . 'produced. ' . $confine . '. Pass --token to require a bearer header on every '
+            . 'route, or run behind a proxy that authenticates. See docs/SERVER.md, "Security".';
     }
 
     /**

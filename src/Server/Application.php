@@ -463,7 +463,16 @@ final class Application
             }
             return $this->json(200, $job);
         }
-        // Async API routes
+        // Async API routes. The list leg is an enumeration surface
+        // (once-S50, php-dup-finder-once-118): on a tokenless bind it
+        // hands every local caller the id of every retained job, and
+        // each id opens the result leg below — the server reads that
+        // file with its own privileges, so reach into this daemon is
+        // read of every result the server uid produced. The startup
+        // notice names that consequence verbatim
+        // (ServeCommand::tokenlessExposureNotice); gating the list leg
+        // behind --serve-root was considered and deliberately NOT
+        // taken (docs/SERVER.md, "Security").
         if ($method === 'GET' && $path === '/api/jobs') {
             $this->reconcileAllAsyncResults();
             return $this->json(200, $this->queue->list());

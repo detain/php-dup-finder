@@ -27,6 +27,11 @@ use Symfony\Component\Console\Output\BufferedOutput;
  * force the bind refusal, prove the SECURITY line reached the output
  * BEFORE any route could answer — same shape as
  * tests/Unit/Server/ServeCommandSweepTest.php's tokenless startup pin).
+ *
+ * once-S50 (php-dup-finder-once-118) widened both tokenless sentences with
+ * the enumeration consequence — reach into a tokenless daemon is READ of
+ * every retained job id and its full result bytes; the byte pins and
+ * testTokenlessArmsStateTheEnumerationConsequence lock that wording.
  */
 final class ServeCommandExposureNoticeTest extends TestCase
 {
@@ -107,16 +112,20 @@ final class ServeCommandExposureNoticeTest extends TestCase
     }
 
     /**
-     * Non-empty-root behavior UNCHANGED, pinned byte-identical to the
-     * shipped sentences (docs/SERVER.md quotes the first one verbatim).
+     * The shipped tokenless sentences pinned byte-identical (docs/SERVER.md
+     * quotes the first one verbatim). once-S50 widened both arms with the
+     * enumeration consequence (once-118): reach into a tokenless daemon is
+     * read of every retained job and its full result bytes.
      */
     public function testTokenlessConfinedArmIsByteIdentical(): void
     {
         self::assertSame(
             'SECURITY: serving without --token — every user on this machine can reach this '
-            . 'server unauthenticated (loopback confines the network, not the other users). '
-            . 'scans are confined to serve root /srv/app. Pass --token to require a bearer '
-            . 'header on every route, or run behind a proxy that authenticates. '
+            . 'server unauthenticated (loopback confines the network, not the other users), '
+            . 'and reach is read: GET /api/jobs enumerates every retained job id, and each '
+            . 'listed id opens GET /api/jobs/{id}/result — the full result bytes this uid '
+            . 'produced. scans are confined to serve root /srv/app. Pass --token to require '
+            . 'a bearer header on every route, or run behind a proxy that authenticates. '
             . 'See docs/SERVER.md, "Security".',
             ServeCommand::tokenlessExposureNotice(null, '/srv/app'),
             'an empty token string is "no token" exactly like null (validateConfig treats it so)'
@@ -129,19 +138,37 @@ final class ServeCommandExposureNoticeTest extends TestCase
     }
 
     /**
-     * Tokenless + empty root keeps its (already honest) disclaim wording,
-     * byte-identical.
+     * Tokenless + empty root keeps its disclaim wording plus the same
+     * once-S50 consequence clause, byte-identical.
      */
     public function testTokenlessEmptyRootArmIsByteIdentical(): void
     {
         self::assertSame(
             'SECURITY: serving without --token — every user on this machine can reach this '
-            . 'server unauthenticated (loopback confines the network, not the other users). '
-            . 'scans are NOT confined (--serve-root is empty: any path this uid can read is scannable). '
-            . 'Pass --token to require a bearer header on every route, or run behind a proxy '
-            . 'that authenticates. See docs/SERVER.md, "Security".',
+            . 'server unauthenticated (loopback confines the network, not the other users), '
+            . 'and reach is read: GET /api/jobs enumerates every retained job id, and each '
+            . 'listed id opens GET /api/jobs/{id}/result — the full result bytes this uid '
+            . 'produced. scans are NOT confined (--serve-root is empty: any path this uid '
+            . 'can read is scannable). Pass --token to require a bearer header on every '
+            . 'route, or run behind a proxy that authenticates. See docs/SERVER.md, "Security".',
             ServeCommand::tokenlessExposureNotice(null, '')
         );
+    }
+
+    /**
+     * The honesty acceptance criterion, asserted as content rather than
+     * through the byte pins alone (once-S50, once-118): BOTH tokenless arms
+     * must state the consequence — the list leg returns every job id, and
+     * list + result together turn reach into read.
+     */
+    public function testTokenlessArmsStateTheEnumerationConsequence(): void
+    {
+        foreach (['/srv/app', ''] as $root) {
+            $notice = ServeCommand::tokenlessExposureNotice(null, $root);
+            self::assertStringContainsString('reach is read', $notice);
+            self::assertStringContainsString('GET /api/jobs enumerates every retained job id', $notice);
+            self::assertStringContainsString('GET /api/jobs/{id}/result', $notice);
+        }
     }
 
     /**

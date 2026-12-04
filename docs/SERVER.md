@@ -200,13 +200,21 @@ the root are answered `400` before a job is minted, while a symlink
 nested inside an admitted tree is contained by the walk itself (see
 [Path confinement](#path-confinement)) — but nothing in the tokenless
 posture limits **who** may ask.
+
+Nor is connecting itself harmless. Whatever the serve root confines,
+a caller who can reach the port can already **read** the daemon's own
+record: `GET /api/jobs` enumerates every retained job id without
+credentials, and each listed id feeds `GET /api/jobs/{id}/result`,
+which serves the full result bytes the server uid produced (once-118).
+Confinement bounds what may be *scanned*; it does not bound what the
+job legs *disclose*.
 What follows is the shipped honesty for that choice, three parts:
 
 1. **The server says it out loud.** A tokenless boot prints this line
    before serving its first request (verbatim from `ServeCommand`):
 
    ```text
-   phpdup serve: SECURITY: serving without --token — every user on this machine can reach this server unauthenticated (loopback confines the network, not the other users). scans are confined to serve root <the --serve-root value>. Pass --token to require a bearer header on every route, or run behind a proxy that authenticates. See docs/SERVER.md, "Security".
+   phpdup serve: SECURITY: serving without --token — every user on this machine can reach this server unauthenticated (loopback confines the network, not the other users), and reach is read: GET /api/jobs enumerates every retained job id, and each listed id opens GET /api/jobs/{id}/result — the full result bytes this uid produced. scans are confined to serve root <the --serve-root value>. Pass --token to require a bearer header on every route, or run behind a proxy that authenticates. See docs/SERVER.md, "Security".
    ```
 
    An empty `--serve-root` disables path confinement, and the notice
@@ -215,11 +223,17 @@ What follows is the shipped honesty for that choice, three parts:
    any path this uid can read is scannable)`. Opt out of confinement
    knowingly.
 
-2. **The disk posture is private by construction.** Results live in a
-   0700 directory that no other uid can read, and the whole `/tmp`
-   footprint is swept at shutdown and again at startup — see
+2. **The disk posture is private by construction — the daemon's read
+   legs are not.** Results live in a 0700 directory that no other uid
+   can read, and the whole `/tmp` footprint is swept at shutdown and
+   again at startup — see
    [Results on disk: /tmp hygiene](#results-on-disk-tmp-hygiene)
-   below.
+   below. But that privacy is the *disk's*, not the *API's*: on a
+   tokenless bind `GET /api/jobs` hands any local caller every
+   retained job id, and `GET /api/jobs/{id}/result` serves the full
+   result bytes through the server's socket — the server reads them
+   with its own privileges. 0700 stops a hand-read of the file, not
+   an API read of it (once-118).
 
 3. **On a shared machine, use the token anyway.** `--token` is only
    *mandatory* for public binds, but the bearer gate covers every
