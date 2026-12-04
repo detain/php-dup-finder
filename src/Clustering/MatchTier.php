@@ -9,7 +9,12 @@ namespace Phpdup\Clustering;
  * When a pair first passes a scoring phase, it is tagged with that
  * tier. If a later phase improves the score the tier is NOT updated
  * ("first wins" policy) — this preserves which detection mechanism
- * originally found the match.
+ * originally found the match. engine-S12 (php-dup-finder-engine-014)
+ * enforces the law at the writers: the candidate stream's dedup set is
+ * permanent (a pair key is enumerated at most once), and the Clusterer
+ * edge-map writer keeps the first-arrival edge, so the reported
+ * match_tier/similarity evidence is the first lane's verdict — never
+ * whatever weaker lane re-encountered the pair last.
  *
  * engine-S15 (php-dup-finder-engine-056 item 1, product story): the
  * case `Ted = 'ted'` was DELETED here. No scoring arm could ever have

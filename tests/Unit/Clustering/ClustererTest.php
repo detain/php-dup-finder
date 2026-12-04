@@ -678,9 +678,12 @@ final class ClustererTest extends TestCase
 
     /**
      * Reference for the PRE-engine-029 behaviour: reconstruct the global
-     * strcmp-canonical edge table (last arrival wins per key) exactly as
-     * the old union loop built it, then run the old O(k²/2) member-pair
-     * scan over $members verbatim. Production must match it byte-for-byte.
+     * strcmp-canonical edge table under the engine-S12 first-wins writer
+     * law (identical to the old last-wins table for the distinct-key
+     * inputs these legacy-equivalence tests feed it, which is what keeps
+     * the pre-engine-029 byte-comparison valid), then run the old O(k²/2)
+     * member-pair scan over $members verbatim. Production must match it
+     * byte-for-byte.
      *
      * @param list<Block> $members
      * @param list<array{0:string,1:string,2:float,3:string}> $edges
@@ -691,7 +694,7 @@ final class ClustererTest extends TestCase
         $edgeMap = [];
         foreach ($edges as [$aId, $bId, $sim, $tier]) {
             $key = strcmp($aId, $bId) < 0 ? $aId . '|' . $bId : $bId . '|' . $aId;
-            $edgeMap[$key] = ['sim' => $sim, 'tier' => $tier];
+            $edgeMap[$key] ??= ['sim' => $sim, 'tier' => $tier];
         }
         $pairs  = [];
         $count  = count($members);
@@ -801,11 +804,13 @@ final class ClustererTest extends TestCase
         }
 
         // Rebuild the component's bucket the way cluster() does: distinct
-        // strcmp-canonical keys, last arrival wins, endpoints carried.
+        // strcmp-canonical keys, first arrival wins (engine-S12 law — and
+        // these inputs carry distinct keys, so first/last coincide),
+        // endpoints carried.
         $bucket = [];
         foreach ($scrambled as [$aId, $bId, $sim, $tier]) {
             $key = strcmp($aId, $bId) < 0 ? $aId . '|' . $bId : $bId . '|' . $aId;
-            $bucket[$key] = ['sim' => $sim, 'tier' => $tier, 'a' => $aId, 'b' => $bId];
+            $bucket[$key] ??= ['sim' => $sim, 'tier' => $tier, 'a' => $aId, 'b' => $bId];
         }
 
         $clusterer = new Clusterer(
@@ -1186,5 +1191,174 @@ final class ClustererTest extends TestCase
         $this->assertCount(1, $clusters, 'a fully-covered exact bucket must not duplicate the cluster');
         $this->assertTrue($clusters[0]->exact);
         $this->assertEqualsWithDelta(1.0, $clusters[0]->similarity, 1e-9);
+    }
+
+    // -----------------------------------------------------------------
+    // engine-S12 (php-dup-finder-engine-014) — one tier law, enforced
+    // at both writers.
+    //
+    // MatchTier documents "first wins": the tier records the mechanism
+    // that found the pair FIRST. The old edge-map writer contradicted
+    // it — a pair key arriving twice kept the LAST-arrival edge — and
+    // the candidate stream's SEEN_CAP window cleared the whole dedup
+    // map past 200k entries, so an already-emitted pair could be
+    // re-scored by a weaker lane (containment/IR/ML): relabelled
+    // match_tier/similarity evidence, candidate-budget inflation, and
+    // re-added adjacency, all arrival-order dependent. Now: the stream
+    // never re-emits a pair key (its dedup set is permanent) and the
+    // edge-map writer skips a re-arrival outright — no overwrite, no
+    // union-find re-touch, no running-min re-charge. The overflow is
+    // no longer reachable from the stream, so the writer law is pinned
+    // with externally supplied duplicate edge lists — exactly what the
+    // overflow path used to hand it.
+    // -----------------------------------------------------------------
+
+    /**
+     * Acceptance pin 1: a pair first recorded by a stronger lane then
+     * re-encountered by a weaker lane reports the STRONGER (first)
+     * tier+score and appears exactly once in the component's edge list.
+     * The re-arrival is inverted-orientation to prove the key is
+     * strcmp-canonical, not arrival-shaped.
+     */
+    public function testDuplicateEdgeKeyReportsFirstArrivalTierAndLandsOnce(): void
+    {
+        $index = new BlockIndex();
+        $index->add($this->edgeBlock('A', 'hash_a'));
+        $index->add($this->edgeBlock('B', 'hash_b'));
+
+        $clusterer = new Clusterer(
+            similarity: new JaccardSimilarity(),
+            tree:       new TreeEditDistance(),
+            splitClusters: false,
+        );
+
+        $clusters = $clusterer->cluster($index, [
+            ['A', 'B', 0.95, MatchTier::Jaccard->value],
+            ['B', 'A', 0.70, MatchTier::Containment->value],
+        ]);
+
+        $this->assertCount(1, $clusters);
+        $pairs = $clusters[0]->pairs;
+        $this->assertCount(1, $pairs, 'a pair seen twice (any mix of orientations) lands exactly once in the edge list');
+        $this->assertSame(['A', 'B'], [$pairs[0]['blockA'], $pairs[0]['blockB']]);
+        $this->assertSame(MatchTier::Jaccard->value, $pairs[0]['matchTier'], 'first wins: a weaker-lane re-arrival must not relabel the pair');
+        $this->assertSame(0.95, $pairs[0]['matchScore'], 'first wins: nor may its score overwrite the evidence');
+        $this->assertEqualsWithDelta(0.95, $clusters[0]->similarity, 1e-9, 'the skipped re-arrival must not re-charge the running min either');
+    }
+
+    /**
+     * The law is positional first-wins (the writer is ??= semantics, not
+     * a strongest-tier compare), exactly as MatchTier's docblock states:
+     * "If a later phase improves the score the tier is NOT updated".
+     * A stronger re-arrival therefore keeps the first lane's stamp too.
+     */
+    public function testFirstWinsIsPositionalNotStrengthUpgradedOnReArrival(): void
+    {
+        $index = new BlockIndex();
+        $index->add($this->edgeBlock('A', 'hash_a'));
+        $index->add($this->edgeBlock('B', 'hash_b'));
+
+        $clusterer = new Clusterer(
+            similarity: new JaccardSimilarity(),
+            tree:       new TreeEditDistance(),
+            splitClusters: false,
+        );
+
+        $clusters = $clusterer->cluster($index, [
+            ['A', 'B', 0.70, MatchTier::Containment->value],
+            ['B', 'A', 0.95, MatchTier::Jaccard->value],
+        ]);
+
+        $pairs = $clusters[0]->pairs;
+        $this->assertCount(1, $pairs);
+        $this->assertSame(MatchTier::Containment->value, $pairs[0]['matchTier'], 'first wins both ways: the FIRST lane keeps the label even when a later arrival scored higher');
+        $this->assertSame(0.70, $pairs[0]['matchScore']);
+        $this->assertEqualsWithDelta(0.70, $clusters[0]->similarity, 1e-9);
+    }
+
+    /**
+     * Acceptance pin 2 (overflow-path): C(640,2) = 204,480 distinct pair
+     * keys crosses the old SEEN_CAP 200,000 mid-stream. Under the old
+     * window the wholesale clear fired at the next sweep boundary and
+     * the remaining ~95 sweeps re-proposed their already-emitted
+     * reverse-orientation twins — tens of thousands of duplicate
+     * emissions (budget inflation + writer exposure). The map is
+     * permanent now: every key is yielded exactly once, and the total
+     * equals the number of unordered pairs the stream must contain.
+     */
+    public function testCandidateStreamDedupIsPermanentPastTheOldSeenCapWindow(): void
+    {
+        $n = 640;
+        $index = new BlockIndex();
+        for ($i = 0; $i < $n; $i++) {
+            $block = new Block(
+                file: 'synthetic.php',
+                range: new \Phpdup\Util\LineRange(1, 1),
+                kind: 'function',
+                namespace: null,
+                class: null,
+                name: null,
+                ast: new \PhpParser\Node\Stmt\Return_(new \PhpParser\Node\Scalar\String_('s' . $i)),
+            );
+            $block->id             = sprintf('o%03d', $i);
+            $block->structuralHash = sprintf('h%03d', $i);
+            $block->ngramBag       = ['gram_x' => 1];
+            $index->add($block);
+        }
+
+        $clusterer = new Clusterer(
+            similarity: new JaccardSimilarity(),
+            tree: new TreeEditDistance(),
+            similarityThreshold: 0.0,
+            treeThreshold: 0.0,
+            maxDocumentFrequency: 1.0,
+            exactOnly: false,
+            optionalBlocksEnabled: false,
+            candidateMassFilter: false,
+        );
+
+        $keys = [];
+        $emitted = 0;
+        $nonCanonical = 0;
+        $firstDuplicate = null;
+        foreach ($clusterer->generateCandidatePairs($index, new NullOutput()) as [$lo, $hi]) {
+            if (strcmp($lo, $hi) >= 0) {
+                $nonCanonical++;
+            }
+            $key = $lo . '|' . $hi;
+            if ($firstDuplicate === null && isset($keys[$key])) {
+                $firstDuplicate = $key;
+            }
+            $keys[$key] = true;
+            $emitted++;
+        }
+
+        $this->assertNull($firstDuplicate, 'a pair key was re-emitted — the dedup map forgot an already-emitted key');
+        $this->assertSame(0, $nonCanonical, 'every yielded tuple is canonicalised lo < hi');
+        $this->assertSame($n * ($n - 1) / 2, $emitted, 'each unordered pair exactly once — the candidate budget counted distinct pairs, no overflow inflation');
+        $this->assertSame(count($keys), $emitted);
+    }
+
+    /**
+     * Regression belt for the law itself: the wholesale clear must never
+     * come back. The dedup map is declared once inside the generator and
+     * never re-seeded (the old window reset made it twice); the old
+     * SEEN_CAP count-check condition must not return. Prose may still
+     * NAMEDROP the retired constant (the comments explain the law), so
+     * the belt inspects executable shapes, not words.
+     */
+    public function testGeneratorNoLongerReseedsItsDedupMap(): void
+    {
+        $method = new \ReflectionMethod(Clusterer::class, 'generateCandidatePairs');
+        $lines  = file($method->getFileName() ?: __FILE__);
+        $this->assertIsArray($lines, 'Clusterer.php must be readable for the law belt');
+        $body = implode('', array_slice(
+            $lines,
+            $method->getStartLine() - 1,
+            $method->getEndLine() - $method->getStartLine() + 1,
+        ));
+
+        $this->assertStringNotContainsString('count($seen)', $body, 'the SEEN_CAP window condition must not return');
+        $this->assertSame(1, substr_count($body, '$seen = [];'), 'the dedup map is declared exactly once and never re-seeded');
     }
 }

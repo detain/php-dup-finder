@@ -186,8 +186,6 @@ final class Clusterer
         $this->containment = new ContainmentSimilarity();
     }
 
-    private const SEEN_CAP = 200_000;
-
     /**
      * Item 1.4 (ruling §5b): greedy medoid-ball split of union-find
      * components. Default ON — the single-linkage chain noise IS the bug
@@ -310,10 +308,17 @@ final class Clusterer
      * driver (once-S33) scores max(CANDIDATE_WINDOW, PARALLEL_MIN_PAIRS)
      * pairs at a time; a caller that iterator_to_array()s this generator
      * re-introduces the full materialization the guard was made to survive.
-     * Deduplication uses a bounded $seen map capped at SEEN_CAP entries.
-     * When the cap is exceeded the map is cleared — duplicates in the
-     * overflow period may not be deduped, but this is extremely rare in
-     * practice and bounds memory to O(SEEN_CAP) instead of O(corpus).
+     * Deduplication is PERMANENT (engine-S12, php-dup-finder-engine-014):
+     * a pair key is emitted at most once for the life of the enumeration.
+     * The old SEEN_CAP window cleared the whole map past 200k entries,
+     * which resurrected already-emitted pairs, double-counted them
+     * against the candidate budget, and let a weaker lane re-report a
+     * pair a stronger lane had found — reported match_tier/similarity
+     * evidence became arrival-order dependent. The map now holds one
+     * entry per emitted pair, so the candidate budget itself — the
+     * existing fail-loud guard at pair number budget+1 — bounds its
+     * growth; the scored work downstream is charged against the same
+     * quantity either way.
      *
      * Output is hard-capped by the candidate budget: yielding pair number
      * $maxCandidatePairs + 1 throws instead. The cap never reorders, skips
@@ -403,12 +408,14 @@ final class Clusterer
         // from what the enumeration actually proposed.
         $filterKeptTouches = 0;
 
-        // Bounded $seen map for dedup — O(SEEN_CAP) memory instead of O(corpus).
-        // When the cap is exceeded the map is cleared; this means some very
-        // rare pairs that appear after the cap is hit and were duplicates of
-        // pairs seen before the cap was hit will not be deduped, which is
-        // acceptable because (a) it is extremely rare in practice and (b)
-        // the alternative is unbounded memory growth.
+        // Permanent emitted-pair key set (engine-S12). Every yield marks
+        // its canonical key here and every lane checks it before yielding,
+        // so no pair key ever re-enters the scored stream — the exactly-
+        // once law the candidate budget and the first-wins edge map both
+        // rest on. One entry per emitted pair bounds growth by the budget
+        // (the run's existing fail-loud work cap); the wholesale SEEN_CAP
+        // clear this replaces bought its window by forgetting emitted keys
+        // and re-emitting them.
         $seen = [];
         $yieldCount = 0;
         $blockNum = 0;
@@ -476,9 +483,6 @@ final class Clusterer
 
         foreach ($index->all() as $a) {
             $blockNum++;
-            if (count($seen) > self::SEEN_CAP) {
-                $seen = [];
-            }
             $own = null;
             if ($massFilterArmed) {
                 $own = $inverted->candidatesWithSharedMass($a, $this->maxDocumentFrequency);
@@ -787,9 +791,22 @@ final class Clusterer
             // lookup (strcmp-canonical). An inverted arrival must not
             // silently vanish from $edgeMap: since item 1.4, Cluster::$pairs
             // is the medoid-ball splitter's SOLE input, so a dropped edge
-            // would be a dropped adjacency. A pair seen twice (any mix of
-            // orientations) keeps the last-arrival edge.
+            // would be a dropped adjacency. engine-S12 (php-dup-finder-
+            // engine-014): a pair key seen twice — any mix of orientations,
+            // from any supplier — keeps the FIRST-arrival edge, the law
+            // MatchTier's docblock always stated and the old :793 writer
+            // contradicted ("keeps the last-arrival edge"). A re-arrival
+            // is the same adjacency re-offered, so it is skipped outright:
+            // it never overwrites the tier/score evidence, never re-touches
+            // the union-find, and never re-charges the running min — which
+            // keeps the reported cluster similarity arrival-order-free too.
+            // The candidate stream can no longer emit a duplicate key (its
+            // dedup set is permanent), so this arm only fires on externally
+            // supplied edge lists — the engine-049 trust seam's domain.
             $key = strcmp($aId, $bId) < 0 ? $aId . '|' . $bId : $bId . '|' . $aId;
+            if (isset($edgeMap[$key])) {
+                continue; // first wins (engine-S12 law)
+            }
             $edgeMap[$key] = ['sim' => $sim, 'tier' => $tier, 'a' => $aId, 'b' => $bId];
             // Capture roots BEFORE union so the pre-union condition is meaningful.
             $rx = $uf->find($aId);
