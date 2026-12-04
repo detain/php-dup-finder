@@ -45,8 +45,9 @@ worker's full result file for a completed job. The `/score-pair` and
 outbound ML sidecar contract described in the section "ML pair-scoring
 sidecar contract" at the bottom of this page. When `serve` runs with
 `--mcp` the allow-list grows by exactly one pair, `POST /mcp`; with
-the flag off that path is the fourth column's stranger and gets the
-same 404 as anything else outside the table.
+the flag off a request for that path is a stranger to the allow-list
+above and is answered 404 before the body is read, the same as
+anything else outside the table.
 
 `POST /jobs` is asynchronous by default: a normal checkout spawns a
 background `phpdup-worker` at startup (the serve command logs
