@@ -61,17 +61,57 @@ final class BehaviouralSimilarityTest extends TestCase
 
     public function testNonDbBlocksAreUnaffectedByTagBand(): void
     {
-        // Pure-arithmetic blocks have empty tag bags — the tag-Jaccard
-        // is 1.0 by convention (both empty) which contributes the
-        // maximum from that band but doesn't *create* spurious
-        // similarity by itself; identical pure functions still score
-        // high overall, distinct ones still score low.
+        // Pure-arithmetic blocks have empty tag bags, so under the
+        // band-local empty convention (engine-015) the DB band is
+        // SKIPPED entirely — it contributes neither a free 2/8 floor
+        // nor any weight. Identical pure functions still score high
+        // on the evidence bands, distinct ones still score low.
         $a = $this->stmts('<?php function add($x, $y) { return $x + $y; }');
         $b = $this->stmts('<?php function send($p) { $http->post("/api", $p); echo "ok"; }');
-        // Different shapes still score low even though tag-Jaccard=1
-        // (both have empty tag bags) because every other band is
-        // very different.
+        // Different shapes score zero on every live band (vars/calls
+        // disjoint, returns Plus vs none, side-effect flags differ);
+        // the skipped tag band gifts nothing.
         $this->assertLessThan(0.55, (new BehaviouralSimilarity())->similarity($a, $b));
+    }
+
+    public function testAllEmptyPairScoresZeroNotOne(): void
+    {
+        // Written law (engine-015): two no-op blocks carry no
+        // behavioural evidence at all — every bag band is skipped
+        // and the pair scores 0.0 "no evidence", never the old
+        // 1.0 "identical behaviour" the empty-empty convention
+        // gifted (each of the five bands hit its ceiling).
+        $a = $this->stmts('<?php function f(): void {}');
+        $b = $this->stmts('<?php function g(): void {}');
+        $sim = (new BehaviouralSimilarity())->similarity($a, $b);
+        $this->assertSame(0.0, $sim, 'all-bands-empty must score 0.0 ("no evidence")');
+        $this->assertLessThan(1.0, $sim, 'an evidence-free pair must never claim identity');
+    }
+
+    public function testNonDbPairScoresOverRemainingWeights(): void
+    {
+        // Acceptance pin: DB bags both empty (band skipped) while
+        // other bands carry evidence → score = evidence over the
+        // REMAINING weights only. vars {x} vs {y} scores 0.0 (w1);
+        // calls both empty → skipped; returns [Plus] vs [Plus]
+        // scores 1.0 (w2); side-effect flags agree (w1) → 3.0 / 4.0.
+        // The old /8 normalisation sat this pair at 0.875 on the
+        // strength of the free 0.25 tag-band floor — now removed.
+        $a = $this->stmts('<?php function f($x) { return $x + 1; }');
+        $b = $this->stmts('<?php function g($y) { return $y + 2; }');
+        $this->assertSame(0.75, (new BehaviouralSimilarity())->similarity($a, $b));
+    }
+
+    public function testOneSidedDbEvidenceStaysLiveAndPenalisesThePair(): void
+    {
+        // The band is skipped only when BOTH bags are empty: a DB
+        // reader paired against pure arithmetic keeps the tag band
+        // live at weight 2, scoring zero on it. Every band is live
+        // here (vars/calls/returns/tags all non-empty on at least
+        // one side, flag always defined) → 1.0 (flag agreement) / 8.
+        $db   = $this->stmts('<?php function r($id) { return User::find($id); }');
+        $pure = $this->stmts('<?php function a($x, $y) { return $x + $y; }');
+        $this->assertSame(1.0 / 8.0, (new BehaviouralSimilarity())->similarity($db, $pure));
     }
 
     private function stmts(string $code): \PhpParser\Node

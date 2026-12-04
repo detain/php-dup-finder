@@ -27,11 +27,19 @@ use Phpdup\Semantic\DbOperationTagger;
  *     function clusters with the equivalent PDO two-read/one-write
  *     function regardless of call-name overlap.
  *
- * The total is normalised to [0, 1]. The DB-op band is a *no-op*
- * for blocks that do not touch the database (its Jaccard against
- * an empty bag is 1.0 by convention) so non-DB code is unaffected
- * — the band kicks in only when at least one of the two blocks
- * has tagged operations.
+ * The total is normalised to [0, 1] under a BAND-LOCAL EMPTY
+ * CONVENTION (engine-015): a bag band whose two inputs are BOTH
+ * empty carries no evidence either way and is SKIPPED — dropped
+ * from the numerator and from the normalising weight alike. The
+ * DB-op band is therefore not a no-op floor: it neither gifts
+ * every non-DB pair a free 2/8 = 0.25 (the old both-empty-scores
+ * 1.0 convention did) nor needs one; pairs are scored over the
+ * bands that hold evidence. Written law: a pair whose EVERY bag
+ * band is empty — two no-op blocks such as `function f(): void {}`
+ * vs `function g(): void {}` — scores 0.0 "no evidence", never a
+ * perfect 1.0 "identical behaviour". The side-effect flag band is
+ * a boolean comparison, not a bag: once any bag carries evidence
+ * it always contributes its weight.
  *
  * Status: NOT WIRED into the pipeline (engine-S31a catalog ledger,
  * row 3). The Clusterer's live tier-3 fallback is
@@ -58,15 +66,44 @@ final class BehaviouralSimilarity
         $tagsA = $this->dbTagger->tag($a);
         $tagsB = $this->dbTagger->tag($b);
 
-        $w = 0.0;
-        $w += $this->jaccardSet($sa['vars'], $sb['vars']);
-        $w += 2.0 * $this->jaccardMultiset($sa['calls'], $sb['calls']);
-        $w += 2.0 * $this->jaccardReturns($sa['returns'], $sb['returns']);
-        $w += $sa['sideEffects'] === $sb['sideEffects'] ? 1.0 : 0.0;
-        $w += 2.0 * $this->jaccardMultiset($tagsA, $tagsB);
+        // Band-local empty convention: both-empty bags are skipped
+        // (no weight in either direction); one-sided evidence stays
+        // live and scores zero on the band, penalising the pair.
+        $evidence = 0.0;
+        $weight = 0.0;
 
-        // Total possible weight is 1 + 2 + 2 + 1 + 2 = 8.
-        return $w / 8.0;
+        if ($sa['vars'] !== [] || $sb['vars'] !== []) {
+            $evidence += 1.0 * $this->jaccardSet($sa['vars'], $sb['vars']);
+            $weight += 1.0;
+        }
+        if ($sa['calls'] !== [] || $sb['calls'] !== []) {
+            $evidence += 2.0 * $this->jaccardMultiset($sa['calls'], $sb['calls']);
+            $weight += 2.0;
+        }
+        if ($sa['returns'] !== [] || $sb['returns'] !== []) {
+            $evidence += 2.0 * $this->jaccardReturns($sa['returns'], $sb['returns']);
+            $weight += 2.0;
+        }
+        if ($tagsA !== [] || $tagsB !== []) {
+            $evidence += 2.0 * $this->jaccardMultiset($tagsA, $tagsB);
+            $weight += 2.0;
+        }
+
+        // Written law (engine-015): no evidence in any bag band is
+        // no behavioural claim at all — 0.0, not the side-effect
+        // flags' trivial agreement on two empty blocks.
+        if ($weight === 0.0) {
+            return 0.0;
+        }
+
+        // The side-effect flag band is a boolean comparison, not a
+        // bag: it is always defined once the pair carries evidence.
+        $evidence += $sa['sideEffects'] === $sb['sideEffects'] ? 1.0 : 0.0;
+        $weight += 1.0;
+
+        // Maximum live weight is 1 + 2 + 2 + 2 + 1 = 8; every band
+        // skipped so far is simply absent from this normalisation.
+        return $evidence / $weight;
     }
 
     /**
@@ -75,7 +112,11 @@ final class BehaviouralSimilarity
      */
     private function jaccardSet(array $a, array $b): float
     {
-        if ($a === [] && $b === []) return 1.0;
+        if ($a === [] && $b === []) {
+            throw new \LogicException(
+                'Both-empty bag bands are skipped by the caller (band-local empty convention, engine-015); reaching this scoring path is a wiring bug.'
+            );
+        }
         $i = 0;
         foreach ($a as $k => $_) if (isset($b[$k])) $i++;
         $u = count($a) + count($b) - $i;
@@ -88,7 +129,11 @@ final class BehaviouralSimilarity
      */
     private function jaccardMultiset(array $a, array $b): float
     {
-        if ($a === [] && $b === []) return 1.0;
+        if ($a === [] && $b === []) {
+            throw new \LogicException(
+                'Both-empty bag bands are skipped by the caller (band-local empty convention, engine-015); reaching this scoring path is a wiring bug.'
+            );
+        }
         $i = 0;
         $u = 0;
         $keys = array_unique(array_merge(array_keys($a), array_keys($b)));
