@@ -568,11 +568,28 @@ from it. Every result self-labels its provenance: `source` plus
 `Config::defaults()`, so rollups / idiom-census / symbols blocks are
 absent from served payloads: the producer legs above are
 implemented-but-awaiting, and directory/idiom/helper queries answer
-through their fallbacks with visible labels. Running
-`phpdup analyze --rollups --idiom-census --symbols` and re-feeding
-the job (disk-result re-retain) already lights the producer legs; a
-serve-side flag arm is a deferred follow-up (see
-docs/adr/0004-agent-tool-surface.md).
+through their fallbacks with visible labels. The producers arm today
+only outside the daemon, and rollups / idiom-census arm through the
+root `phpdup.json` — there are deliberately **no** `--rollups` or
+`--idiom-census` flags at this tip; the keys are config-file-only
+(see the config-keys table in CLI.md):
+
+```json
+{
+    "corpus_rollups": true,
+    "idiom_mining": true,
+    "kinds": ["function", "method", "fragment"]
+}
+```
+
+`idiom_mining` requires `fragment` to be named in `kinds` (an armed
+load without it fails at once, never a quiet zero census); the symbols
+lane is the one producer with a real flag — `--symbols`, or the same
+root key `symbols_forced`. Running an armed
+`phpdup analyze --config phpdup.json --symbols <paths> --json report.json`
+and re-feeding the job (disk-result re-retain) already lights the
+producer legs; serve-side arming of these producers is a deferred
+follow-up (see docs/adr/0004-agent-tool-surface.md).
 
 ## Concurrency posture
 
