@@ -45,10 +45,12 @@ You now have:
 
 The default sort is `impact:desc` — most code saved at the top. But
 the *first* cluster you should refactor isn't the biggest, it's the
-**safest big one**. Re-rank by safety:
+**safest big one**. There is no `safety` sort key; the safety-leaning
+key is `confidence` — the Ranker's [0..1] "how safe does this
+abstraction look" score. Re-rank by confidence:
 
 ```bash
-phpdup analyze src/ --auto-tune --sort safety:desc --limit 20 --plain
+phpdup analyze src/ --auto-tune --sort confidence:desc --limit 20 --plain
 ```
 
 Look at the trailer line on each cluster:
@@ -58,7 +60,9 @@ Look at the trailer line on each cluster:
 ```
 
 Anything ≥ 0.85 is mechanically refactor-able. Anything < 0.6 needs
-a human in the loop.
+a human in the loop. To have phpdup drop sub-threshold clusters for
+you, add `--min-safety 0.85` — it filters on the trailer's `safety`
+number.
 
 ## 4. Apply patches
 
@@ -115,7 +119,8 @@ before it lands.
 
 1. `--auto-tune` to set sensible defaults for your corpus.
 2. `--refactor-patch` + `--refactor-tests` for actionable artifacts.
-3. Sort by safety, not impact.
+3. Sort by confidence, not impact — `--sort confidence:desc` (there is
+   no `safety` sort key).
 4. Track over time with `--timeseries`.
 5. Gate against regressions with the GitHub Action's
    `fail-on-impact`.

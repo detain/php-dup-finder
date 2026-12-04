@@ -22,7 +22,7 @@ recipes below assume a stock Laravel layout.
   "min_block_size": 8,
   "min_cluster_impact": 30,
   "kinds": ["method", "function"],
-  "sort": "safety:desc"
+  "sort": "confidence:desc"
 }
 ```
 
