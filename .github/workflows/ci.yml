@@ -294,15 +294,25 @@ jobs:
         run: vendor/bin/psalm --no-progress --no-cache
 
   # once-S11 (php-dup-finder-once-014) — the dependency-audit floor.
-  # Runs the production dependency graph (the graph actually shipped inside
-  # the phar/zipball built by release.yml) through `composer audit` and
-  # fails closed on any published advisory. It is wired to fire on every
-  # push/PR (green leg) AND on the weekly cron declared in `on:`. The dev
-  # toolchain (phpstan/psalm/phpunit) is audited transitively by the same
-  # command but is intentionally out of this job's fail-closed scope —
-  # --no-dev keeps the gate aligned to what a user installs.
+  # once-S104 (php-dup-finder-once-217/SUPPLY-06) — the floor now covers
+  # the graph in two postures instead of discarding everything off the
+  # production tier:
+  #   * production tier: `composer audit --no-dev` stays FAIL-CLOSED —
+  #     an advisory on what a user actually installs reddens the job.
+  #   * dev tier + VCS graph: non-blocking VISIBILITY. The old shape
+  #     (install --no-dev + audit --no-dev) made a dev-tool advisory
+  #     structurally invisible — SUPPLY-06's class: a root-cause vuln in
+  #     the phpunit/phpstan/psalm set could never surface here, and the
+  #     sugarcraft/* VCS packages are outside the advisories DB's reach
+  #     entirely (packagist does not index vcs-repo packages). Both are
+  #     now surfaced as ::warning:: annotations every run — never red,
+  #     never invisible. The ref-vs-root-pin census is the de facto
+  #     advisory rule for the VCS graph; tracking composer.lock
+  #     (once-S127, owner ruling #7b) turns the blind spots into
+  #     diffable facts.
   #
-  # It also installs from a lock-free checkout, so it doubles as the
+  # It fires on every push/PR AND on the weekly cron declared in `on:`,
+  # and it installs from a lock-free checkout, so it doubles as the
   # standing proof that once-015's dev-master#<sha> pins resolve cleanly:
   # a dangling/unfetchable upstream ref breaks this leg before it can
   # reach a release.
@@ -319,10 +329,21 @@ jobs:
           coverage: none
           tools: composer:v2
 
-      - name: Install production dependencies (lock-free resolve)
-        run: composer install --no-interaction --no-progress --prefer-dist --no-dev
+      - name: Install full dependency graph (dev tier included, lock-free resolve)
+        # once-S104: the install is no longer --no-dev — the audit substrate
+        # must contain the dev toolchain or the advisory DB has nothing to
+        # answer about it.
+        # policy.advisories.block=false (global, ephemeral runner) neutralizes
+        # composer >= 2.9's resolver-level advisory refusal: which advisories
+        # BLOCK the build is the explicit gate below's decision, never a hidden
+        # refusal inside install that reddens the job before the visibility leg
+        # can even run. Unknown key on older composer: the || true keeps the
+        # leg portable.
+        run: |
+          composer config --global policy.advisories.block false 2>/dev/null || true
+          composer install --no-interaction --no-progress --prefer-dist
 
-      - name: composer audit
+      - name: composer audit — production tier (fail-closed)
         # No blanket ignore. A suppressed advisory must live in
         # composer.json `config.audit.ignore` (empty today) with a dated
         # justification, never a per-run --ignore flag.
@@ -332,6 +353,93 @@ jobs:
         # pass/fail gate; the fail-hard posture (exit non-zero on any advisory)
         # is unchanged.
         run: composer audit --no-dev
+
+      - name: composer audit — dev tier + VCS graph (visibility, non-blocking)
+        # once-S104 (SUPPLY-06): full-graph advisories are diffed against the
+        # production set and every dev-only hit becomes a ::warning:: annotation
+        # (the advisory rows themselves still print in the log). A package the
+        # advisories DB cannot see at all — every sugarcraft/* VCS package —
+        # gets the de facto rule instead: resolved source ref printed against
+        # the root pin, warning on no-pin and on mismatch. The step exits 0
+        # whatever it finds: this leg informs, the production tier above gates.
+        env:
+          PHPDUP_AUDIT_TMP: ${{ runner.temp }}
+        run: |
+          set -u
+          composer audit --format=json > "$PHPDUP_AUDIT_TMP/s104-audit-full.json" 2>/dev/null || true
+          composer audit --no-dev --format=json > "$PHPDUP_AUDIT_TMP/s104-audit-prod.json" 2>/dev/null || true
+          php -r '
+            $read = function (string $f): ?array {
+              $j = json_decode((string) @file_get_contents($f), true);
+              return is_array($j) && is_array($j["advisories"] ?? null) ? $j["advisories"] : null;
+            };
+            $tmp = rtrim((string) (getenv("PHPDUP_AUDIT_TMP") ?: sys_get_temp_dir()), "/");
+            $full = $read($tmp . "/s104-audit-full.json");
+            if ($full === null) {
+              echo "::warning title=Dev-tier audit not served::full-graph composer audit produced no parseable JSON this run; dev-tier visibility leg is un-served\n";
+              $full = [];
+            }
+            $prod = $read($tmp . "/s104-audit-prod.json");
+            if ($prod === null) {
+              // Empty production graph (or unparseable run): assume nothing is
+              // prod-covered so every surfaced advisory still reaches a human
+              // instead of vanishing.
+              echo "::notice title=Prod-tier audit JSON empty::no parseable --no-dev audit JSON; dev-only diff degrades to the full advisory set\n";
+              $prod = [];
+            }
+            $devOnly = array_diff_key($full, $prod);
+            $n = 0;
+            foreach ($devOnly as $pkg => $advs) {
+              foreach ($advs as $a) {
+                if (!is_array($a)) {
+                  continue;
+                }
+                $n++;
+                $sev = $a["severity"] ?? null;
+                printf("::warning title=Dev-tier advisory %s::%s: %s%s (affected: %s; %s)\n",
+                  (string) ($a["advisoryId"] ?? "?"), (string) $pkg, (string) ($a["title"] ?? "?"),
+                  $sev !== null ? " [severity: $sev]" : "",
+                  (string) ($a["affectedVersions"] ?? "?"), (string) ($a["link"] ?? "?"));
+              }
+            }
+            echo $n === 0
+              ? "dev-tier advisories: none beyond the production set (composer audit surfaced nothing dev-specific this run)\n"
+              : "dev-tier advisories surfaced: $n (non-blocking by design; the production tier above stays the fail-closed gate)\n";
+            $root = json_decode((string) @file_get_contents("composer.json"), true);
+            $pins = [];
+            foreach (["require", "require-dev"] as $sect) {
+              foreach ((is_array($root) ? ($root[$sect] ?? []) : []) as $name => $ver) {
+                if (str_starts_with((string) $name, "sugarcraft/")) {
+                  $pins[(string) $name] = (string) $ver;
+                }
+              }
+            }
+            $installed = json_decode((string) @file_get_contents("vendor/composer/installed.json"), true);
+            $vcs = [];
+            foreach ((is_array($installed) ? ($installed["packages"] ?? []) : []) as $p) {
+              $name = (string) ($p["name"] ?? "");
+              if (!str_starts_with($name, "sugarcraft/")) {
+                continue;
+              }
+              $vcs[$name] = (string) ($p["source"]["reference"] ?? $p["dist"]["reference"] ?? "unknown");
+            }
+            ksort($vcs);
+            $blind = 0;
+            foreach ($vcs as $name => $ref) {
+              $pin = $pins[$name] ?? null;
+              if ($pin === null) {
+                $blind++;
+                printf("::warning title=VCS advisory blind spot::$name resolved to %s with NO root pin; the advisories DB cannot see this package, so ref drift IS the de facto advisory; review the ref (once-S127 tracks composer.lock to make it a diffable fact)\n", $ref);
+                continue;
+              }
+              if (preg_match("/#([0-9a-f]{7,40})/", $pin, $m) && !str_starts_with($ref, $m[1])) {
+                printf("::warning title=VCS pin mismatch::$name resolved %s but the root pins %s\n", $ref, $pin);
+              }
+              printf("::notice title=VCS resolved::$name @ %s (root constraint %s)\n", $ref, $pin);
+            }
+            printf("VCS graph visibility: %d sugarcraft packages in the resolved graph, %d rooted by an explicit pin, %d unpinned blind spots surfaced above\n",
+              count($vcs), count($vcs) - $blind, $blind);
+          '
 
   # once-S56 (php-dup-finder-once-062) — CI artifact gate: the BUILT phar runs.
   # Before this job nothing in CI ever executed the shipped artifact (ci.yml

@@ -136,6 +136,40 @@ network) to plant `bench/corpora/synthetic-fuzz` before reading a local
 `vendor/bin/phpunit` result as a real pass — corpus-dependent tests
 self-skip while the bodies are absent, and skipped is not witnessed.
 
+The `audit` job is the repo's dependency-advisory floor (once-S11,
+dev-tier posture added by once-S104 / once-217). Three legs, one posture
+per tier:
+
+- **Install** takes the FULL graph (`composer install`, dev tier included)
+  from a lock-free checkout — so the job doubles as standing proof that the
+  `dev-master#<sha>` sugarcraft pins resolve cleanly. Composer ≥ 2.9 refuses
+  to *install* packages that carry published advisories; that resolver-level
+  block is neutralized for this step (`composer config --global
+  policy.advisories.block false`) because which advisories block the build is
+  the explicit gate below's decision — a dev-tool advisory must never redden
+  the job inside `install`, before the visibility leg can even run.
+- **Production tier is fail-closed**: `composer audit --no-dev` — any
+  advisory on what a user actually installs reddens the job. The only
+  sanctioned suppression is a dated justification entry in `composer.json`
+  `config.audit.ignore` (empty today), never a per-run `--ignore` flag.
+- **Dev tier + VCS graph is visibility, non-blocking**: the old shape
+  (install `--no-dev` + audit `--no-dev`) discarded the dev toolchain
+  entirely — a root-cause advisory in the phpunit/phpstan/psalm set could
+  never surface (SUPPLY-06's class). Now a full-graph
+  `composer audit --format=json` is diffed against the production set and
+  every dev-only advisory is annotated as a `::warning::` — never red, never
+  invisible. The sugarcraft/* packages resolve from VCS repos, which the
+  PHP security advisories DB does not index, so for that graph the de facto
+  advisory rule is printed instead: every package's resolved source ref
+  against the root pin, with warnings for unpinned transitives (blind spots)
+  and for any pin mismatch. Tracking `composer.lock` (once-S127, owner
+  ruling #7b) turns those blind spots into diffable facts; until then every
+  run surfaces them.
+
+The job fires on every push/PR **and** on the weekly cron declared in
+`on:` (ci.yml), so a newly published advisory is caught even on a quiet
+repo.
+
 ### Consumer composite action
 
 A maintained composite action lives at `.github/actions/phpdup/action.yml` in
