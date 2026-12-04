@@ -23,7 +23,7 @@
     "sebastian/diff": "^5.1 || ^6.0",
     "psr/log": "^3.0",
     "react/event-loop": "^1.6",
-    "sugarcraft/sugar-core": "dev-master#434e4e936a5418392b8f8bb8c2e7a8ab28ebbbf9",
+    "sugarcraft/sugar-core": "dev-master#743716bf50c6a515115c4ed4dd57ee3f006093b4",
     "sugarcraft/sugar-mouse": "dev-master#0fd7814a3a50e6852760d83a00d1da508b067cb4",
     "sugarcraft/sugar-quickpick": "dev-master#122256148c3f0572d946bf12ae24c99c21371c17",
     "sugarcraft/sugar-cli": "dev-master#9db5a262eff06aa93fcc357928657e38d8dbb75d",
