@@ -61,6 +61,23 @@ use SplFileInfo;
  *   enumeration (through FileScanner itself), the inotify setup walk, and
  *   the new-directory watch decision alike.
  *
+ * ## Loop survival (php-dup-finder-once-055)
+ *
+ * Every callback this class registers with the event loop — the debounced
+ * flush timer, the inotify read listener, the poll tick — runs inside
+ * {@see guardedCallback()}. React's `Loop::run()` aborts when a throw
+ * escapes a listener, so before this wrap one exploding consumer (or one
+ * internal failure in a wake leg) terminated the whole watch daemon from
+ * under WatchRunner — whose `dispatchGuarded()` catch-all covers only the
+ * dispatch legs WatchRunner itself runs, never the callbacks registered
+ * HERE. With the wrap, a Throwable from any loop edge degrades to one
+ * logged note naming the surface and the crash, and the loop keeps
+ * running: the next hint re-arms the window and the next change still
+ * dispatches. Known trade: a window whose dispatch died is not
+ * redelivered — flush() rebases the snapshot before calling the consumer
+ * (the once-086 mid-run guarantee), and a consumer that throws is failing
+ * on its own surface.
+ *
  * ## Snapshot lifecycle
  *
  * The watcher maintains an internal snapshot of known files and their
@@ -436,10 +453,15 @@ final class FileWatcher
             return;
         }
         $loop = $this->activeLoop;
-        $this->flushTimer = $loop->addTimer($this->debounceSeconds, function (): void {
+        // once-055: this timer callback is a loop edge — flush() dispatches
+        // the consumer from here, so the guard is what keeps one throwing
+        // dispatch from killing Loop::run(). The flushTimer is cleared
+        // FIRST: even when the guarded body dies, the window is re-armed
+        // by the next hint (nothing deafens the watcher).
+        $this->flushTimer = $loop->addTimer($this->debounceSeconds, $this->guardedCallback('debounce flush', function (): void {
             $this->flushTimer = null;
             $this->flush();
-        });
+        }));
     }
 
     /**
@@ -647,14 +669,18 @@ final class FileWatcher
             $this->addInotifyWatch($dir);
         }
 
-        $loop->addReadStream($this->inotifyFd, function (): void {
+        // once-055: the wake legs are loop edges too — a throw escaping
+        // here (in the mask bookkeeping, the watch adoption, or the
+        // hint-arming call) used to end Loop::run() with the stream still
+        // registered.
+        $loop->addReadStream($this->inotifyFd, $this->guardedCallback('inotify read', function (): void {
             $events = @inotify_read($this->inotifyFd);
             if ($events === false || $events === []) {
                 return;
             }
             $this->processInotifyEvents($events);
             $this->noteChangeHint();
-        });
+        }));
 
         $this->logger->info('FileWatcher: using inotify backend');
     }
@@ -707,9 +733,11 @@ final class FileWatcher
 
         // A tick is only a HINT. The periodic walk stays the cost ceiling;
         // everything the window accumulates is diffed and dispatched once.
-        $this->pollTimer = $loop->addPeriodicTimer($interval, function (): void {
+        // once-055: guarded like every other loop edge — a throwing tick
+        // degrades to a note and the periodic timer stays registered.
+        $this->pollTimer = $loop->addPeriodicTimer($interval, $this->guardedCallback('poll tick', function (): void {
             $this->noteChangeHint();
-        });
+        }));
 
         $this->logger->info('FileWatcher: using polling backend (interval=' . $interval . 's, debounce=' . $this->debounceSeconds . 's)');
     }
@@ -729,5 +757,40 @@ final class FileWatcher
             }
             @fclose($fd);
         }
+    }
+
+    // ─── Loop survival (php-dup-finder-once-055) ──────────────────────────────
+
+    /**
+     * The dispatchGuarded-equivalent for EVERY callback this class hands
+     * to the event loop (class docblock: "Loop survival"). The returned
+     * closure swallows any Throwable escaping $body and turns it into one
+     * logged note naming the surface and the crash — never a propagating
+     * throw, because a throw escaping a React listener terminates
+     * Loop::run() and takes the whole watch daemon with it.
+     *
+     * Declared parameter-less on purpose: React calls timer callbacks with
+     * the Timer and stream listeners with the stream; the inner bodies
+     * take neither, and user-defined closures ignore the extra argument.
+     *
+     * @param callable():void $body
+     */
+    private function guardedCallback(string $surface, callable $body): \Closure
+    {
+        return function () use ($surface, $body): void {
+            try {
+                $body();
+            } catch (\Throwable $e) {
+                // The note is the whole degrade posture: WatchRunner's
+                // consumer render owns the console; the watcher's surface
+                // is this logger.
+                $this->logger->warning(sprintf(
+                    'FileWatcher: %s callback threw (%s: %s) — degraded to a note, the watch loop continues',
+                    $surface,
+                    $e::class,
+                    $e->getMessage(),
+                ));
+            }
+        };
     }
 }

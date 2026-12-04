@@ -6,6 +6,7 @@ namespace Phpdup\Tests\Unit\Watch;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Watch\FileChangeType;
 use Phpdup\Watch\FileWatcher;
+use Psr\Log\AbstractLogger;
 use Psr\Log\NullLogger;
 use React\EventLoop\LoopInterface;
 use React\EventLoop\TimerInterface;
@@ -944,6 +945,179 @@ final class FileWatcherTest extends TestCase
         clearstatcache();
         return count($fds);
     }
+
+    // ─── once-S31: loop survival — one throw cannot kill the watch loop ───────
+
+    /**
+     * once-055 acceptance: the debounced flush dispatches the consumer
+     * from inside a loop-registered timer callback (FileWatcher.php
+     * :439-442). A throwing consumer must degrade to ONE logged note, the
+     * watcher must stay running, and the NEXT event must still dispatch —
+     * React's Loop::run() (here: the fake's fire methods, which let a
+     * throw escape exactly as the real loop does) survives.
+     * Mutation: unwrap the flush-timer callback in noteChangeHint() and
+     * the RuntimeException escapes fireTimers() before the survival
+     * asserts can run.
+     */
+    public function testThrowingFlushConsumerDegradesToNoteAndNextEventStillDispatches(): void
+    {
+        $logger = new RecordingLogger();
+        $loop = new WatchTestLoop();
+        /** @var list<list<string>> $dispatchedBatches */
+        $dispatchedBatches = [];
+
+        $watcher = new FileWatcher(
+            $logger, $this->tmpDir, 1.0, $loop,
+            FileWatcher::BACKEND_POLL, FileWatcher::DEBOUNCE_SECONDS,
+        );
+        $watcher->watch(function (string $path, FileChangeType $type, array $batch = []) use (&$dispatchedBatches): void {
+            $dispatchedBatches[] = array_keys($batch);
+            if (count($dispatchedBatches) === 1) {
+                throw new \RuntimeException('consumer exploded');
+            }
+        });
+
+        $this->createFile('a.php');
+        $loop->firePeriodic();
+        $loop->fireTimers(); // pre-fix: RuntimeException escapes here — Loop::run dies
+
+        $this->assertCount(1, $dispatchedBatches, 'the poisoned window still reached the consumer');
+        $this->assertSame([$this->tmpDir . '/a.php'], $dispatchedBatches[0]);
+        $this->assertTrue($watcher->isRunning(), 'a dead dispatch must not stop the watcher');
+
+        $notes = $logger->warningsContaining('debounce flush');
+        $this->assertCount(1, $notes, 'exactly one note per degraded window');
+        $this->assertStringContainsString('RuntimeException', $notes[0]);
+        $this->assertStringContainsString('consumer exploded', $notes[0]);
+
+        // The proof: the loop is alive — a second change still dispatches.
+        $this->createFile('b.php');
+        $loop->firePeriodic();
+        $loop->fireTimers();
+
+        $this->assertCount(2, $dispatchedBatches);
+        $this->assertSame([$this->tmpDir . '/b.php'], $dispatchedBatches[1]);
+        $this->assertCount(1, $logger->warningsContaining('debounce flush'),
+            'the survived second window dispatched, it did not note');
+    }
+
+    /**
+     * once-055, poll-tick edge (FileWatcher.php :710-712): the periodic
+     * callback is loop-registered user code like every other edge — any
+     * throw escaping its body (here driven through the refused-arming
+     * seam, standing in for whatever the tick body can hit) degrades to a
+     * note, the tick stays registered, and the next hint arms the window
+     * normally.
+     * Mutation: unwrap the poll-tick callback in startPolling() and the
+     * RuntimeException escapes firePeriodic().
+     */
+    public function testPollTickSurvivesInternalThrowAndNextHintStillArmsWindow(): void
+    {
+        $logger = new RecordingLogger();
+        $loop = new WatchTestLoop();
+        /** @var list<list<string>> $dispatchedBatches */
+        $dispatchedBatches = [];
+
+        $watcher = new FileWatcher(
+            $logger, $this->tmpDir, 1.0, $loop,
+            FileWatcher::BACKEND_POLL, FileWatcher::DEBOUNCE_SECONDS,
+        );
+        $watcher->watch(function (string $path, FileChangeType $type, array $batch = []) use (&$dispatchedBatches): void {
+            $dispatchedBatches[] = array_keys($batch);
+        });
+
+        $loop->refuseTimerArming = true;
+        $loop->firePeriodic(); // the tick's hint-arming throws — guard must swallow it
+        $loop->refuseTimerArming = false;
+
+        $this->assertTrue($watcher->isRunning(), 'a throwing tick must not stop the watcher');
+        $notes = $logger->warningsContaining('poll tick');
+        $this->assertCount(1, $notes);
+        $this->assertStringContainsString('timer arming refused', $notes[0]);
+
+        // A tick that died mid-arm leaves no phantom timer...
+        $this->assertSame(0, $loop->countPendingOneShots());
+
+        // ...and the next tick completes the full hint -> window -> dispatch cycle.
+        $this->createFile('a.php');
+        $loop->firePeriodic();
+        $this->assertSame(1, $loop->countPendingOneShots());
+        $loop->fireTimers();
+
+        $this->assertCount(1, $dispatchedBatches);
+        $this->assertSame([$this->tmpDir . '/a.php'], $dispatchedBatches[0]);
+    }
+
+    /**
+     * once-055, inotify edge (FileWatcher.php :650-657): a throw INSIDE
+     * the read listener degrades to a note and the stream stays armed;
+     * the consumer throw that rides the window armed FROM that listener
+     * degrades at the flush timer; a later wake still classifies and
+     * dispatches. Whole chain runs on real kernel events through the fake
+     * loop — zero wall-clock, same convention as the fd fence.
+     * Mutation: unwrap the read callback in startInotify() and the
+     * refused-arming RuntimeException escapes fireReadStream().
+     */
+    public function testInotifyReadChainSurvivesThrowsAndSecondWakeDispatches(): void
+    {
+        if (!function_exists('inotify_init')) {
+            $this->markTestSkipped('ext-inotify unavailable in this build');
+        }
+
+        $logger = new RecordingLogger();
+        $loop = new WatchTestLoop();
+        /** @var list<list<string>> $dispatchedBatches */
+        $dispatchedBatches = [];
+
+        $watcher = new FileWatcher(
+            $logger, $this->tmpDir, 1.0, $loop,
+            FileWatcher::BACKEND_INOTIFY, FileWatcher::DEBOUNCE_SECONDS,
+        );
+        $watcher->watch(function (string $path, FileChangeType $type, array $batch = []) use (&$dispatchedBatches): void {
+            $dispatchedBatches[] = array_keys($batch);
+            if (count($dispatchedBatches) === 1) {
+                throw new \RuntimeException('consumer exploded mid-inotify');
+            }
+        });
+
+        try {
+            // (1) A throw inside the read-listener body: note, not death.
+            $this->createFile('a.php');
+            $loop->refuseTimerArming = true;
+            $loop->fireReadStream(); // real IN_CREATE wake -> noteChangeHint -> throw
+            $loop->refuseTimerArming = false;
+
+            $this->assertTrue($watcher->isRunning(), 'a throwing wake leg must not stop the watcher');
+            $notes = $logger->warningsContaining('inotify read');
+            $this->assertCount(1, $notes);
+            $this->assertStringContainsString('timer arming refused', $notes[0]);
+
+            // (2) A later wake arms the window normally; the flush dispatch
+            // explodes in the consumer and degrades at the flush guard.
+            $this->createFile('x.php');
+            $loop->fireReadStream();
+            $loop->fireTimers(); // dispatch #1 (a.php + x.php Created) -> throw -> note
+
+            $this->assertCount(1, $dispatchedBatches);
+            $this->assertSame(
+                [$this->tmpDir . '/a.php', $this->tmpDir . '/x.php'],
+                $dispatchedBatches[0],
+            );
+            $this->assertCount(1, $logger->warningsContaining('debounce flush'),
+                'the consumer throw noted once at the flush edge');
+
+            // (3) The chain recovered: a third wake still classifies and dispatches.
+            $this->createFile('b.php');
+            $loop->fireReadStream();
+            $loop->fireTimers();
+
+            $this->assertCount(2, $dispatchedBatches);
+            $this->assertSame([$this->tmpDir . '/b.php'], $dispatchedBatches[1],
+                'the post-throw window diffs against the pre-dispatch rebase — only b.php is new');
+        } finally {
+            $watcher->stop();
+        }
+    }
 }
 
 /**
@@ -988,6 +1162,17 @@ final class WatchTestLoop implements LoopInterface
     /** @var list<WatchTestTimer> */
     private array $periodic = [];
 
+    /** @var list<array{0:mixed,1:callable}> stream/listener pairs captured by addReadStream */
+    private array $readStreams = [];
+
+    /**
+     * once-S31 seam: when true, addTimer() throws instead of arming — the
+     * only way to make a loop-callback body fail from the OUTSIDE without
+     * reaching into private collaborators, standing in for whatever the
+     * real loop's bookkeeping can hit mid-callback.
+     */
+    public bool $refuseTimerArming = false;
+
     public function firePeriodic(): void
     {
         foreach ($this->periodic as $timer) {
@@ -1009,6 +1194,16 @@ final class WatchTestLoop implements LoopInterface
         }
     }
 
+    /**
+     * once-S31: fire the n-th captured read listener the way React does —
+     * with the stream as its argument.
+     */
+    public function fireReadStream(int $index = 0): void
+    {
+        [$stream, $listener] = $this->readStreams[$index];
+        ($listener)($stream);
+    }
+
     /** One-shot timers currently armed (not yet fired, not cancelled). */
     public function countPendingOneShots(): int
     {
@@ -1017,6 +1212,9 @@ final class WatchTestLoop implements LoopInterface
 
     public function addTimer($interval, $callback): TimerInterface
     {
+        if ($this->refuseTimerArming) {
+            throw new \RuntimeException('WatchTestLoop: timer arming refused (once-S31 seam)');
+        }
         $timer = new WatchTestTimer((float)$interval, $callback, false);
         $this->oneShot[] = $timer;
         return $timer;
@@ -1044,13 +1242,56 @@ final class WatchTestLoop implements LoopInterface
         ));
     }
 
-    public function addReadStream($stream, $listener): void {}
+    public function addReadStream($stream, $listener): void
+    {
+        $this->readStreams[] = [$stream, $listener];
+    }
     public function addWriteStream($stream, $listener): void {}
-    public function removeReadStream($stream): void {}
+    public function removeReadStream($stream): void
+    {
+        // Drop the captured reference so the fd-leak fence sees exactly the
+        // lifetime stop() promised (the array itself would keep it alive).
+        $this->readStreams = array_values(array_filter(
+            $this->readStreams,
+            static fn(array $entry): bool => $entry[0] !== $stream,
+        ));
+    }
     public function removeWriteStream($stream): void {}
     public function futureTick($listener): void {}
     public function addSignal($signal, $listener): void {}
     public function removeSignal($signal, $listener): void {}
     public function run(): void {}
     public function stop(): void {}
+}
+
+/**
+ * once-S31 helper: captures every log line so the loop-survival pins can
+ * assert the failure became exactly one NOTE at the right surface (and
+ * with the crash's class + message), instead of an escaped throw.
+ */
+final class RecordingLogger extends AbstractLogger
+{
+    /** @var list<array{0:string,1:string}> */
+    public array $records = [];
+
+    public function log($level, string|\Stringable $message, array $context = []): void
+    {
+        $this->records[] = [(string) $level, (string) $message];
+    }
+
+    /**
+     * Warning-level messages mentioning $needle.
+     *
+     * @return list<string>
+     */
+    public function warningsContaining(string $needle): array
+    {
+        $out = [];
+        foreach ($this->records as [$level, $message]) {
+            if ($level === 'warning' && str_contains($message, $needle)) {
+                $out[] = $message;
+            }
+        }
+        return $out;
+    }
 }
