@@ -120,7 +120,7 @@ final class CliReporter
 
         $shown = min($limit, count($clusters));
         $out->writeln(StatusLine::info(
-            sprintf('%d cluster(s); showing top %d (sorted by impact)', count($clusters), $shown),
+            sprintf('%d cluster(s); showing top %d (sorted by %s)', count($clusters), $shown, $this->sortLabel($report->config->sort)),
             $theme,
         ));
 
@@ -135,6 +135,27 @@ final class CliReporter
         }
 
         $this->renderTrailer($report, $clusterCount, $duplicated, $totalImpact, $theme, $out);
+    }
+
+    /**
+     * once-042: the banner names the ACTIVE sort — the same spec the
+     * Ranker consumed in ReportStage (`ClusterSort::parse($config->sort)`),
+     * so the words on the banner cannot disagree with the order on screen.
+     * The default `impact:desc` keeps the legacy 'impact' wording
+     * byte-identically; an explicit ascending run states its direction in
+     * the CLI's own vocabulary ('key:asc', exactly what --sort accepted),
+     * while descending is the bare key because the flag treats it as the
+     * no-suffix order. Aliases resolve to the canonical key (size/count
+     * print 'members'). Config validates the spec at its boundary, so
+     * parse() cannot throw here.
+     */
+    private function sortLabel(string $sortSpec): string
+    {
+        $sort = ClusterSort::parse($sortSpec);
+
+        return $sort->direction === ClusterSort::DIRECTION_ASC
+            ? $sort->key . ':asc'
+            : $sort->key;
     }
 
     /**
