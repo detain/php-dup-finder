@@ -21,6 +21,12 @@ final class AutoTunerTest extends TestCase
         $this->assertSame(0, $sug->overrides['min_cluster_impact']);
         $this->assertSame(0.5, $sug->overrides['max_df']);
         $this->assertArrayNotHasKey('exact_only', $sug->overrides);
+        // once-S22 (php-dup-finder-once-044): every printed clause names a
+        // real config key; the impact line carries key AND flag forms.
+        $this->assertSame(
+            'tiny corpus (50 files): relaxing min_block_size=4, min_cluster_impact=0 (--min-impact), max_df=0.5 so small/fixture trees report findings instead of empty output.',
+            $sug->rationale,
+        );
     }
 
     public function testSmallCorpusKeepsDefaults(): void
@@ -136,7 +142,12 @@ final class AutoTunerTest extends TestCase
         $this->assertSame('tiny', $sug->profile);
         $this->assertArrayNotHasKey('min_block_size', $sug->overrides, 'the tuner must not touch an explicitly-set knob');
         $this->assertSame(['min_cluster_impact' => 0, 'max_df' => 0.5], $sug->overrides);
-        $this->assertStringContainsString('relaxing min_impact=0, max_df=0.5 so small/fixture trees report findings instead of empty output', $sug->rationale);
+        // once-S22 (php-dup-finder-once-044): the clause prints the real
+        // config key AND its flag form; this exact line plus the byte-exact
+        // default-tier pin exclude the phantom name — `min_impact` survives
+        // nowhere in this file (grep-ban law: any reintroduction fails the
+        // string pins, so no self-referencing needle is needed here).
+        $this->assertStringContainsString('relaxing min_cluster_impact=0 (--min-impact), max_df=0.5 so small/fixture trees report findings instead of empty output', $sug->rationale);
         $this->assertStringContainsString('min_block_size=12 kept (explicitly set)', $sug->rationale);
         $this->assertStringNotContainsString('min_block_size=4', $sug->rationale, 'the narration must not claim the value it was refused: ' . $sug->rationale);
     }

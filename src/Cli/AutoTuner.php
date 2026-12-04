@@ -118,7 +118,7 @@ final class AutoTuner
                 ],
                 clauses: [
                     'min_block_size'     => 'min_block_size=4',
-                    'min_cluster_impact' => 'min_impact=0',
+                    'min_cluster_impact' => 'min_cluster_impact=0 (--min-impact)',
                     'max_df'             => 'max_df=0.5',
                 ],
                 lead:   'relaxing',
