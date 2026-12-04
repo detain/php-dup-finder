@@ -10,7 +10,9 @@ use PHPUnit\Framework\TestCase;
  * Item 8.2 — the client is the wire contract: relabelled SSRF admission,
  * strict decode guards on both passes, env-only bearer, and null-on-
  * failure everywhere. Every test here runs through the injectable
- * transport seam; zero sockets are opened by this family.
+ * transport seam; the once-S14 transport-family pins are the only
+ * sockets this family opens, and only loopback ones (forked one-shot
+ * servers, pcntl-guarded).
  */
 final class LlmClientTest extends TestCase
 {
@@ -196,5 +198,207 @@ final class LlmClientTest extends TestCase
     {
         $this->assertSame(20, LlmClient::BATCH_SIZE, 'the letter batches; 20 packs/request is the shipped ceiling');
         $this->assertSame(4_194_304, LlmClient::MAX_RESPONSE_BYTES, 'own ceiling (not the 1 MiB ml-pair sidecar cap): batch verdicts are bigger than pair scores — disclosed in the report');
+    }
+
+    // =====================================================================
+    // once-S14 (php-dup-finder-once-033) — the ext-curl gate.
+    //
+    // A curl-less host must ride the documented stream degrade, not a
+    // fatal in Http::curlPost's curl_init(). Production selection reads
+    // function_exists('curl_init') exactly like MlClient.php:609 /
+    // MlPairClient.php:934; the constructor seam lets a pin force the
+    // curl-less branch without uninstalling the extension, so the
+    // chooser itself — not just the leg — is exercised end-to-end
+    // against a forked loopback server.
+    // =====================================================================
+
+    public function testCurlGateDefaultReadsHostTruth(): void
+    {
+        // The seam's production default IS the sibling selection: an
+        // omitted argument resolves to function_exists('curl_init'),
+        // so an un-forced client on this host picks the same leg the
+        // siblings would.
+        $client = new LlmClient('https://llm.example/v1', 'm1', 'sekret');
+        $seam   = new \ReflectionProperty($client, 'curlAvailable');
+
+        $this->assertSame(function_exists('curl_init'), $seam->getValue($client)(), 'the un-forced gate mirrors the host truth');
+    }
+
+    public function testCurlLessHostCompletesRequestViaStreamLeg(): void
+    {
+        // The acceptance pin: seam-forced curl-less, transport seam
+        // ABSENT (real legs dial), and the full annotateBatch request
+        // completes over the stream path — bearer and all. The child
+        // echoes the Authorization line it received back inside the
+        // verdict title, so the returned row proves the real stream
+        // transport carried the real request, not any seam shortcut.
+        [$pid, $port, $server] = $this->forkHttpServer(static function (string $request): string {
+            $auth   = preg_match('/^Authorization: (.*)$/mi', $request, $m) === 1 ? trim($m[1]) : 'MISSING';
+            // Leg fingerprints measured on this repo's transports: the
+            // curl leg always carries 'Accept: */*' and no Connection:
+            // line; PHP's stream wrapper always sends 'Connection:
+            // close' and no Accept:. The echo lets the parent prove
+            // WHICH transport dialled, independent of host curl builds.
+            $accept = preg_match('/^Accept: (.*)$/mi', $request, $a) === 1 ? trim($a[1]) : 'none';
+            $conn   = preg_match('/^Connection: (.*)$/mi', $request, $c) === 1 ? strtolower(trim($c[1])) : 'none';
+            $body   = json_encode([
+                'annotations' => [[
+                    'finding_id' => 'F1', 'title' => $auth . '|ACCEPT=' . $accept . '|CONN=' . $conn, 'proposal' => 'p',
+                    'risk' => 'low', 'effort' => 'S', 'intentional' => false,
+                ]],
+            ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+            return 'HTTP/1.1 200 OK' . "\r\n" . "Content-Type: application/json\r\n"
+                . 'Content-Length: ' . strlen($body) . "\r\n\r\n" . $body;
+        });
+        try {
+            $client = new LlmClient(
+                'http://127.0.0.1:' . $port, 'm1', 'sekret', true, 3,
+                null,                                    // no transport seam — real legs only
+                static fn (): bool => false,             // the curl-less host, seam-forced
+            );
+            $rows = $client->annotateBatch([['finding_id' => 'F1']]);
+
+            $this->assertNotNull($rows, 'a curl-less host must COMPLETE the request via the stream degrade, never fatal (once-033)');
+            $this->assertCount(1, $rows);
+            $this->assertStringContainsString('Bearer sekret', $rows[0]['title'], 'the bearer rode the stream leg end to end');
+            // Leg discriminator: if the gate were ignored and curl
+            // dialled, ACCEPT would carry '*/*' and CONN would be
+            // 'none' — the stream fingerprint (no Accept, Connection:
+            // close) must be what comes back.
+            $this->assertStringContainsString('ACCEPT=none', $rows[0]['title'], 'the completion must ride the STREAM leg — curl always ships an Accept header');
+            $this->assertStringContainsString('CONN=close', $rows[0]['title'], 'PHP stream wrappers always send Connection: close — its absence means curl dialled');
+        } finally {
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+    }
+
+    public function testCurlLessDegradeKeepsNullOnFailureContract(): void
+    {
+        // The stream path degrades the SAME way every other leg of this
+        // client does: garbage back is a null, never an exception and
+        // never a fatal — the audit ships un-annotated with a note.
+        [$pid, $port, $server] = $this->forkHttpServer(
+            static fn (string $request): string => "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n][??"
+        );
+        try {
+            $client = new LlmClient(
+                'http://127.0.0.1:' . $port, 'm1', null, true, 3,
+                null,
+                static fn (): bool => false,
+            );
+
+            $this->assertNull($client->annotateBatch([['finding_id' => 'F1']]), 'a non-JSON stream reply is a miss, not a crash');
+        } finally {
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+    }
+
+    public function testCurlPostRidesOnlyTheGatedHelper(): void
+    {
+        // The once-033 grep-ban as a belt: every `Http::curlPost` mention
+        // in the client must live inside postCurl() — the helper reached
+        // only under the ext-curl gate. A future inline call in the
+        // chooser (or anywhere else) re-fats the curl-less host and must
+        // fail here first.
+        $src   = (string) file_get_contents((new \ReflectionClass(LlmClient::class))->getFileName());
+        $total = substr_count($src, 'Http::curlPost(');
+        $this->assertSame(1, $total, 'the file owns exactly one curl call site');
+
+        $start = strpos($src, 'private function postCurl');
+        $this->assertIsInt($start, 'the gated helper must exist');
+        $end   = strpos($src, 'private function ', $start + strlen('private function postCurl'));
+        $body  = substr($src, $start, ($end === false ? strlen($src) : $end) - $start);
+        $this->assertStringContainsString('Http::curlPost(', $body, 'the single call site must sit inside postCurl()');
+    }
+
+    /**
+     * One-shot loopback HTTP server in a forked child — a deliberate
+     * copy of MlPairClientTest's helper of the same name (test files
+     * cannot share code without a new unlocked fixture).
+     *
+     * @param callable(string): string $responseFor
+     * @return array{0: int, 1: int, 2: resource} [pid, port, listener]
+     */
+    private function forkHttpServer(callable $responseFor, int $acceptTimeoutSec = 5, int $serveCount = 1): array
+    {
+        if (!function_exists('pcntl_fork') || !function_exists('pcntl_waitpid')) {
+            self::markTestSkipped('forked HTTP server requires pcntl_fork/pcntl_waitpid');
+        }
+        if (!function_exists('posix_kill')) {
+            self::markTestSkipped('forked HTTP server reaper requires posix_kill');
+        }
+        $server = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        if ($server === false) {
+            self::markTestSkipped("loopback bind unavailable: $errstr");
+        }
+        $name = (string) stream_socket_get_name($server, false);
+        $port = (int) substr($name, (int) strrpos($name, ':') + 1);
+        self::assertGreaterThan(0, $port);
+
+        $pid = pcntl_fork();
+        if ($pid === -1) {
+            fclose($server);
+            self::markTestSkipped('pcntl_fork failed');
+        }
+        if ($pid === 0) {
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
+            $served = 0;
+            for ($i = 0; $i < $serveCount; $i++) {
+                $conn = @stream_socket_accept($server, $acceptTimeoutSec);
+                if ($conn === false) {
+                    break;
+                }
+                $served++;
+                stream_set_timeout($conn, $acceptTimeoutSec);
+                $request = '';
+                while (!str_contains($request, "\r\n\r\n")) {
+                    $chunk = fread($conn, 8192);
+                    if ($chunk === false || $chunk === '') {
+                        break;
+                    }
+                    $request .= $chunk;
+                }
+                if (preg_match('/^Content-Length: (\d+)$/mi', $request, $m) === 1) {
+                    $remaining = (int) $m[1];
+                    while ($remaining > 0) {
+                        $chunk = fread($conn, min(8192, $remaining));
+                        if ($chunk === false || $chunk === '') {
+                            break;
+                        }
+                        $remaining -= strlen($chunk);
+                    }
+                }
+                @fwrite($conn, $responseFor($request));
+                fclose($conn);
+            }
+            fclose($server);
+            exit($served > 0 ? 0 : 1);
+        }
+
+        return [$pid, $port, $server];
+    }
+
+    private function reapForkedHttpServer(int $pid): void
+    {
+        $status   = 0;
+        $deadline = microtime(true) + 20.0;
+        while (microtime(true) < $deadline) {
+            $reaped = pcntl_waitpid($pid, $status, WNOHANG);
+            if ($reaped === $pid) {
+                return;
+            }
+            if ($reaped === -1) {
+                self::fail("pcntl_waitpid failed for forked server $pid");
+            }
+            usleep(20_000);
+        }
+        posix_kill($pid, SIGKILL);
+        pcntl_waitpid($pid, $status);
+        self::fail("forked HTTP server $pid never finished — client stalled or never connected");
     }
 }

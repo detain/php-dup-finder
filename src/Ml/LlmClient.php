@@ -12,7 +12,10 @@ use Phpdup\Util\Http;
  * reuses MlPairClient::pairUrlAdmissionError() relabelled to the llm_*
  * key names, and every dial uses the pinned pairEndpointDecision() path
  * (DNS-checked once, addresses pinned into the transport, curl-then-
- * stream like the other clients).
+ * stream like the other clients — with the curl leg behind the same
+ * ext-curl availability gate the siblings check, so a curl-less host
+ * rides the documented stream degrade instead of a fatal curl_init()
+ * (once-S14 / once-033)).
  *
  * Posture rulings this class encodes (info-doc §5c / PLAN):
  *  - the auth token rides ONLY the PHPDUP_LLM_TOKEN env var — it never
@@ -50,6 +53,9 @@ final class LlmClient
     /** @var (callable(string, string, list<string>): ?string)|null */
     private $transport;
 
+    /** @var (callable(): bool) ext-curl availability gate (once-S14) */
+    private $curlAvailable;
+
     /** @var null|array{host: string, port: int, addresses: list<string>} */
     private ?array $decision = null;
     private bool $decisionResolved = false;
@@ -57,6 +63,11 @@ final class LlmClient
     /**
      * @param (callable(string $url, string $body, list<string> $headers): ?string)|null $transport
      *                                     injection seam — hermetic tests never open a socket
+     * @param (callable(): bool)|null      $curlAvailable
+     *                                     availability seam — production reads the host truth
+     *                                     (function_exists('curl_init')); a curl-less pin
+     *                                     forces the stream selection without uninstalling
+     *                                     the extension
      */
     public function __construct(
         private readonly string $baseUrl,
@@ -65,8 +76,10 @@ final class LlmClient
         private readonly bool $allowPrivate = false,
                private readonly int $timeoutSec = self::DEFAULT_TIMEOUT_SEC,
         ?callable $transport = null,
+        ?callable $curlAvailable = null,
     ) {
-        $this->transport = $transport;
+        $this->transport     = $transport;
+        $this->curlAvailable = $curlAvailable ?? static fn (): bool => function_exists('curl_init');
     }
 
     /**
@@ -281,7 +294,35 @@ final class LlmClient
         if ($decision === null) {
             return null;
         }
-        $response = Http::curlPost(
+
+        // Transport selection (once-S14): mirrors the sibling clients
+        // (MlClient::postJson, MlPairClient::postJson) — the curl leg
+        // is reached only under the ext-curl gate, so a curl-less host
+        // rides the stream leg instead of fataling in Http::curlPost's
+        // curl_init(). On a curl-bearing host the pre-existing ladder
+        // is unchanged: curl first, stream on any curl-level failure.
+        if (($this->curlAvailable)()) {
+            $response = $this->postCurl($url, $body, $decision);
+            if ($response !== null) {
+                return $response;
+            }
+        }
+
+        return $this->postStream($url, $body, $decision);
+    }
+
+    /**
+     * curl seam (the gated helper the once-033 grep-ban names): this is
+     * the only `Http::curlPost` call site in this file, reachable only
+     * through post()'s ext-curl gate. Fresh handle per call — like
+     * MlClient, this transport dials once per batch, so the pair
+     * client's keep-alive economics (engine-S21) would buy nothing.
+     *
+     * @param array{host: string, port: int, addresses: list<string>} $decision
+     */
+    private function postCurl(string $url, string $body, array $decision): ?string
+    {
+        return Http::curlPost(
             $url,
             $body,
             MlClient::curlPinEntries($decision),
@@ -290,10 +331,17 @@ final class LlmClient
             self::MAX_RESPONSE_BYTES,
             $this->headerLines(),
         );
-        if ($response !== null) {
-            return $response;
-        }
+    }
 
+    /**
+     * stream seam: the documented degrade path (curl-less host, or a
+     * curl-level failure on a bearing one), shared with both siblings
+     * through Util\Http::streamPost.
+     *
+     * @param array{host: string, port: int, addresses: list<string>} $decision
+     */
+    private function postStream(string $url, string $body, array $decision): ?string
+    {
         return Http::streamPost(
             MlClient::pinnedStreamRequest($url, $decision),
             $body,
