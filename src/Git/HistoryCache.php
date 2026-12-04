@@ -16,12 +16,34 @@ namespace Phpdup\Git;
  * Every failure mode (missing dir, unwritable tmp, truncated JSON, shape
  * drift) degrades to a cache miss: git re-answers in-process. The cache
  * is an optimisation, never a source of truth, and never an error.
+ *
+ * Mode posture (once-S35, php-dup-finder-once-059): the history tree is
+ * minted 0700 (the cache-family private-dir posture — blame bytes name
+ * files, authors and commit metadata), every entry is published at an
+ * explicit 0600 via a pre-rename chmod (LlmPackCache::put()'s
+ * discipline — a tmp left on the umask would land group-readable), and
+ * the tmp is unlinked in a finally so a throw between write and rename
+ * leaves no litter. A killed run's residue (the death no finally
+ * reaches) is cleared by the next publish of its key, and the load path
+ * never opens a *.tmp name at all.
  */
 final class HistoryCache
 {
     private const VERSION = 1;
 
     private readonly string $dir;
+
+    /**
+     * Test seam for the write→rename window (once-S35): a
+     * `callable(string $tmpPath): void` run after the tmp is published
+     * and chmod'd but before the rename, so the throw-residue arm of
+     * the finally is drivable hermetically. Mirrors the
+     * AnalysisWorker::$parentPidProbe pattern: production never
+     * installs it (null = the leg is a no-op).
+     *
+     * @var (callable(string): void)|null
+     */
+    public $postWriteProbe = null;
 
     /** An empty cache dir means the run is cacheless; disabled() says so. */
     public function __construct(string $cacheDir)
@@ -187,16 +209,64 @@ final class HistoryCache
             return;
         }
         $dir = dirname($path);
-        if (!is_dir($dir) && !@mkdir($dir, 0o777, true) && !is_dir($dir)) {
+        if (!is_dir($dir) && !@mkdir($dir, 0o700, true) && !is_dir($dir)) {
             return;
         }
         $json = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $tmp  = $path . '.' . getmypid() . '.tmp';
-        if (@file_put_contents($tmp, $json) === false) {
+        $this->clearTempLitter($path);
+        try {
+            if (@file_put_contents($tmp, $json) === false) {
+                return;
+            }
+            // Publish at the deliberate mode BEFORE the rename, so the
+            // entry never appears at its final name on the umask mode
+            // (LlmPackCache::put()'s discipline; once-059).
+            @chmod($tmp, 0o600);
+            $probe = $this->postWriteProbe;
+            if ($probe !== null) {
+                $probe($tmp);
+            }
+            if (!@rename($tmp, $path)) {
+                return; // the finally unlinks the tmp (pin: once-S35)
+            }
+        } finally {
+            // The throw-between-write-and-rename residue window and the
+            // refused rename share one cleanup home: if the tmp still
+            // exists on any exit path the rename did not consume it, so
+            // it is litter — unlink it. After a successful rename the
+            // name is gone and this is a no-op.
+            if (@is_file($tmp)) {
+                @unlink($tmp);
+            }
+        }
+    }
+
+    /**
+     * Clear stale *.tmp litter for one target path (once-S35): the
+     * residue a run leaves when it dies between write and rename —
+     * the death no finally can reach. Temp names embed the owning pid
+     * under the same '<target>.<pid>.tmp' shape this writer mints, so
+     * the sweep is bounded to this key's directory entry and never
+     * browses the cache tree. A concurrent run whose in-flight tmp is
+     * swept loses only its rename (a cache miss — the designed
+     * degradation), never its data: the real answer is git, not here.
+     * The load path is the belt: {@see self::readJson()} opens exact
+     * '<key>.json' names and a *.tmp can never be replayed as an entry.
+     *
+     * @param string $path the final cache file the litter shadows
+     */
+    private function clearTempLitter(string $path): void
+    {
+        $pattern = dirname($path) . '/' . basename($path) . '.*.tmp';
+        $stale   = glob($pattern);
+        if ($stale === false) {
             return;
         }
-        if (!@rename($tmp, $path)) {
-            @unlink($tmp);
+        foreach ($stale as $litter) {
+            if (@is_file($litter)) {
+                @unlink($litter);
+            }
         }
     }
 }
