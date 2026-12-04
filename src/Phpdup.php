@@ -38,21 +38,30 @@ use Symfony\Component\Console\Output\OutputInterface;
  *
  * The fluent setters are immutable copies so you can fork
  * configurations without mutating shared state.
+ *
+ * Defaults are NOT re-stated here (once-S46, php-dup-finder-once-113):
+ * every knob the caller leaves unset resolves at run() time from
+ * {@see Config::defaults()}, so the facade can never drift from the
+ * CLI's truth. {@see \Phpdup\Tests\Unit\PhpdupFacadeDefaultsBeltTest}
+ * pins that contract field-by-field.
  */
 final class Phpdup
 {
     /** @var list<string> */
     private array $paths = [];
-    private int $minBlockSize = 8;
-    private int $maxBlockSize = 800;
-    private string $normalizationMode = 'aggressive';
-    private float $similarityThreshold = 0.80;
-    private float $treeThreshold = 0.85;
-    private int $minClusterImpact = 20;
+    private ?int $minBlockSize = null;
+    private ?int $maxBlockSize = null;
+    private ?string $normalizationMode = null;
+    private ?float $similarityThreshold = null;
+    private ?float $treeThreshold = null;
+    private ?int $minClusterImpact = null;
+    private ?bool $lazyAst = null;
+    private ?int $workers = null;
+    // Facade-level STAGE-WIRING flags, not Config knobs: Config carries no
+    // counterpart for either (they select stage constructor arguments, see
+    // run()). They are deliberately literal — there is nothing to drift from.
     private bool $exactOnly = false;
     private bool $useCache = true;
-    private bool $lazyAst = true;
-    private int $workers = 0;
 
     /** @param list<string> $paths */
     public function paths(array $paths): self
@@ -152,20 +161,27 @@ final class Phpdup
 
         $output ??= new NullOutput();
 
+        // Single source of truth for every default (once-S46): the facade
+        // resolves only what the caller explicitly set; everything else is
+        // taken from the Config::defaults() instance built for these paths.
+        $defaults = Config::defaults($this->paths);
         $config = new Config(
-            paths:               $this->paths,
-            exclude:             Config::defaults($this->paths)->exclude,
-            minBlockSize:        $this->minBlockSize,
-            maxBlockSize:        $this->maxBlockSize,
-            normalizationMode:   $this->normalizationMode,
-            similarityThreshold: $this->similarityThreshold,
-            treeThreshold:       $this->treeThreshold,
-            minClusterImpact:    $this->minClusterImpact,
-            workers:             $this->workers,
-            lazyAst:             $this->lazyAst,
+            paths:               $defaults->paths,
+            exclude:             $defaults->exclude,
+            minBlockSize:        $this->minBlockSize ?? $defaults->minBlockSize,
+            maxBlockSize:        $this->maxBlockSize ?? $defaults->maxBlockSize,
+            normalizationMode:   $this->normalizationMode ?? $defaults->normalizationMode,
+            similarityThreshold: $this->similarityThreshold ?? $defaults->similarityThreshold,
+            treeThreshold:       $this->treeThreshold ?? $defaults->treeThreshold,
+            minClusterImpact:    $this->minClusterImpact ?? $defaults->minClusterImpact,
+            workers:             $this->workers ?? $defaults->workers,
+            lazyAst:             $this->lazyAst ?? $defaults->lazyAst,
         );
 
         $state = new PipelineState($config);
+        // Facade-local 4-stage list: this surface returns a Report directly
+        // (no ReportStage emit). Same wiring-clone family as the server pair,
+        // to be converged under the shared driver of once-S84 (once-191).
         $pipeline = new Pipeline(stages: [
             new ScanningStage(),
             new PreprocessStage(useCache: $this->useCache),
