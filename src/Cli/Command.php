@@ -276,7 +276,7 @@ class Command extends SymfonyCommand
                 scope_ladder, per-member package label, and a CLI trailer line.
                 Report-stage recompute only; unarmed runs stay byte-identical.
                 Equivalently: config key scope_labels (root only).')
-            ->addOption('pager', null, InputOption::VALUE_REQUIRED, 'Page CLI report through $PAGER (default `less -R`). Modes: auto|never|always. auto pages when stdout is a TTY and the rendered output exceeds ~60 lines.', 'never')
+            ->addOption('pager', null, InputOption::VALUE_REQUIRED, 'Page CLI report through $PAGER (falls back to `less -R` when $PAGER is unset). Modes: auto|never|always — the mode default `never` wins: CLI output is not paged unless asked. The `less -R` fallback is a pager-command default that applies ONLY once paging is armed (--pager=auto or --pager=always); it never arms paging by itself. auto pages when stdout is a TTY and the rendered output is at least 60 lines.', 'never')
             ->addOption('sort', null, InputOption::VALUE_REQUIRED, 'Cluster sort: KEY[:asc|desc]. Keys: impact|members|block-size|lines|similarity|confidence|name|file|id. Aliases: size→members, count→members. Default impact:desc.')
             ->addOption('stats', null, InputOption::VALUE_NONE, 'Show pipeline statistics')
             ->addOption('history', null, InputOption::VALUE_NONE, 'Item 4.2 git-history correlation: answer the doc\'s "one twin was fixed in March, the
