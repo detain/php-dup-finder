@@ -168,10 +168,13 @@ policy, as `Normalizer` implements it today:
   stamps, and the `__KEY` case was never implemented (engine-S02a
   report-only row, folded here).
 - **Structural functions keep their names** — `isset`, `empty`,
-  `unset`, `count`, `is_*` predicates, `array_map`/`array_filter`/
+  `unset`, `count`, the five closed predicates `is_array`, `is_null`,
+  `is_string`, `is_int`, `is_numeric`, `array_map`, `array_filter`,
   `array_reduce`, and the synthetic `__DB_<OP>` tokens emitted by
   `DbOpCanonicalizer` (`Normalizer::isStructuralFunction()` is the
-  list).
+  list). The keep-list is a closed enumeration, not an open pattern:
+  an `is_`-prefixed call missing from it is name-stamped like any
+  other function, so widening the set means editing that one list.
 - **Variables keep first-occurrence ordinals** (`__V0`, …) on
   purpose: local-name agnosticism is the mode's contract and
   variable slots carry no cross-block identity claim.
