@@ -34,13 +34,39 @@ use Phpdup\Util\IdentifierIds;
  *     statement sequence and permuting it silently erases source order
  *     (engine-007). We therefore keep physical order throughout.
  *
- * Per-pair inputs are memoised for the lifetime of this instance, keyed
- * by object identity of the node seen last (engine-009): the Clusterer
- * scores a k-member component as ~k²/2 pairs and every pair re-presented
- * the same two immutable canonical trees, so nodeCount/sketch/flatten/
- * worstCost were recomputed once per pair. The memo is process-local and
- * holds a strong reference to each keyed node, so an `spl_object_id`
- * can never be recycled under it while its entry is alive.
+ * Per-pair inputs are memoised keyed by object identity of the tree root
+ * (engine-009): the Clusterer scores a k-member component as ~k²/2 pairs
+ * and every pair re-presented the same two immutable canonical trees, so
+ * nodeCount/sketch/flatten/worstCost were recomputed once per pair.
+ *
+ * LIFETIME CONTRACT (engine-S33 / engine-035): all four memos are
+ * \WeakMap — an entry lives exactly as long as its keyed root is alive
+ * elsewhere, NOT as long as this instance. The accumulation law this
+ * fixes: scoring inputs are per-analysis ASTs, but a distance object can
+ * outlive them. The CLI hides the hazard behind a one-client-per-process
+ * lifecycle (ClusterStage builds exactly one per run; PairScoreWorker
+ * one per batch call), while serve/watch embedders keep a long-lived
+ * instance across analyze() runs — and there the previous
+ * \SplObjectStorage shape (strong keys) pinned EVERY canonical root
+ * ever scored for the whole process lifetime, entries for trees the
+ * pipeline had already released never becoming collectable. WeakMap
+ * removes that retention: a dropped root dies on the next sweep, its
+ * four entries evaporate with it, and the instance keeps serving the
+ * roots the caller still retains — warm and bit-identical. The pins
+ * (testDroppedRootsAreCollectableWhileRetainedOnesStayWarm +
+ * testMemoValuesRetainNoNodeReference) prove the leak class is gone,
+ * not merely bounded.
+ *
+ * WeakMap is chosen over the fallback clear() seam (the shape
+ * CanonicalNodePool::clear() uses for the process-wide pool) because a
+ * WeakMap entry only survives via its VALUE if the value references the
+ * key — and no memo value here touches a node: countMemo/sketchMemo/
+ * depthMemo hold ints/bools, tupleMemo holds scalar label/ll/kr/cost
+ * lists. Every memo admits the weak shape, so no per-memo carve-out and
+ * no embedder reset-ordering contract are needed. Object-identity
+ * keying also subsumes the engine-009 `spl_object_id` recycling
+ * defence — no id is ever stored, and an entry can never outlive its
+ * own key to be seen by a recycled one.
  *
  * The memo caches INPUTS only — it can never answer a pair. Every entry
  * path, cold or cache-warm, runs the same budget-band gate before the
@@ -91,8 +117,10 @@ final class AptedDistance
 
     // engine-S09 r1 (LOW-3): hit-vs-cold and gate-vs-band refusals must
     // be observable, or the shared-gate pins (MEDIUM-1/MEDIUM-2) cannot
-    // be written non-vacuously. Plain additive counters, process-local
-    // like every memo; see diagnostics().
+    // be written non-vacuously. Plain additive ints — the instance's only
+    // state that grows with use, and it is O(counters) not O(trees)
+    // (engine-S33: the memos themselves die with their keys); see
+    // diagnostics().
     /** @var int DP-input tuple memo lookups served from a cached entry */
     private int $tupleMemoHits = 0;
     /** @var int DP-input tuple memo lookups that computed a fresh entry */
@@ -102,17 +130,17 @@ final class AptedDistance
     /** @var int pairs refused because their true distance exceeded the budget band */
     private int $bandRefusals = 0;
 
-    /** @var \SplObjectStorage<Node, int> post-order node count per tree root */
-    private \SplObjectStorage $countMemo;
+    /** @var \WeakMap<Node, int> post-order node count per live tree root */
+    private \WeakMap $countMemo;
 
-    /** @var \SplObjectStorage<Node, int> 64-bit shapelet sketch per tree root */
-    private \SplObjectStorage $sketchMemo;
+    /** @var \WeakMap<Node, int> 64-bit shapelet sketch per live tree root */
+    private \WeakMap $sketchMemo;
 
-    /** @var \SplObjectStorage<Node, bool> depth pre-flight verdict per tree root (engine-017) */
-    private \SplObjectStorage $depthMemo;
+    /** @var \WeakMap<Node, bool> depth pre-flight verdict per live tree root (engine-017) */
+    private \WeakMap $depthMemo;
 
-    /** @var \SplObjectStorage<Node, array{labels: list<string>, ll: list<int>, kr: list<int>, costs: list<int>, worst: int}> */
-    private \SplObjectStorage $tupleMemo;
+    /** @var \WeakMap<Node, array{labels: list<string>, ll: list<int>, kr: list<int>, costs: list<int>, worst: int}> */
+    private \WeakMap $tupleMemo;
 
     public function __construct(?EditCostModel $costModel = null, bool $unnumbered = false)
     {
@@ -127,21 +155,23 @@ final class AptedDistance
         // numbered score), so every J-tier transition is an
         // improvement. false = byte-identical legacy behaviour.
         $this->unnumbered = $unnumbered;
-        $this->countMemo  = new \SplObjectStorage();
-        $this->sketchMemo = new \SplObjectStorage();
-        $this->depthMemo  = new \SplObjectStorage();
-        $this->tupleMemo  = new \SplObjectStorage();
+        $this->countMemo  = new \WeakMap();
+        $this->sketchMemo = new \WeakMap();
+        $this->depthMemo  = new \WeakMap();
+        $this->tupleMemo  = new \WeakMap();
     }
 
     /**
      * Test/profiling probe: has this instance already memoised the DP
      * inputs (flatten tuple) for the given tree root? engine-009's
-     * acceptance pins the object-identity caching through this.
+     * acceptance pins the object-identity caching through this. engine-S33
+     * narrows the honest claim: an entry exists exactly while the root is
+     * alive, so this probes the live-entry window, not instance history.
      */
     public function hasMemoisedInputs(Node $node): bool
     {
-        // CI-85: SplObjectStorage::contains() deprecated since PHP 8.5;
-        // offsetExists() is the identical-semantics replacement (8.1 floor safe).
+        // WeakMap/ArrayAccess probe — offsetExists() over isset() for
+        // identical semantics at every memo call site (engine-009 shape).
         return $this->tupleMemo->offsetExists($node);
     }
 
@@ -256,7 +286,9 @@ final class AptedDistance
     /**
      * Memoised post-order node count (engine-009). The canonical trees
      * the Clusterer hands us are immutable for the run, so the walk runs
-     * once per distinct root object instead of once per candidate pair.
+     * once per distinct root object instead of once per candidate pair —
+     * and via the WeakMap, only for as long as that root is alive
+     * (engine-S33 lifetime contract).
      */
     private function countOf(Node $node): int
     {

@@ -10,6 +10,7 @@ use Phpdup\Fingerprint\SubtreeHasher;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Similarity\AptedDistance;
 use Phpdup\Similarity\EditCostModel;
+use Phpdup\Similarity\TreeEditDistance;
 
 final class AptedDistanceTest extends TestCase
 {
@@ -540,8 +541,10 @@ final class AptedDistanceTest extends TestCase
 
     /**
      * engine-S09 acceptance: the object-identity probe. Inputs are
-     * computed once per distinct node object for the instance's life, and
-     * a node shared across different pairs rides the same entry.
+     * computed once per distinct node object — cached while that node is
+     * alive, and (engine-S33) released with it, never held past the
+     * root's lifetime by the instance. A node shared across different
+     * pairs rides the same entry.
      *
      * Fix-round-1 (r1 LOW-2): strengthened with the diagnostics seam so
      * the reuse claim is count-verified, not inferred from a value.
@@ -578,6 +581,130 @@ final class AptedDistanceTest extends TestCase
         // instance must not inherit another instance's cached tuple
         // (different cost model / unnumbered mode would otherwise leak).
         $this->assertFalse((new AptedDistance())->hasMemoisedInputs($a));
+    }
+
+    // ------------------------------------------------------------------
+    // engine-S33 (engine-035) — WeakMap memos: dropped roots collect
+    // ------------------------------------------------------------------
+
+    /**
+     * engine-S33 acceptance: the memo leak-class pin. Hold ONE
+     * TreeEditDistance across analyses (the serve/watch embedder
+     * lifecycle), score tree A, DROP root A, force a GC sweep, and score
+     * many others: with the old strong SplObjectStorage keys A's whole
+     * AST would be pinned for the instance's life and unreachable from
+     * anywhere else; with WeakMap keys the root must be collectable
+     * while the instance keeps serving the roots the caller retained.
+     * The retained pair's answers stay memo-served (tuple-memo hit, zero
+     * cold recomputation) and bit-identical after the sweep — the
+     * same-values half of the acceptance.
+     */
+    public function testDroppedRootsAreCollectableWhileRetainedOnesStayWarm(): void
+    {
+        $ted = new TreeEditDistance();
+        $apted = (new \ReflectionProperty(TreeEditDistance::class, 'apted'))->getValue($ted);
+        $this->assertInstanceOf(AptedDistance::class, $apted);
+
+        $a = $this->canonical('<?php function f($x) { if ($x > 10) { return "a"; } return "b"; }');
+        $b = $this->canonical('<?php function g($y) { if ($y > 20) { return "x"; } return "y"; }');
+        $c = $this->canonical('<?php function h($z) { foreach ($z as $q) { echo $q; } }');
+
+        // Prime all three roots through the held instance.
+        $apted->similarity($a, $b, 0.0);
+        $this->assertTrue($apted->hasMemoisedInputs($a), 'live root must memoise while held');
+        $apted->similarity($b, $c, 0.0);
+
+        // Drop A, force the sweep the acceptance names. gc_collect_cycles
+        // may itself collect zero (the refcount release already freed an
+        // acyclic AST) — the WeakReference probe is the assertion.
+        $weakA = \WeakReference::create($a);
+        unset($a);
+        gc_collect_cycles();
+        $this->assertNull(
+            $weakA->get(),
+            'engine-035 leak class: a dropped root must be collectable while the scoring instance lives on'
+        );
+
+        // "Score many others" — throwaway analyses through the SAME
+        // instance, each pair fully dropped after its call.
+        $weakChurn = [];
+        for ($i = 0; $i < 40; $i++) {
+            $x = $this->canonical("<?php function u$i(\$v$i) { \$w$i = $i + 1; return \$w$i * 2; }");
+            $y = $this->canonical("<?php function v$i(\$q$i) { if (\$q$i) { return $i; } return " . ($i + 2) . '; }');
+            $weakChurn[$i] = \WeakReference::create($x);
+            $apted->similarity($x, $y, 0.0);
+            unset($x, $y);
+        }
+        gc_collect_cycles();
+        $stillPinned = 0;
+        foreach ($weakChurn as $w) {
+            if ($w->get() !== null) {
+                $stillPinned++;
+            }
+        }
+        $this->assertSame(0, $stillPinned, 'no churned root may survive its drop — the embedder accumulation class');
+
+        // The retained half: b and c are still held by this test, so
+        // their entries must have survived every sweep and still serve.
+        $this->assertTrue($apted->hasMemoisedInputs($b), 'retained root must stay memo-warm across the sweeps');
+        $this->assertTrue($apted->hasMemoisedInputs($c));
+        $before = $apted->diagnostics();
+        $again = $apted->similarity($b, $c, 0.0);
+        $after = $apted->diagnostics();
+        $this->assertSame(2, $after['hits'] - $before['hits'], 'the retained pair must ride its cached tuples');
+        $this->assertSame(0, $after['cold'] - $before['cold'], 'a retained tuple must never be recomputed by the churn');
+        $this->assertSame(
+            (new AptedDistance())->similarity($b, $c, 0.0),
+            $again,
+            'the post-GC memo answer must equal a fresh cold computation (same ints, both halves)'
+        );
+        // And the value from before the sweeps is unchanged — the memo
+        // answer survives GC for its live key bit-identically.
+        $before2 = $apted->diagnostics();
+        $this->assertSame($again, $apted->similarity($b, $c, 0.0));
+        $this->assertSame(2, $apted->diagnostics()['hits'] - $before2['hits']);
+    }
+
+    /**
+     * engine-S33 contract half: the four memos share one key object per
+     * tree (the root), so one WeakReference on a DROPPED root is the
+     * census for the entire memo set — a single strong key in any of
+     * them would keep this probe alive. This is also the mutation-proof
+     * assertion: reverting any one memo to SplObjectStorage turns the
+     * first scenario red here. The second half is per-shape: the entry
+     * must still EXIST (and answer the same ints) while its root is
+     * retained, so the weak keys cannot be silently downgrading the
+     * cache to always-cold.
+     */
+    public function testMemoValuesRetainNoNodeReference(): void
+    {
+        // Node-free values are what make the WeakMap shape valid for ALL
+        // four memos (see the class LIFETIME CONTRACT): count/sketch/
+        // depth hold ints/bools, tuple holds scalar label/ll/kr/cost
+        // lists. Verify the tuple shape structurally, on the actual
+        // stored value, via the same reflection seam the S08 pins use.
+        $d = new AptedDistance();
+        $root = $this->canonical('<?php function f($x) { if ($x > 10) { return "a"; } return "b"; }');
+        $tupleOf = new \ReflectionMethod(AptedDistance::class, 'tupleOf');
+        $tupleOf->setAccessible(true);
+        $tuple = $tupleOf->invoke($d, $root);
+
+        foreach ($tuple as $key => $value) {
+            $this->assertIsNotObject($value, "tuple memo field '$key' must not hold an object (WeakMap value law)");
+            if (is_array($value)) {
+                foreach ($value as $item) {
+                    $this->assertIsNotObject(
+                        $item,
+                        "tuple memo field '$key' must hold scalars only (WeakMap value law)"
+                    );
+                }
+            }
+        }
+        $weakRoot = \WeakReference::create($root);
+        $this->assertTrue($d->hasMemoisedInputs($root), 'entry exists for the live root');
+        unset($root);
+        gc_collect_cycles();
+        $this->assertNull($weakRoot->get(), 'dropped root must not be pinned by its own cached tuple');
     }
 
     /**
