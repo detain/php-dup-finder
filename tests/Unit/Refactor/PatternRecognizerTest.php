@@ -510,6 +510,49 @@ final class PatternRecognizerTest extends TestCase
         $this->assertNotContains('trivial-accessor', $cluster->patternTags);
     }
 
+    // ---------------------------------------------------------------
+    // output-017: short-circuit guard-sequence tag (AGENTS.md pattern-tag
+    // law: every detector ships positive + negative behavior tests)
+    // ---------------------------------------------------------------
+
+    public function testValidationChainTagFromShortCircuitReturns(): void
+    {
+        // The return archetype: two guard ifs, each short-circuiting
+        // the member with an early return.
+        $blocks = $this->blocksFromCode(
+            '<?php function check($u) { if ($u->name === "") return false; if ($u->age < 18) return false; return true; }'
+        );
+        $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
+        (new PatternRecognizer())->tag($cluster);
+        $this->assertContains('validation-chain', $cluster->patternTags);
+    }
+
+    public function testValidationChainTagFromShortCircuitThrows(): void
+    {
+        // The throw twin — PHP-Parser 5 has no Stmt\Throw_: each guard
+        // body is a Stmt\Expression wrapping an Expr\Throw_ (AGENTS.md
+        // gotcha), and the detector must accept that shape.
+        $blocks = $this->blocksFromCode(
+            '<?php function check($u) { if (!$u) throw new \DomainException("empty"); if ($u->blocked) throw new \RuntimeException("nope"); return true; }'
+        );
+        $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
+        (new PatternRecognizer())->tag($cluster);
+        $this->assertContains('validation-chain', $cluster->patternTags);
+    }
+
+    public function testValidationChainRejectsCallEndingUniformIfs(): void
+    {
+        // Uniform-length guard bodies that end in a call, not a
+        // short-circuit: equal shape counts must not carry the tag —
+        // only the last-statement arm separates the two.
+        $blocks = $this->blocksFromCode(
+            '<?php function audit($x) { if ($x > 1) { note($x); logA($x); } if ($x > 2) { note2($x); logB($x); } return 0; }'
+        );
+        $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
+        (new PatternRecognizer())->tag($cluster);
+        $this->assertNotContains('validation-chain', $cluster->patternTags);
+    }
+
     private function blockWithDbCall(string $funcName, string $table): Block
     {
         $syntheticCall = new FuncCall(
@@ -540,8 +583,7 @@ final class PatternRecognizerTest extends TestCase
     private function dummyMembers(string $name = 'someMethod'): array
     {
         // Build two real Block instances with parsed ASTs so PatternRecognizer's
-        // NodeFinder-based checks (sql-builder, validation-chain, etc.) can run
-        // safely without nulling out.
+        // NodeFinder-based AST detectors can run safely without nulling out.
         $parser    = new AstParser();
         $extractor = new BlockExtractor(minSize: 1);
         $stmts     = $parser->parseCode("<?php function {$name}() { return 1; }");
