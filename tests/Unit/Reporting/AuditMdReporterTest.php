@@ -426,6 +426,76 @@ final class AuditMdReporterTest extends TestCase
     }
 
     // ----------------------------------------------------------------
+    // markup-byte forgery (once-129 / once-S60)
+    // ----------------------------------------------------------------
+
+    public function testInlineVenueEscapesTheFiveMarkupBytes(): void
+    {
+        $r = new AuditMdReporter($this->quietStore());
+        $inline = new \ReflectionMethod($r, 'inline');
+
+        $this->assertSame('\<img src=x onerror=1\>', $inline->invoke($r, '<img src=x onerror=1>'),
+            'raw HTML tag bytes cannot survive the single-line venue');
+        $this->assertSame('\[click\](http://evil)', $inline->invoke($r, '[click](http://evil)'),
+            'link brackets cannot survive the venue (the bare parens are inert without them)');
+        $this->assertSame('\&lt;script\&gt;', $inline->invoke($r, '&lt;script&gt;'),
+            'entity ampersands cannot survive the venue (no second-round re-forge)');
+        $this->assertSame('a\\\\b \| \`d', $inline->invoke($r, "a\\b | `d"),
+            'the pre-existing backslash/pipe/backtick legs are unchanged');
+    }
+
+    public function testForgingScannedPathsRenderInertInTheAuditMarkdown(): void
+    {
+        $forgeDir = '<img src=x onerror=1>';
+        mkdir($this->tmp . '/' . $forgeDir, 0o775, true);
+        file_put_contents($this->tmp . '/' . $forgeDir . '/A.php', "<?php\n" . str_repeat("// filler\n", 14));
+
+        $b1 = $this->bareBlock($forgeDir . '/A.php');
+        $cl = new Cluster('C1', [$b1, $this->bareBlock('B.php')], 0.85, false);
+        $cl->impact = 12;
+        $cl->safety = 0.5;
+        $report = $this->report([$cl],
+            scanNotes: ['&lt;b&gt;note carries entity bytes', '[twin](https://evil.example) note carries link bytes'],
+            parseFailures: [['file' => $this->tmp . '/' . $forgeDir . '/X.php', 'message' => 'bad <tag> & [x]']]);
+        $md = (new AuditMdReporter($this->quietStore()))->build($report);
+
+        // Every emission of the fixture bytes is escaped (Locations group,
+        // anchor fence label, parse-failure line all carry the dir name):
+        $this->assertStringContainsString('\<img src=x onerror=1\>', $md,
+            'the path still renders truthfully — as inert text');
+        // ... and nowhere does a raw open tag / live link / entity appear:
+        $this->assertDoesNotMatchRegularExpression('/(?<!\\\\)<img src=x onerror=1/', $md,
+            'an unescaped <img> would render as live HTML in the audit document');
+        $this->assertDoesNotMatchRegularExpression('/(?<!\\\\)&lt;b&gt;/', $md,
+            'an unescaped entity would render as a <b> tag');
+        $this->assertStringNotContainsString('[twin](https', $md,
+            'bracket bytes must not survive in link position');
+        $this->assertStringContainsString('\&lt;b\&gt;note', $md);
+    }
+
+    public function testEscapeVenueBeltNoEmissionBypassesIt(): void
+    {
+        // Acceptance grep, pinned as a test (once-061 shared-home law, same
+        // shape as the S37 @file_put_contents ban): ControlText::substitute
+        // — the scrub WITHOUT the markup escape — may only be called inside
+        // the three render venues; any other call site emits raw bytes.
+        $src = (string) file_get_contents(dirname(__DIR__, 3) . '/src/Reporting/AuditMdReporter.php');
+        $venues = ['inline', 'code', 'fenced'];
+        $current = null;
+        foreach (explode("\n", $src) as $line) {
+            if (preg_match('/^\s+(?:private|public)\s+function\s+(\w+)/', $line, $m) === 1) {
+                $current = $m[1];
+            }
+            if (strpos($line, 'ControlText::substitute(') !== false) {
+                $this->assertContains((string) $current, $venues,
+                    'a substitute() call outside the render venues bypasses the markup escape');
+            }
+        }
+        $this->assertStringContainsString('$this->inline($label)', $src,
+            'the fenced-block label line rides the escaping venue, never bare scrubbing');
+    }
+
+    // ----------------------------------------------------------------
     // fixtures
     // ----------------------------------------------------------------
 

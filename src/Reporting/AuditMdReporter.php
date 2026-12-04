@@ -1124,13 +1124,23 @@ final class AuditMdReporter
 
     /**
      * Single-line rendering for table cells and inline text: control bytes
-     * scrubbed, markdown pipes/backticks/backslashes escaped.
+     * scrubbed, markdown pipes/backticks/backslashes escaped — and the
+     * markup bytes `< > [ ] &` backslash-escaped (once-129): a scanned path
+     * like `<img src=x onerror=1>` must render as inert text, never as a
+     * live tag, a forged `[label](url)` link, or a decoded entity inside
+     * the audit document. CommonMark backslash-escapes every ASCII
+     * punctuation byte, so all five round-trip truthfully. One venue, every
+     * emission (the ~40 call sites flow through this escape).
      */
     private function inline(string $text): string
     {
         $clean = ControlText::substitute($text);
 
-        return str_replace(['\\', '|', '`'], ['\\\\', '\\|', '\\`'], $clean);
+        return str_replace(
+            ['\\', '|', '`', '<', '>', '[', ']', '&'],
+            ['\\\\', '\\|', '\\`', '\\<', '\\>', '\\[', '\\]', '\\&'],
+            $clean
+        );
     }
 
     /**
@@ -1152,7 +1162,10 @@ final class AuditMdReporter
     /**
      * Fenced code block, indented for list continuation, with a fence
      * strictly longer than any backtick run inside (same refusal-to-forge
-     * law as code()).
+     * law as code()). The label line renders OUTSIDE the fence — it is
+     * markdown text carrying a member path — so it rides the escaping
+     * venue inline() like every other emission (once-129); the fenced
+     * content itself stays literal (a code block carries no markup).
      */
     private function fenced(string $text, string $lang, string $label = ''): string
     {
@@ -1164,7 +1177,7 @@ final class AuditMdReporter
             ? 0
             : max(array_map('strlen', $m[0]));
         $fence = str_repeat('`', max(3, $run + 1));
-        $lines = $label === '' ? [] : ['  ' . ControlText::substitute($label) . ':'];
+        $lines = $label === '' ? [] : ['  ' . $this->inline($label) . ':'];
         $lines[] = '  ' . $fence . $lang;
         foreach (explode("\n", rtrim($clean, "\n")) as $line) {
             $lines[] = '  ' . $line;
