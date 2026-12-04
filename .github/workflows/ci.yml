@@ -704,3 +704,52 @@ jobs:
             exit 1
           fi
           echo "golden pins hold: all three docs/JETBRAINS_PLUGIN.md blob ids equal git ls-tree HEAD tests/Golden/"
+
+  # once-S200 (php-dup-finder-once-234, HIGH): docs/CLI.md once shipped two
+  # JSON-report examples writing to phpdup.json — the config file
+  # `phpdup init` owns (InitCommand writes ./phpdup.json; the --json dump
+  # silently overwrites whatever path it names — probe-proven: exit 0, no
+  # warning, config gone). The README states the rule ("do not write the
+  # JSON report to `phpdup.json`"); bind the whole docs surface to it.
+  # Two sink shapes are refused: the argv flag (--json PATH / --json=PATH)
+  # naming the config, and a report-block example whose "json" key names
+  # it. Legitimate mentions — --config/-c phpdup.json, init prose, the
+  # README warning — never put the config name in a report-sink position,
+  # so they stay green. Vacuity guard in the sibling once-S119 posture:
+  # both shapes plant positive controls that MUST be caught before the
+  # clean-doc scan is trusted — a rotted pattern can never go quietly
+  # green.
+  report-path-guard:
+    name: Report sinks never target the config file (docs ↔ init)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Reject report-to-config examples in README.md and docs/
+        run: |
+          set -euo pipefail
+          sink_shapes='--json[[:space:]]+phpdup\.json|--json=phpdup\.json|"json"[[:space:]]*:[[:space:]]*"phpdup\.json"'
+          controls="$(mktemp -d)"
+          trap 'rm -rf "$controls"' EXIT
+          printf 'bin/phpdup analyze src --json phpdup.json\n' > "$controls/cli-spaced.md"
+          printf 'bin/phpdup analyze src --json=phpdup.json\n' > "$controls/cli-equals.md"
+          printf '    "json": "phpdup.json"\n' > "$controls/config-key.md"
+          vacuity=0
+          for planted in "$controls"/*.md; do
+            if ! grep -qE -e "$sink_shapes" -- "$planted"; then
+              echo "::error::once-S200 report-path-guard: planted violation ${planted##*/} NOT caught — the pattern rotted and this gate checks nothing."
+              vacuity=1
+            fi
+          done
+          if [ "$vacuity" -ne 0 ]; then
+            exit 1
+          fi
+          status=0
+          while IFS= read -r hit; do
+            rest="${hit#*:}"
+            echo "::error::once-S200 report-path-guard: ${hit%%:*}:${rest%%:*} names phpdup.json — the file phpdup init owns — as a JSON-report sink (${rest#*:}). Use a report file instead (e.g. dupes.json)."
+            status=1
+          done < <(grep -rnIE -e "$sink_shapes" -- README.md docs/ || true)
+          if [ "$status" -ne 0 ]; then
+            exit 1
+          fi
+          echo "report-path guard holds: zero report-to-config examples across README.md and docs/ (positive controls caught all three shapes)"

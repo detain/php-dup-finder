@@ -778,7 +778,7 @@ bin/phpdup analyze src \
     --gitlab-sast phpdup.gitlab.json \
     --diff        ./phpdup-diffs \
     --checkstyle  phpdup.xml \
-    --json        phpdup.json \
+    --json        dupes.json \
     --html        phpdup-report
 ```
 
@@ -1102,10 +1102,15 @@ values.
   },
   "report": {
     "html": "phpdup-report",
-    "json": "phpdup.json"
+    "json": "dupes.json"
   }
 }
 ```
+
+The report paths deliberately differ from the config file's own name: a
+report overwrites whatever its sink names, and `phpdup.json` is the file
+`phpdup init` owns — aim a dump at it and the run silently destroys the
+config (the README states the same rule; a CI grep enforces it).
 
 The full machine-readable spec is at
 [`docs/config-schema.json`](config-schema.json) — drop-in for any
@@ -1155,7 +1160,7 @@ with the offending field path on the first violation.
 | `optional_blocks.max_per_cluster`      | integer          | `3`              | `>= 0`. Cap on optional segments before falling back to a whole-array hole. |
 | `optional_blocks.min_segment_length`   | integer          | `1`              | `>= 1`. Minimum stmt-array gap length to promote.                        |
 | `report.html`                          | string           | —                | Equivalent to `--html DIR`.                                              |
-| `report.json`                          | string           | —                | Equivalent to `--json FILE`.                                             |
+| `report.json`                          | string           | —                | Equivalent to `--json FILE`. Never point it at the config file's own name (the one `phpdup init` writes): the report overwrites it silently. |
 | `accepted`                               | list of strings  | `[]`             | Baseline decisions held in config: finding ids the team has accepted. Suppressed from the main report into the baseline appendix with source `config`, excluded from the `--baseline` gate's new-cluster count, and fail-open resurfaced when the finding's code drifts (see "Accepted findings and the appendix" under CI / Baseline). Precedence: registry > directive > this list. Root config only — per-directory `.phpdup.json` files carrying this key fail the load; no CLI flag (`baseline` sibling posture). |
 | `drift_flags`                            | object           | —                | Item 4.1 `DriftAnalyzer` vocabulary: `predicates` (entries one of `guard-drift`, `sanitizer-divergence`, `copy-paste-literal`, `odd-one-out`) plus `sanitizers` and `auth` (lower-cased call names the arms classify) and `options` (security-relevant option CONSTANTS, verbatim spelling — the option-divergence arm claims only enumerated names); an optional `_description` note is admitted and stripped. A layer that names the block replaces it wholesale (CLI dict > config file > profile tier). Absent/empty = inert analyzer, byte-unchanged reports — arm via this key or `--profile generic\|auto`. Root config only — per-directory `.phpdup.json` files carrying this key fail the load; no CLI flag (`accepted` sibling posture — same suppression-hazard family). |
 
