@@ -17,15 +17,47 @@ the field names" into a parameterised function.
   cluster cache key even so, so changing it invalidates warm caches
   while producing identical clusters — an open implement-vs-document
   owner ruling, written here so the doc matches the code today.
+- Not a knob but a code constant: `AntiUnifier::MAX_UNIFY_MEMBERS`
+  (= 32, AntiUnifier.php:140). A cluster fatter than the cap is routed
+  through a deterministic representative set — see "Member cap: routed
+  clusters" below.
 - The seed template — the member chosen as the universalisation base.
 
 ## Output
 
-- `Cluster::$generalizedAst` — the seed AST with every hole position
-  replaced by its placeholder (a deep clone of the winning template).
+- `Cluster::$generalizedAst` — a deep clone of the winning template
+  (AntiUnifier.php:212). It keeps the SEED's content at hole positions
+  — a placeholder is a hole ID whose position lives in `holePaths`,
+  not text stamped into the AST (the old "every hole position is
+  replaced by its placeholder" phrasing was wrong — once-068).
 - `Cluster::$holes` — `list<Hole>`; each hole carries:
-  - `id` / `placeholder` — `__P<n>` (rendered as `$__P<n>` in the
-    template body),
+  - `id` / `placeholder` — three generated families share one id
+    space; the prefix separates the namespace for consumers, and the
+    wire census of all three is documented in
+    `docs/JETBRAINS_PLUGIN.md` (the `holes[]` table):
+    - `__P<n>` — value holes, every kind except `optional_block`
+      (`createHole`, AntiUnifier.php:913-920);
+    - `__O<n>` — `optional_block` holes (`createOrAppendOptionalHole`,
+      AntiUnifier.php:848-878);
+    - `__cap` — the routed-cluster sentinel (`CAP_SENTINEL`,
+      AntiUnifier.php:143): a fixed literal, never counter-minted, at
+      most one per cluster and only when a routed cluster's walk found
+      zero divergences (AntiUnifier.php:253-271) — see "Member cap".
+    `__P` and `__O` draw on one shared `$ctx->holeCounter`
+    (AntiUnifier.php:1055), so the numbers interleave across the two
+    families and never restart per family. The placeholder is the
+    hole's ID and key into `holePaths` — it is NOT stamped as text
+    into the generalized AST, which keeps the seed's CONTENT at hole
+    positions (`walk()` only ever reads the template). The
+    `$`-carrying token is a render-time projection: `CodeParam` puts
+    `suggestedName` first and falls back to the sanitized placeholder
+    (CodeParam.php:45-54, 158-170), so `$__P3`-style names reach a
+    signature or an extracted body (`ApplyExtractor` sets
+    `Variable(bareName(...))` at the hole path,
+    ApplyExtractor.php:1593-1595) only when synthesis proposed nothing
+    usable; `__cap` renders no parameter line at all
+    (`SignatureBuilder.php:49-55`, and the shared `renderedHoleVars`
+    :116-126). (once-019, once-068)
   - `kind` — one of `literal`, `identifier`, `name`, `subtree`,
     `optional_block` (emission rules below). `kindForLeaf` maps scalar
     nodes (strings, ints, floats, interpolated strings) → `literal`,
@@ -48,8 +80,12 @@ the field names" into a parameterised function.
     pretty-printed; unprintable shapes fall back to `<NodeType>`.
   - `degraded` — set when the hole's row set is incomplete evidence:
     a member simply had no node at the path (a shorter block), a row
-    that was never gathered, or (output-S26) an optional alignment
-    with member-side extras — see step 3.
+    that was never gathered, (output-S26) an optional alignment with
+    member-side extras — see step 3 — or ANY hole of a routed cluster
+    (see "Member cap: routed clusters"). The flag is a hole-wide
+    HEDGE — "some MISSING rows may be never-observed", never WHICH
+    rows; the per-row truth lives in the item-4.1 sidecar named under
+    "The difference carriers (item 4.1)".
 - `Cluster::$holePaths` — `hole id → AST path`, produced by the walk
   and consumed by `ApplyExtractor` (the member call-site rewrite in
   `--apply`). Paths are template-relative and survive the row remap.
@@ -97,9 +133,14 @@ the field names" into a parameterised function.
    undegraded** (the walk saw the slot and it held nothing;
    appendObserved, T4d): `degraded:false` + MISSING says "this member
    definitely lacks it", `degraded:true` says some MISSING rows may be
-   never-observed gaps — the two cases share the row and the flag
-   carries the difference). The row for a member that HAS the segment
-   is its repr.
+   never-observed gaps — the two cases share the row; since item 4.1
+   the difference is carried PER ROW by the descriptors sidecar: a
+   witnessed absence keeps its `absent` descriptor and passes
+   `Hole::isVerifiedAbsent()` even on a degraded hole, while a
+   never-observed pad row has a null descriptor and stays ambiguous
+   (once-069 — the pre-4.1 wording here, "the flag carries the
+   difference", overstated what is only a hole-wide hedge). The row
+   for a member that HAS the segment is its repr.
 
    Two caps guard the abstraction:
 
@@ -155,11 +196,107 @@ the field names" into a parameterised function.
    flow from steps 3-6 are what turns "block 1 has 5 stmts, block 2
    has 3 of those" into `function f(..., bool $includeFooBar = false)`.
 
+## Member cap: routed clusters (output-S57)
+
+`AntiUnifier::MAX_UNIFY_MEMBERS` = 32 (AntiUnifier.php:140) is a code
+constant, not a config knob. A cluster with more members than that is
+ROUTED (the gate in `unify()` :190-196): the walk runs over a
+deterministic representative set and the remaining members become a
+COUNTED TAIL. `representativeCount()` (:152-155) is the shared law for
+the walk, RefactorStage's honest tail narration, and its `--stats`
+surface — a cluster is routed exactly when it is smaller than the
+member count. The motivation is measured, not theoretical: the class
+docblock records 10.4 s at N=1600 growing ~3× per doubling (:72-77),
+and routing bounds the worst storm cluster to SEED_CANDIDATES ×
+MAX_UNIFY_MEMBERS member walks (:136-138).
+
+Representative selection is content-stable (disclosed law,
+`pickRepresentatives` :291-304): rank by AST size descending, then
+member id ascending (ids are content-derived, so equal ids mean equal
+content), then cluster position ascending; keep the top 32 and walk
+them in CLUSTER order. Largest-first mirrors what the seed search
+optimizes — a deep template keeps the abstraction tight — so step 1
+operates over the walked list, not the raw member list.
+
+The row contract does not loosen: every hole still carries one row per
+CLUSTER member, dense and positional. Walked slots land at their
+members' cluster positions under the same 0↔seedIdx swap law
+(`remapRowsToClusterPositions` :316-344); every tail slot becomes a
+`Hole::MISSING` row with a NULL descriptor (:328-338) — never-observed,
+never a witness — and EVERY hole of a routed cluster is
+`markDegraded()` (:339-342), regardless of how complete its
+representative rows look.
+
+A routed cluster whose walk finds zero divergences still owes the
+truth about its tail, so one synthetic sentinel hole is minted
+(:253-271): placeholder `__cap` (`CAP_SENTINEL` :143), kind `subtree`,
+path = template root (`holePaths` entry `[]`), every row MISSING,
+every descriptor null, degraded. That is what keeps the consumer chain
+honest: routed ⇒ some hole degraded ⇒
+`HoleCoverage::isDegraded()` (HoleCoverage.php:164-172) ⇒
+`RefactorPatchReporter` refuses `--apply`
+(RefactorPatchReporter.php:577) — even for the all-identical giant
+cluster, because an unverified tail must never be mechanically
+rewritten. `SignatureBuilder` skips the sentinel from the parameter
+render (SignatureBuilder.php:49-55), so `$__cap` never fabricates an
+argument.
+
+**Kind, not degree.** A routed cluster's holes differ in kind, not in
+degree, from a walked cluster's. They are not "the same abstraction
+with a few rows left blank": a MISSING row there is never-observed,
+never a verified absence (tail descriptors are null — ambiguous by
+construction); a hole set computed over 32 selected members is a claim
+about a sub-population chosen by a selection law, not evidence about
+the rest; and "zero divergences among representatives" READS as exact
+agreement, which is precisely why the sentinel exists — without a hole
+to degrade, the refusal chain above would have nothing to see.
+Downstream must read degraded + routed as "this generalization was
+never verified against the full member list".
+
+## The difference carriers (item 4.1)
+
+The `degraded` flag is a hole-wide hedge; the per-row truth lives in a
+sidecar on `Hole.php`. It is the in-process and cluster-cache payload
+(the wire shape of a hole stays the eight keys of
+`docs/JETBRAINS_PLUGIN.md`'s `holes[]` table — the sidecar is not a
+report field):
+
+- `$descriptors` (Hole.php:67-76) — one entry per row, positionally
+  aligned with `$observedValues` and riding the SAME address law
+  through both remaps: a moved row moves its witness
+  (AntiUnifier.php:404-417). Each entry is the observed node's
+  descriptor (`type` / `callNames` / `containsExit` / `scalar`,
+  `ObservationDescriptor::build`), the witnessed-absence marker
+  (`ObservationDescriptor::absent()`, type `absent` —
+  ObservationDescriptor.php:45, 114-122), or null (never-gathered pad,
+  routed tail, pre-4.1 legacy row).
+- `templateDescriptor` (Hole.php:78-88) — the TEMPLATE-side witness,
+  captured at hole birth wherever the template node is in hand
+  (AntiUnifier.php:884-886 for `__O`, :925-927 for `__P`; null for
+  whole-array collapses and for the `__cap` sentinel). It lets the
+  drift analyzer name "the guard the cluster's template holds" on
+  cache-warm runs where the generalizedAst is stripped (the cluster
+  cache nulls it on store — ClusterCache.php:217; DriftAnalyzer reads
+  the descriptor at DriftAnalyzer.php:173).
+- `isVerifiedAbsent($memberIndex)` (Hole.php:159-175) — the strong
+  reading of a MISSING row: the row is MISSING **and** its descriptor
+  type is `absent`. Unlike the degraded flag, it licenses a per-member
+  absence claim even on a degraded hole (DriftAnalyzer consumes it at
+  :240); MISSING-without-marker stays ambiguous, and no consumer may
+  claim against it.
+
+Row grammar, in one breath: a repr row is an observation; MISSING +
+`absent` descriptor is a WITNESSED absence; MISSING + null descriptor
+is an ambiguity the hole-wide `degraded` hedge exists to say out loud.
+
 ## Complexity
 
 - Per-pair: O(n) where n is the seed's AST size — one walk.
 - Multi-seed: 3 × per-pair worst case (trial walks; the winner is
   reused, and pad + remap are each a single O(holes × members) pass).
+- Routed cluster (m > 32): still at most SEED_CANDIDATES ×
+  MAX_UNIFY_MEMBERS member walks regardless of m (see "Member cap") —
+  the tail costs positional row placement, not AST walking.
 - LCS per statement-array: O(n × m) on the two array lengths, once per
   (seed, member) pair that has a length mismatch.
 - The optional-hole COUNT is bounded by `max_per_cluster` (step 3's
@@ -188,3 +325,20 @@ typical projects.
   will change: whichever way the owner ruling lands (implement the
   filter in the LCS, or retire the knob), this Inputs bullet and step
   3's second cap update together.
+
+## Dated notes (2026-12-04, once-S123 docs-truth wave)
+
+- once-019 / once-068 / once-069: the placeholder grammar now
+  enumerates all three generated families (`__P<n>` / `__O<n>` /
+  `__cap`), the member cap and the routed-cluster sentinel are
+  documented here for the first time, and "the flag carries the
+  difference" is retired in favour of the item-4.1 per-row carriers
+  (`$descriptors` / `templateDescriptor` / `isVerifiedAbsent`). The
+  old Output text claimed the placeholder is "rendered as `$__P<n>` in
+  the template body": false on disk — the generalized AST keeps seed
+  content at hole positions and `CodeParam` projects the placeholder
+  into names only as a render-time fallback.
+  `docs/JETBRAINS_PLUGIN.md` already carried the complete wire grammar
+  (its `holes[]` table); this file was the stale surface.
+- The step note now said out loud in the cap section: a >32-member
+  cluster's holes differ in kind, not degree.
