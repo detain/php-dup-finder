@@ -7,7 +7,7 @@ use PhpParser\Node;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Ir\IrLifter;
 use Phpdup\Ir\IrPrinter;
-use Phpdup\Ir\IrSimilarity;
+use Phpdup\Ir\IrTreeSimilarity;
 use Phpdup\Ir\Nodes\AssignIr;
 use Phpdup\Ir\Nodes\BlockIr;
 use Phpdup\Ir\Nodes\BranchIr;
@@ -136,25 +136,25 @@ final class IrLifterTest extends TestCase
         $this->assertSame('str', $ir->stmts[0]->expr->type);
     }
 
-    public function testIrSimilarityIsOneForIdenticalTrees(): void
+    public function testIrTreeSimilarityIsOneForIdenticalTrees(): void
     {
         $a = $this->liftFunction('<?php function f($id) { return User::find($id); }');
         $b = $this->liftFunction('<?php function f($id) { return User::find($id); }');
-        $this->assertSame(1.0, (new IrSimilarity())->similarity($a, $b));
+        $this->assertSame(1.0, (new IrTreeSimilarity())->similarity($a, $b));
     }
 
-    public function testIrSimilarityIsHighForCrossLibraryReads(): void
+    public function testIrTreeSimilarityIsHighForCrossLibraryReads(): void
     {
         $eloquent = $this->liftFunction('<?php function f($a, $b) { return User::find($b); }');
         $pdo      = $this->liftFunction('<?php function f($pdo, $b) {
             return $pdo->query("SELECT * FROM user WHERE id = 1");
         }');
-        $sim = (new IrSimilarity())->similarity($eloquent, $pdo);
+        $sim = (new IrTreeSimilarity())->similarity($eloquent, $pdo);
         $this->assertGreaterThan(0.5, $sim,
             'cross-library reads on the same table should score high under IR similarity');
     }
 
-    public function testIrSimilarityIsLowForUnrelatedShapes(): void
+    public function testIrTreeSimilarityIsLowForUnrelatedShapes(): void
     {
         // Use shapes that share even fewer tokens — comparing a
         // pure-arithmetic block against a multi-statement
@@ -166,7 +166,7 @@ final class IrLifterTest extends TestCase
             $log->info("done");
             return true;
         }');
-        $sim = (new IrSimilarity())->similarity($a, $b);
+        $sim = (new IrTreeSimilarity())->similarity($a, $b);
         $this->assertLessThan(0.5, $sim,
             'unrelated shapes should score below 0.5 under IR similarity');
     }
@@ -175,7 +175,7 @@ final class IrLifterTest extends TestCase
     {
         $a = $this->liftFunction('<?php function f($a, $b) { return User::find($b); }');
         $b = $this->liftFunction('<?php function g($a, $b) { return User::find($b); }');
-        $sim = new IrSimilarity();
+        $sim = new IrTreeSimilarity();
         $this->assertSame($sim->hash($a), $sim->hash($b));
     }
 

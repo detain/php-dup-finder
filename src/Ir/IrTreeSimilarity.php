@@ -12,6 +12,16 @@ use Phpdup\Util\Hash;
  * citation cleanup belongs to the once-099 lane, so this docblock
  * no longer cites the dead path).
  *
+ * RENAMED from `IrSimilarity` (once-S188, 2026-12-04): the bare name
+ * collided with the LIVE IR tier behind `--scorer=ir`, which is
+ * multiset bag-Jaccard over `Block::$irBag` via
+ * `Phpdup\Similarity\JaccardSimilarity` — the IR fallback arm in
+ * `Clusterer::scorePairsSerially()` and its fork-path twin in
+ * `Parallel\PairScoreWorker`, never this class. Readers grepping
+ * the old name landed on this unwired twin instead (once-183 /
+ * GAP-05). This docblock is the single sanctioned breadcrumb for
+ * that token repo-wide.
+ *
  * Two scoring modes:
  *
  *   1. **Hash equality** — when both IR trees produce byte-identical
@@ -31,7 +41,7 @@ use Phpdup\Util\Hash;
  * live tier should be re-aimed at it — or it deleted in favour of
  * the bag path — is a product call held by the ledger.
  */
-final class IrSimilarity
+final class IrTreeSimilarity
 {
     public function __construct(
         private readonly IrPrinter $printer = new IrPrinter(),
@@ -65,7 +75,7 @@ final class IrSimilarity
      * family than every other id, and rode on the n-gram bag
      * policy's separator — an NGRAM_SEP change intended for grams
      * would have silently re-minted IR ids. The transition sample
-     * is pinned in tests/Unit/Ir/IrSimilarityTest.php.
+     * is pinned in tests/Unit/Ir/IrTreeSimilarityTest.php.
      */
     public function hash(IrNode $ir): string
     {

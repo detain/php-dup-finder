@@ -6,7 +6,7 @@ namespace Phpdup\Ir;
 /**
  * Pretty-prints an IR tree to a deterministic token stream.
  *
- * The output is consumed by {@see IrSimilarity} (Jaccard /
+ * The output is consumed by {@see IrTreeSimilarity} (Jaccard /
  * subtree-hash comparisons) and is intended to be human-readable
  * for debugging — the format trades verbosity for clarity:
  *

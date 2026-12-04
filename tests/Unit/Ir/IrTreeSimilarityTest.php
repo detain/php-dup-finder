@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Tests\Unit\Ir;
 
 use PHPUnit\Framework\TestCase;
-use Phpdup\Ir\IrSimilarity;
+use Phpdup\Ir\IrTreeSimilarity;
 use Phpdup\Ir\Nodes\BlockIr;
 use Phpdup\Ir\Nodes\DbReadIr;
 use Phpdup\Ir\Nodes\ReturnIr;
@@ -12,13 +12,15 @@ use Phpdup\Util\Delimiters;
 use Phpdup\Util\Hash;
 
 /**
- * Pins for the engine-S31b disposition of src/Ir/IrSimilarity.php
+ * Pins for the engine-S31b disposition of src/Ir/IrTreeSimilarity.php
+ * (renamed under once-S188, 2026-12-04 — the class docblock carries
+ * the single sanctioned old-name breadcrumb + live-tier pointer)
  * (engine-028 catalog row 12 KEEP + engine-046 digest-family
  * transition). The class itself is unwired (the live `--scorer=ir`
  * tier uses JaccardSimilarity over Block::$irBag directly), so
  * nothing outside tests can observe these bytes.
  */
-final class IrSimilarityTest extends TestCase
+final class IrTreeSimilarityTest extends TestCase
 {
     /**
      * Golden id sample for the sha1+NGRAM_SEP → xxh128+TOKEN_JOIN
@@ -42,7 +44,7 @@ final class IrSimilarityTest extends TestCase
 
     public function testHashIsPinnedToTheXxh128TokenJoinDigestFamily(): void
     {
-        $id = (new IrSimilarity())->hash($this->fixture());
+        $id = (new IrTreeSimilarity())->hash($this->fixture());
         $this->assertSame(32, strlen($id), 'xxh128 digests are 32 hex chars');
         $this->assertSame(
             self::PINNED_IR_ID,
@@ -63,7 +65,7 @@ final class IrSimilarityTest extends TestCase
         // algorithm (sha1 → xxh128) and separator policy
         // (NGRAM_SEP is the n-gram bag's own delimiter — IR ids
         // must not ride on it).
-        $id      = (new IrSimilarity())->hash($this->fixture());
+        $id      = (new IrTreeSimilarity())->hash($this->fixture());
         $legacy  = sha1(implode(Delimiters::NGRAM_SEP, ['block(', 'return(', 'db.read:user:id', ')', ')']));
         $sepRide = Hash::of(implode(Delimiters::NGRAM_SEP, ['block(', 'return(', 'db.read:user:id', ')', ')']));
         $this->assertNotSame($legacy, $id, 'sha1 legacy digest must not return');
@@ -72,14 +74,14 @@ final class IrSimilarityTest extends TestCase
 
     public function testHashIsStableForEquivalentTreesAndDistinctForDifferentStreams(): void
     {
-        $sim = new IrSimilarity();
+        $sim = new IrTreeSimilarity();
         $this->assertSame($sim->hash($this->fixture()), $sim->hash($this->fixture()));
         $this->assertNotSame($sim->hash($this->fixture()), $sim->hash($this->variant()));
     }
 
     public function testSimilarityModeOneIsExactUnityForByteIdenticalStreams(): void
     {
-        $this->assertSame(1.0, (new IrSimilarity())->similarity($this->fixture(), $this->fixture()));
+        $this->assertSame(1.0, (new IrTreeSimilarity())->similarity($this->fixture(), $this->fixture()));
     }
 
     public function testSimilarityModeTwoIsMultisetJaccardOverTokenLists(): void
@@ -90,7 +92,7 @@ final class IrSimilarityTest extends TestCase
         // db.read tokens = 6.
         $this->assertSame(
             4 / 6,
-            (new IrSimilarity())->similarity($this->fixture(), $this->variant()),
+            (new IrTreeSimilarity())->similarity($this->fixture(), $this->variant()),
         );
     }
 
@@ -103,6 +105,6 @@ final class IrSimilarityTest extends TestCase
         // payloads still share the structural multiset — block(,
         // return( and the two ")" — so the exact mode-2 value is the
         // hand-computed 4-of-6 fraction, pinned rather than bounded.
-        $this->assertSame(4 / 6, (new IrSimilarity())->similarity($a, $b));
+        $this->assertSame(4 / 6, (new IrTreeSimilarity())->similarity($a, $b));
     }
 }

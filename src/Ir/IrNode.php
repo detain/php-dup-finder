@@ -52,7 +52,7 @@ abstract class IrNode
     /**
      * Short, deterministic identifier for the IR node kind. Used
      * by {@see IrPrinter} to produce a stable token-stream prefix
-     * and by {@see IrSimilarity} for kind-shape comparisons.
+     * and by {@see IrTreeSimilarity} for kind-shape comparisons.
      */
     abstract public function kind(): string;
 
