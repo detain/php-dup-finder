@@ -15,8 +15,11 @@
 #                             tag, branch, or SHA (default: master — see
 #                             docs/RELEASE.md "Current publication status"
 #                             before pinning old tags)
-#   PHPDUP_FAIL_ON_IMPACT   - native CLI total-impact gate: exit 3 when TOTAL
-#                             cluster impact exceeds N (0 = disabled)
+#   PHPDUP_FAIL_ON_IMPACT   - native CLI gate: exit 3 when any single cluster
+#                             impact is >= N (canonical per-cluster maximum
+#                             formula — the shipped GitHub action's
+#                             fail-on-impact input enforces the same rule).
+#                             0 = disabled
 #
 # Once-S14 (php-dup-finder-once-017): the tool is MATERIALIZED into a scratch
 # dir from its pinned source zip (composer install runs inside that tree, so
