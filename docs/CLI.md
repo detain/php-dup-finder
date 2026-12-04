@@ -383,7 +383,8 @@ runs grow the conditional `summary.scope_counts` census (sum identity with
 `summary.clusters`), per-cluster `scope_ladder`, per-member `package`, and
 one CLI trailer line. The audit-side leg of the item — reversing the
 cross-namespace penalty for cross-repo clones — is `--score-mode typed`
-(see *Scoring*): cross-repo clusters skip the >3-namespace penalty and gain
+(see the `--score-mode` row in [Tuning](#tuning)): cross-repo clusters
+skip the >3-namespace penalty and gain
 `+0.05` confidence / `+0.10` safety instead, since one shared helper erases
 N repo-local copies. Every conditional key rides schema 1.8 with no version
 event: unarmed payloads stay byte-identical and the goldens stay frozen.
@@ -901,13 +902,13 @@ Golden and CI legs never arm it). Root config only — per-directory
 (`accepted` sibling posture — a subtree choosing which drift findings
 exist is the same suppression-hazard family, item 4.4).
 
-`src/Cli/OverrideResolver` applies the overrides → data → base rule for the numeric/flat keys
-that share the same precedence (the profile tier reaches the resolver inside
-the data tier, with config-file keys folded over profile values before it
-runs; the table of record is the `$flatKeys`
-list in `src/Cli/ConfigLoader::load()` plus `ConfigLoader::NUMERIC_KEYS` —
-never hard-count it here, the list grows with each flag): `min_block_size`,
-`max_block_size`,
+The profile tier reaches the resolver inside the data
+tier, with config-file keys folded over profile values before it runs; the
+table of record is the `$flatKeys` list in `src/Cli/ConfigLoader::load()`
+plus `ConfigLoader::NUMERIC_KEYS` — never hard-count it here, the list
+grows with each flag. `src/Cli/OverrideResolver` applies the overrides →
+data → base rule for the numeric/flat keys that share the same precedence:
+`min_block_size`, `max_block_size`,
 `normalization_mode`, `similarity_threshold`, `tree_threshold`,
 `min_cluster_impact`, `max_df`, `candidate_budget`, `ngram_size`, `cache_dir`, `parallelism`,
 `workers`, `incremental`, `lazy_ast`, `sort`, `ted_weights`, `scorer`,
@@ -1042,8 +1043,7 @@ Patterns are matched against paths relative to the scan root and are
 | `**` (trailing)    | everything below the preceding directory                             |
 | `*`                | within one path segment (never crosses `/`)                          |
 | `?`                | exactly one character in a segment                                   |
-| `**` mid-segment   | degenerates to `*` (globstar convention) — `**.php` is one segment;  |
-|                    | write `**/*.php` for any depth                                       |
+| `**` mid-segment   | degenerates to `*` (globstar convention) — `**.php` is one segment; write `**/*.php` for any depth |
 
 **Defaults erratum.** The exclude-compiler rewrite promised the nine stock
 default excludes behave "exactly as before" the compiler rewrite. The
