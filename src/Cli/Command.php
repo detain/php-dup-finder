@@ -148,16 +148,23 @@ class Command extends SymfonyCommand
             ->addOption('validate-config', null, InputOption::VALUE_NONE, 'Validate the --config file against the documented schema and exit (no analysis is run)');
 
         // ── Detection tuning ───────────────────────────────────────────────
+        // once-S24 (php-dup-finder-once-047): first-order detection knobs
+        // state their defaults in the help text, interpolated from the live
+        // Config defaults (a pure value build — Config::defaults() touches no
+        // I/O), so the copy can never drift from the code. The belt
+        // ConfigDefaultHelpBeltTest asserts every advertised default
+        // against the same source.
+        $defaults = Config::defaults([]);
         $this
-            ->addOption('min-block-size', null, InputOption::VALUE_REQUIRED, 'Minimum AST node count for a block')
-            ->addOption('mode', null, InputOption::VALUE_REQUIRED, 'Normalization mode: strict|default|aggressive')
-            ->addOption('similarity', null, InputOption::VALUE_REQUIRED, 'Jaccard similarity threshold (0..1)')
-            ->addOption('max-df', null, InputOption::VALUE_REQUIRED, 'Max document-frequency (0..1) for n-grams to be candidate-pair seeds. 0.01 default suits real codebases; bump to ~0.5 for small fixtures.')
+            ->addOption('min-block-size', null, InputOption::VALUE_REQUIRED, 'Minimum AST node count for a block (default: ' . $defaults->minBlockSize . ')')
+            ->addOption('mode', null, InputOption::VALUE_REQUIRED, 'Normalization mode: strict|default|aggressive (default: ' . $defaults->normalizationMode . ')')
+            ->addOption('similarity', null, InputOption::VALUE_REQUIRED, 'Jaccard similarity threshold (0..1) (default: ' . number_format($defaults->similarityThreshold, 2) . ')')
+            ->addOption('max-df', null, InputOption::VALUE_REQUIRED, 'Max document-frequency (0..1) for n-grams to be candidate-pair seeds (default: ' . number_format($defaults->maxDocumentFrequency, 2) . '). This default suits real codebases; bump to ~0.5 for small fixtures.')
             ->addOption('candidate-budget', null, InputOption::VALUE_REQUIRED, 'Safety cap on candidate pairs emitted during clustering. A pathological clone family
-                halts loudly instead of exhausting memory. Default 60,000,000; 0 = unlimited (opts out of the guard). To pass a negative value use the attached form, e.g. --candidate-budget=-1: a bare space-then-dash value is never joined and takes the requires-a-value hint door at exit 2, while the attached negative is refused by the candidate_budget domain check at exit 2.')
-            ->addOption('optional-blocks', null, InputOption::VALUE_REQUIRED, 'Type-3 / "optional segment" detection: on|off (default on). When on, blocks whose statements differ in length but share a common skeleton cluster together with bool $include* params for the absent-from-some-members segments.')
-            ->addOption('optional-blocks-containment', null, InputOption::VALUE_REQUIRED, 'Containment threshold (0..1) for the type-3 fallback path. Default 0.85.')
-            ->addOption('min-impact', null, InputOption::VALUE_REQUIRED, 'Minimum cluster impact to report')
+                halts loudly instead of exhausting memory. Default ' . number_format($defaults->candidateBudget) . '; 0 = unlimited (opts out of the guard). To pass a negative value use the attached form, e.g. --candidate-budget=-1: a bare space-then-dash value is never joined and takes the requires-a-value hint door at exit 2, while the attached negative is refused by the candidate_budget domain check at exit 2.')
+            ->addOption('optional-blocks', null, InputOption::VALUE_REQUIRED, 'Type-3 / "optional segment" detection: on|off (default: ' . ($defaults->optionalBlocksEnabled ? 'on' : 'off') . '). When on, blocks whose statements differ in length but share a common skeleton cluster together with bool $include* params for the absent-from-some-members segments.')
+            ->addOption('optional-blocks-containment', null, InputOption::VALUE_REQUIRED, 'Containment threshold (0..1) for the type-3 fallback path (default: ' . number_format($defaults->optionalBlocksContainment, 2) . ').')
+            ->addOption('min-impact', null, InputOption::VALUE_REQUIRED, 'Minimum cluster impact to report (default: ' . $defaults->minClusterImpact . ')')
             ->addOption('exact-only', null, InputOption::VALUE_NONE, 'Skip near-duplicate detection (faster)')
             ->addOption('kinds', null, InputOption::VALUE_REQUIRED, 'Comma-separated block kinds to include (e.g. method,closure). Default: all of
                 method|function|closure|arrow|if|for|foreach|while|do|try|switch|match. The fold kind script,
@@ -174,7 +181,7 @@ class Command extends SymfonyCommand
             ->addOption('auto-tune', null, InputOption::VALUE_NONE, 'Probe the corpus before analysis and pick min-block-size / max-df / min-impact based on size; --exact-only is forced on for very large trees. The probe counts the tree the run will actually scan (profile and --config excludes applied, exclude_reset honored). Suggestions fill gaps only: a knob explicitly set on the command line, by --profile, or in the --config file is never overwritten, and the printed rationale claims only what was applied.')
             ->addOption('profile', null, InputOption::VALUE_REQUIRED, 'Apply a project profile (' . implode('|', ProfileRegistry::bundled()->listAvailable()) . '|auto) to seed framework-aware excludes + tuning. db-aware-* profiles ship symbol-equivalence packs for various ORMs. "auto" sniffs the scan path for known markers. Explicit CLI flags + --config win over profile values.')
             ->addOption('min-safety', null, InputOption::VALUE_REQUIRED, 'Drop clusters whose refactor-safety score (0..1) is below this threshold. 0 = report all (default).')
-            ->addOption('score-mode', null, InputOption::VALUE_REQUIRED, 'Scoring stance for cross-repo clones: global|per-repo|typed (default global).
+            ->addOption('score-mode', null, InputOption::VALUE_REQUIRED, 'Scoring stance for cross-repo clones: global|per-repo|typed (default: ' . $defaults->scoreMode . '.
                 global = legacy math, byte-identical to every stored baseline. per-repo = the >3-namespaces
                 penalty in confidence/safety is evaluated on the namespace spread within the densest member
                 repo, so a subsystem mirrored across packages is no longer double-penalized for its mirroring.
@@ -182,7 +189,7 @@ class Command extends SymfonyCommand
                 cross-repo clone is the strongest dedup signal: one shared helper erases N repo-local copies).
                 Only clusters with >=2 distinct member repo labels behave differently; everything else scores
                 as before. Equivalently: config key score_mode.')
-            ->addOption('max-hole-coverage', null, InputOption::VALUE_REQUIRED, 'Extraction-quality stance: fraction 0..1 (default 1.0 = rule never fires,
+            ->addOption('max-hole-coverage', null, InputOption::VALUE_REQUIRED, 'Extraction-quality stance: fraction 0..1 (default: ' . number_format($defaults->maxHoleCoverage, 1) . ' = rule never fires,
                 today\'s behavior byte-identical). When a cluster\'s generalized template is MORE than this
                 fraction hole, the report marks it re_expressed and surfaces its longest hole-free statement
                 run (hole_fragment) instead of dressing the wreck up as a clean function. Evidence is
@@ -215,9 +222,9 @@ class Command extends SymfonyCommand
                 form edges weighted by the IR similarity. When the flag is absent the config-file /
                 built-in scorer applies.')
             ->addOption('ir-threshold', null, InputOption::VALUE_REQUIRED, 'IR-tier multiset-Jaccard threshold (0..1). Pairs at or above this score form edges. Default 0.85.')
-            ->addOption('ml-pair-url', null, InputOption::VALUE_REQUIRED, 'External pair-similarity ML sidecar URL. Empty = disabled. When set, the
-                very last clustering tier — runs after structural-hash, AST Jaccard + TED,
-                containment, and IR all reject a pair. Posts a PairFeatures vector to
+            ->addOption('ml-pair-url', null, InputOption::VALUE_REQUIRED, 'External pair-similarity ML sidecar URL. Empty = disabled. When set, a final tier runs
+                after the structural-hash, AST Jaccard + TED, containment, and IR tiers have
+                all rejected a pair. Posts a PairFeatures vector to
                 <URL>/score-pair and accepts pairs at or above --ml-pair-threshold. Returns null
                 on transport failure so unavailability never breaks the run. http(s) only.')
             ->addOption('ml-pair-threshold', null, InputOption::VALUE_REQUIRED, 'Similarity threshold (0..1) for the ML pair tier. Pairs whose model-returned
@@ -307,48 +314,63 @@ class Command extends SymfonyCommand
     }
 
     /**
+     * Shared grouped-help indent (once-S27 / php-dup-finder-once-050):
+     * category headers print at one indent unit and their option lines one
+     * unit deeper.  Both values derive from the same base constant, so a
+     * group can no longer drift a column out of alignment with the others
+     * (Configuration and Interactive / UI used to sit one space left).
+     */
+    private const GROUPED_HELP_INDENT = '  ';
+    private const GROUPED_HELP_ITEM_INDENT = self::GROUPED_HELP_INDENT . self::GROUPED_HELP_INDENT;
+
+    /**
      * Categorized cheat-sheet shown under `Help:` when running --help.
      * Complements Symfony's auto-generated --help option list (which preserves
-     * the addOption() order, so the groups also stay together there).
+     * the addOption() order, so the groups also stay together there).  The
+     * indents come from the shared constants above — never retype them as
+     * literal spaces in this heredoc.
      */
     private function buildGroupedHelp(): string
     {
+        $head = self::GROUPED_HELP_INDENT;
+        $item = self::GROUPED_HELP_ITEM_INDENT;
+
         return <<<HELP
 Options grouped by category:
 
- <comment>Configuration</comment>
-   --config, --validate-config
+{$head}<comment>Configuration</comment>
+{$item}--config, --validate-config
 
-  <comment>Detection tuning</comment>
-    --min-block-size, --mode, --similarity, --max-df, --candidate-budget,
-    --optional-blocks, --optional-blocks-containment,
-    --min-impact, --min-safety, --fail-on-impact, --max-clusters,
-    --score-mode, --max-hole-coverage,
-    --exact-only, --kinds, --auto-tune,
-    --ted-weights, --db-aware, --trinity-collapse, --honor-gitignore, --symbols,
-    --scorer, --ir-threshold,
-    --ml-pair-url, --ml-pair-threshold,
-    --profile
+{$head}<comment>Detection tuning</comment>
+{$item}--min-block-size, --mode, --similarity, --max-df, --candidate-budget,
+{$item}--optional-blocks, --optional-blocks-containment,
+{$item}--min-impact, --min-safety, --fail-on-impact, --max-clusters,
+{$item}--score-mode, --max-hole-coverage,
+{$item}--exact-only, --kinds, --auto-tune,
+{$item}--ted-weights, --db-aware, --trinity-collapse, --honor-gitignore, --symbols,
+{$item}--scorer, --ir-threshold,
+{$item}--ml-pair-url, --ml-pair-threshold,
+{$item}--profile
 
-  <comment>Output / reports</comment>
-    --html, --json, --sarif, --gitlab-sast, --checkstyle,
-    --csv, --prometheus, --timeseries,
-    --graphviz, --plantuml,
-    --refactor-patch, --refactor-tests,
-    --evidence-packs, --audit-md,
-    --diff, --patch, --apply, --dry-run, --limit, --sort, --stats,
-    --summary-only, --clusters, --scope, --scope-labels, --pager, --debug-log, --history
+{$head}<comment>Output / reports</comment>
+{$item}--html, --json, --sarif, --gitlab-sast, --checkstyle,
+{$item}--csv, --prometheus, --timeseries,
+{$item}--graphviz, --plantuml,
+{$item}--refactor-patch, --refactor-tests,
+{$item}--evidence-packs, --audit-md,
+{$item}--diff, --patch, --apply, --dry-run, --limit, --sort, --stats,
+{$item}--summary-only, --clusters, --scope, --scope-labels, --pager, --debug-log, --history
 
-  <comment>CI / Baseline</comment>
-    --baseline, --baseline-out
+{$head}<comment>CI / Baseline</comment>
+{$item}--baseline, --baseline-out
 
-  <comment>Performance / runtime</comment>
-    --workers (-j), --no-cache, --no-incremental, --no-lazy-ast,
-    --max-memory, --low-memory, --stage, --diff-base,
-    --trust-in-root-cache
+{$head}<comment>Performance / runtime</comment>
+{$item}--workers (-j), --no-cache, --no-incremental, --no-lazy-ast,
+{$item}--max-memory, --low-memory, --stage, --diff-base,
+{$item}--trust-in-root-cache
 
- <comment>Interactive / UI</comment>
-   --tui, --plain, --theme, --watch
+{$head}<comment>Interactive / UI</comment>
+{$item}--tui, --plain, --theme, --watch
 
 Run <info>phpdup --help</info> for full descriptions of each option.
 HELP;
