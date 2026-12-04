@@ -32,7 +32,12 @@ use Phpdup\Util\Framing;
  *  - **Private file mode.** Fresh dirs are 0700 and blobs are written
  *    0600: a cached AST embeds every string literal of the scanned
  *    source, so on a shared runner group-readable cache files leak
- *    secrets and enable cross-user poisoning (engine-020).
+ *    secrets and enable cross-user poisoning (engine-020). Since
+ *    engine-S23 (engine-025) the lockdown lands on a pid-scoped temp
+ *    that is published by rename, so a blob is never visible at its
+ *    final name under the umask mode, and a rewrite is atomic — a
+ *    concurrent reader sees the old entry or the new one, never a torn
+ *    frame.
  *  - **Counted write failures** (once-S52, php-dup-finder-once-120).
  *    A failed {@see self::write()} still returns false and the stores
  *    still answer it silently — "a cache must never abort a run" — but
@@ -137,18 +142,55 @@ final class CacheBlob
         return substr($blob, $start);
     }
 
-    /** Write a framed payload and lock the file down to owner-only. */
+    /**
+     * Write a framed payload atomically, published at owner-only mode.
+     *
+     * engine-S23 (engine-025): the bytes land on a pid-scoped temp name
+     * beside the target, take their 0600 lockdown through
+     * {@see self::lockMode()} while still invisible under the final
+     * name, and are published by one rename. The previous shape created
+     * the final file at the umask mode and tightened it after — a
+     * create-then-tighten window in which a shared-runner peer could
+     * read a blob that was meant to be private — and it rewrote an
+     * existing entry in place, so a reader racing a refresh could open
+     * the truncate-then-fill middle and unframe a torn blob to null.
+     * tmp+chmod+rename closes both: a concurrent reader on the target
+     * path resolves the old inode or the new one, never a half state,
+     * and a second write replaces the entry without ever reopening it
+     * (even over a destination mode that would refuse an in-place
+     * write). This is the proven discipline of
+     * {@see \Phpdup\Ml\LlmPackCache::put()} and HistoryCache's
+     * writeJson arm, now applied to the venue itself.
+     *
+     * The bool contract is unchanged: false = the entry did not land
+     * (temp write or rename refused — both counted per once-S52); a
+     * refused mode lockdown stays true (the bytes did land) and is
+     * counted per once-S89. Every failure path unlinks its temp, so a
+     * refused write leaves no `.<pid>.tmp` litter behind.
+     */
     public static function write(string $file, string $payload): bool
     {
-        if (@file_put_contents($file, self::frame($payload), LOCK_EX) === false) {
+        $tmp = $file . '.' . getmypid() . '.tmp';
+        if (@file_put_contents($tmp, self::frame($payload)) === false) {
             // once-S52: the false return stays the caller's business,
             // but the swallow is counted — see self::$writeFailures.
             self::noteWriteFailure();
+            @unlink($tmp); // the failed open may still have created it
             return false;
         }
         // once-S89 (php-dup-finder-once-198): the mode leg rides the
-        // shared lockdown venue — a refused chmod counted, never silent.
-        self::lockMode($file);
+        // shared lockdown venue — a refused chmod counted, never
+        // silent — and it runs on the temp BEFORE publication, which is
+        // exactly the window engine-025 closes.
+        self::lockMode($tmp);
+        if (!@rename($tmp, $file)) {
+            // Directory refuses the publish, or the final name is not a
+            // replaceable file: the entry did not land — count, sweep
+            // the temp, and answer false like any other refused write.
+            self::noteWriteFailure();
+            @unlink($tmp);
+            return false;
+        }
         return true;
     }
 
@@ -170,9 +212,10 @@ final class CacheBlob
      * Lock a freshly written cache blob down to owner-only 0600.
      *
      * The one spelling of the privacy leg for the whole disk-cache
-     * family (once-S89): {@see self::write()}, the hand-rolled framed
-     * arms of IndexStore/ClusterCache, and the tmp-before-rename arms
-     * of LlmPackCache/HistoryCache all land their blobs through here.
+     * family (once-S89): {@see self::write()} — since engine-S23 itself
+     * a tmp-before-rename arm — the hand-rolled framed arms of
+     * IndexStore/ClusterCache, and the tmp-before-rename arms of
+     * LlmPackCache/HistoryCache all land their blobs through here.
      * A refused chmod does not abort anything — a cache must never
      * break a run, and the bytes did land — but it can leave the entry
      * group/world-readable, exactly the leak the 0600 posture exists

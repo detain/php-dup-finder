@@ -13,6 +13,15 @@ use PHPUnit\Framework\TestCase;
  * buffered bytes — a planted blob past {@see CacheBlob::MAX_BLOB_BYTES}
  * is refused without allocating it, mirroring how the forked-wire drain
  * (Framing/WorkerPool) refuses an announced length before buffering.
+ *
+ * engine-S23 (engine-025): write() publishes atomically — the bytes land
+ * on a pid-scoped temp, take the 0600 lockdown while still unnamed at
+ * the final path, and arrive by one rename. The pins below drive each
+ * leg of that contract: private landing with no temp litter, replace-
+ * without-reopen (a sealed 0400 target would catch the old in-place
+ * write), the mode leg provably running BEFORE publication, a forked
+ * concurrent reader that must never observe a torn frame, and the
+ * refused-publish arm keeping the family's once-S52 count law.
  */
 final class CacheBlobTest extends TestCase
 {
@@ -27,7 +36,10 @@ final class CacheBlobTest extends TestCase
     protected function tearDown(): void
     {
         foreach (glob($this->dir . '/*') ?: [] as $f) {
-            unlink($f);
+            // engine-S23: the refused-publish pin parks a DIRECTORY at a
+            // final name the sweep must also clear (unlink on a dir is a
+            // warning, and failOnWarning would turn cleanup into a red).
+            is_dir($f) ? rmdir($f) : unlink($f);
         }
         @rmdir($this->dir);
     }
@@ -108,5 +120,150 @@ final class CacheBlobTest extends TestCase
     public function testMissingFileStillReturnsNull(): void
     {
         self::assertNull(CacheBlob::read($this->dir . '/absent.cache'));
+    }
+
+    // ------------------------------------------------------------------
+    // engine-S23 (engine-025): atomic tmp+chmod 0600+rename publication
+    // ------------------------------------------------------------------
+
+    public function testFreshWriteLandsOwnerOnlyAndConsumesItsTemp(): void
+    {
+        $file = $this->dir . '/fresh.cache';
+        $before = CacheBlob::writeFailures();
+
+        self::assertTrue(CacheBlob::write($file, 'atomic-payload'));
+        clearstatcache(true, $file);
+        self::assertSame(0o600, fileperms($file) & 0o777,
+            'the entry lands private — the rename carries the temp\'s lockdown to the final name');
+        self::assertSame('atomic-payload', CacheBlob::read($file), 'frame bytes are untouched by the publish shape');
+        self::assertSame([], glob($this->dir . '/*.tmp'),
+            'no .<pid>.tmp survives a published write (nor may a rename refuse silently)');
+        self::assertSame($before, CacheBlob::writeFailures(),
+            'a landed write costs nothing on the family counter');
+    }
+
+    public function testSecondWriteReplacesWithoutOpeningExistingTarget(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('root bypasses DAC: an in-place reopen of a 0400 file would succeed');
+        }
+        $file = $this->dir . '/replace.cache';
+        self::assertTrue(CacheBlob::write($file, 'v1'));
+
+        // Seal the target: owner-read-only. The pre-S23 shape opened the
+        // FINAL name to write it — EACCES here, false, red. tmp+rename
+        // publishes over a sealed file without ever touching its inode,
+        // which is exactly "replace atomically, no reopen".
+        self::assertTrue(chmod($file, 0o400));
+
+        self::assertTrue(CacheBlob::write($file, 'v2'),
+            'the second write must replace by rename, not reopen the old entry');
+        clearstatcache(true, $file);
+        self::assertSame('v2', CacheBlob::read($file));
+        self::assertSame(0o600, fileperms($file) & 0o777,
+            'the replacement is private on arrival — never world-readable between the legs');
+        self::assertSame(1, (int) stat($file)['nlink'],
+            'the published entry is one inode, not a link pile');
+        self::assertSame([], glob($this->dir . '/*.tmp'));
+    }
+
+    /**
+     * The engine-025 window itself, driven through the S89 seam: the mode
+     * leg must run while the blob is STILL unnamed at its final path. A
+     * mutation that chmods after the rename — or locks the final path
+     * directly — reddens the in-seam existence assertion or the shape
+     * checks below, without needing a peer process to lose the race.
+     */
+    public function testModeLegRunsBeforeTheEntryBecomesVisible(): void
+    {
+        $file = $this->dir . '/window.cache';
+        /** @var list<string> $locked */
+        $locked = [];
+        CacheBlob::$chmodSeam = static function (string $target) use (&$locked, $file): bool {
+            $locked[] = $target;
+            self::assertFalse(is_file($file),
+                'the privacy leg must run BEFORE the entry exists at its final name (engine-025)');
+            return true; // the leg "succeeds" — the seam only observes geometry
+        };
+        try {
+            self::assertTrue(CacheBlob::write($file, 'p'));
+        } finally {
+            CacheBlob::$chmodSeam = null;
+        }
+        self::assertCount(1, $locked, 'exactly one mode leg ran for one write');
+        self::assertStringEndsWith('.tmp', $locked[0],
+            'the leg runs on the pid-scoped temp, not the published name');
+        self::assertNotSame($file, $locked[0]);
+        self::assertSame([], glob($this->dir . '/*.tmp'),
+            'the temp is consumed by the rename even when the chmod leg was simulated');
+    }
+
+    public function testRefusedPublishCountsAndSweepsItsTemp(): void
+    {
+        // Park a DIRECTORY at the final name: rename(file → dir) is
+        // refused (EISDIR) after the temp landed — the third failure
+        // shape of the new arm, and it must obey the once-S52 count law
+        // like any other refused write, leaving no litter.
+        $target = $this->dir . '/taken.cache';
+        self::assertTrue(mkdir($target));
+        $before = CacheBlob::writeFailures();
+
+        self::assertFalse(CacheBlob::write($target, 'p'),
+            'a publish the filesystem refuses is a failed write — the bool contract stands');
+        self::assertSame($before + 1, CacheBlob::writeFailures(),
+            'the refused rename counts exactly once (no double-count with the mode leg)');
+        self::assertSame([], glob($this->dir . '/*.tmp'),
+            'the refused publish sweeps its temp');
+    }
+
+    public function testConcurrentReaderSeesOldOrNewNeverTorn(): void
+    {
+        if (!function_exists('pcntl_fork') || !function_exists('pcntl_waitpid')) {
+            $this->markTestSkipped('torn-frame witness requires pcntl_fork/pcntl_waitpid');
+        }
+        $file  = $this->dir . '/race.cache';
+        $stop  = $this->dir . '/race.stop';
+        // Two distinct full frames: an in-place rewrite truncates the
+        // final name, so a racing reader unframes a short prefix or an
+        // empty file to null — that is the tear the rename publish
+        // structurally cannot produce.
+        $alpha = str_repeat('A', 256 * 1024);
+        $beta  = str_repeat('B', 256 * 1024);
+        self::assertTrue(CacheBlob::write($file, $alpha));
+
+        $pid = pcntl_fork();
+        self::assertNotSame(-1, $pid, 'pcntl_fork failed — the contract cannot be observed');
+        if ($pid === 0) {
+            // Child: hammer the target with reads until the writer stops
+            // AND a floor of samples has landed (no vacuous early exit).
+            $torn = 0;
+            $samples = 0;
+            for ($i = 0; $i < 200000; $i++) {
+                $seen = CacheBlob::read($file);
+                $samples++;
+                if ($seen !== $alpha && $seen !== $beta) {
+                    $torn++;
+                }
+                if ($samples >= 40 && is_file($stop)) {
+                    break;
+                }
+            }
+            exit($torn > 0 ? 1 : ($samples >= 40 ? 0 : 2));
+        }
+
+        for ($i = 0; $i < 40; $i++) {
+            self::assertTrue(CacheBlob::write($file, $i % 2 === 0 ? $beta : $alpha));
+        }
+        self::assertIsInt(file_put_contents($stop, 'done'));
+
+        $status = 0;
+        self::assertNotFalse(pcntl_waitpid($pid, $status), 'child wait failed');
+        self::assertSame(
+            0,
+            pcntl_wexitstatus($status),
+            'a reader racing 40 refreshes observed a frame that is neither the old nor the new blob '
+            . '(exit 1 = torn read, exit 2 = too few samples)',
+        );
+        self::assertSame([], glob($this->dir . '/*.tmp'));
     }
 }
