@@ -571,6 +571,8 @@ final class ServeCommand extends SymfonyCommand
         // The loopback default carries the tokenless posture; "local" has
         // always meant every user on this machine, and silence about it
         // was the finding. Say so loudly once, then serve as documented.
+        // once-S49 (once-116): an empty --serve-root is a second exposure
+        // and gets named even behind --token — the notice keys on posture.
         $notice = self::tokenlessExposureNotice($token, $serveRoot);
         if ($notice !== '') {
             $output->writeln("<comment>phpdup serve:</comment> {$notice}");
@@ -1888,25 +1890,42 @@ final class ServeCommand extends SymfonyCommand
     }
 
     /**
-     * The startup warning text for a tokenless bind (once-S71) — pure, so
-     * the exact sentence is unit-pinned and docs/SERVER.md can quote it
-     * verbatim. Returns '' when a token is set (there is nothing to warn
-     * about: every route then answers 401 to unauthenticated callers).
+     * The startup exposure notice (once-S71; widened by once-S49) — pure,
+     * so the exact sentences are unit-pinned and docs/SERVER.md can quote
+     * them verbatim. It keys on the server's POSTURE, not on token
+     * presence: the text is silent ONLY when the bind is both authenticated
+     * (a real `--token`) and confined (a non-empty `--serve-root`).
      *
-     * The honesty the finding asked for: "keep it local" historically
-     * meant "reachable by every user on this machine", and an empty
-     * `--serve-root` disables path confinement entirely, so that arm is
-     * named differently instead of claiming a confine that is not there.
+     * The honesty the findings asked for comes in two arms:
+     * - tokenless (once-S71): "keep it local" historically meant "reachable
+     *   by every user on this machine" — unauthenticated reach is named;
+     * - tokened-but-unconfined (once-S49, once-116): an empty `--serve-root`
+     *   disables path confinement for EVERY caller, so `--bind-public
+     *   --token X --serve-root ''` lets any token holder scan any path this
+     *   uid can read. A token authenticates; it does not confine — and the
+     *   old early-exit on token presence booted exactly that posture in
+     *   silence, which is the bug this step closes.
+     *
+     * The method name stays `tokenlessExposureNotice` because docs/SERVER.md
+     * and the sweep/startup source-order pins reference it verbatim.
      */
     public static function tokenlessExposureNotice(?string $token, string $serveRoot): string
     {
-        if ($token !== null && $token !== '') {
+        $tokened = $token !== null && $token !== '';
+        if ($tokened && $serveRoot !== '') {
             return '';
         }
 
         $confine = $serveRoot === ''
             ? 'scans are NOT confined (--serve-root is empty: any path this uid can read is scannable)'
             : 'scans are confined to serve root ' . $serveRoot;
+
+        if ($tokened) {
+            return 'SECURITY: serving with --token but an empty --serve-root — the token '
+                . 'authenticates callers, it does not limit what they scan: ' . $confine . '. '
+                . 'Pass a non-empty --serve-root to keep scans inside one tree. See '
+                . 'docs/SERVER.md, "Security".';
+        }
 
         return 'SECURITY: serving without --token — every user on this machine can reach this '
             . 'server unauthenticated (loopback confines the network, not the other users). '
