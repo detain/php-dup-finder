@@ -800,9 +800,12 @@ final class BlockAstLoader
      * The relocated-degrade notes recorded so far (engine-040 half A):
      * one line per starved member the escalation sweep skipped — kind,
      * hinted range and the twin arithmetic that starved it included, in
-     * the skipNotes posture: collected here, surfaced by the run layer
-     * (the RefactorStage → DebugLogger/stderr wiring is a separate lane's
-     * row). Plain strings; they never ride a worker wire.
+     * the skipNotes posture: collected here, surfaced by the run layer.
+     * once-S07 landed that surface: RefactorStage drains this list into
+     * $state->scanNotes right after rebaseClusters() (the only mint site),
+     * so every drop rides the run's scan-notes carrier into
+     * summary.scan_notes; the DebugLogger/stderr wiring remains a separate
+     * lane's row. Plain strings; they never ride a worker wire.
      *
      * @return list<string>
      */

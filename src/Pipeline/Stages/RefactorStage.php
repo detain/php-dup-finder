@@ -119,6 +119,24 @@ final class RefactorStage implements CooperativeStageInterface
         }
         $loader?->rebaseClusters($state->clusters, $state->blocks);
 
+        // once-S07 (php-dup-finder-once-023): the drain that makes the
+        // engine-040 half-A promise real. Until now the relocated-degrade
+        // notes existed only on the loader (relocationDegrades() had zero
+        // consumers outside the class), so a starved member vanished from
+        // the run silently while --apply wrote the cluster around the hole
+        // it named. The sweep's drops now ride the run's scan-notes carrier
+        // — the once-S37 channel the FileScanner skip notes already travel
+        // on, surfaced by ReportStage into summary.scan_notes — so the
+        // poison stays named on every surface, serial and fork alike.
+        // The drain sits BEFORE the serial/fork split on purpose:
+        // rebaseClusters() is the ONLY mint site of these notes and it ran
+        // on the parent above (children inherit fresh ranges and mint
+        // none), so both paths drain the same list exactly once. Plain
+        // strings; they never ride a worker wire (Socketpair law).
+        foreach ($loader?->relocationDegrades() ?? [] as $note) {
+            $state->scanNotes[] = $note;
+        }
+
         if ($useParallel) {
             yield from $this->iterParallel($state, $loader, $workers, $total);
         } else {

@@ -22,6 +22,8 @@ use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\Stages\ScanningStage;
 use Phpdup\Pipeline\Stages\PreprocessStage;
 use Phpdup\Pipeline\Stages\ClusterStage;
+use Phpdup\Pipeline\Stages\RefactorStage;
+use Phpdup\Pipeline\Stages\ReportStage;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\NullOutput;
@@ -587,6 +589,74 @@ final class BlockAstLoaderTest extends TestCase
         self::assertStringContainsString('2 stale member(s), 0 live content twin(s)', $notes[0]);
         self::assertSame(2, $loader->rebaseStats()['degrades']);
         self::assertSame(1, $loader->rebaseStats()['keys'], 'one key swept, once');
+    }
+
+    /**
+     * once-S07 (finding once-023): the relocated-degrade seam has a real
+     * consumer OUTSIDE the defining class. Warm-replay geometry (stale
+     * hints, one starved ghost member) driven through the RUN layer:
+     * RefactorStage's sweep skips the ghost with a note, and the note now
+     * rides $state->scanNotes — the once-S37 carrier ReportStage threads
+     * into the report payload (summary.scan_notes). Before this row the
+     * note died in-process and the degraded member vanished silently from
+     * the --apply surface. A cold (fresh-scan) run never arms the sweep
+     * and never rides the seam — the zero-move posture holds.
+     */
+    public function testStageSeamSurfacesDegradeNoteThroughScanNotesCarrier(): void
+    {
+        $file = $this->write('s07-drain.php', self::decoyGeometry());
+        $pair = $this->decoyMembers($file);
+        $this->mintHashes($file, $pair[0], $pair[1]);
+        $ghost = clone $pair[1];                    // third member, no live twin
+        foreach ([$pair[0], $pair[1], $ghost] as $b) {
+            $b->unloadAst();
+        }
+        $this->deleteFileLines($file, 6, 10);       // live truths [6,9] + [14,17]
+
+        $cluster = new Cluster('Fs07drain0000001', [$pair[0], $pair[1], $ghost], 1.0, true);
+
+        $state = new PipelineState(Config::defaults([$file]));
+        $state->files = [$file];
+        $state->clusters = [$cluster];
+        $state->clustersReplayed = true;            // warm replay keeps the sweep armed
+
+        (new RefactorStage(useCache: false))->run($state, new NullOutput());
+
+        self::assertSame([$pair[0], $pair[1]], $cluster->members, 'the ghost degraded before the stage ran on');
+        $notes = array_values(array_filter(
+            $state->scanNotes,
+            static fn (string $n): bool => str_contains($n, 'relocated-degrade'),
+        ));
+        self::assertCount(1, $notes, 'the sweep note rides the run scan-notes carrier');
+        self::assertStringContainsString('hinted range 24-27', $notes[0]);
+
+        // Same carrier leg the scanner notes ride (once-S37 / the seam
+        // pinned at FileScannerTest::testS37Fix1WiredCarriersReachReportLayer):
+        // ReportStage threads state->scanNotes unchanged into the payload.
+        (new ReportStage(limit: 50, showStats: false))->run($state, new NullOutput());
+        self::assertNotNull($state->report);
+        $payload = array_values(array_filter(
+            $state->report->scanNotes,
+            static fn (string $n): bool => str_contains($n, 'relocated-degrade'),
+        ));
+        self::assertSame($notes, $payload, 'the degrade note reaches the report on the same carrier');
+    }
+
+    /** once-S07 zero-move pin: a cold run never drains anything onto the carrier. */
+    public function testFreshScanStageRunAddsNoCarrierNotes(): void
+    {
+        $file = $this->write('s07-cold.php', self::decoyGeometry());
+        $pair = $this->decoyMembers($file);
+        $this->mintHashes($file, $pair[0], $pair[1]);
+
+        $cluster = new Cluster('Fs07cold00000001', $pair, 1.0, true);
+
+        $state = new PipelineState(Config::defaults([$file]));
+        $state->clusters = [$cluster];
+
+        (new RefactorStage(useCache: false))->run($state, new NullOutput());
+
+        self::assertSame([], $state->scanNotes, 'trustFreshScan switches the sweep (and its notes) off — the carrier stays clean');
     }
 
     /**
