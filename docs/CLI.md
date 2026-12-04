@@ -60,7 +60,7 @@ for the full JSON-Schema-compatible spec.
 | `--fail-on-impact N`                       | `0` (off)      | CI gate: exit code 3 when any single cluster's impact (removable duplicated lines, item 6.2) is ≥ N — the per-cluster maximum, compared `>=` (canonical formula unified at once-S15: the shipped GitHub action's `fail-on-impact` input enforces the identical rule on the same JSON report). 0 = disabled. |
 | `--max-clusters N`                         | `0` (off)      | CI gate: exit code 3 when cluster count exceeds N. 0 = disabled. |
 | `--exact-only`                             | off            | Skip the near-duplicate phase. Emits only canonical-hash-equal clusters (~6× faster on large corpora). |
-| `--kinds K1,K2,...`                        | all            | Comma-separated block kinds to extract. Allowed: `function`, `method`, `closure`, `arrow`, `if`, `for`, `foreach`, `while`, `do`, `try`, `switch`, `match`, plus `script` (top-level statement folds — OPT-IN ONLY, never part of the implicit "all"; script clusters cannot be `--apply`-ed yet), plus `fragment` (item 2.1: contiguous 3..40-statement runs mined from every executable statement list — function bodies, loop and branch bodies, and the script buckets — the cross-declaration "these statements repeat" finding; also OPT-IN ONLY, also detection-only in v1 under the same typed refusal), plus `class` (item 2.3: named class/interface/trait/enum declarations fingerprinted by their member skeleton — name-blanked, literals folded — so same-shape-different-name pairs cluster as declaration twins and shared-shape families; JSON class clusters carry a conditional `class_shape` verdict table: per shared method the distinct strict/fold hash counts decide identical-in-all vs parameterizable vs divergent, the base-class proposal; third never-implicit kind, detection-only in v1 under the same typed refusal), plus `html_script` (item 7.2b: inline `<script>` content windows of templates, scanned on the raw-text surface — the fold carries the full mixed sequence: raw-HTML runs as position-marked sentinel members and real PHP statements between `?>`/`<?php` escapes ride as real Nodes, so identical JS clusters across different HTML chrome (the item's point); `language='text/babel'` variants are ordinary windows; external `src=` scripts mint no window, unclosed windows are discarded (v1 law); the fourth never-implicit kind, detection-only in v1 under the same typed refusal — the loader re-derives folds positionally), plus `text` (item 7.1: the native token tier — non-PHP files the profile roster speaks (.js/.mjs/.cjs/.jsx/.ts/.tsx/.json/.tpl/.twig/.yaml/.yml/.sh/.bash/.zsh/.css/.scss/.html) are lexed loosely, identifiers/numbers/strings blanked, and k-token windows shared across files are extended to maximal runs; each run becomes a `text` block carrying the blanked token fold as its raw-text evidence — the fifth never-implicit kind, and the only one that widens the SCANNER: the second admission gate opens only when a ROOT roster names `text` (`--kinds` or root config; a per-directory `.phpdup.json` naming it is refused loudly because the tier arms run-wide), so default runs stay byte-identical and still never see a `.js` file. Type-1/type-2 only, the doc's claim: renamed JS twins, template twins and copied workflow YAML fuse in the exact-hash tier (identical blanked runs share one structuralHash) and near-runs ride the shared-bag jaccard tier; `text` clusters are report evidence only — no PHP exists inside a fold, so `--apply` and `--refactor-patch` refuse them (typed exit 1), while text rendering (`--patch`/`--diff`) stays allowed). Not selectable: `window` — the synthetic marker item 1.2's extraction puts on statement windows cut from oversized bodies; AST-addressing surfaces (`--apply`, refactor patches, loader relocation) refuse those clusters with a typed error. |
+| `--kinds K1,K2,...`                        | all            | Comma-separated block kinds to extract. The implicit "all" is the twelve traversable kinds (`function`, `method`, `closure`, `arrow`, `if`, `for`, `foreach`, `while`, `do`, `try`, `switch`, `match`). Five further kinds — `script`, `fragment`, `class`, `html_script`, `text` — are OPT-IN ONLY, never implicit, detection-only in v1 under typed apply/patch refusals; `window` is never selectable. Full per-kind semantics, opt-in laws and refusal postures: see [Block kinds](#block-kinds). |
 | `--auto-tune`                            | off            | Probe the corpus before analysis and pick `min-block-size`/`max-df`/`min-impact` based on its size; `--exact-only` is forced on for very large trees. The probe counts the tree the run will actually scan (profile and `--config` excludes applied, `exclude_reset` honored). Suggestions fill gaps only: a knob explicitly set on the command line, by `--profile`, or in the `--config` file is never overwritten, and the printed rationale claims only what was applied. |
 | `--max-memory MB`                          | `0` (off)      | Soft RSS ceiling. When peak RSS exceeds this mid-pipeline, phpdup logs a warning and suggests `--exact-only`. Non-integer values are fatal (exit 2) — garbage no longer silences the ceiling. |
 | `--optional-blocks on\|off`                | `on`           | Type-3 / "optional segment" detection master switch. See [Optional-segment LCS](tutorials/anti-unification-deep-dive.md#3-optional-segment-lcs) in the deep-dive. |
@@ -79,6 +79,68 @@ for the full JSON-Schema-compatible spec.
 | `--score-mode MODE`                        | `global`       | Scoring stance for cross-repo clones: `global` \| `per-repo` \| `typed`. `global` runs the legacy confidence/safety math byte-identically (every golden, baseline and gate history is stable under it). `per-repo` evaluates the ">3 namespaces" penalty on the namespace spread within the densest member repo, so a subsystem mirrored across packages is no longer double-penalized for its mirroring. `typed` (audit posture) replaces that penalty for cross-repo clusters with an inverse bonus (+0.05 confidence / +0.10 safety): one shared helper erases N repo-local copies. Single-repo clusters score identically under every mode. Repo labels come from the scan roots — analyze multiple repositories by passing one path per repo. Root config only — per-directory `.phpdup.json` files carrying this key fail the load. |
 | `--max-hole-coverage N`                    | `1.0`          | Extraction-quality stance: when a cluster's generalized template is MORE than this fraction (`0..1`) hole, the report marks it `re_expressed` and surfaces its longest hole-free statement run (`hole_fragment`) instead of letting a hole-riddled signature pass as a clean abstraction. Default `1.0` disables the rule — coverage can never exceed it, so every historical report is byte-identical. Evidence is annotated, never dropped. Root config only, like `max_ted_size`. |
 | `--profile NAME`                           | —              | Apply a project profile (`laravel`, `symfony`, `drupal`, `wordpress`, `myadmin`, `generic`, `db-aware-aura`, `db-aware-atlas`, `db-aware-cake`, `db-aware-codeigniter`, `db-aware-couchbase`, `db-aware-couchdb`, `db-aware-cycle`, `db-aware-dibi`, `db-aware-doctrine`, `db-aware-easydb`, `db-aware-elasticsearch`, `db-aware-idiorm`, `db-aware-influxdb`, `db-aware-illuminate`, `db-aware-laminas`, `db-aware-laravel`, `db-aware-medoo`, `db-aware-mongodb`, `db-aware-myadmin`, `db-aware-myadmin-orm`, `db-aware-neo4j`, `db-aware-phalcon`, `db-aware-phpactiverecord`, `db-aware-pixie`, `db-aware-propel`, `db-aware-redis`, `db-aware-redbean`, `db-aware-thinkorm`, `db-aware-yii`, or `auto`). Project profiles seed framework-aware excludes + tuning; `db-aware-*` profiles ship symbol-equivalence packs that extend the stock DB registry with framework-specific call shapes. Explicit CLI flags + `--config` win over profile values: the profile is the documented intermediate tier — `Config` defaults < profile < config file < CLI flags (see [Configuration precedence](#configuration-precedence)); a shadowed key is announced by a load note. |
+
+### Block kinds
+
+Detail for `--kinds` (the options table carries only the summary). The implicit
+`all` selects the twelve traversable kinds: `function`, `method`, `closure`,
+`arrow`, `if`, `for`, `foreach`, `while`, `do`, `try`, `switch`, `match` —
+everything in `Phpdup\Extraction\BlockExtractor::ALL_KINDS` except the five
+kinds below. Each of those five is OPT-IN ONLY — never part of the implicit
+`all`, because each changes what clustering sees — and each is detection-only
+in v1, refused with a typed error by the AST-addressing apply surfaces
+(`--apply` and `--refactor-patch`; the individual clauses state the exact
+shape).
+
+- `script` (item 1.3) — top-level statement folds. Script clusters cannot be
+  `--apply`-ed yet.
+- `fragment` (item 2.1) — contiguous 3..40-statement runs mined from every
+  executable statement list — function bodies, loop and branch bodies, and
+  the script buckets — the cross-declaration "these statements repeat"
+  finding; also OPT-IN ONLY, also detection-only in v1 under the same typed
+  refusal.
+- `class` (item 2.3) — named class/interface/trait/enum declarations
+  fingerprinted by their member skeleton — name-blanked, literals folded —
+  so same-shape-different-name pairs cluster as declaration twins and
+  shared-shape families. JSON class clusters carry a conditional
+  `class_shape` verdict table: per shared method the distinct strict/fold
+  hash counts decide identical-in-all vs parameterizable vs divergent, the
+  base-class proposal. Third never-implicit kind, detection-only in v1 under
+  the same typed refusal.
+- `html_script` (item 7.2b) — inline `<script>` content windows of
+  templates, scanned on the raw-text surface. The fold carries the full
+  mixed sequence: raw-HTML runs as position-marked sentinel members and
+  real PHP statements between `?>`/`<?php` escapes ride as real Nodes, so
+  identical JS clusters across different HTML chrome (the item's point).
+  `language='text/babel'` variants are ordinary windows; external `src=`
+  scripts mint no window, unclosed windows are discarded (v1 law). The
+  fourth never-implicit kind, detection-only in v1 under the same typed
+  refusal — the loader re-derives folds positionally.
+- `text` (item 7.1) — the native token tier. Non-PHP files the profile
+  roster speaks (.js/.mjs/.cjs/.jsx/.ts/.tsx/.json/.tpl/.twig/.yaml/.yml/
+  .sh/.bash/.zsh/.css/.scss/.html) are lexed loosely, identifiers/numbers/
+  strings blanked, and k-token windows shared across files are extended to
+  maximal runs; each run becomes a `text` block carrying the blanked token
+  fold as its raw-text evidence. The fifth never-implicit kind, and the
+  only one that widens the SCANNER: the second admission gate opens only
+  when a ROOT roster names `text` (`--kinds` or root config; a
+  per-directory `.phpdup.json` naming it is refused loudly because the tier
+  arms run-wide), so default runs stay byte-identical and still never see a
+  `.js` file. Type-1/type-2 only, the doc's claim: renamed JS twins,
+  template twins and copied workflow YAML fuse in the exact-hash tier
+  (identical blanked runs share one structuralHash) and near-runs ride the
+  shared-bag jaccard tier. `text` clusters are report evidence only — no
+  PHP exists inside a fold, so `--apply` and `--refactor-patch` refuse them
+  (typed exit 1), while text rendering (`--patch`/`--diff`) stays allowed.
+
+Not selectable: `window` — the synthetic marker item 1.2's extraction puts on
+statement windows cut from oversized bodies; AST-addressing surfaces
+(`--apply`, refactor patches, loader relocation) refuse those clusters with a
+typed error.
+
+For the config-side channels of the same roster see the `allowed_kinds`
+precedence-chain row under [Configuration precedence](#configuration-precedence)
+and the `kinds` field row under [Field reference](#field-reference).
 
 ### Output
 
