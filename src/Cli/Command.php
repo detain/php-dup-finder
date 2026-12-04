@@ -2301,11 +2301,10 @@ HELP;
         $loop    = \React\EventLoop\Loop::get();
         $program = $tuiRunner->makeProgram($model, useAltScreen: true, loop: $loop);
 
-        // Build a FileWatcher for the scan root. We need only the first path
-        // for now (multi-root support would need one watcher per path).
-        $scanRoot = $config->paths[0] ?? getcwd();
-        $logger = new ConsoleLogger($output);
-        $fileWatcher = new FileWatcher($logger, $scanRoot, 1.5);
+        // Build a FileWatcher for the scan root UNDER THE PIPELINE'S OWN
+        // exclude view (once-S05 / php-dup-finder-once-021 — the cure and
+        // its reasoning live in makeTuiFileWatcher() below).
+        $fileWatcher = $this->makeTuiFileWatcher($config, $output, $loop);
 
         // Rebase the watcher snapshot whenever the model completes a run.
         $reload = 0;
@@ -2332,6 +2331,54 @@ HELP;
         // second press reaps children and exits 130 now; the signal
         // environment returns to as-found before this method returns.
         return $tuiRunner->runWatchProgram($program, $model, $loop);
+    }
+
+    /**
+     * once-S05 (php-dup-finder-once-021): construction seam for the TUI
+     * watch leg's FileWatcher — the watcher is born under the SAME exclude
+     * view the pipeline scans with.
+     *
+     * Before this seam the leg built a glob-free watcher while its post-run
+     * rebase seeds the pipeline's exclude-shaped file list
+     * (syncFromFileList). Every excluded PHP file — the whole vendor/ tree
+     * under the defaults — sat outside that seed, so the next poll tick
+     * enumerated it as phantom "created" and dispatched a re-analysis; the
+     * dispatch re-seeded, and the storm sustained itself every 1.5 s.
+     * WatchRunner.cure reaches for applyExcludes() at each dispatch because
+     * its watcher starts before the first state exists; this leg knows
+     * $config before the watcher starts, so the view rides the 7th ctor
+     * argument instead and the constructor-vs-seed views match from tick
+     * one. FileWatcher's consistency docblocks (class header,
+     * syncFromFileList) describe exactly this failure — they stay as the
+     * law they enforce.
+     *
+     * $loop and $backend are pass-through test seams: production hands the
+     * program's own loop (React's Loop::get() — the value FileWatcher
+     * would default to anyway) and leaves the backend at AUTO, byte-for-
+     * byte the pre-step construction; the once-S05 pins substitute a fire-
+     * by-hand loop + BACKEND_POLL for deterministic flushes.
+     */
+    private function makeTuiFileWatcher(
+        Config $config,
+        OutputInterface $output,
+        ?\React\EventLoop\LoopInterface $loop = null,
+        string $backend = FileWatcher::BACKEND_AUTO,
+    ): FileWatcher {
+        // We need only the first path for now (multi-root support would
+        // need one watcher per path).
+        $scanRoot = $config->paths[0] ?? getcwd();
+
+        return new FileWatcher(
+            new ConsoleLogger($output),
+            $scanRoot,
+            1.5,
+            $loop,
+            $backend,
+            FileWatcher::DEBOUNCE_SECONDS,
+            // 7th ctor argument: Config::exclude — the watcher's FileScanner
+            // and the pipeline's scan share one view from the first flush.
+            $config->exclude,
+        );
     }
 
     private function shouldRunTui(InputInterface $input, OutputInterface $_output): bool
