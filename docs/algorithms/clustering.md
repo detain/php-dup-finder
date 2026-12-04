@@ -430,12 +430,34 @@ stages via `pcntl_fork`. `WorkerPool::runStreaming()` splits the item list
 into one balanced chunk per live worker (after `clampWorkers` bounds the
 fork set — an oversized `--workers` yields fewer, bigger chunks, never one
 child per record) and streams each chunk's result rows back to the parent
-as the workers produce them. On non-`pcntl` platforms, with `workers = 1`,
-or when the item list is smaller than 8, the pool runs the task closure
-in-process instead of forking. The pair-scoring path branches on
-`$workers > 1`: below it, the engine uses the in-process twin of the worker
-body; above it, the forked workers score chunks streamed back to the parent
-pool and stream their edges into union-find live.
+as the workers produce them. The pool keeps the task closure in-process —
+no forks at all — on non-`pcntl` platforms, with `workers = 1`, or when
+the item list is smaller than `WorkerPool::MIN_PARALLEL_ITEMS` (8 —
+FILES on the preprocessing path, candidate pairs on the scoring path).
+
+**The pair-scoring fork gate has three arms (once-072).** The stage
+decides once, when the first candidate buffer fills — generation closes
+or the resident list reaches the fill ceiling — in
+`ClusterStage::scoreCandidateWindows()`. The fork path runs only when
+ALL of: `WorkerPool::isAvailable()`, `workers > 1`, AND at least
+`ClusterStage::PARALLEL_MIN_PAIRS` (64) candidate pairs generated —
+all three conjoined, not the `workers > 1` branch older prose named
+alone. Failing any arm the engine scores with the in-process twin of the
+worker body, and the serial announcement names the missing arm
+(`workers <= 1` / `pcntl not available` / `candidate pairs < 64` —
+`chooseScoringTask()`). On the windowed driver (once-S33) the 64-pair
+floor is compared against the pairs generated SO FAR, which equals the
+final total once the stream closes or one window proves the floor — the
+same arithmetic the old count-first batch path used.
+
+**Scored rows batch at stream end (once-071).** When the fork path is
+taken, fresh worker forks serve each resident window and results stream
+back as produced — but the parent only COLLECTS: the loop appends every
+returned edge to `$state->edges` and nothing merges while rows arrive.
+Union-Find and the medoid-ball split run ONCE afterwards, over the
+complete edge set, in `ClusterStage::formClusters()` — reached from
+`iter()` only after the scoring generator ends. Parallelism is confined
+to scoring; there is no live union-find.
 
 **Twin parity and its two known gaps.** The in-process
 `PairScoreWorker::score()` body mirrors the fork-zone cascade — the
