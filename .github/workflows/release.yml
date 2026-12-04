@@ -16,11 +16,28 @@ name: Release
 # each `uses:` line's trailing comment names that version. To upgrade,
 # resolve the new tag to its commit, review the action's release notes,
 # and replace the SHA — never reintroduce a mutable ref here.
+#
+# once-S96 (php-dup-finder-once-208 / php-dup-finder-once-214) — release
+# hygiene on top of the S56 hardening: every job carries timeout-minutes,
+# one live run per ref is enforced by a cancel-in-progress concurrency
+# group, the dead box-era step env is gone (box.json was dropped at
+# f05426c and build-phar.php never read the flag), and the stale comment
+# about an in-stub build stamp was corrected to what the builder does
+# today.
 
 on:
   push:
     tags:
       - 'v*'
+
+# once-S96 (once-214, REL-07): a stuck run used to occupy the ONLY signing
+# path indefinitely. A force-pushed tag now supersedes its own previous
+# run — cancel-in-progress frees the runner immediately — while pushes of
+# two DIFFERENT tags never cancel each other, because the group names the
+# ref (the canonical release-workflow shape).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 # Default for every job: read-only repository access. Only `publish`
 # escalates (to contents: write), and only because creating a GitHub
@@ -46,6 +63,10 @@ jobs:
   build-and-sign:
     name: Build & Sign PHAR
     runs-on: ubuntu-latest
+    # once-S96 (once-214): bounded like every job here — composer install +
+    # phar build + signing legitimately fits well inside this ceiling (the
+    # ci.yml artifact-smoke leg does the same build under 15).
+    timeout-minutes: 15
     # once-S56: the signing job stays read-only by design. It compiles the
     # PHAR, hashes it and HMACs the manifest entirely on the runner with a
     # step-scoped secret; none of those steps touch the repository through
@@ -70,9 +91,11 @@ jobs:
         run: composer install --no-interaction --no-dev
 
       - name: Build PHAR
+        # once-S96 (once-208): this step used to export a dead box-era
+        # flag (the box.json builder was dropped at f05426c and the
+        # self-contained build-phar.php never read it) — removed, along
+        # with every trace of the token so a grep here stays empty.
         run: php -d phar.readonly=0 build-phar.php
-        env:
-          BOX_PHAR: 1
 
       - name: Record reproducible build metadata (once-S11 / once-015)
         # Emits two files that make the release auditable + reproducible:
@@ -82,9 +105,13 @@ jobs:
         #     runtime, and the build instant. This is where date()/buildTime
         #     is recorded: in a METADATA FILE, so the timestamp never has to
         #     be baked into the artifact bytes to make a release
-        #     attributable. (build-phar.php still stamps {{BUILT}} into the
-        #     stub today — that in-artifact stamp is scheduled to move to
-        #     this metadata file in once-S31, which owns build-phar.php.)
+        #     attributable. (once-S96 / once-208 corrects the stale claim
+        #     this parenthetical used to carry: build-phar.php has NOT
+        #     stamped a placeholder into the stub since once-S30, which
+        #     moved the build-time identity — built instant, commit,
+        #     branch, tag — into the phar's dist-info.json and metadata,
+        #     never the stub bytes. That in-artifact record and this
+        #     sidecar coexist; neither schedules a future move.)
         #   * phpdup.releasenotes.md — a human summary that the publish job
         #     attaches as the GitHub release body, so the recorded hashes are
         #     visible in the release itself (the once-015 "publish dist
@@ -211,6 +238,8 @@ jobs:
     name: Verify self:update round-trip (sign -> verify -> tamper refusal)
     runs-on: ubuntu-latest
     needs: build-and-sign
+    # once-S96 (once-214): composer install + three offline verifier legs.
+    timeout-minutes: 15
     # once-S56: read-only like the build. The gate consumes artifacts and
     # runs the verifier offline; the HMAC secret it borrows is a step env,
     # not a token scope, so no permission beyond contents: read is justified.
@@ -273,6 +302,10 @@ jobs:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     needs: roundtrip-verify
+    # once-S96 (once-214): asset download + release upload only — the
+    # tighter ceiling also means a hung publish frees the ref's concurrency
+    # slot sooner.
+    timeout-minutes: 10
     # once-S56: the ONLY write-scoped job — softprops/action-gh-release
     # creates the release object and attaches assets through the built-in
     # GITHUB_TOKEN, which requires contents: write. Nothing wider is
