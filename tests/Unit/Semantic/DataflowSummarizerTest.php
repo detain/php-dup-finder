@@ -118,6 +118,89 @@ final class DataflowSummarizerTest extends TestCase
     }
 
     /**
+     * engine-022 pin: `$u?->m(...)` must contribute to the calls
+     * multiset and the side-effect flag EXACTLY like its `$u->m(...)`
+     * twin. The old predicate matched MethodCall|StaticCall|FuncCall
+     * only, so a null-safe call was invisible to the summarizer while
+     * the sibling DbOperationTagger has always included
+     * NullsafeMethodCall — the two legs feeding one PairFeatures
+     * vector disagreed on the very call they were meant to make
+     * comparable. Provider covers verb (flag true), camelCase verb,
+     * lookalike (flag false), and the aggressive-mode stamped
+     * sentinel shape.
+     */
+    public function testNullsafeMethodCallContributesExactlyLikeDirectCall(): void
+    {
+        foreach (['log', 'sendEmail', 'catalog', '__CALL_log'] as $name) {
+            $direct = (new AstParser())->parseCode(
+                "<?php function a(\$u) { \$u->{$name}('audit'); }"
+            );
+            $nullsafe = (new AstParser())->parseCode(
+                "<?php function b(\$u) { \$u?->{$name}('audit'); }"
+            );
+            $this->assertNotNull($direct);
+            $this->assertNotNull($nullsafe);
+
+            $summarizer = new DataflowSummarizer();
+            $a = $summarizer->summarize($direct[0]);
+            $b = $summarizer->summarize($nullsafe[0]);
+
+            $this->assertSame(
+                [$name => 1],
+                $b['calls'],
+                "null-safe '{$name}()' must land in the calls multiset under its bare name"
+            );
+            $this->assertSame(
+                $a['calls'],
+                $b['calls'],
+                "calls multiset parity for the `->` / `?->` pair of '{$name}'"
+            );
+            $this->assertSame(
+                $a['sideEffects'],
+                $b['sideEffects'],
+                "side-effect flag parity for the `->` / `?->` pair of '{$name}'"
+            );
+            $this->assertSame(
+                $a['vars'],
+                $b['vars'],
+                "the null-safe receiver variable is still recorded for '{$name}'"
+            );
+        }
+
+        // Absolute flag values, not just parity: verb through the
+        // null-safe arm flags; lookalike through it does not.
+        $stmts = (new AstParser())->parseCode("<?php function c(\$u) { \$u?->log('audit'); }");
+        $this->assertNotNull($stmts);
+        $this->assertTrue((new DataflowSummarizer())->summarize($stmts[0])['sideEffects']);
+
+        $stmts = (new AstParser())->parseCode("<?php function d(\$u) { \$u?->catalog('audit'); }");
+        $this->assertNotNull($stmts);
+        $this->assertFalse((new DataflowSummarizer())->summarize($stmts[0])['sideEffects']);
+    }
+
+    /**
+     * engine-022 end-to-end on the wire leg the finding names:
+     * PairFeatures' call_jaccard for a block pair differing ONLY in
+     * `->` vs `?->` spelling. Pre-fix the null-safe block's calls
+     * bag was empty, JaccardSimilarity::similarity short-circuits an
+     * empty operand to 0.0, and the pair scored as unrelated call
+     * shape; post-fix both bags agree and the score is 1.0.
+     */
+    public function testPairFeaturesCallJaccardAcrossNullsafeSpelling(): void
+    {
+        $direct = $this->buildNormalizedBlock('<?php function f($s) { $s->log(); return 1; }');
+        $nullsafe = $this->buildNormalizedBlock('<?php function f($s) { $s?->log(); return 1; }');
+
+        $vector = (new PairFeatures())->extract($direct, $nullsafe);
+        $this->assertSame(
+            1.0,
+            $vector['call_jaccard'],
+            'call shape must be comparable across the null-safe spelling'
+        );
+        $this->assertSame(1.0, $vector['var_jaccard']);
+    }
+
+    /**
      * Production-shape block: aggressive normalization, so call
      * names carry the `__CALL_` sentinels PairFeatures actually
      * feeds to DataflowSummarizer.

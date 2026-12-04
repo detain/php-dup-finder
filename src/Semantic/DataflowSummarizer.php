@@ -13,7 +13,13 @@ use PhpParser\NodeFinder;
  *
  *   - vars       set of distinct variable names defined or used
  *   - returns    list of return-statement shapes
- *   - calls      multiset of called method/function names
+ *   - calls      multiset of called method/function names —
+ *                null-safe `?->` calls folded in with their plain
+ *                `->` twins (engine-022: the old predicate matched
+ *                MethodCall|StaticCall|FuncCall only while the
+ *                sibling DbOperationTagger included
+ *                NullsafeMethodCall, so the two legs feeding one
+ *                PairFeatures vector disagreed on the same call)
  *   - sideEffects   bool: writes the walk can see — echo via
  *                   Stmt\Echo_, an exact-name `header()` call via
  *                   FuncCall, or a method-call name carrying a
@@ -35,7 +41,12 @@ use PhpParser\NodeFinder;
  * "SemanticHoleClassifier" that exists nowhere in src/):
  *   - {@see \Phpdup\Ml\PairFeatures} feeds vars/calls/returns into
  *     the sidecar pair vector; the sideEffects flag itself is not a
- *     wire feature, so this file is inert to ML feature identity.
+ *     wire feature. The vars/calls/returns legs DO move the vector
+ *     for blocks that contain `?->` calls — the engine-022 fold
+ *     deliberately adds those previously-invisible names (clone
+ *     pairs differing only in null-safe spelling now score alike);
+ *     no corpus fixture used `?->` at the fold, so every pinned
+ *     feature vector (PairFeaturesTest captures, Golden) held.
  *   - {@see \Phpdup\Validation\MutationTester} selects side-effect-
  *     bearing blocks (itself NOT WIRED — see its header; once-S32).
  *   - {@see \Phpdup\Similarity\BehaviouralSimilarity} scores by I/O
@@ -90,6 +101,7 @@ final class DataflowSummarizer
         foreach ($finder->find([$block], static function (Node $n) {
             return $n instanceof Node\Expr\Variable
                 || $n instanceof Node\Expr\MethodCall
+                || $n instanceof Node\Expr\NullsafeMethodCall
                 || $n instanceof Node\Expr\StaticCall
                 || $n instanceof Node\Expr\FuncCall
                 || $n instanceof Node\Stmt\Return_
@@ -101,7 +113,11 @@ final class DataflowSummarizer
                 $returns[] = $node->expr === null ? '<void>' : $node->expr::class;
             } elseif ($node instanceof Node\Stmt\Echo_) {
                 $sideEffects = true;
-            } elseif ($node instanceof Node\Expr\MethodCall && $node->name instanceof Node\Identifier) {
+            } elseif (($node instanceof Node\Expr\MethodCall
+                || $node instanceof Node\Expr\NullsafeMethodCall)
+                && $node->name instanceof Node\Identifier) {
+                // NullsafeMethodCall shares the var/name/args surface —
+                // same arm, no new branch logic (engine-022).
                 $name = $node->name->name;
                 $calls[$name] = ($calls[$name] ?? 0) + 1;
                 if (!$sideEffects && self::isSideEffectCallName($name)) {
