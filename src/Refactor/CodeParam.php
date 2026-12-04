@@ -26,8 +26,9 @@ namespace Phpdup\Refactor;
  * and falls back deterministically (placeholder, then 'param') — content,
  * never randomness; the type layer maps the known-unsafe spellings and
  * drops or collapses anything unrecognizable to a parseable union
- * (`int[]`→array, `T[]`→array, `array<...>`→array, `*-string`→string,
- * `true`/`false`→bool, dedupe, `X|null`→`?X`, all-null or mixed-null→mixed).
+ * (`int[]`→array, `T[]`→array, `array<...>`→array, `iterable<...>`→iterable,
+ * `*-string`→string, `true`/`false`→bool, dedupe, `X|null`→`?X`,
+ * all-null or mixed-null→mixed).
  *
  * Every member of this API is pure and deterministic: the same Hole fields
  * project to the same token in the declaration (SignatureBuilder), the
@@ -123,8 +124,15 @@ final class CodeParam
             return 'array';
         }
         if (str_contains($part, '<')) {
-            // Generic bracket: template arguments never decide the code type.
-            return preg_match('/^(array|list|iterable|non-empty-array)\b/', $part) === 1 ? 'array' : null;
+            // Generic bracket: template arguments never decide the code type —
+            // but the BASE does, and collapsing it must never narrow a legal
+            // binding: iterable<T> still accepts Traversable, so projecting it
+            // to array would reject callers that compile today (output-022).
+            // Drop the generic argument, keep the base.
+            if (preg_match('/^iterable\b/', $part) === 1) {
+                return 'iterable';
+            }
+            return preg_match('/^(array|list|non-empty-array)\b/', $part) === 1 ? 'array' : null;
         }
         if (str_ends_with($part, '-string')) {
             return 'string'; // class-string, callable-string, numeric-string, literal-string, int-string, …
