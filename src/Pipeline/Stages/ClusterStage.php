@@ -204,10 +204,15 @@ final class ClusterStage implements CooperativeStageInterface
         $config = $state->config;
 
         // Persistent cluster cache: a full-corpus snapshot keyed on
-        // sorted (block_id, structuralHash) pairs. Re-runs with no
-        // changes hit the cache and skip clustering entirely. Any
-        // change invalidates wholesale (the safer choice — partial
-        // edge invalidation comes later if it earns its complexity).
+        // the sorted file|structuralHash token list (hashed to
+        // corpus_hash) plus the config key. Block ids are NOT in the
+        // key — they left when ids became content-derived; the pre-v4
+        // story that named ids in the key is retired (see
+        // docs/algorithms/clustering.md, "Cache" + dated errata).
+        // Re-runs with no changes hit the cache and skip clustering
+        // entirely. Any change invalidates wholesale (the safer
+        // choice — partial edge invalidation comes later if it earns
+        // its complexity).
         //
         // shell-018 (posture pinned by shell-S30): the snapshot is keyed
         // on the block set as it exists BEFORE expandToCloneCohort()
