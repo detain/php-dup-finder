@@ -15,6 +15,7 @@ use Phpdup\Tui\TuiRunner;
 use Phpdup\Tui\ViewState;
 use Phpdup\Util\ControlText;
 use SugarCraft\Core\Msg\WindowSizeMsg;
+use SugarCraft\Core\Util\Sanitize;
 use SugarCraft\Core\Util\Width;
 
 final class ViewStateTest extends TestCase
@@ -171,6 +172,131 @@ final class ViewStateTest extends TestCase
             ViewState::displayLabel('app/Model/User.php', 80),
             'a clean in-budget label is byte-for-byte unchanged',
         );
+    }
+
+    // ---- php-dup-finder-once-144: Cf-class (bidi/zero-width) rejection ----
+
+    /**
+     * The acceptance fixture: a name carrying U+202E (RIGHT-TO-LEFT
+     * OVERRIDE) paints the rest of the run backwards — the row lies about
+     * what it says ("Trojan Source"). The boundary must render the
+     * override as a visible marker, never let it move the terminal's
+     * cursor model.
+     */
+    public function testBidiOverrideRendersAsVisibleMarker(): void
+    {
+        $this->assertSame(
+            'pay<U+202E>pal.php',
+            ViewState::displaySafe("pay\u{202E}pal.php"),
+            'the override shows itself; the name text around it survives byte-for-byte',
+        );
+    }
+
+    /**
+     * Zero-width space and word joiner (always tier) make two different
+     * names look identical — both must show.
+     */
+    public function testZeroWidthAlwaysTierRendersVisibly(): void
+    {
+        $this->assertSame('user<U+200B>name', ViewState::displaySafe("user\u{200B}name"));
+        $this->assertSame('a<U+2060>b', ViewState::displaySafe("a\u{2060}b"));
+        $this->assertSame('<U+FEFF>bom-head', ViewState::displaySafe("\u{FEFF}bom-head"),
+            'a BOM mid-string is the invisible hitch, not a byte-order signal');
+        $this->assertSame('<U+2066>iso<U+2069>', ViewState::displaySafe("\u{2066}iso\u{2069}"),
+            'the isolates of UAX #9 take the same visible door');
+    }
+
+    /**
+     * The oracle's two-tier posture (reference: sugar-core
+     * Sanitize::markInvisibleFormatting): a joiner after ASCII is the
+     * spoofing case — marked; a joiner inside an emoji sequence is
+     * legitimate spelling — it survives. Both arms hold through the
+     * display boundary; flat marking of every ZWJ would repaint every
+     * family glyph with an 8-cell marker and is NOT the oracle's answer.
+     */
+    public function testConditionalJoinerTierMatchesOraclePosture(): void
+    {
+        $this->assertSame('pay<U+200D>pal', ViewState::displaySafe("pay\u{200D}pal"),
+            'ZWJ after ASCII is the spoofing case — visibly rejected');
+
+        $family = "\u{1F469}\u{200D}\u{1F4BB}.php";
+        $this->assertSame($family, ViewState::displaySafe($family),
+            'ZWJ inside a family emoji is spelling — byte-identical through');
+    }
+
+    /**
+     * Clean text including legitimate multibyte passes byte-identical
+     * through the extended gate (the gate never eats ordinary words).
+     */
+    public function testCfCleanMultibyteTextPassesByteIdentical(): void
+    {
+        foreach (['app/Model/日本語.php', 'ünïcode/файл.php', 'quote—dash…php'] as $clean) {
+            $this->assertSame($clean, ViewState::displaySafe($clean));
+        }
+    }
+
+    /**
+     * Width math runs on the MARKED text, never the raw codepoints: the
+     * raw override is a zero-width hitch, so a raw-then-clip boundary
+     * would emit it whole inside a budget it never blew. Escape-first does
+     * not — the 19-cell marked run clips at 12.
+     */
+    public function testDisplayLabelClipsAfterCfMarkerNotBefore(): void
+    {
+        $hostile = "pay\u{202E}pal.php";
+        $this->assertSame(
+            'pay<U+202E>…',
+            ViewState::displayLabel($hostile, 12),
+            'the marker counts its cells at the budget door — raw form would have fit un-clipped',
+        );
+        $this->assertStringNotContainsString("\u{202E}", ViewState::displayLabel($hostile, 30));
+    }
+
+    /**
+     * Composition: control scrub first, invisible mark after (the oracle's
+     * own order in untrustedForDisplay) — both legs in one hostile name.
+     */
+    public function testC0ScrubAndCfMarkComposeInOneRun(): void
+    {
+        $this->assertSame(
+            '^Gadmin<U+202E>pon',
+            ViewState::displaySafe("\x07admin\u{202E}pon"),
+            'BEL caretizes, the override marks, neither arm disturbs the other',
+        );
+    }
+
+    /**
+     * Reference-oracle belt (the once-144 acceptance word 'oracle'):
+     * enumerate sugar-core Sanitize's OWN category list — pulled through
+     * reflection from the private map builder, so the pin tracks upstream
+     * drift and fails loudly rather than silently forking — and prove
+     * every listed codepoint renders visibly through the TUI door when
+     * embedded in an ASCII name (the spoofing position).
+     */
+    public function testEveryOracleCategoryCodepointIsRejectedByTheBoundary(): void
+    {
+        $maps = new \ReflectionMethod(Sanitize::class, 'invisibleFormattingMaps');
+        [$always, $joiners] = $maps->invoke(null);
+        $this->assertNotEmpty($always + $joiners, 'the oracle must expose its tier lists');
+
+        foreach ($always + $joiners as $utf8 => $marker) {
+            $safe = ViewState::displaySafe('name' . $utf8 . 'x');
+            $this->assertStringNotContainsString((string) $utf8, $safe,
+                sprintf('codepoint %s survives the boundary raw', $marker));
+            $this->assertStringContainsString((string) $marker, $safe,
+                sprintf('codepoint %s does not render visibly', $marker));
+        }
+    }
+
+    /**
+     * displaySafe is idempotent — a label scrubbed twice (enqueue-time
+     * and paint-time) reads the same: markers are ASCII, no Cf byte is
+     * left for a second pass to re-mark.
+     */
+    public function testCfScrubIsIdempotent(): void
+    {
+        $once = ViewState::displaySafe("admin\u{202E}root\u{200B}");
+        $this->assertSame($once, ViewState::displaySafe($once));
     }
 
     public function testPushToastSanitizesAndClipsOnEnqueue(): void

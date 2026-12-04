@@ -18,7 +18,9 @@ use SugarCraft\Style\Style;
  * This class is also the single display-string boundary for the TUI: every
  * scanned-derived label, toast or excerpt entering a terminal cell passes
  * {@see self::displayLabel()}, which consumes the shared
- * {@see ControlText} venue (php-dup-finder-once-024, ViewState leg). Theme
+ * {@see ControlText} venue (php-dup-finder-once-024, ViewState leg) — forge
+ * and terminal-only control bytes AND the invisible-format Cf-class both
+ * render visibly there (php-dup-finder-once-144). Theme
  * styling crossing the same boundary is governed by {@see self::trustedStyle()}
  * — the only style channel the layout engine's sanitizer leaves alive
  * (php-dup-finder-once-072).
@@ -161,21 +163,38 @@ final class ViewState
     /**
      * Display scrub for an untrusted string entering a terminal cell.
      *
-     * The four stream-forging bytes go through the central
-     * {@see ControlText} substitute arm — the same rendering output-S19's
-     * CLI boundary chose, so the same hostile byte looks identical in the
-     * report and on screen. The remaining C0/DEL bytes are the terminal-only
-     * residue ControlText deliberately excuses for line-oriented formats;
-     * they render as printable caret notation (`^G` for BEL, `^I` for TAB)
-     * so an attack stays visible instead of merely inert. Clean text passes
-     * through byte-identical.
+     * Two byte-classes cross this door. The four stream-forging bytes go
+     * through the central {@see ControlText} substitute arm — the same
+     * rendering output-S19's CLI boundary chose, so the same hostile byte
+     * looks identical in the report and on screen. The remaining C0/DEL
+     * bytes are the terminal-only residue ControlText deliberately excuses
+     * for line-oriented formats; they render as printable caret notation
+     * (`^G` for BEL, `^I` for TAB) so an attack stays visible instead of
+     * merely inert.
+     *
+     * And the Cf-class — bidi overrides/embeddings/isolates, zero-width
+     * space/joiners, word joiner, BOM — is NOT a control byte, so no sweep
+     * above can see it, yet it rewrites what a name SAYS while hiding
+     * itself: an RLO paints the rest of the run reversed (the "Trojan
+     * Source" row), a ZWSP makes two different names look identical. They
+     * render as visible `<U+XXXX>` markers through the shared
+     * {@see ControlText} Cf arm (php-dup-finder-once-144) — sugar-core's
+     * Sanitize oracle as the policy, two tiers intact: the always-marked
+     * overrides, and the conditional joiners so a ZWJ inside a family
+     * emoji stays alive while `pay\u{200D}pal` is caught. Clean text passes
+     * through byte-identical; the composition order (control sweep first,
+     * invisible mark after) is the oracle's own.
      */
     public static function displaySafe(string $text): string
     {
-        if (strcspn($text, self::C0_DEL_BYTES) === strlen($text)) {
+        $carriesC0 = strcspn($text, self::C0_DEL_BYTES) !== strlen($text);
+        if (!$carriesC0 && !ControlText::containsInvisibleFormatting($text)) {
             return $text;
         }
-        return strtr(ControlText::substitute($text), self::caretMap());
+        $scrubbed = $carriesC0
+            ? strtr(ControlText::substitute($text), self::caretMap())
+            : $text;
+        return ControlText::markInvisibleFormatting($scrubbed);
     }
 
     /**

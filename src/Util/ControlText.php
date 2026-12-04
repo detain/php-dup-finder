@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Phpdup\Util;
 
+use SugarCraft\Core\Util\Sanitize;
+
 /**
  * Shared control-byte boundary for every report surface that embeds
  * scanned name text into line-oriented or quoted output formats
@@ -36,8 +38,13 @@ namespace Phpdup\Util;
  * reuse, -S22 shared helper, -S35) build on it instead of forking a second
  * sanitizer.
  *
- * The byte set is exactly the plan's `\r \n \0 \x1b`: tabs and spaces are
- * legal filename bytes and stay untouched.
+ * The forge-byte arms are exactly `\r \n \0 \x1b`: tabs and spaces are
+ * legal filename bytes and stay untouched. Alongside them sits the
+ * invisible-format arm ({@see self::markInvisibleFormatting()}): the Cf
+ * class is NOT a control byte, so the forge sweeps cannot see it, yet a
+ * bidi override or zero-width character changes what a rendered name
+ * SAYS while hiding itself (php-dup-finder-once-144). Its policy home is
+ * the sugar-core Sanitize oracle — this venue delegates, never forks.
  */
 final class ControlText
 {
@@ -122,5 +129,59 @@ final class ControlText
     public static function visible(string $text): string
     {
         return strtr($text, self::HEX);
+    }
+
+    /**
+     * Invisible-format arm (php-dup-finder-once-144): render the Cf-class
+     * characters — bidi overrides/embeddings/isolates (U+202A–U+202E,
+     * U+2066–U+2069), zero-width space/joiners, word joiner, BOM — as
+     * visible `<U+XXXX>` markers.
+     *
+     * None of these is a control byte, so the forge sweeps above cannot
+     * see them, yet each changes what a name SAYS without showing itself:
+     * U+202E (RIGHT-TO-LEFT OVERRIDE) makes a terminal paint the rest of
+     * the run reversed — the "Trojan Source" row that reads differently
+     * from what it is — and a zero-width space makes two different names
+     * look identical. A display surface must reject them visibly, exactly
+     * as it renders a raw ESC as a marker instead of letting it drive.
+     *
+     * This is a delegation, not a second category list: the policy is
+     * sugar-core's {@see Sanitize::markInvisibleFormatting()} — the
+     * reference oracle — with its two tiers intact (the always-marked
+     * overrides have no honest job in tool output; the conditional joiner
+     * tier keeps a ZWJ inside a family emoji or Indic/Persian spelling
+     * alive, and marks it in the spoofing position after ASCII). phpdup
+     * consumers call THIS door — the shared home (once-061 law) — so the
+     * bidi gate stays one auditable seam, never a re-forked regex.
+     */
+    public static function markInvisibleFormatting(string $text): string
+    {
+        return Sanitize::markInvisibleFormatting($text);
+    }
+
+    /**
+     * Cheap byte-level gate for {@see self::markInvisibleFormatting()}:
+     * could this text carry a codepoint the oracle would mark?
+     *
+     * Byte-oriented, no `/u`, for the same fail-closed reason the oracle
+     * gives for its own PUA sweep: a malformed sequence must not turn the
+     * check into a no-op. For well-formed input the class is the exact
+     * union of the oracle's two tiers — U+061C (D8 9C), U+200B–U+200F
+     * (E2 80 8B–8F), U+202A–U+202E (E2 80 AA–AE), U+2060 (E2 81 A0),
+     * U+2066–U+2069 (E2 81 A6–A9), U+FEFF (EF BB BF) — noting the two
+     * U+20xx blocks differ in the SECOND byte (0x80 below U+2040, 0x81
+     * above), the encode-by-hand trap this pin exists to keep honest.
+     * Only malformed input can over-answer YES (the mark pass then runs
+     * over clean text and returns it unchanged — the safe direction);
+     * a false negative for well-formed text is arithmetically excluded,
+     * and tests/Unit/Util/ControlTextTest.php re-derives the whole set
+     * from the oracle's own map to keep it that way.
+     */
+    public static function containsInvisibleFormatting(string $text): bool
+    {
+        return preg_match(
+            '/\xE2\x80[\x8B-\x8F\xAA-\xAE]|\xE2\x81[\xA0\xA6-\xA9]|\xEF\xBB\xBF|\xD8\x9C/',
+            $text,
+        ) === 1;
     }
 }
