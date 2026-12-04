@@ -105,7 +105,8 @@ bin/phpdup analyze app/ --exact-only --fail-on-impact 50
 
 ```bash
 # Open HTML report in browser
-open phpdup-report/index.html
+xdg-open phpdup-report/index.html   # Linux
+open phpdup-report/index.html       # macOS
 
 # Or query the JSON report written above
 jq '.clusters | length' dupes.json
