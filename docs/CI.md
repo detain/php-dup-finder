@@ -170,6 +170,28 @@ The job fires on every push/PR **and** on the weekly cron declared in
 `on:` (ci.yml), so a newly published advisory is caught even on a quiet
 repo.
 
+**Reproducibility posture, stated honestly (once-S105, SUPPLY-07's class).**
+The sixteen direct `sugarcraft/*` deps are pinned `dev-master#<sha>` in the
+root manifest, and the audit census above prints every resolved source ref
+against those pins — so a resolve that *ignores a root pin* turns visible.
+What no CI leg can prove while `composer.lock` stays gitignored is that an
+*installed tree* matches a chart record: no committed lock exists to compare
+against, and a dev host's `vendor/` can legitimately disagree with any lock it
+was not produced from. That drift is live on this repo's own box: the on-disk
+Nov-27 lock records `sugarcraft/sugar-charts` at `56b0c395` as requiring
+cellbuffer/core/style (dashboard only in `suggest`), while the installed
+`vendor/sugarcraft/sugar-charts/composer.json` at that same ref additionally
+requires `sugarcraft/sugar-dashboard` — two artifacts naming one reference, a
+manifest apart, so the local tree and that lock are not children of the same
+resolve. CI is structurally unaffected (every leg resolves fresh on its own
+runner), but local verification — the designated battery, golden comparisons —
+then runs against a dep set no other host can reconstruct: re-run
+`composer install` from the lock before reading a local verdict as comparable
+to CI's. Once the tracked-lock ruling lands (once-S127, owner ruling #7b) the
+lock becomes a committed, diffable fact, and CI's verify leg can then compare
+the installed tree against the lock's records and fail loudly on exactly this
+drift — the prove step this paragraph documents as owed, not as existing.
+
 ### Consumer composite action
 
 A maintained composite action lives at `.github/actions/phpdup/action.yml` in
