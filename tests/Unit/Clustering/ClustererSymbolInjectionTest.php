@@ -5,6 +5,7 @@ namespace Phpdup\Tests\Unit\Clustering;
 
 use PhpParser\Node;
 use PHPUnit\Framework\TestCase;
+use Phpdup\Clustering\CandidateBudgetException;
 use Phpdup\Clustering\Clusterer;
 use Phpdup\Extraction\Block;
 use Phpdup\Index\BlockIndex;
@@ -266,6 +267,55 @@ final class ClustererSymbolInjectionTest extends TestCase
         );
         $this->expectException(\Phpdup\Clustering\CandidateBudgetException::class);
         iterator_to_array($clusterer2->generateCandidatePairs($index2, maxCandidatePairs: 2));
+    }
+
+    public function testForcedLaneOverflowCountsForcedPairsNotABlockCensus(): void
+    {
+        // engine-024 honesty pin: the forced lane halts BEFORE the main sweep
+        // enumerates a single block, so the shared sweep template used to
+        // claim "halted after 0 of N blocks, 0.0%" — a corpus flood the run
+        // never had. The dedicated CandidateBudgetException::exceededForced()
+        // spelling must count the forced pairs the lane injected instead.
+        $blocks = [
+            $this->block('fb1', '/p1/x.php', 'one', ['p' => 1]),
+            $this->block('fb2', '/p2/x.php', 'one', ['q' => 1]),
+            $this->block('fb3', '/p3/x.php', 'one', ['r' => 1]),
+        ];
+        $index = $this->indexWith($blocks);
+        $symbols = new SymbolIndex();
+        $symbols->build($index);
+        self::assertSame(3, $symbols->countForcedPairs());
+
+        $clusterer = new Clusterer(
+            similarity: new JaccardSimilarity(),
+            tree: new TreeEditDistance(new EditCostModel('default'), false),
+            similarityThreshold: 0.8,
+            treeThreshold: 0.8,
+            maxDocumentFrequency: 0.5,
+            maxTedSize: 1,
+            forcedSymbols: $symbols,
+        );
+
+        $thrown = null;
+        try {
+            iterator_to_array($clusterer->generateCandidatePairs($index, maxCandidatePairs: 2));
+        } catch (CandidateBudgetException $e) {
+            $thrown = $e;
+        }
+        self::assertInstanceOf(CandidateBudgetException::class, $thrown,
+            'three forced pairs must trip a budget of two');
+
+        $message = $thrown->getMessage();
+        self::assertStringContainsString('--symbols', $message, 'the message must name the lane that overflowed');
+        self::assertStringContainsString('forced', $message);
+        self::assertStringContainsString('2 of 3 forced pairs', $message,
+            'the message must count forced pairs injected, not blocks scanned');
+        self::assertStringNotContainsString('blocks', $message,
+            'no block census on the forced lane — the sweep never ran');
+        self::assertDoesNotMatchRegularExpression('/\b0 of \d+ blocks/', $message);
+        self::assertStringNotContainsString('(0.0%)', $message);
+        self::assertStringContainsString('--candidate-budget', $message,
+            'the halt must stay actionable, like the sweep template');
     }
 
     public function testExactOnlyNeverSeesTheForcedStream(): void

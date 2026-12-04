@@ -445,7 +445,16 @@ final class Clusterer
                 $seen[$key] = true;
                 $yieldCount++;
                 if ($yieldCount > $candidateBudget) {
-                    throw CandidateBudgetException::exceeded($candidateBudget, $blockNum, $totalBlocks);
+                    // engine-024 honesty: the sweep has not enumerated a block
+                    // yet ($blockNum is 0 here), so the block-census template
+                    // would report a meaningless "0 of N blocks (0.0%)" halt.
+                    // This overflow is forced-lane arithmetic — count the
+                    // forced pairs instead.
+                    throw CandidateBudgetException::exceededForced(
+                        $candidateBudget,
+                        $yieldCount - 1,
+                        count($forcedRows),
+                    );
                 }
                 yield [$lo, $hi];
             }
@@ -719,7 +728,13 @@ final class Clusterer
                 similarity: 1.0,
                 exact: true,
             );
-            $cluster->pairs = $this->buildExactPairs($blocks);
+            // engine-024 honesty: the old buildExactPairs() stub always
+            // returned [] — inlining it removes the dead indirection without
+            // moving a byte of output (Golden stays byte-identical). Exact
+            // hash buckets never run the scoring pass, so their pair evidence
+            // stays empty by design; the output-side under-count that creates
+            // is PD-DETECT-09, routed to the output group — NOT this step.
+            $cluster->pairs = [];
             $clusters[] = $cluster;
         }
 
@@ -1364,22 +1379,6 @@ final class Clusterer
             }
         }
         return $edges;
-    }
-
-    /**
-     * Build pairs list for exact-hash clusters (Phase 1 hash buckets).
-     *
-     * Exact-hash clusters don't go through similarity scoring, so pairs
-     * are tracked as empty. The "first wins" tier for exact clones is
-     * ExactHash but since no scoring phase runs for these, we simply
-     * return an empty array.
-     *
-     * @param list<Block> $blocks
-     * @return list<array{blockA: string, blockB: string, matchTier: string, matchScore: float}>
-     */
-    private function buildExactPairs(array $blocks): array
-    {
-        return [];
     }
 
     /**

@@ -55,4 +55,35 @@ final class CandidateBudgetException extends \RuntimeException
             $scanPct,
         ));
     }
+
+    /**
+     * Build the actionable halt for a breach caused by the --symbols forced
+     * injection lane rather than by natural clone-family flooding.
+     *
+     * engine-024 honesty: the sweep template above speaks in a block census,
+     * but the forced lane halts BEFORE the main sweep has enumerated a single
+     * block — reusing that shape reported "halted after 0 of N blocks, 0.0%",
+     * blaming a corpus flood that never ran. A forced-lane overflow is plain
+     * symbol-list arithmetic, so this spelling counts forced pairs instead
+     * and carries no block census at all.
+     *
+     * @param int $budget        pair count the generator was allowed to yield
+     * @param int $forcedInjected forced pairs the lane yielded before the halt
+     * @param int $forcedTotal   forced pairs carried by the symbol list
+     */
+    public static function exceededForced(int $budget, int $forcedInjected, int $forcedTotal): self
+    {
+        return new self(sprintf(
+            'Candidate generation exceeded its safety budget of %s pairs on the --symbols forced lane'
+            . ' (%s of %s forced pairs injected before the halt).'
+            . " The overflow is symbol-list arithmetic, not a clone-family flood: forced pairs bypass"
+            . " the n-gram prefilters and join the candidate stream directly, so the sweep's block"
+            . " census would be vacuous here — the halt is list arithmetic, not corpus shape.\n"
+            . 'Ways forward: shrink the --symbols list (keep only the symbols under investigation);'
+            . ' raise --candidate-budget N for this run (0 = unlimited, opting out of the guard).',
+            number_format($budget),
+            number_format($forcedInjected),
+            number_format($forcedTotal),
+        ));
+    }
 }

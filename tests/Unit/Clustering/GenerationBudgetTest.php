@@ -188,6 +188,28 @@ final class GenerationBudgetTest extends TestCase
         $this->assertStringContainsString('of 30 blocks', $message, 'the message must be honest about the corpus scale');
     }
 
+    public function testSweepHaltTemplateStillReportsTheBlockCensus(): void
+    {
+        // engine-024's other half: the dedicated exceededForced() spelling
+        // must not leak into the natural-sweep lane. A storm halt still
+        // reports the honest block census — "halted after N of M blocks,
+        // P%" — and the sweep only ever trips mid-walk, so N >= 1 and the
+        // census never reads "0 of N blocks … (0.0%)".
+        [$stream, $exception] = $this->collectUntilHalt($this->clusterer(), $this->cliqueIndex(30), 100);
+        $this->assertCount(100, $stream);
+
+        $message = $exception->getMessage();
+        $this->assertMatchesRegularExpression(
+            '/halted after \d+ of 30 blocks, \d+\.\d%\)/',
+            $message,
+            'the sweep template keeps its scanned/total block census and percentage'
+        );
+        $this->assertStringNotContainsString('halted after 0 of', $message);
+        $this->assertStringNotContainsString('(0.0%)', $message);
+        $this->assertStringNotContainsString('forced', $message,
+            'no --symbols wording on a natural overflow — the dedicated spelling belongs to the forced lane');
+    }
+
     public function testHaltedStreamIsExactPrefixOfUnguardedEnumeration(): void
     {
         // The guard must not reorder, skip, or duplicate anything below the
