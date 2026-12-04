@@ -14,14 +14,15 @@ paths:
 
 ## Critical
 
-- **Naming convention is non-negotiable**: kebab-case on the CLI (`--max-memory`), snake_case as the override-dict key and JSON-schema key (`max_memory`), camelCase as the `Config` property (`$maxMemory`). Mismatching breaks `src/Cli/ConfigLoader.php` silently — the value will fall back to the default with no error.
-- **Six edit sites per flag** — skipping any one ships a half-wired option:
+- **Naming convention is non-negotiable (Config-persisted flags)**: kebab-case on the CLI (`--min-block-size`), snake_case as the override-dict key and JSON-schema key (`min_block_size`), camelCase as the `Config` property (`$minBlockSize`). Mismatching breaks `src/Cli/ConfigLoader.php` silently — the value will fall back to the default with no error.
+- **Six edit sites per Config-persisted flag** — skipping any one ships a half-wired option:
   1. `src/Cli/Command.php` configure method — `addOption(...)` in the right group block.
   2. `src/Cli/Command.php` grouped-help builder — list flag under the matching group comment.
   3. `src/Cli/Command.php` execute method — read via `$input->getOption('kebab-name')` and add to `$overrides['snake_name']` (or directly into `$reportArgs` for output-only flags).
   4. `src/Cli/ConfigLoader.php` load method — wire override into the `Config` constructor via the local `$get('snake_name', $base->camelName)` helper.
   5. `src/Cli/ConfigLoader.php` validate method — add to the `$known` whitelist and add an `$assertInt/$assertFloat01/$assertEnum` call so unknown-key/invalid-value runs fail at load time.
   6. `src/Cli/Config.php` constructor — add a `public readonly` property with default + range check inside the constructor body.
+- **Render-only / presentation-flag carve-out (the `runtimeOptions` route)**: `--limit`, `--min-safety` and `--max-memory` are NOT `Config` properties and take none of the six sites. `src/Cli/ConfigLoader.php:568` documents them as "render-only presentation settings" that stay out of the override dict and never travel through `load()`/`OverrideResolver`. Thread them via `runtimeOptions` instead: `parseRuntimeOptions()` (`src/Cli/Command.php:1734`, called at `:721`) parses each value through the shared coercion boundary `ConfigLoader::coerceRuntimeInt()` / `ConfigLoader::coerceRuntimeFloat()` and hands the typed result straight to the stage constructors (the `runtimeOptions` array — see the `reportArgs`/`limit` consumers below it). Wiring one of these flags into `$overrides`, the `$known` whitelist, `Config`, or `docs/config-schema.json` re-creates the default-shadowing failure `CliDefaultShadowingTest` pins and contradicts the documented exemption. Every remaining section of this skill describes **Config-persisted** flags only.
 - **Two doc sites are mandatory**: `docs/config-schema.json` (matches the validator) and `docs/CLI.md` (matches the grouped-help builder). Both must reflect the new flag in the same commit.
 - **Renames are breaking**: this skill never renames an existing flag — propose adding the new name as an alias and emitting a deprecation warning when the old one is used.
 - **PHP target floor is 8.1**: do not use standalone `:null` return types (use `?T`). See `CALIBER_LEARNINGS.md` `[gotcha]`.
@@ -36,10 +37,12 @@ Classify the new flag into exactly one group, matching the comment dividers in t
 | Group | Comment marker | Examples |
 |---|---|---|
 | Configuration | `// ── Configuration ──` | `--config`, `--validate-config` |
-| Detection tuning | `// ── Detection tuning ──` | `--min-block-size`, `--mode`, `--similarity`, `--max-df`, `--profile`, `--min-safety` |
-| Output / reports | `// ── Output / reports ──` | `--html`, `--json`, `--sarif`, `--diff`, `--limit`, `--sort`, `--stats` |
-| Performance / runtime | `// ── Performance / runtime ──` | `--workers (-j)`, `--no-cache`, `--max-memory`, `--stage` |
+| Detection tuning | `// ── Detection tuning ──` | `--min-block-size`, `--mode`, `--similarity`, `--max-df`, `--profile`, `--min-safety`† |
+| Output / reports | `// ── Output / reports ──` | `--html`, `--json`, `--sarif`, `--diff`, `--limit`†, `--sort`, `--stats` |
+| Performance / runtime | `// ── Performance / runtime ──` | `--workers (-j)`, `--no-cache`, `--max-memory`†, `--stage` |
 | Interactive / UI | `// ── Interactive / UI ──` | `--tui`, `--plain`, `--theme`, `--watch` |
+
+† Render-only presentation flags (the carve-out above): they appear in `addOption()` + the grouped-help builder only, then route through `parseRuntimeOptions()` → `runtimeOptions` → stage constructors (`ConfigLoader.php:568`) — no `$overrides` row, no loader `$known`/assertion, no `Config` property, no schema key.
 
 Decide the flag's value shape:
 - `InputOption::VALUE_NONE` — boolean toggle (no `=value`).
@@ -82,7 +85,7 @@ In the same file, edit the heredoc inside the grouped-help builder method (aroun
 
 ### Step 4 — Read the flag in the execute method and translate to overrides
 
-Flags fall into two routing paths:
+Flags fall into three routing paths:
 
 **Path A — Detection / runtime flags** that affect the pipeline: thread through `$overrides`. Find the existing `$overrides = array_filter([...], fn($v) => $v !== null);` block (around line 141) and add a row mapping the kebab name to the snake_case override key:
 
@@ -95,6 +98,8 @@ Flags fall into two routing paths:
 ```
 
 **Path B — Output/reporter flags**: add directly to the `$reportArgs` array (around line 304) and pass into the `ReportStage(...)` constructor inside `$buildPipeline`.
+
+**Path C — Render-only presentation flags** (`--limit`/`--min-safety`/`--max-memory` family): neither `$overrides` nor hand-built `$reportArgs` — these are parsed once inside `parseRuntimeOptions()` (line 1734) through `ConfigLoader::coerceRuntimeInt()`/`coerceRuntimeFloat()` and carried in the `runtimeOptions` array to the stage constructors. See the Critical carve-out and `ConfigLoader.php:568`; Steps 5–9 and 11 below do NOT apply to this path.
 
 **Validation pattern for enum/range flags** — emit exit 2 with a `<error>` block before constructing the `Config`. Mirror the `--sort` pattern (line 167) for parser-backed validation, the `--optional-blocks` pattern (line 154) for boolean-ish enums, the `--kinds` pattern (line 180) for comma-list validation, and the `--min-safety` pattern (line 320) for `[0, 1]` numeric ranges:
 
