@@ -7,7 +7,7 @@ paths:
 # Pipeline stages
 
 - Implement `Phpdup\Pipeline\StageInterface` (just `name(): Stage` + `run(...)`). For live TUI progress also implement `CooperativeStageInterface::iter(): \Generator` and have `run()` simply drain `iter()` (see every stage in `src/Pipeline/Stages/`).
-- Cooperative stages must `yield Stage::<Self>` periodically using a `YIELD_EVERY` constant (16-64 typical) so `src/Tui/PhpdupModel.php` can repaint between pumps.
+- Cooperative stages must `yield Stage::<Self>` periodically using a `YIELD_EVERY` constant (16-64 typical) so `src/Tui/PhpdupModel.php` can repaint between pumps. Known deviations and why: `ClusterStage::YIELD_EVERY = 256` counts pair-score edges (256-pair task units streamed from the workers), not records; `RefactorStage::YIELD_EVERY = 4` yields every 4 clusters because per-cluster anti-unification is expensive; `ReportStage` has no count constant — it yields on a time budget, `YIELD_BUDGET_SECONDS = 0.025` (25 ms bounding each pump inside the 500 ms acceptance cadence).
 - Mutate `Phpdup\Pipeline\PipelineState` directly — `$state->blocks`, `$state->clusters`, `$state->timings[<key>]`, `$state->currentTask`, `$state->stageProgress`. Do not store private state across runs.
 - Notify progress via `$this->listener->onXxx(...)` (see `src/Pipeline/ProgressListener.php`); accept `?ProgressListener` in the constructor and fall back to `NullProgressListener` when null.
 - Append the stage in `src/Cli/Command.php::execute()`'s `$buildPipeline` closure in canonical order: Scanning → Preprocessing → Clustering → Refactoring → Reporting. Update `Stage` enum if introducing a new phase.
