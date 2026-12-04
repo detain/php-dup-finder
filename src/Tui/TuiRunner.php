@@ -9,6 +9,7 @@ use React\EventLoop\Loop;
 use React\EventLoop\LoopInterface;
 use SugarCraft\Core\Program;
 use SugarCraft\Core\ProgramOptions;
+use SugarCraft\Core\Util\ColorProfile;
 use SugarCraft\Cli\Theme;
 
 /**
@@ -189,10 +190,35 @@ final class TuiRunner
      * Program is built (shell-S24 door, verified render-free by once-S22 /
      * php-dup-finder-once-025), so "bogus theme keeps rendering" cannot
      * happen on any command path.
+     *
+     * once-S64 (php-dup-finder-once-133): the DEFAULT theme now honors the
+     * terminal's colour capability. Command's --theme default is 'ansi', so
+     * 'ansi' is exactly what a caller passes when nobody chose — that name
+     * alone consults sugar-core's shared {@see ColorProfile::detect()}, the
+     * once-061 home of the whole NO_COLOR / TERM=dumb / CLICOLOR_FORCE /
+     * FORCE_COLOR / COLORTERM / TERM convention order (no predicate is
+     * copied here). A detected profile below Ansi — a dumb terminal, a
+     * NO_COLOR request, an unknown terminal — resolves the default to
+     * Theme::plain(). Explicitly chosen named themes (charm, dracula, nord,
+     * catppuccin, plain itself) are never rewritten, and the unknown-name
+     * fallback valve keeps its ansi posture untouched.
+     *
+     * Detection runs with $stdout = null (skip tty-ness): destination
+     * tty-ness is already decided upstream — Command's once-S22 admission
+     * door refuses --tui on a non-TTY STDOUT with exit 2 before any model
+     * or Program is built — so this leg asks only what the environment
+     * says about colour, the contract ColorProfile::detect() documents for
+     * callers that already know they face a terminal.
      */
     public static function resolveTheme(string $name): Theme
     {
-        return match (strtolower($name)) {
+        $lower = strtolower($name);
+
+        if ($lower === 'ansi' && !ColorProfile::detect(null, null)->supportsAnsi()) {
+            return Theme::plain();
+        }
+
+        return match ($lower) {
             'plain'      => Theme::plain(),
             'charm'      => Theme::charm(),
             'dracula'    => Theme::dracula(),
