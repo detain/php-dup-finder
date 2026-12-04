@@ -785,6 +785,57 @@ HELP
     }
 
     /**
+     * The ONE ssl block both update transports dial with — minted here
+     * because the token-bearing metadata leg (php-dup-finder-once-196,
+     * NET-09) used to state no TLS posture at all while the download leg
+     * carried its own literal copy: the inverse of the intended
+     * belt-and-braces split, and a divergence that only ever grows.
+     *
+     * PHP's wrapper defaults verification ON, so every key below names a
+     * default — that exactness is the point: the belt stops being the
+     * global context default and becomes THIS array. Pins in
+     * tests/Unit/Cli/UpdateCommandTlsContextTest.php assert the built
+     * context keeps the explicit values even with a loosened global
+     * default in place — a stream_context_set_default that turned
+     * verification off can then still not silently loosen a leg that
+     * dials through this helper.
+     *
+     *   - verify_peer + verify_peer_name: the handshake is judged against
+     *     the real CA path and the peer identity — on the fetch leg this
+     *     is the armoured (GITHUB_TOKEN) endpoint; a MITM presenting a
+     *     foreign cert chain must fail the dial, not merely be unusual;
+     *   - peer_name: names the verification target AS THE URL HOST rather
+     *     than leaving it to the wrapper's dial-time inference — inert
+     *     for a host-literal or plaintext URL (the option only steers TLS
+     *     handshakes), load-bearing for a future connect-by-IP of a
+     *     named endpoint (same derivation as the ml transports'
+     *     ssl.peer_name in Util\Http);
+     *   - verify_depth 5: the download leg's existing ceiling, shared.
+     *
+     * @return array{verify_peer: true, verify_peer_name: true, verify_depth: int, peer_name?: string}
+     */
+    protected function tlsVerificationOptions(string $url): array
+    {
+        $ssl = [
+            'verify_peer'      => true,
+            'verify_peer_name' => true,
+            'verify_depth'     => 5,
+        ];
+
+        $host = parse_url($url, PHP_URL_HOST);
+        if (is_string($host) && $host !== '') {
+            // parse_url preserves the host's written case; TLS identity
+            // is case-insensitive (RFC 6066 lower-cases SNI), so the
+            // named target is canonicalised here. A bracketed IPv6
+            // literal keeps its brackets — verification never applies
+            // there, and the option is inert, so no unwrapping.
+            $ssl['peer_name'] = strtolower($host);
+        }
+
+        return $ssl;
+    }
+
+    /**
      * Fetch and decode a JSON URL, honest about the HTTP status layer
      * (once-S91, php-dup-finder-once-114).
      *
@@ -815,6 +866,10 @@ HELP
      *     is refused by the post-arm net — a drip can never surface as
      *     plausible release data (once-S46 doctrine, same contract as
      *     {@see Http::streamPost()}).
+     *   - the dial states its TLS posture explicitly (once-S88,
+     *     php-dup-finder-once-196): this is the only leg that carries
+     *     `Authorization`, so verification is never left to context
+     *     defaults — see {@see self::tlsVerificationOptions()}.
      *
      * @param array<string, string> $headers
      * @return array{status: int|null, json: array<string, mixed>|null, retryAfter: int|null}
@@ -832,6 +887,12 @@ HELP
         $deadlineNs = $this->fetchDeadlineOverride
             ?? ((int) hrtime(true) + self::FETCH_DEADLINE_SEC * 1_000_000_000);
 
+        // once-S88 (php-dup-finder-once-196, NET-09): the ssl block was
+        // absent here — the ONE token-bearing leg (Authorization:
+        // GITHUB_TOKEN rides this request) and the one leg relying on
+        // implicit TLS defaults. Verification is now stated explicitly
+        // and shared with the download leg through a single mint
+        // ({@see self::tlsVerificationOptions()}).
         $ctxOpts = [
             'http' => [
                 'method'           => 'GET',
@@ -846,6 +907,7 @@ HELP
                 'ignore_errors'    => true,
                 'follow_location'  => 0,
             ],
+            'ssl' => $this->tlsVerificationOptions($url),
         ];
         $isHttp = preg_match('#^https?://#i', $url) === 1;
         if (function_exists('http_get_last_response_headers')) {
@@ -1070,10 +1132,12 @@ HELP
                 'follow_location' => true,
                 'max_redirects' => 5,
             ],
-            'ssl' => [
-                'verify_peer'  => true,
-                'verify_depth' => 5,
-            ],
+            // once-S88: the former inline literal gains the peer-identity
+            // arms from the shared mint — every value here is still a
+            // named wrapper default (both verification arms are on by
+            // default; depth was already 5), so the handshake verdicts
+            // do not change.
+            'ssl' => $this->tlsVerificationOptions($url),
         ];
 
         // CI-85: PHP 8.5 deprecates the $http_response_header magic-
