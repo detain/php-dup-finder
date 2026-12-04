@@ -217,11 +217,32 @@ PHP;
         foreach ($cluster->members as $i => $m) {
             $keys[$i] = $m->id !== '' ? $m->id : '#' . $i;
         }
+        // output-S20 (php-dup-finder-output-011): the address → row-position
+        // map, minted ONCE per cluster. The retired rowForId() re-walked
+        // every hole's row list for each member — O(m²·h) comparisons at
+        // the artifact's hot spot. The map is exactly that scan's answer
+        // table: $keys is dense 0..count-1 and observedValues a list (dense
+        // from 0), so the FIRST position carrying an address is the match
+        // the ascending scan returned — duplicate ids included, where the
+        // guard below keeps the earlier row so both members share it, as
+        // the scan did. The '#N' fallback shape is preserved IN the map:
+        // an idless member addresses as '#N', while padded tail rows
+        // beyond the member count enter no lookup and stay unaddressed.
+        // Hence identical resolution on every tail shape — a first position
+        // that outruns a short hole yields the same null the scan reached
+        // by walking off the end, and a MISSING-padded or overlong row list
+        // can never shift onto a real member.
+        $firstPosition = [];
+        foreach ($keys as $position => $key) {
+            if (!array_key_exists($key, $firstPosition)) {
+                $firstPosition[$key] = $position;
+            }
+        }
         $out = [];
         for ($i = 0; $i < $count; $i++) {
             $row = [];
             foreach ($cluster->holes as $h) {
-                $row[] = $this->reprValue($h, $this->rowForId($h, $keys, $keys[$i]));
+                $row[] = $this->reprValue($h, $this->rowForId($h, $firstPosition, $keys[$i]));
             }
             $label = "member_{$i}_" . str_replace([':', '/'], '_', $cluster->members[$i]->location());
             $out[$label] = $row;
@@ -230,26 +251,27 @@ PHP;
     }
 
     /**
-     * Resolve one hole's row for one member by id key (see
-     * {@see providerRows()}). A hole whose list runs short yields null —
-     * the member has NO recorded observation — and reprValue renders an
-     * explicit degraded gap. The retired positional `?? null` let that
-     * miss reach the old null arm, which emitted a bare 'false'/'null':
-     * a missing row counted as a VERIFIED absence or an observed null
-     * (the pre-1.7 gap-row lie output-S27 legislated against). A hole
-     * with rows beyond the member count has no member to name them —
+     * Resolve one hole's row for one member through the address → position
+     * map built once by {@see providerRows()} (see {@see providerRows()}).
+     * A hole whose list runs short yields null — the member has NO recorded
+     * observation — and reprValue renders an explicit degraded gap. The
+     * retired positional `?? null` let that miss reach the old null arm,
+     * which emitted a bare 'false'/'null': a missing row counted as a
+     * VERIFIED absence or an observed null (the pre-1.7 gap-row lie
+     * output-S27 legislated against). A hole with rows beyond the member
+     * count has no member to name them — the map never addresses them, so
      * they are unaddressed, never silently shifted onto a real member.
      *
-     * @param list<string> $keys
+     * @param array<array-key,int> $firstPosition member address → first
+     *                                            observedValues position
      */
-    private function rowForId(Hole $h, array $keys, string $key): ?string
+    private function rowForId(Hole $h, array $firstPosition, string $key): ?string
     {
-        foreach ($h->observedValues as $i => $value) {
-            if (($keys[$i] ?? ('#' . $i)) === $key) {
-                return $value;
-            }
+        $position = $firstPosition[$key] ?? null;
+        if ($position === null) {
+            return null; // belt: address outside the member vector
         }
-        return null;
+        return $h->observedValues[$position] ?? null;
     }
 
     /**

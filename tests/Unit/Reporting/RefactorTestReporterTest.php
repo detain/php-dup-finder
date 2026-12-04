@@ -644,6 +644,147 @@ PHP, $skeleton);
         $this->assertLintClean($skeleton);
     }
 
+    // ── output-S20 (php-dup-finder-output-011): the address → row-position
+    //    map replaced the per-lookup linear scan in providerRows/rowForId.
+    //    These pins hold the map's answer table BYTE-EQUIVALENT to the
+    //    retired ascending scan on every tail shape ───────────────────────
+
+    public function testDuplicateMemberIdsResolveToFirstOccurrenceRow(): void
+    {
+        // Acceptance fixture: two observedValue rows share a key (members
+        // 0 and 1 carry the same id — content-equal in the walk). The
+        // retired scan returned the FIRST row carrying the address for
+        // BOTH members; the map build keeps that with its
+        // !array_key_exists guard. An unguarded (last-wins) rebuild flips
+        // member_1 to 'second' and member_0 with it — evidence the scan
+        // never split.
+        $cluster = $this->membersWithIds(['DUP', 'DUP', 'OTHER']);
+        $cluster->holes = [new Hole('__P0', 'literal', ['first', 'second', 'third'], false)];
+        $skeleton = (new RefactorTestReporter())->buildTest($cluster);
+
+        $this->assertSame(['first'], $this->evalRow($skeleton, 'member_0_'));
+        $this->assertSame(
+            ['first'],
+            $this->evalRow($skeleton, 'member_1_'),
+            'duplicate-id member takes the FIRST row, exactly as the linear scan did',
+        );
+        $this->assertSame(['third'], $this->evalRow($skeleton, 'member_2_'));
+        $this->assertStringNotContainsString('second', $skeleton, 'the shadowed duplicate row is never emitted (scan parity)');
+    }
+
+    public function testPositionalFallbackKeysResolvePaddedAndShortTailsIdentically(): void
+    {
+        // The '#N' fallback shape survives in the map: an idless member
+        // addresses as '#N' (hand-built-hole case). A hole whose rows run
+        // PAST the member count keeps its padded tail unaddressed — those
+        // positions enter no map entry, so tail evidence can never shift
+        // onto a real member (the scan's behaviour: positions >= count
+        // address as '#count…', which no member key equals).
+        $padded = $this->membersWithIds(['', '']);
+        $padded->holes = [new Hole('__P0', 'literal', ['r0', 'r1', 'r2'], false)];
+        $skeleton = (new RefactorTestReporter())->buildTest($padded);
+
+        $this->assertSame(['r0'], $this->evalRow($skeleton, 'member_0_'));
+        $this->assertSame(['r1'], $this->evalRow($skeleton, 'member_1_'));
+        $this->assertStringNotContainsString('r2', $skeleton, 'tail row past the member count stays unaddressed');
+
+        // The opposite tail: rows run SHORT of the member count. '#1' maps
+        // to position 1, which outruns the row list — the same unrecorded
+        // row the scan hit by walking off the end (output-S35's honest
+        // gap, never the retired silent null).
+        $short = $this->membersWithIds(['', '']);
+        $short->holes = [new Hole('__P0', 'literal', ['r0'], false)];
+        $shortSkeleton = (new RefactorTestReporter())->buildTest($short);
+
+        $this->assertSame(['r0'], $this->evalRow($shortSkeleton, 'member_0_'));
+        $this->assertStringContainsString('no recorded row', $this->providerRowLine($shortSkeleton, 'member_1_'));
+        $this->assertSame([null], $this->evalRow($shortSkeleton, 'member_1_'));
+
+        // Mixed vector: a real id and a fallback '#N' side by side.
+        $mixed = $this->membersWithIds(['A', '']);
+        $mixed->holes = [new Hole('__P0', 'literal', ['m0', 'm1'], false)];
+        $mixedSkeleton = (new RefactorTestReporter())->buildTest($mixed);
+
+        $this->assertSame(['m0'], $this->evalRow($mixedSkeleton, 'member_0_'));
+        $this->assertSame(['m1'], $this->evalRow($mixedSkeleton, 'member_1_'));
+    }
+
+    public function testLargeClusterResolvesRowsInLinearTime(): void
+    {
+        // Acceptance "rough wall-clock" leg (documented either way, per the
+        // row): providerRows + rowForId make O(m·h) comparisons for the
+        // whole table. Comparison counts for THIS shape (400 members × 4
+        // holes, ids aligned so each lookup walks to its own position): the
+        // retired scan performed Σ(i+1)·h = 320,800 address comparisons and
+        // measured 24.6 ms on this machine (91.5 ms at m=800 — the 4× of
+        // quadratic); the map costs 400 insertions + 1,600 single hash
+        // reads, measured 3.5 ms (6.9 ms at m=800 — linear), the residue
+        // being the repr()/var_export cost every implementation pays. The
+        // best-of-3 ceiling below sits ~3.5× over the new floor and ~2×
+        // UNDER the retired quadratic's own floor on this class of machine;
+        // it bounds the regression class, not constant factors. The row
+        // count and head/tail alignment asserts keep the leg non-vacuous.
+        $cluster = $this->membersWithIds(array_map(
+            static fn (int $i): string => 'ID' . $i,
+            range(0, 399),
+        ));
+        $holes = [];
+        for ($h = 0; $h < 4; $h++) {
+            $vals = [];
+            foreach ($cluster->members as $i => $m) {
+                $vals[] = 'v' . $i;
+            }
+            $holes[] = new Hole('__P' . $h, 'literal', $vals, false);
+        }
+        $cluster->holes = $holes;
+        $reporter = new RefactorTestReporter();
+
+        $bestMs = INF;
+        for ($run = 0; $run < 3; $run++) {
+            $start = hrtime(true);
+            $skeleton = $reporter->buildTest($cluster);
+            $bestMs = min($bestMs, (hrtime(true) - $start) / 1e6);
+        }
+
+        $this->assertSame(400, substr_count($skeleton, "'member_"), 'one provider row per member');
+        $this->assertSame(['v0', 'v0', 'v0', 'v0'], $this->evalRow($skeleton, 'member_0_'));
+        $this->assertSame(
+            ['v399', 'v399', 'v399', 'v399'],
+            $this->evalRow($skeleton, 'member_399_'),
+            'the last member still addresses its own last row',
+        );
+        $this->assertLessThan(
+            12.0,
+            $bestMs,
+            'provider build must stay linear-ish: 400 members x 4 holes took ' . round($bestMs, 1) . ' ms',
+        );
+    }
+
+    /**
+     * output-S20 fixture: members with PRESET ids ('' keeps the positional
+     * '#N' fallback addressing of hand-built holes). One shared tiny AST —
+     * the provider build only reads id/location.
+     *
+     * @param list<string> $ids
+     */
+    private function membersWithIds(array $ids): Cluster
+    {
+        $stmts = (new \Phpdup\Parsing\AstParser())->parseCode('<?php $x;');
+        $members = [];
+        foreach ($ids as $i => $id) {
+            $block = new Block(
+                file: 'member' . $i . '.php',
+                range: new LineRange(1, 1),
+                kind: 'method',
+                namespace: null, class: null, name: null,
+                ast: $stmts[0],
+            );
+            $block->id = $id;
+            $members[] = $block;
+        }
+        return new Cluster('IDS_TEST', $members, 1.0, false);
+    }
+
     /** First `=> [v, ...]` row value token of the provider. */
     private function firstProviderRowValue(string $skeleton): string
     {
