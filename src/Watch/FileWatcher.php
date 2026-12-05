@@ -47,9 +47,12 @@ use SplFileInfo;
  *
  * - **Recursive inotify.** The kernel watch set covers the scan root and
  *   EVERY existing watchable subdirectory ({@see collectInotifySetupDirs()}),
- *   and follows directory creation under watched parents. An edit in any
- *   subdirectory wakes the debounce — the HIGH finding's "only the root
- *   is watched" backend asymmetry is closed.
+ *   follows directory creation under watched parents, and ADOPTS
+ *   directories moved in whole — an IN_MOVED_TO arrival is walked to the
+ *   same depth as the start-time walk, so an edit below a just-moved-in
+ *   branch wakes the debounce instead of waiting for a poll rescan
+ *   (shell-S11). The HIGH finding's "only the root is watched" backend
+ *   asymmetry is closed in every direction.
  * - **Bounded wd bookkeeping.** IN_DELETE_SELF/IN_IGNORED sit in the
  *   mask; a self-destroyed watch drains its `wdToPath` entry, so the map
  *   tracks the live kernel set instead of growing across churn.
@@ -119,9 +122,14 @@ final class FileWatcher
     public const BACKEND_INOTIFY = 'inotify';
 
     // inotify event mask constants — matches PHP's inotify extension constants.
+    // shell-S11: the MOVED pair previously held each other's label (kernel:
+    // IN_MOVED_FROM=0x040, IN_MOVED_TO=0x080). Inert while both bits only
+    // rode the union mask, but the adoption gate now BRANCHES on
+    // IN_MOVED_TO, so the names must mean what they say — the drift guard
+    // in FileWatcherTest (canonical roster + ext cross-check) pins this.
     private const IN_MODIFY      = 2;      // IN_MODIFY
-    private const IN_MOVED_TO    = 64;     // IN_MOVED_TO
-    private const IN_MOVED_FROM  = 128;    // IN_MOVED_FROM
+    private const IN_MOVED_FROM  = 64;     // IN_MOVED_FROM (0x040): left a watched dir
+    private const IN_MOVED_TO    = 128;    // IN_MOVED_TO (0x080): arrived in a watched dir
     private const IN_CREATE      = 256;    // IN_CREATE
     private const IN_DELETE      = 512;    // IN_DELETE
     private const IN_DELETE_SELF = 1024;   // IN_DELETE_SELF (0x400): watched dir removed
@@ -608,24 +616,50 @@ final class FileWatcher
      * empty) nested directory produced no kernel event at all, and the
      * default Linux backend silently missed everything below the root.
      *
-     * A directory joins the set only after its OWN listing completed:
+     * @return list<string> absolute paths, root excluded
+     */
+    private function collectInotifySetupDirs(): array
+    {
+        $watchable = [];
+        foreach ($this->walkWatchableSubtree('', 'inotify setup walk') as $dir) {
+            $watchable[] = $dir;
+        }
+        return $watchable;
+    }
+
+    /**
+     * The ONE descent behind every watch-minting walk (shell-S11): yields
+     * the absolute path of every watchable directory strictly below the
+     * root-relative $startRel. The start-time setup walk begins at the
+     * root (''); the adoption walk begins at a directory that appeared
+     * mid-session. Same order, same exclude verdicts, same link posture,
+     * same per-branch fail-soft catch — the walks cannot drift apart
+     * because there is only one walk.
+     *
+     * Bounded depth is exactly what the start walk has always had: an
+     * explicit queue (a deep import cannot exhaust the stack), descent
+     * stopping at every exclude verdict, and a branch lost to its own
+     * listing failure — never a separate numeric limit the setup path
+     * does not honour ("consistent with the start-time walk", shell-S11).
+     *
+     * A directory joins the result only after its OWN listing completed:
      * the kernel likewise refuses to watch what PHP cannot open
      * (read-permission), so an unreadable branch is never watchable and
      * never listed, and every UnexpectedValueException the raw SPL walk
      * can raise (once-094: symlink loops, vanished-mid-descent races)
      * costs exactly its own branch, never the tree.
      *
-     * @return list<string> absolute paths, root excluded
+     * @param string $noteLabel surface named in skip-log lines
+     * @return \Generator<int,string> absolute directory paths
      */
-    private function collectInotifySetupDirs(): array
+    private function walkWatchableSubtree(string $startRel, string $noteLabel): \Generator
     {
         $root = FileScanner::normalizeRoot($this->scanRoot);
         // '/'-safe join (shell-S30): children of a whole-kept "/" root are
         // "/name", not the "//name" a raw concatenation would build.
         $base = $root === '/' ? '/' : $root . '/';
-        $watchable = [];
-        /** @var list<string> $queue root-relative directory paths ('' is the root) */
-        $queue = [''];
+        /** @var list<string> $queue root-relative directory paths */
+        $queue = [$startRel];
         while ($queue !== []) {
             $rel = (string)array_pop($queue);
             $abs = $rel === '' ? $root : $base . $rel;
@@ -645,17 +679,16 @@ final class FileWatcher
                 // Per-entry catch, mirroring the scanner's posture: this
                 // branch cannot be listed → it is not watchable → descend
                 // no further; siblings already queued keep walking.
-                $this->logger->info('FileWatcher: inotify setup walk skipped ' . $abs . ' (' . $e->getMessage() . ')');
+                $this->logger->info('FileWatcher: ' . $noteLabel . ' skipped ' . $abs . ' (' . $e->getMessage() . ')');
                 continue;
             }
-            if ($rel !== '') {
-                $watchable[] = $abs;
+            if ($rel !== $startRel) {
+                yield $abs;
             }
             foreach ($children as $childRel) {
                 $queue[] = $childRel;
             }
         }
-        return $watchable;
     }
 
     // ─── Private backend starters ─────────────────────────────────────────────
@@ -718,10 +751,49 @@ final class FileWatcher
                 unset($this->wdToPath[$wd]);
                 continue;
             }
-            // Track new directories so deeper events keep arriving.
-            if (($mask & self::IN_CREATE) !== 0 && $this->inotifyWatchableChild($basePath, (string)($event['name'] ?? ''))) {
-                $this->addInotifyWatch($basePath . '/' . (string)($event['name'] ?? ''));
+            // Track new directories so deeper events keep arriving —
+            // shell-S11: IN_MOVED_TO joins IN_CREATE at this gate. A
+            // directory renamed in from an unwatched branch announces
+            // itself with exactly ONE event naming its top entry only;
+            // without adoption every edit inside the moved-in subtree
+            // stayed dark until a poll tick rescanned (shell-010). Same
+            // predicate, same watch path, same walk as the setup leg.
+            $name = (string)($event['name'] ?? '');
+            if (($mask & (self::IN_CREATE | self::IN_MOVED_TO)) !== 0 && $this->inotifyWatchableChild($basePath, $name)) {
+                $this->adoptInotifySubtree($basePath . '/' . $name);
             }
+        }
+    }
+
+    /**
+     * Adopt a directory that just appeared inside the tree: watch it and,
+     * immediately, everything watchable beneath it.
+     *
+     * For IN_CREATE the walk is cheap (a freshly created directory is
+     * empty and the descent finds nothing); for IN_MOVED_TO it IS the
+     * feature — the moved-in branch already carries children the kernel
+     * will never report to us again. Both legs share the start-time
+     * discipline through walkWatchableSubtree(): exclude-aware, link-safe,
+     * fail-soft per branch, never a recursion to exhaust.
+     *
+     * Idempotence is kernel-given: inotify_add_watch on an already-watched
+     * inode REARMS the same descriptor, so a repeat arrival (IN_CREATE
+     * followed by IN_MOVED_TO for one name, or overlapping walks) updates
+     * its wdToPath entry in place and never grows the set — and an
+     * internal move self-heals, the walk re-recording moved directories
+     * and their descendants under their fresh paths. Adopted watches live
+     * in that same map, so stop()'s rm_watch sweep reclaims them under
+     * the existing fd fence, adopted churn included.
+     */
+    private function adoptInotifySubtree(string $absDir): void
+    {
+        $this->addInotifyWatch($absDir);
+        $rel = $this->relUnderRoot($absDir);
+        if ($rel === null) {
+            return; // fail-closed: an unmappable path is never descended
+        }
+        foreach ($this->walkWatchableSubtree($rel, 'adoption walk') as $descendant) {
+            $this->addInotifyWatch($descendant);
         }
     }
 

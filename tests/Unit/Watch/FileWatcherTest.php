@@ -613,8 +613,14 @@ final class FileWatcherTest extends TestCase
 
         $canonical = [
             'IN_MODIFY' => 2,
-            'IN_MOVED_TO' => 64,
-            'IN_MOVED_FROM' => 128,
+            // shell-S11: the MOVED pair is now labelled the way the kernel
+            // and ext-inotify define them (previously each row carried the
+            // other's value — inert while both bits only rode the union
+            // mask, load-bearing the moment the adoption gate branches on
+            // IN_MOVED_TO). The live-extension cross-check below is what
+            // caught the drift wherever ext-inotify is loaded.
+            'IN_MOVED_TO' => 128,
+            'IN_MOVED_FROM' => 64,
             'IN_CREATE' => 256,
             'IN_DELETE' => 512,
             // once-S47 (php-dup-finder-once-094): the self-destroy pair —
@@ -1114,6 +1120,273 @@ final class FileWatcherTest extends TestCase
             $this->assertCount(2, $dispatchedBatches);
             $this->assertSame([$this->tmpDir . '/b.php'], $dispatchedBatches[1],
                 'the post-throw window diffs against the pre-dispatch rebase — only b.php is new');
+        } finally {
+            $watcher->stop();
+        }
+    }
+
+    // ─── shell-S11: adoption of directories moved INTO the tree ───────────────
+
+    /**
+     * @return array<int,string> the live kernel watch set (wd => path)
+     */
+    private function wdMap(FileWatcher $watcher): array
+    {
+        $map = (new \ReflectionClass(FileWatcher::class))->getProperty('wdToPath');
+        /** @var array<int,string> $value */
+        $value = $map->getValue($watcher);
+        return $value;
+    }
+
+    /**
+     * shell-S11 acceptance 2 — the whole finding (php-dup-finder-shell-010):
+     * a same-fs rename(2) lands a POPULATED directory inside the watched
+     * root. The kernel reports the arrival exactly once (IN_MOVED_TO on the
+     * destination parent), so before this step the moved-in subtree carried
+     * no watch at all and every edit inside it stayed dark until a poll
+     * tick's rescan. Posture: edits below a moved-in directory wake through
+     * the adopted watches alone — zero rescan, bounded window.
+     */
+    public function testDirectoryMovedIntoTreeIsAdoptedWithoutRescan(): void
+    {
+        if (!function_exists('inotify_init')) {
+            $this->markTestSkipped('ext-inotify unavailable in this build');
+        }
+
+        $loop = new WatchTestLoop();
+        /** @var list<array{0:string,1:FileChangeType,2:array<string,FileChangeType>}> $dispatches */
+        $dispatches = [];
+        $watcher = new FileWatcher(
+            new NullLogger(), $this->tmpDir, 1.0, $loop,
+            FileWatcher::BACKEND_INOTIFY, FileWatcher::DEBOUNCE_SECONDS,
+        );
+        $watcher->watch(static function (string $path, FileChangeType $type, array $batch = []) use (&$dispatches): void {
+            $dispatches[] = [$path, $type, $batch];
+        });
+
+        try {
+            $leaf = $this->tmpDir . '/incoming/inner/deep/leaf.php';
+
+            // Stage a populated tree OUTSIDE the root, then move it in with
+            // one same-fs rename (both trees live under sys_get_temp_dir()).
+            $outside = $this->tmpDir . '_incoming';
+            mkdir($outside . '/inner/deep', 0777, true);
+            file_put_contents($outside . '/inner/deep/leaf.php', "<?php // staged\n");
+            $this->extraDirs[] = $outside;
+            rename($outside, $this->tmpDir . '/incoming');
+
+            $loop->fireReadStream(); // drain the single IN_MOVED_TO wake
+            $loop->fireTimers();     // window flush: the tree becomes known
+
+            $this->assertCount(1, $dispatches);
+            $this->assertSame([$leaf], array_keys($dispatches[0][2]));
+            $this->assertSame(FileChangeType::Created, $dispatches[0][2][$leaf]);
+
+            // Acceptance 1 by observation: the kernel named only the top
+            // directory, so every watch below it came from the adoption walk.
+            $watched = array_values($this->wdMap($watcher));
+            $this->assertContains($this->tmpDir . '/incoming', $watched);
+            $this->assertContains($this->tmpDir . '/incoming/inner', $watched,
+                'a pre-existing nested directory inside the moved-in subtree must be watched at adoption time');
+            $this->assertContains($this->tmpDir . '/incoming/inner/deep', $watched);
+
+            // Acceptance 2: an edit inside the adopted subtree wakes — the
+            // ONLY possible event source here is the kernel watch minted by
+            // the walk (no firePeriodic, no rescan).
+            file_put_contents($leaf, "<?php // edited after the move\n");
+
+            $loop->fireReadStream(); // pre-fix: zero events, window never arms
+            $loop->fireTimers();
+
+            $this->assertCount(2, $dispatches,
+                'the edit below the moved-in directory must reach the consumer within the bounded window');
+            $this->assertSame([$leaf], array_keys($dispatches[1][2]));
+            $this->assertSame(FileChangeType::Modified, $dispatches[1][2][$leaf],
+                'a pre-existing file edited after the move is Modified, not Created');
+        } finally {
+            $watcher->stop();
+        }
+    }
+
+    /**
+     * shell-S11 acceptance 1 (the IN_CREATE leg of the same gate): a deep
+     * branch created at once (mkdir -p) after startup produces ONE kernel
+     * event for its top entry — adoption must walk the rest immediately,
+     * consistent with the start-time collectInotifySetupDirs() set. The
+     * end-to-end leg: a later file write at the deepest level wakes with
+     * zero rescan.
+     */
+    public function testDirectoryCreatedAtDepthIsWalkedIntoWatchesAtAdoptionTime(): void
+    {
+        if (!function_exists('inotify_init')) {
+            $this->markTestSkipped('ext-inotify unavailable in this build');
+        }
+
+        $loop = new WatchTestLoop();
+        /** @var list<array<string,FileChangeType>> $batches */
+        $batches = [];
+        $watcher = new FileWatcher(
+            new NullLogger(), $this->tmpDir, 1.0, $loop,
+            FileWatcher::BACKEND_INOTIFY, FileWatcher::DEBOUNCE_SECONDS,
+        );
+        $watcher->watch(static function (string $path, FileChangeType $type, array $batch = []) use (&$batches): void {
+            $batches[] = $batch;
+        });
+
+        try {
+            // Root watched at start; this branch appears while the loop idles.
+            mkdir($this->tmpDir . '/incoming/inner/deep', 0777, true);
+
+            $loop->fireReadStream(); // the single IN_CREATE|IN_ISDIR wake
+            $loop->fireTimers();     // flush rebases the snapshot on the tree
+
+            $watched = array_values($this->wdMap($watcher));
+            $this->assertContains($this->tmpDir . '/incoming/inner', $watched,
+                'grandchildren of an adopted directory cannot be reached later without a watch minted now');
+            $this->assertContains($this->tmpDir . '/incoming/inner/deep', $watched);
+
+            $fresh = $this->tmpDir . '/incoming/inner/deep/new.php';
+            file_put_contents($fresh, "<?php\n");
+
+            $loop->fireReadStream();
+            $loop->fireTimers();
+
+            $this->assertCount(1, $batches, 'the created tree itself dispatched nothing (no PHP inside yet)');
+            $this->assertSame([$fresh], array_keys($batches[0]));
+            $this->assertSame(FileChangeType::Created, $batches[0][$fresh]);
+        } finally {
+            $watcher->stop();
+        }
+    }
+
+    /**
+     * shell-S11 fd-hygiene half: adoption re-runs through the SAME watch
+     * path as setup, so it must be idempotent — an already-watched inode
+     * earns exactly one kernel watch (the same wd) no matter how many
+     * events or overlapping walks name it, and the map never grows a
+     * second entry for one directory.
+     */
+    public function testReAdoptionIsIdempotentAndNeverDuplicatesWatches(): void
+    {
+        if (!function_exists('inotify_init')) {
+            $this->markTestSkipped('ext-inotify unavailable in this build');
+        }
+
+        $loop = new WatchTestLoop();
+        $watcher = new FileWatcher(
+            new NullLogger(), $this->tmpDir, 1.0, $loop,
+            FileWatcher::BACKEND_INOTIFY, FileWatcher::DEBOUNCE_SECONDS,
+        );
+        $watcher->watch(static function (): void {});
+
+        try {
+            mkdir($this->tmpDir . '/incoming/inner', 0777, true);
+            $adopt = new \ReflectionMethod(FileWatcher::class, 'adoptInotifySubtree');
+
+            $adopt->invoke($watcher, $this->tmpDir . '/incoming');
+            $afterFirst = $this->wdMap($watcher);
+            $adopt->invoke($watcher, $this->tmpDir . '/incoming'); // duplicate namesake walk
+            $adopt->invoke($watcher, $this->tmpDir . '/incoming/inner'); // overlapping subtree
+            $afterAll = $this->wdMap($watcher);
+
+            $this->assertCount(count($afterFirst), $afterAll,
+                'no re-adoption may grow the watch set');
+            $paths = array_values($afterAll);
+            $this->assertSame(count($paths), count(array_unique($paths)),
+                'one directory must hold at most one map entry');
+
+            // The top directory adopted twice onto an existing watch must
+            // also self-heal its map path (same inode => same wd => fresh
+            // path recorded), never a stale duplicate: exactly one entry
+            // names 'incoming'.
+            $topEntries = array_keys(array_filter(
+                $afterAll,
+                fn(string $p): bool => $p === $this->tmpDir . '/incoming',
+            ));
+            $this->assertCount(1, $topEntries);
+        } finally {
+            $watcher->stop();
+        }
+    }
+
+    /**
+     * shell-S11 leak fence (the adoption entries ride the same drain): a
+     * churn cycle that adopts a fresh subtree EVERY round must leave the
+     * descriptor table exactly where it found it — stop() retires adopted
+     * watches with the same rm_watch sweep as setup watches.
+     */
+    public function testAdoptionChurnLeavesNoFileDescriptorBehind(): void
+    {
+        if (!function_exists('inotify_init')) {
+            $this->markTestSkipped('ext-inotify unavailable in this build');
+        }
+
+        mkdir($this->tmpDir . '/seed/branch', 0777, true);
+
+        $before = $this->countOpenFds();
+        for ($i = 0; $i < 20; $i++) {
+            $loop = new WatchTestLoop();
+            $watcher = new FileWatcher(
+                new NullLogger(), $this->tmpDir, 1.0, $loop,
+                FileWatcher::BACKEND_INOTIFY, FileWatcher::DEBOUNCE_SECONDS,
+            );
+            $watcher->watch(static function (): void {});
+
+            // New subtree appears mid-life, then a real wake adopts it.
+            mkdir($this->tmpDir . '/incoming' . $i . '/inner', 0777, true);
+            $loop->fireReadStream();
+            $loop->fireTimers();
+            $watcher->stop();
+        }
+
+        $this->assertSame($before, $this->countOpenFds(),
+            'watches minted by the adoption walk must be released by stop() like setup watches');
+    }
+
+    /**
+     * shell-S11 posture preservation: the adoption gate reuses the SAME
+     * watchability predicate as the start walk and the IN_CREATE leg, so a
+     * moved-in directory under the exclude view stays unwatched and dark —
+     * no wake, no map entry, no dispatch.
+     */
+    public function testMovedInExcludedDirectoryIsNeverAdopted(): void
+    {
+        if (!function_exists('inotify_init')) {
+            $this->markTestSkipped('ext-inotify unavailable in this build');
+        }
+
+        $loop = new WatchTestLoop();
+        /** @var list<array<string,FileChangeType>> $batches */
+        $batches = [];
+        $watcher = new FileWatcher(
+            new NullLogger(), $this->tmpDir, 1.0, $loop,
+            FileWatcher::BACKEND_INOTIFY, FileWatcher::DEBOUNCE_SECONDS, ['**/trash*/**'],
+        );
+        $watcher->watch(static function (string $path, FileChangeType $type, array $batch = []) use (&$batches): void {
+            $batches[] = $batch;
+        });
+
+        try {
+            $outside = $this->tmpDir . '_trashX';
+            mkdir($outside . '/data', 0777, true);
+            file_put_contents($outside . '/data/hidden.php', "<?php\n");
+            $this->extraDirs[] = $outside;
+            rename($outside, $this->tmpDir . '/trashX');
+
+            $loop->fireReadStream(); // the move wake (gate sees the exclude verdict)
+            $loop->fireTimers();     // flush: the excluded tree is not enumerable
+
+            foreach (array_values($this->wdMap($watcher)) as $watchedPath) {
+                $this->assertStringNotContainsString('trashX', $watchedPath,
+                    'an excluded directory must never earn a kernel watch (once-086 posture)');
+            }
+            $this->assertSame([], $batches,
+                'the excluded move-in fabricates no dispatch — the diff finds nothing to report');
+
+            file_put_contents($this->tmpDir . '/trashX/data/hidden.php', "<?php // edit\n");
+            $loop->fireReadStream(); // still dark: no watch under it
+            $loop->fireTimers();
+            $this->assertSame([], $batches);
         } finally {
             $watcher->stop();
         }
