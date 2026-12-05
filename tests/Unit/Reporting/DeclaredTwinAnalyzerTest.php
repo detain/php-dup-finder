@@ -9,6 +9,7 @@ use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
 use Phpdup\Index\BlockIndex;
 use Phpdup\Reporting\DeclaredTwinAnalyzer;
+use Phpdup\Reporting\SourceTextStore;
 use Phpdup\Util\LineRange;
 
 /**
@@ -346,5 +347,147 @@ final class DeclaredTwinAnalyzerTest extends TestCase
         ));
         $this->assertStringNotContainsString('$this->index->all()', $body,
             'the resolver answers from the shared maps, never by rescanning the index (output-028)');
+    }
+
+    /**
+     * output-S11 acceptance 1: a zero-claim corpus produces the same
+     * empty result while NEVER lexing any file — the seam counter pins
+     * that token_get_all never fires on a store-confirmed no-vocabulary
+     * file. The read itself still rides the store (the pre-gate needs
+     * the text), pinned by readCount: one slurp per file, zero lexes.
+     */
+    public function testVocabularyFreeCorpusNeverReachesTheTokenizer(): void
+    {
+        $dir = sys_get_temp_dir() . '/phpdup-decltwin-quiet-' . uniqid();
+        mkdir($dir, 0o775, true);
+        try {
+            // Deliberately word-free against every CLAIM_VOCABULARY stem:
+            // no copyright header ('copy'), no clone/keep/byte/twin.
+            file_put_contents($dir . '/plain.php', "<?php\nfunction sum(array \$xs): int\n{\n    \$t = 0;\n    foreach (\$xs as \$x) {\n        \$t += \$x;\n    }\n    return \$t;\n}\n");
+            file_put_contents($dir . '/other.php', "<?php\nfunction prod(array \$xs): int\n{\n    \$r = 1;\n    foreach (\$xs as \$x) {\n        \$r *= \$x;\n    }\n    return \$r;\n}\n");
+
+            $index = new BlockIndex();
+            foreach ([['plain.php', 'sum', self::NEAR_A], ['other.php', 'prod', self::NEAR_B]] as [$f, $n, $g]) {
+                $b = new Block(
+                    file: $dir . '/' . $f,
+                    range: new LineRange(1, 8),
+                    kind: 'function',
+                    namespace: null,
+                    class: null,
+                    name: $n,
+                    ast: new Nop(),
+                );
+                $b->id = $f . '.b1';
+                $b->ngramBag = array_fill_keys($g, 1);
+                $index->add($b);
+            }
+
+            $store = new SourceTextStore([$dir]);
+            $lexBefore = DeclaredTwinAnalyzer::lexPasses();
+            $rows = (new DeclaredTwinAnalyzer($index, store: $store))->analyze([]);
+
+            $this->assertSame([], $rows, 'a word-free corpus claims nothing, before and after the gate');
+            $this->assertSame(0, DeclaredTwinAnalyzer::lexPasses() - $lexBefore,
+                'the pre-gate must skip token_get_all for every file (acceptance 1)');
+            $this->assertSame(2, $store->readCount(),
+                'the gate still rides the store read: one slurp per file, zero lexes');
+        } finally {
+            @unlink($dir . '/plain.php');
+            @unlink($dir . '/other.php');
+            @rmdir($dir);
+        }
+    }
+
+    /**
+     * output-S11 acceptance 1+2+3: on the claim corpus the store-wired
+     * analyzer is byte-identical to the legacy one, reads each corpus
+     * file exactly once through the store, and a re-run over unchanged
+     * store content adds zero reads (store stamp cache) and zero lexes
+     * (content-hash memo).
+     */
+    public function testStoreWiredRowsMatchLegacyAndRerunIsMemoized(): void
+    {
+        $rowsLegacy = $this->analyzeNoClusters();
+        $this->assertNotEmpty($rowsLegacy, 'the claim corpus must mint rows for the comparison to bite');
+
+        $store = new SourceTextStore([$this->tmp]);
+        $analyzer = new DeclaredTwinAnalyzer($this->index(), store: $store);
+        $rowsStore = $analyzer->analyze([]);
+
+        $this->assertSame($rowsLegacy, $rowsStore,
+            'twin-claim rows must be byte-identical through either read path (acceptance 1)');
+        $this->assertSame(10, $store->readCount(),
+            'every corpus file read exactly once through the store (acceptance 2)');
+
+        $lexBefore = DeclaredTwinAnalyzer::lexPasses();
+        $rowsAgain = $analyzer->analyze([]);
+
+        $this->assertSame($rowsStore, $rowsAgain);
+        $this->assertSame(10, $store->readCount(),
+            'unchanged content adds zero re-reads (acceptance 3)');
+        $this->assertSame(0, DeclaredTwinAnalyzer::lexPasses() - $lexBefore,
+            'the content-hash memo serves the re-run (acceptance 3)');
+    }
+
+    /**
+     * output-S11 acceptance 1 (soundness arm): the pre-gate stems must
+     * catch inflected spellings the literal phrase list would miss —
+     * "keeps in sync", the space-dialect "byte identical" — and the
+     * store's LF-normalised reconstruction of a CRLF file must not move
+     * a single row versus the raw legacy bytes.
+     */
+    public function testInflectedPhrasesAndCrlfReconstructionKeepTheirClaims(): void
+    {
+        file_put_contents($this->tmp . '/lambda.php', "<?php\n/**\n * Keeps in sync with beta.php\n */\nfunction report_lambda(): int\n{\n    return 1;\n}\n");
+        file_put_contents($this->tmp . '/mu.php', "<?php\n/**\n * byte identical to beta.php\n */\nfunction report_mu(): int\n{\n    return 2;\n}\n");
+        file_put_contents($this->tmp . '/nu.php', "<?php\r\n//\r\n// Mirror of beta.php - CRLF header.\r\n//\r\nfunction report_nu(): int\r\n{\r\n    return 3;\r\n}\r\n");
+
+        $index = new BlockIndex();
+        foreach ([['lambda.php', 'report_lambda'], ['mu.php', 'report_mu'], ['nu.php', 'report_nu']] as [$f, $n]) {
+            $index->add($this->block($f, $n, self::FAR));
+        }
+        $index->add($this->block('beta.php', 'report_beta', self::NEAR_B));
+
+        $rowsLegacy = (new DeclaredTwinAnalyzer($index))->analyze([]);
+        $store = new SourceTextStore([$this->tmp]);
+        $rowsStore = (new DeclaredTwinAnalyzer($index, store: $store))->analyze([]);
+
+        $this->assertCount(3, $rowsLegacy, 'inflected and dialect claim words must still be harvested');
+        $keywords = array_column($rowsLegacy, 'keyword');
+        $this->assertContains('keeps in sync with', $keywords);
+        $this->assertContains('byte identical to', $keywords);
+        $this->assertContains('mirror', $keywords);
+        foreach ($rowsLegacy as $row) {
+            $this->assertSame('beta.php', $row['reference']);
+            $this->assertStringEndsWith('/beta.php', (string) $row['target_file'],
+                'the reconstructed read must still resolve the target');
+        }
+        $this->assertSame($rowsLegacy, $rowsStore,
+            'the store LF reconstruction must not move a single row (acceptance 1)');
+    }
+
+    /**
+     * output-S11 acceptance 2 (grep-gone): the analyze/harvest legs
+     * reach file bytes only through the store seam — the single direct
+     * read that survives is sourceText()'s documented legacy fallback.
+     */
+    public function testReadFlowIsStoreRoutedInAnalyzeAndHarvestLegs(): void
+    {
+        $file = (string) (new \ReflectionClass(DeclaredTwinAnalyzer::class))->getFileName();
+        $lines = (array) file($file);
+
+        foreach (['analyze', 'harvestClaims', 'commentTokens'] as $method) {
+            $m = new \ReflectionMethod(DeclaredTwinAnalyzer::class, $method);
+            $body = implode('', array_slice(
+                $lines,
+                $m->getStartLine() - 1,
+                $m->getEndLine() - $m->getStartLine() + 1,
+            ));
+            $this->assertStringNotContainsString('file_get_contents', $body,
+                "the $method leg must read only through the store seam (sourceText), never bare (output-S11)");
+        }
+
+        $this->assertSame(1, substr_count(implode('', $lines), 'file_get_contents'),
+            'exactly one direct-read site remains: the documented legacy fallback (output-S11)');
     }
 }

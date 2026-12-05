@@ -42,6 +42,19 @@ use Phpdup\Util\Num;
  * comment-sourced (a string literal that spells a claim declares
  * nothing).
  *
+ * output-S11 (php-dup-finder-output-006) gates that lex on vocabulary:
+ * the raw file text is first searched (stripos, the same case-insensitive
+ * posture as the claim regex) for the harvest stems in
+ * {@see self::CLAIM_VOCABULARY}; a file that names no claim word anywhere
+ * never reaches token_get_all. The read rides the per-run SourceTextStore
+ * when the stage wires one — single-read law shared with every other
+ * report surface, confinement and skip-note posture included — while
+ * library callers without a store keep the legacy direct read. Claims
+ * harvested from a file are memoized across runs keyed by the content
+ * hash of the exact text lexed, so a watch/serve re-run over unchanged
+ * files adds zero reads and zero lexes; the hash is self-validating (a
+ * byte change re-hashes and re-lexes), so no run-boundary reset is needed.
+ *
  * Measurement rides the RETAINED ngram bags (no per-pair reload):
  * the claimant file's blocks against the referenced file's blocks,
  * pairwise Jaccard, best score wins. structuralHash equality is an
@@ -79,9 +92,49 @@ final class DeclaredTwinAnalyzer
     /** `@phpdup-ignore <finding-id-or-*> [reason]` — harvested for 4.4. */
     private const IGNORE_PATTERN = '/@phpdup-ignore\s+(\S+)(.*)/u';
 
+    /**
+     * Pre-gate vocabulary (output-S11): one stem per CLAIM_PATTERN
+     * keyword phrase plus the ignore directive, each stem the literal
+     * head substring shared by every inflection the regex admits —
+     * mirror{ed,s,ing} -> 'mirror', twin{s,ed} -> 'twin', the keep/keeps/
+     * keeping-in-sync family -> 'keep', both byte-identical spellings
+     * (hyphen or space) -> 'byte', and so on. Every regex match carries
+     * its stem verbatim in the matched bytes, so a file this search
+     * finds word-free is a guaranteed zero-claim file: skipping its lex
+     * cannot drop a row. Update this list whenever CLAIM_PATTERN grows a
+     * keyword whose stem is not already covered (one place, one law).
+     */
+    private const CLAIM_VOCABULARY = ['mirror', 'twin', 'ported', 'keep', 'copy', 'copied', 'byte', 'clone', '@phpdup-ignore'];
+
+    /**
+     * Content-hash memo (output-S11): path => the hash of the exact text
+     * last lexed plus the claims it minted. Self-validating across runs —
+     * changed bytes re-hash and re-lex, unchanged bytes replay from the
+     * memo — which is why this static survives the fresh-analyzer-per-run()
+     * lifecycle (the Watch/Server memo must live outside the instance)
+     * without needing a ClusterScope::beginRun() style reset window.
+     *
+     * @var array<string, array{hash: string, claims: list<array{file: string, kind: string, keyword: string, reference: string, line: int, comment: string, finding_id: string|null}>}>
+     */
+    private static array $claimMemo = [];
+
+    /**
+     * Test seam (output-S11): total token_get_all passes performed by any
+     * analyzer in this process. The no-vocabulary pin asserts this never
+     * moves for a word-free corpus; the memo pin asserts a re-run over
+     * unchanged text adds nothing to it.
+     */
+    private static int $lexPasses = 0;
+
+    public static function lexPasses(): int
+    {
+        return self::$lexPasses;
+    }
+
     public function __construct(
         private readonly BlockIndex $index,
         private readonly float $similarityThreshold = 0.8,
+        private readonly ?SourceTextStore $store = null,
     ) {
     }
 
@@ -210,19 +263,29 @@ final class DeclaredTwinAnalyzer
      * (output-055): the row line is the comment's start line plus the
      * newlines before the match's byte offset inside it.
      *
+     * output-S11 wraps that pass in three cheap doors: the text arrives
+     * through {@see self::sourceText()} (the run's shared store when one
+     * is wired), the {@see self::mightCarryVocabulary()} pre-gate skips
+     * the lex entirely for word-free files, and the content-hash memo
+     * replays a re-run's claims without re-reading or re-lexing.
+     *
      * @return list<array{file: string, kind: string, keyword: string, reference: string, line: int, comment: string, finding_id: string|null}>
      */
     private function harvestClaims(string $file): array
     {
-        $claims = [];
-        if (!is_file($file) || !is_readable($file)) {
-            return $claims; // vanished/raced file — the pipeline already reports it
-        }
-        $code = @file_get_contents($file);
-        if ($code === false) {
-            return $claims;
+        $code = $this->sourceText($file);
+        if ($code === null || !self::mightCarryVocabulary($code)) {
+            // no text, or no claim word anywhere in it — nothing to lex
+            return [];
         }
 
+        $hash = md5($code);
+        $memo = self::$claimMemo[$file] ?? null;
+        if ($memo !== null && $memo['hash'] === $hash) {
+            return $memo['claims'];
+        }
+
+        $claims = [];
         foreach ($this->commentTokens($code) as [$line0, $text]) {
             if (preg_match_all(self::IGNORE_PATTERN, $text, $ignores, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) {
                 foreach ($ignores as $match) {
@@ -256,7 +319,46 @@ final class DeclaredTwinAnalyzer
                 }
             }
         }
+        self::$claimMemo[$file] = ['hash' => $hash, 'claims' => $claims];
         return $claims;
+    }
+
+    /**
+     * The file's whole text. With a store wired (the stage path) the read
+     * rides the per-run SourceTextStore — single read across all report
+     * surfaces, mtime/size revalidation and root confinement included;
+     * the store's null (vanished, unreadable, refused) is the same honest
+     * claim-free answer the legacy guard gave. Without one (library
+     * callers) the historic direct read stands. (output-S11)
+     */
+    private function sourceText(string $file): ?string
+    {
+        if ($this->store !== null) {
+            $lines = $this->store->lines($file);
+            return $lines === null ? null : implode("\n", $lines);
+        }
+        if (!is_file($file) || !is_readable($file)) {
+            return null; // vanished/raced file — the pipeline already reports it
+        }
+        $code = @file_get_contents($file);
+        return $code === false ? null : $code;
+    }
+
+    /**
+     * The vocabulary pre-gate (output-S11): does the raw text carry any
+     * harvest stem? stripos is byte-wise and case-insensitive, matching
+     * the claim regex's own case posture; every pattern alternative
+     * contains its stem verbatim, so a miss here is a guaranteed miss
+     * there and skipping the lex can never drop a row.
+     */
+    private static function mightCarryVocabulary(string $code): bool
+    {
+        foreach (self::CLAIM_VOCABULARY as $stem) {
+            if (stripos($code, $stem) !== false) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -270,6 +372,7 @@ final class DeclaredTwinAnalyzer
      */
     private function commentTokens(string $code): array
     {
+        self::$lexPasses++;
         try {
             $tokens = @token_get_all($code);
         } catch (\Throwable) {

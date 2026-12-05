@@ -466,6 +466,19 @@ final class ReportStage implements CooperativeStageInterface
         // token level — it loads no parsed trees and needs no disk cache,
         // so no cacheDir seam is wired and a --no-cache run pays the same
         // one lex pass per corpus file as a warm one.
+        //
+        // output-038 + output-S11: one SourceTextStore per report run,
+        // constructed here — before the twin pass, which rides it for its
+        // vocabulary-gate reads (single-read law) — and before every
+        // artifact sink below, which shares the same instance: each
+        // scanned file is read at most once per run, reads are
+        // mtime/size-revalidated, and a symlink planted toward an
+        // out-of-root target is refused AT THE READ with a FileScanner-
+        // style skip note instead of having its content embedded in a
+        // shareable artifact (SEC-06 read-side half). Never reused across
+        // runs (Watch/Server re-enter run()).
+        $sourceText = new \Phpdup\Reporting\SourceTextStore($config->paths);
+
         $state->currentTask = 'verifying declared twins';
         if ($pump() >= $pumpDue) {
             $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
@@ -477,6 +490,7 @@ final class ReportStage implements CooperativeStageInterface
             $twinAnalyzer = new DeclaredTwinAnalyzer(
                 index: $state->index,
                 similarityThreshold: $config->similarityThreshold,
+                store: $sourceText,
             );
             $declaredTwins = $twinAnalyzer->analyze($clusters);
             $twinAnalyzer->annotateClusters($clusters, $declaredTwins);
@@ -750,17 +764,10 @@ final class ReportStage implements CooperativeStageInterface
         }
         $this->writeClusterIdCache($config->cacheDir, $clusters);
 
-        // output-038: one SourceTextStore per report run. Every source-
-        // reading surface (HTML member panes, .diff/.patch streams, the
-        // JSON evidence keys, the refactor-patch verdict reads) shares it,
-        // so each scanned file is read at most once per run, reads are
-        // mtime/size-revalidated, and a symlink planted toward an
-        // out-of-root target is refused AT THE READ with a FileScanner-
-        // style skip note instead of having its content embedded in a
-        // shareable artifact (SEC-06 read-side half). Constructed here —
-        // after the report payload exists and before any surface writes —
-        // and never reused across runs (Watch/Server re-enter run()).
-        $sourceText = new \Phpdup\Reporting\SourceTextStore($config->paths);
+        // output-038: the run's SourceTextStore was constructed above,
+        // before the declared-twin pass (output-S11 moved it there so the
+        // analyzer rides the same single-read instance); every sink below
+        // shares that one instance.
 
         // once-S06 (php-dup-finder-once-006): the pager is a CONSOLE-only
         // affordance. Pager::send proc_opens $PAGER with its stdout on the
