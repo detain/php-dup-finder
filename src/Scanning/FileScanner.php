@@ -27,6 +27,21 @@ use Phpdup\Util\PathCanonical;
  * serve-root confinement in {@see \Phpdup\Server\Application}: belt AND
  * braces.
  *
+ * Admission ceiling (shell-S45 / FUZZ-out[scanner-admission]): a file the
+ * walk would deliver is admitted on its `filesize()` BEFORE any reader
+ * enters token-lexing territory with it — a giant under the scan root is a
+ * stat-and-skip, never a multi-megabyte read/lex. The cap is
+ * {@see self::MAX_FILE_BYTES} by default and the `max_file_size` config key
+ * tunes it (root phpdup.json only, deliberately no CLI flag: the plan rules
+ * a run-posture ceiling, mirroring max_ted_size's config-only family). A
+ * refused file leaves one honest skip note naming the path, its size and
+ * the cap, in the same disclosure neighbourhood as unreadable trees. The
+ * gate is ordered LAST in admission (after the link/containment, exclude,
+ * gitignore and readable verdicts): refusal starts cheap, and a file the
+ * walk never offered is not "oversized-skipped", it is simply not a
+ * candidate. Files AT the cap pass (the ceiling is a maximum admissible
+ * size, matching CacheBlob's `> cap` screen).
+ *
  * Bounded matching (once-095, sugar-ignore UP-01 port): an exclude pattern
  * is hostile input — it arrives from a scanned repository's .phpdup.json
  * as readily as from the user's own flags. Patterns whose wildcards PCRE
@@ -126,6 +141,30 @@ final class FileScanner
     public const GITIGNORE_LINES_CAP = 10_000;      // lines parsed per file
     public const GITIGNORE_FILES_CAP = 5_000;       // parsed ignore files per scan()
     public const GITIGNORE_MISS_CAP = 100_000;      // cached "no file here" answers
+
+    /**
+     * shell-S45 (FUZZ-out[scanner-admission]): the scan-admission ceiling —
+     * the largest FILE SIZE (bytes) this scanner admits into a run. FUZZ
+     * proved the parser layer survives big input; admission was uncapped, so
+     * a planted 40 MB file rode in-process all the way through lexing. The
+     * gate is the plan's named constant, mirrored from engine-S16's
+     * CacheBlob posture: decide on `filesize()`, refuse before allocation.
+     *
+     * Margin census (measured on this repo's tip, not assumed): the largest
+     * first-party PHP file is src/Cli/Command.php at 162,462 bytes, the
+     * whole repo's PHP corpus tops out there, and even the largest file in
+     * nikic/php-parser — the heaviest generator grammar anyone legitimately
+     * scans — is 196,281 bytes. 2 MiB clears the biggest honest PHP file
+     * found by census more than tenfold while capping the FUZZ monster at a
+     * twentieth of its size, so default runs never notice and a planted
+     * giant never gets read. An operator whose corpus truly needs more
+     * raises the root `max_file_size` key; Config rejects 0/negatives
+     * because a cap that admits nothing is a misconfiguration, not a
+     * posture. Files of EXACTLY this size are admitted (">" screen).
+     * {@see \Phpdup\Cli\Config::$maxFileSize} defaults to this value, and
+     * a pin test keeps the two equal (the candidateBudget precedent).
+     */
+    public const MAX_FILE_BYTES = 2_097_152;        // 2 MiB per file
 
     /**
      * Upper bound on path length × pattern tokens one automaton match may
@@ -704,6 +743,12 @@ final class FileScanner
      *                                 the armed run admits as tier files
      *                                 (LangProfiles::extensions()); empty
      *                                 keeps the walk byte-identical.
+     * @param int            $maxFileBytes shell-S45 admission ceiling: files
+     *                                 larger than this are skipped with a
+     *                                 note BEFORE any reader lexic. Defaults
+     *                                 to the named constant; ScanningStage
+     *                                 threads the root `max_file_size` config
+     *                                 value through here.
      */
     public function __construct(
         array $excludeGlobs,
@@ -715,6 +760,11 @@ final class FileScanner
         // the walk is byte-identical to the pre-7.1 scanner; a non-empty
         // list is the armed run's extension set (LangProfiles::extensions()).
         private readonly array $textExtensions = [],
+        // shell-S45 (FUZZ-out[scanner-admission]): the ceiling travels as a
+        // constructor value with the class constant as default, so every
+        // non-pipeline construction (watch, autotuner, tests) is bounded out
+        // of the box while the pipeline thread can retune it per run.
+        private readonly int $maxFileBytes = self::MAX_FILE_BYTES,
     ) {
         $this->patterns = array_map([$this, 'compilePattern'], $excludeGlobs);
         foreach ($perDirExcludes as $dir => $layer) {
@@ -771,7 +821,8 @@ final class FileScanner
 
     /**
      * Paths (and reasons) the last scan(s) had to skip — permission
-     * problems and symlink-containment refusals — in encounter order.
+     * problems, symlink-containment refusals, and admission-ceiling
+     * refusals — in encounter order.
      *
      * @return list<string>
      */
@@ -904,8 +955,15 @@ final class FileScanner
         if (!is_dir($root)) {
             // item 7.1: a named root file may be a tier file too — the
             // second gate is inert (false for all) unless armed.
+            // shell-S45: the admission ceiling guards the named-file door as
+            // well — a 40 MB file spelled out on argv is the same giant the
+            // walk refuses. The check runs AFTER the extension verdicts
+            // (a non-candidate named file stays the historical silent
+            // no-op — nothing was ever going to lex it).
             if (is_file($root) && ($this->looksLikePhp($root) || $this->looksLikeText($root))) {
-                yield $root;
+                if (!$this->refuseOversized($root)) {
+                    yield $root;
+                }
             } elseif (!is_file($root)) {
                 // once-S37 (once-041): a path the user named that does not
                 // exist used to return here empty-handed — silent on the
@@ -1052,6 +1110,14 @@ final class FileScanner
                 // looksLikeText() is false for every path and this arm is
                 // the historical gate verbatim.
                 if (!$this->looksLikePhp($info->getPathname()) && !$this->looksLikeText($info->getPathname())) {
+                    continue;
+                }
+                // shell-S45 (FUZZ-out[scanner-admission]): the admission
+                // ceiling, at the exact point a path would become a delivered
+                // candidate — after every cheaper walk verdict (containment,
+                // exclude, gitignore, readable) and before any consumer
+                // reads the file. A skip here is a stat, never a lex.
+                if ($this->refuseOversized($info->getPathname())) {
                     continue;
                 }
                 yield $info->getPathname();
@@ -1219,6 +1285,49 @@ final class FileScanner
     private function noteSkipSymlink(string $path, string $reason): void
     {
         $this->addSkipNote("skipped symlinked path {$path} ({$reason})");
+    }
+
+    /**
+     * shell-S45 (FUZZ-out[scanner-admission]): the size gate's decide-and-
+     * note seam, mirroring the walk's other cold-path notes. Admission is
+     * on the STAT, never on content — `filesize()` is the whole cost, and a
+     * giant is refused before a single byte of it is read (the engine-S16
+     * CacheBlob posture applied to scan admission).
+     *
+     * The unmeasurable arm fails CLOSED like every other ceiling in this
+     * class family: a file whose size cannot be stat'd between the walk's
+     * readable gate and this check has vanished (or lost its parent's x
+     * bit) under the walk's feet — delivering that ghost path to a reader
+     * would leak a raw warning past every channel this class owns, the
+     * exact once-080 crime. The skip note carries it on the honest channel
+     * instead; the race window cannot make an HONEST file disappear.
+     *
+     * Boundary law (adjudicated): the ceiling is a MAXIMUM ADMISSIBLE size,
+     * so a file of exactly `$maxFileBytes` passes and only STRICTLY larger
+     * files are refused — byte-for-byte the `> cap` screen of
+     * CacheBlob::read(), so the two stat-gates in the codebase agree.
+     *
+     * @return bool true when the file must not be delivered (note recorded)
+     */
+    private function refuseOversized(string $path): bool
+    {
+        // '@' is the repo's stat-gate idiom (FileWatcher:639,
+        // AnalysisWorker:972, WorkerPool:1541): a ghost path's stat failure
+        // must never print — the skip note below owns the disclosure.
+        $size = @filesize($path);
+        if ($size === false) {
+            $this->noteSkip($path, 'file size could not be measured');
+            return true;
+        }
+        if ($size > $this->maxFileBytes) {
+            $this->addSkipNote(
+                'skipped oversized path ' . $path
+                . ' (' . $size . ' bytes exceeds the max_file_size ceiling of '
+                . $this->maxFileBytes . ' bytes)'
+            );
+            return true;
+        }
+        return false;
     }
 
     private function addSkipNote(string $note): void

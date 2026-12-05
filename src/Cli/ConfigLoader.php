@@ -175,6 +175,11 @@ final class ConfigLoader
             'baseline', 'baseline_out', 'diff_base', 'apply',
             'candidate_mass_filter',
             'history', 'history_window_months',
+            // shell-S45: the scan-admission ceiling. Flat numeric like
+            // max_ted_size/history_window_months (config-only, NO CLI flag
+            // per the plan ruling). Root-only: refused per-directory (the
+            // ceiling governs the walk that discovers subtree files).
+            'max_file_size',
         ];
         $resolver = new OverrideResolver($flatKeys);
         // shell-S24 (php-dup-finder-shell-014): optional_blocks.containment
@@ -255,6 +260,7 @@ final class ConfigLoader
             'candidate_mass_filter' => $base->candidateMassFilter,
             'history' => $base->history,
             'history_window_months' => $base->historyWindowMonths,
+            'max_file_size' => $base->maxFileSize,
         ]));
 
         $report = is_array($data['report'] ?? null) ? $data['report'] : [];
@@ -481,6 +487,13 @@ final class ConfigLoader
             // entry — rides the flat resolver like symbols_forced. The argv
             // leg is Command::configure's --lsh-tier.
             lshTier:                       $flat['lsh_tier'],
+            // shell-S45: scan-admission ceiling (bytes). Rides the flat
+            // numeric door like max_ted_size — config file / profile /
+            // override-dict only, no argv leg — and is consumed by
+            // ScanningStage, which hands it to FileScanner. validate()
+            // pins >= 1 for the friendly message; Config re-pins as the
+            // construction backstop.
+            maxFileSize:                   $flat['max_file_size'],
             // Item 3.2 adoption (MINE-D-2): root-only phpdup.json key,
             // no CLI leg (the census precondition chain — helper_adoption
             // requires idiom_mining — is a Config construction invariant,
@@ -569,6 +582,12 @@ final class ConfigLoader
         // item 4.2: the history window bound — same >= 1 domain validate()
         // pins (a zero/negative window gates every verdict to nothing).
         'history_window_months' => ['int', 1, null],
+        // shell-S45: the scan-admission ceiling — same >= 1 domain
+        // validate() pins (a 0/negative ceiling refuses every file; the
+        // ceiling has no unlimited sentinel — an uncapped admission is the
+        // exact hazard this step closes, and the operator who wants a
+        // bigger cap raises the number, not the absence of one).
+        'max_file_size' => ['int', 1, null],
     ];
 
     /**
@@ -1499,6 +1518,12 @@ final class ConfigLoader
         'drift_flags',
         'history',
         'history_window_months',
+        // shell-S45 (FUZZ-out[scanner-admission]): scan-admission ceiling —
+        // root phpdup.json key, deliberately NO CLI flag (the plan rules a
+        // run posture, not a per-invocation preference), consumed by
+        // ScanningStage -> FileScanner, whose MAX_FILE_BYTES constant is the
+        // default this key tunes.
+        'max_file_size',
         'corpus_rollups',
         // Item 6.4 (THEME): theming demand knob.
         'themes',
@@ -1507,12 +1532,12 @@ final class ConfigLoader
 
     /**
      * once-S67 (php-dup-finder-once-077): the admission-totality roster —
-     * the 43 KNOWN_KEYS members that per-directory `.phpdup.json` files may
+     * the 45 KNOWN_KEYS members that per-directory `.phpdup.json` files may
      * NOT carry, refused loudly by {@see discoverPerDirectoryOverrides()}.
-     * The equation the belt pins: KNOWN_KEYS (63) = the 10 parents
+     * The equation the belt pins: KNOWN_KEYS (65) = the 10 parents
      * shapeOverrides() admits (exclude, exclude_reset, min_block_size,
      * max_block_size, normalization_mode, ngram_size, kinds, db_aware,
-     * trinity_collapse, low_memory) + these 43 + the 10 with dedicated era
+     * trinity_collapse, low_memory) + these 45 + the 10 with dedicated era
      * arms above the roster check (fingerprint_id_mode, scope,
      * score_mode, max_ted_size, max_hole_coverage, ml_pair_allow_private,
      * baseline, baseline_out, diff_base, debug_log). A new KNOWN_KEYS member
@@ -1577,6 +1602,14 @@ final class ConfigLoader
         'drift_flags',
         'history',
         'history_window_months',
+        // shell-S45 (FUZZ-out[scanner-admission]): root-only scan posture.
+        // The ceiling governs the very walk that DISCOVERS per-directory
+        // config files, so a subtree value could never bind its own
+        // discovery; a root-admitted file at or above the planting
+        // directory would also escape the stance that named it. Admitted-
+        // but-inert is the crime the whole refused roster exists to
+        // prevent — refuse loud (candidate_budget/window_oversized family).
+        'max_file_size',
         'corpus_rollups',
         // Item 6.4 (THEME): one theming pass over the reported findings
         // per run — themes group the whole summary, so a per-directory
@@ -1865,6 +1898,12 @@ final class ConfigLoader
             // The 'last N months' bound; >= 1 because a zero/negative
             // window would gate every history verdict to nothing.
             $assertInt($data['history_window_months'], 'history_window_months', 1);
+        }
+        if (array_key_exists('max_file_size', $data)) {
+            // shell-S45: the scan-admission ceiling in bytes; >= 1 because
+            // a zero/negative ceiling would refuse every file — a typo,
+            // never a posture (same shape as the max_ted_size bound).
+            $assertInt($data['max_file_size'], 'max_file_size', 1);
         }
         if (array_key_exists('call_sequence', $data) && !is_bool($data['call_sequence'])) {
             // Item 3.5 (MINE-E): same voice — a non-boolean must not

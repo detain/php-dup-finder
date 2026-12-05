@@ -88,6 +88,13 @@ final class ScanningStage implements CooperativeStageInterface
             // explicit 'text' kind selection — an unarmed run passes []
             // and the walk is the historical one, byte for byte.
             textExtensions: $config->tokenTierArmed() ? LangProfiles::extensions() : [],
+            // shell-S45 (FUZZ-out[scanner-admission]): the admission
+            // ceiling rides the root Config only — the key is refused
+            // per-directory, so no subtree layer can widen (or poison) the
+            // size gate that governs its own discovery. A file above the
+            // cap is stat-refused here, before its bytes ever reach
+            // AstParser/TokenCache territory.
+            maxFileBytes: $config->maxFileSize,
         );
 
         // once-S37 (php-dup-finder-once-041): arm the exclude-typo census

@@ -619,6 +619,25 @@ final class Config
         // per-pair verdicts are tier-invariant (the scorer sees the same
         // live bags whichever door proposed the pair).
         public readonly bool $lshTier = false,
+        // shell-S45 (FUZZ-out[scanner-admission]): the scan-admission size
+        // ceiling in bytes. A file LARGER than this is skipped with a note
+        // by FileScanner before any reader lexes it; a file of EXACTLY this
+        // size is admitted (the ceiling is a maximum admissible size, the
+        // CacheBlob `> cap` screen). The FUZZ row proved the parser layer
+        // survives, but admission itself was uncapped — a planted 40 MB
+        // file rode in-process all the way through token_get_all territory.
+        // Deliberately NO CLI flag (the plan rules a run posture, not a
+        // per-invocation preference; max_ted_size config-only precedent) and
+        // ROOT phpdup.json only: the ceiling governs the very walk that
+        // discovers per-directory files, so a subtree key could not govern
+        // its own discovery (and a file at or above the planting directory
+        // would escape the stance that named it) — refused at discovery,
+        // same loud family as candidate_budget/window_oversized. The default
+        // mirrors FileScanner::MAX_FILE_BYTES (2 MiB); a pin test keeps the
+        // two equal (candidateBudget precedent). Must be >= 1: a 0/negative
+        // ceiling would silently refuse every file — a misconfiguration,
+        // never a posture.
+        public readonly int $maxFileSize = 2_097_152,
     ) {
         if (!in_array($normalizationMode, ['strict', 'default', 'aggressive'], true)) {
             throw new \InvalidArgumentException("Invalid normalization mode: $normalizationMode");
@@ -757,6 +776,12 @@ final class Config
         }
         if ($historyWindowMonths < 1) {
             throw new \InvalidArgumentException("history_window_months must be >= 1 (a zero or negative window would gate every history verdict)");
+        }
+        if ($maxFileSize < 1) {
+            // shell-S45: last-resort backstop behind ConfigLoader's
+            // coercion door; a ceiling that admits nothing is a typo, not
+            // an operator stance, and it must halt the run at load time.
+            throw new \InvalidArgumentException("max_file_size must be >= 1 (0 or negative would refuse every scanned file)");
         }
     }
 
@@ -1089,6 +1114,11 @@ final class Config
             // (the candidate pair space is global; refused at discovery in
             // ConfigLoader::discoverPerDirectoryOverrides()).
             lshTier:                         $this->lshTier,
+            // shell-S45: root-only, copied — never replaced — per-directory.
+            // The ceiling governs the walk that discovers the subtree files,
+            // so a per-directory value could not bind its own discovery;
+            // refused at discovery like the candidate/report stance family.
+            maxFileSize:                     $this->maxFileSize,
         );
     }
 
