@@ -119,7 +119,13 @@ final class WorkerPool
      * SIGKILL. The windows are bounded BY DESIGN: the pre-fix single
      * blocking pcntl_waitpid could stall the whole analyze forever on a
      * SIGSTOPped or shutdown-stalled child — a wedged child must surface as
-     * a descriptive error, never as an infinite hang.
+     * a descriptive error, never as an infinite hang. once-S12
+     * (php-dup-finder-once-031) split the VERDICT away from these WINDOWS:
+     * a child whose __done sentinel already arrived is reaped through the
+     * same bounded ladder as process-table hygiene and can never fail the
+     * run. The ruling does NOT widen the windows — the grace is a wait
+     * bound, not a patience timer; a slow exit is a non-event the sentinel
+     * already settled, not a failure to route around with a longer clock.
      */
     private const VERIFY_COLLECT_GRACE_SECONDS = 5.0;
     private const VERIFY_TERM_GRACE_SECONDS    = 2.0;
@@ -532,11 +538,14 @@ final class WorkerPool
      *
      * @throws \RuntimeException if a child dies mid-chunk, exits nonzero,
      *         exits without its __done sentinel, reports an __error frame,
-     *         is a wedged post-sentinel child killed by the bounded
-     *         verification escalation, or the fork set cannot be completed
-     *         (shell-005, shell-028, shell-S10). A run ended by the
-     *         shell-S12 cancel probe is NOT such a case: it ends without
-     *         error by contract.
+     *         wedges uncollectably WITHOUT ever sending its sentinel (the
+     *         bounded verification escalation), or the fork set cannot be
+     *         completed (shell-005, shell-028, shell-S10, once-S12). A run
+     *         ended by the shell-S12 cancel probe is NOT such a case: it
+     *         ends without error by contract — and neither does a child
+     *         that completed its stream, sentined, then exited slowly: the
+     *         sentinel settles the verdict before the escalation ever
+     *         fires (php-dup-finder-once-031).
      */
     public function runStreaming(array $items, \Closure $task, ?\Closure $cancel = null): \Generator
     {
@@ -718,7 +727,7 @@ final class WorkerPool
                             $deadPid  = $pids[$idx];
                             if (@pcntl_waitpid($deadPid, $status, WNOHANG) === $deadPid) {
                                 unset($pids[$idx]);
-                                self::assertWorkerStatus($idx, $status, false, $buffers[$idx] ?? '');
+                                self::assertWorkerStatus($idx, $status, $buffers[$idx] ?? '');
                             }
                         }
                         continue;
@@ -840,37 +849,51 @@ final class WorkerPool
                 return;
             }
 
-            // shell-005: every worker stream is closed. Verify each still-
-            // uncollected child's terminal status against the stream contract
-            // BEFORE the run may count as success: the only accepted ending
-            // is exit(0) with the __done sentinel observed. Signal deaths,
-            // nonzero exits and sentinel-less clean exits throw — a partially
-            // filled chunk is never silently dropped again, and a child that
-            // raced past the fast-fail's WNOHANG window is caught here.
-            // shell-S10 fix (review L-2): collection is bounded and escalates
+            // once-S12 (php-dup-finder-once-031): the __done sentinel is the
+            // stream contract's ONLY vouchment of a complete chunk, so the
+            // verdict for each still-uncollected child is settled by
+            // sentinel presence BEFORE the escalation ladder runs — not by
+            // the exit status it leaves behind. A child that sentined and
+            // then exited slowly (buffer flush, destructors, shutdown
+            // handlers outliving the collect grace) is reaped through the
+            // bounded windows as hygiene and the run SUCCEEDS. The pre-fix
+            // false alarm: `bin/phpdup analyze vendor` on default workers
+            // streamed every record and still died exit 1 because the grace
+            // SIGTERM landed on an already-completed worker.
+            // shell-S10 fix (review L-2) stands UNTOUCHED for every child
+            // that never sentined: collection is bounded and escalates
             // (WNOHANG grace → SIGTERM → SIGKILL) instead of an unbounded
-            // blocking wait, so a SIGSTOPped or shutdown-stalled child turns
-            // into a descriptive throw, never a hung analyze.
+            // blocking wait, so a SIGSTOPped or shutdown-stalled PARTIAL
+            // stream turns into a descriptive throw, never a hung analyze;
+            // shell-005's rule that a partially filled chunk is never
+            // silently dropped — including the child that raced past the
+            // fast-fail's WNOHANG window and is met here — is the verdict
+            // this pass still owns.
             foreach ($pids as $idx => $childPid) {
                 // Dealt with whatever the outcome — reaped, vanished, or
                 // escalated past the graces (the child has then taken a
                 // terminal signal): the finally must never wait on it again.
                 unset($pids[$idx]);
-                $status    = 0;
-                $collected = self::collectVerificationChild($idx, $childPid, $status);
-                if ($collected !== $childPid) {
-                    // ECHILD/-1 without status: the child vanished from
-                    // under us. Without the sentinel that is a failed chunk;
-                    // with it, the stream itself already proved completion.
-                    if (!$sawDone[$idx]) {
-                        throw new \RuntimeException(
-                            "Worker $idx vanished before its exit status could be inspected and never wrote "
-                            . 'its __done sentinel. Refusing to report a partial result stream as success.'
-                        );
-                    }
+                $status = 0;
+                if ($sawDone[$idx] ?? false) {
+                    // Hygiene-only reap: the same bounded ladder, zero
+                    // verdict riding on it. The stream proved the chunk
+                    // complete the moment the sentinel frame parsed; an
+                    // uncollectable survivor is abandoned (see
+                    // collectVerificationChild), never diagnosed.
+                    self::collectVerificationChild($idx, $childPid, $status, true);
                     continue;
                 }
-                self::assertWorkerStatus($idx, $status, (bool)($sawDone[$idx] ?? false), (string)($buffers[$idx] ?? ''));
+                $collected = self::collectVerificationChild($idx, $childPid, $status, false);
+                if ($collected !== $childPid) {
+                    // ECHILD/-1 without status and NO sentinel: the child
+                    // vanished from under us with its contract unfulfilled.
+                    throw new \RuntimeException(
+                        "Worker $idx vanished before its exit status could be inspected and never wrote "
+                        . 'its __done sentinel. Refusing to report a partial result stream as success.'
+                    );
+                }
+                self::assertWorkerStatus($idx, $status, (string)($buffers[$idx] ?? ''));
             }
         } finally {
             foreach ($pipes as $sock) @fclose($sock);
@@ -918,11 +941,24 @@ final class WorkerPool
      * than blocking the run forever (the kernel delivers SIGKILL through a
      * stop, so in practice this arm is a safety net, not an expected path).
      *
-     * @return int the child's pid once reaped (inspect $status), or -1 when
-     *              it vanished from under the pool before a window closed
-     * @throws \RuntimeException when no window reaped it and it never vanished
+     * once-S12 (php-dup-finder-once-031): $sentinelSeen marks the hygiene-
+     * only pass for a child whose stream already vouched for its chunk. The
+     * ladder runs IDENTICALLY — same bounded windows, no widening — but the
+     * exhausted arm abandons the child instead of throwing: there is no
+     * verdict left to guard, and a child the kernel refuses to reap must
+     * not be allowed to refuse a completed run. The caller already dropped
+     * it from $pids, so the finally never waits on it either. Without a
+     * sentinel the throw stands — a wedged incomplete chunk IS the failure
+     * the error names.
+     *
+     * @return int the child's pid once reaped (inspect $status), -1 when
+     *              it vanished from under the pool before a window closed,
+     *              or 0 when a SENTINELED child outlived every window and
+     *              was abandoned
+     * @throws \RuntimeException when no window reaped a SENTINEL-LESS child
+     *              and it never vanished
      */
-    private static function collectVerificationChild(int $idx, int $childPid, int &$status): int
+    private static function collectVerificationChild(int $idx, int $childPid, int &$status, bool $sentinelSeen): int
     {
         $graces = [
             self::verifyGrace(self::VERIFY_COLLECT_GRACE_SECONDS),
@@ -938,6 +974,9 @@ final class WorkerPool
             if ($collected === $childPid || $collected === -1) {
                 return $collected;
             }
+        }
+        if ($sentinelSeen) {
+            return 0; // hygiene budget spent; the stream already vouched
         }
         throw new \RuntimeException(sprintf(
             'Worker %d (pid %d) was still not collectable %.1f s after SIGTERM and %.1f s after SIGKILL '
@@ -984,10 +1023,21 @@ final class WorkerPool
     }
 
     /**
-     * The stream contract's single verdict for one reaped child: exit(0)
-     * WITH the __done sentinel observed is the only success. Signal deaths,
-     * nonzero exits and sentinel-less clean exits all throw, each with the
-     * strongest diagnosis the wire provided (shell-005).
+     * The stream contract's verdict for one reaped child whose __done
+     * sentinel NEVER arrived (shell-005): exit(0) with the sentinel
+     * observed is the only accepted ending, so without the sentinel every
+     * terminal status is the death of an incomplete chunk — signal deaths,
+     * nonzero exits and clean exits alike throw, each with the strongest
+     * diagnosis the wire provided.
+     *
+     * once-S12 (php-dup-finder-once-031): a SENTINELED child never reaches
+     * this verdict — the verification pass classifies by sentinel presence
+     * BEFORE any escalation, and the pre-fix post-sentinel refusal
+     * ("killed … after its __done sentinel") retired with that ruling:
+     * after the sentinel the contract is complete, and what a process still
+     * doing its exit work does on the way out is post-contract noise, not
+     * result-stream data. Nothing here may be reached with a fulfilled
+     * contract.
      *
      * An __error frame is NOT diagnosed here — decodeFrame's caller throws
      * the moment such a frame parses, carrying the child's message verbatim
@@ -998,24 +1048,10 @@ final class WorkerPool
      * @param string $residue undrained bytes left in that index's buffer
      *                        (a half-written frame from the death moment).
      */
-    private static function assertWorkerStatus(int $idx, int $status, bool $sawDone, string $residue): void
+    private static function assertWorkerStatus(int $idx, int $status, string $residue): void
     {
         if (pcntl_wifsignaled($status)) {
             $signal = pcntl_wtermsig($status);
-            if ($sawDone) {
-                // shell-S10 fix (review L-2): a child struck down AFTER its
-                // stream completed — the wedged-then-escalated shape the
-                // bounded verification collect produces — must not be
-                // described as a mid-chunk loss. The sentinel arrived; a
-                // clean exit never did; the run still refuses success.
-                throw new \RuntimeException(sprintf(
-                    'Worker %d was killed by signal %d (%s) after its __done sentinel had arrived; it never '
-                    . 'completed a clean exit. Refusing to report success on a signal-killed worker.',
-                    $idx,
-                    $signal,
-                    self::signalName($signal),
-                ));
-            }
             throw new \RuntimeException(sprintf(
                 'Worker %d was killed by signal %d (%s) mid-chunk%s; its stream never reached the '
                 . '__done sentinel. Refusing to report a partial result stream as success.',
@@ -1034,14 +1070,14 @@ final class WorkerPool
                 $exit,
             ));
         }
-        if (!$sawDone) {
-            throw new \RuntimeException(sprintf(
-                'Worker %d exited cleanly without its __done sentinel%s. The chunk was dropped '
-                . 'without completing; refusing to report a partial result stream as success.',
-                $idx,
-                $residue !== '' ? sprintf(' (%d bytes of a half-written frame were still in the pipe)', strlen($residue)) : '',
-            ));
-        }
+        // Clean exit, sentinel never seen — same taxonomy as the signal
+        // arms above, worded by the strongest fact the wire left behind.
+        throw new \RuntimeException(sprintf(
+            'Worker %d exited cleanly without its __done sentinel%s. The chunk was dropped '
+            . 'without completing; refusing to report a partial result stream as success.',
+            $idx,
+            $residue !== '' ? sprintf(' (%d bytes of a half-written frame were still in the pipe)', strlen($residue)) : '',
+        ));
     }
 
     /** Best-effort name for the worker-killing signals a bounded answer helps with. */

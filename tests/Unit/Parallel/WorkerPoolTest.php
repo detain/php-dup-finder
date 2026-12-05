@@ -150,9 +150,12 @@ final class WorkerPoolTest extends TestCase
     // test forces PHPDUP_WORKERS=2 so the fork set is 8 or fewer), no sleeps
     // and no timing races — every awaited event is a waitpid/EOF the pool
     // itself guarantees, so CI matrix runners cannot flake on scheduling.
-    // Sole exception: the wedged-grace pin deliberately waits out a scaled
-    // verification grace (setVerifyGraceScale seam) because a SIGSTOPped
-    // child stays stopped — its outcome is monotone, only its clock is real.
+    // Sole exceptions: the wedged-grace pin and the late-exit pin
+    // (once-S12) deliberately wait out a scaled verification grace
+    // (setVerifyGraceScale seam) — the first because a SIGSTOPped child
+    // stays stopped, the second because its whole point is a child that
+    // legitimately outlives the collect window. Both outcomes are
+    // monotone; only their clocks are real.
 
     /** Restore PHPDUP_WORKERS exactly as it was (same idiom as the header tests). */
     private function withCpuEnv(string $value, callable $body): void
@@ -272,15 +275,75 @@ final class WorkerPoolTest extends TestCase
     }
 
     /**
-     * shell-S10 fix (review L-2): a child that stops on the way out — AFTER
-     * its __done sentinel, so the drain loop ends cleanly and the exit-status
-     * verification pass is what meets it — must fail loud within the bounded
-     * collect escalation, never as an infinite blocking wait. The pre-fix
-     * single pcntl_waitpid on the happy path hangs forever on exactly this
-     * shape (a SIGSTOPped child cannot acknowledge SIGTERM; only the SIGKILL
-     * leg, which the kernel delivers through the stop, clears it).
+     * once-S12 (php-dup-finder-once-031): the reclassification pin. A child
+     * finishes its contract — every record PLUS the __done sentinel through
+     * the wire, socket closed — then takes longer than the collect grace to
+     * exit (destructor, flush, shutdown handlers; pinned here as a sleep
+     * inside the shutdown sequence). The verification pass re-classifies by
+     * sentinel presence BEFORE escalating: the bounded ladder still runs
+     * (the grace windows are never widened) and its SIGTERM lands on the
+     * slow exit — and the reaped signal death reads as SUCCESS. The pre-fix
+     * shape was the vendor-corpus false alarm: `bin/phpdup analyze vendor`
+     * streamed every result, then died exit 1 on "killed by signal 15
+     * (SIGTERM) after its __done sentinel". The sleep (1.2 s) outlives the
+     * scaled collect grace (0.5 s) but dies at the SIGTERM leg, so the reaped
+     * status is GUARANTEED to be the signal-after-sentinel shape the old
+     * verdict refused — this pin goes red the moment the refusal returns.
      */
-    public function testWedgedChildAfterSentinelFailsLoudWithinBoundedGrace(): void
+    public function testLateExitAfterSentinelKilledByGraceSigtermIsNotAFailure(): void
+    {
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        $this->withCpuEnv('2', function (): void {
+            $pool   = new WorkerPool(workers: 2);
+            $caught = null;
+            $seen   = [];
+            // Scale the production graces (5/2/2 s) down to 0.5/0.2/0.2 s;
+            // the slow child sleeps 1.2 s inside shutdown, so it cannot
+            // reach a clean exit before the collect grace expires.
+            WorkerPool::setVerifyGraceScale(0.1);
+            try {
+                foreach ($pool->runStreaming(range(1, 16), static function (array $batch): array {
+                    if (in_array(1, $batch, true)) {
+                        // exit(0) runs shutdown functions AFTER the pool
+                        // wrote __done and closed the child socket: the
+                        // parent drains this stream through the sentinel,
+                        // so the sleeper is met only in the verification
+                        // pass — the exact once-031 surface.
+                        register_shutdown_function(static function (): void {
+                            usleep(1_200_000);
+                        });
+                    }
+                    return $batch;
+                }) as $record) {
+                    $seen[] = $record;
+                }
+            } catch (\RuntimeException $e) {
+                $caught = $e;
+            } finally {
+                WorkerPool::setVerifyGraceScale(null);
+            }
+            $this->assertNull($caught, 'a slow exit after the sentinel must not fail a completed stream (once-031)');
+            $this->assertCount(16, $seen, 'the whole stream is delivered despite the late exit');
+            $this->assertPoolLeftNoStrayChildren();
+        });
+    }
+
+    /**
+     * shell-S10 fix (review L-2) + once-S12 (php-dup-finder-once-031): a
+     * child that stops on the way out — AFTER its __done sentinel, so the
+     * drain loop ends cleanly and the exit-status verification pass is what
+     * meets it — is still cleared inside the bounded collect escalation,
+     * never as an infinite blocking wait (a SIGSTOPped child cannot
+     * acknowledge SIGTERM; only the SIGKILL leg, which the kernel delivers
+     * through the stop, clears it). What the reclassification changed is
+     * the MEANING of that outcome: the chunk was fully delivered, so the
+     * wedge is process-table hygiene and the run SUCCEEDS — the pre-fix
+     * shape refused it with "killed … after its __done sentinel", the
+     * sibling of the vendor false alarm pinned above.
+     */
+    public function testWedgedChildAfterSentinelIsClearedWithinBoundedGraceWithoutFailingRun(): void
     {
         if (!WorkerPool::isAvailable()) {
             $this->markTestSkipped('pcntl unavailable');
@@ -289,10 +352,11 @@ final class WorkerPoolTest extends TestCase
             $pool   = new WorkerPool(workers: 2);
             $start  = microtime(true);
             $caught = null;
+            $seen   = [];
             // Scale the production graces (5/2/2 s) down to 0.5/0.2/0.2 s.
             WorkerPool::setVerifyGraceScale(0.1);
             try {
-                iterator_to_array($pool->runStreaming(range(1, 16), static function (array $batch): array {
+                foreach ($pool->runStreaming(range(1, 16), static function (array $batch): array {
                     if (in_array(1, $batch, true)) {
                         // exit(0) runs shutdown functions AFTER the harness
                         // wrote __done and closed the child socket: the
@@ -304,24 +368,24 @@ final class WorkerPoolTest extends TestCase
                         });
                     }
                     return $batch;
-                }), false);
+                }) as $record) {
+                    $seen[] = $record;
+                }
             } catch (\RuntimeException $e) {
                 $caught = $e;
             } finally {
                 WorkerPool::setVerifyGraceScale(null);
             }
             $elapsed = microtime(true) - $start;
-            $this->assertNotNull($caught, 'a wedged post-sentinel child must fail loud, not block forever');
-            $this->assertMatchesRegularExpression(
-                '/was killed by signal \d+ \(SIG(?:TERM|KILL)\) after its __done sentinel/',
-                $caught->getMessage(),
-                'the escalation must reap the child and name the killing signal honestly'
-            );
-            // The escalated windows total 0.9 s. A regression to the unbounded
-            // blocking wait cannot fail THIS assertion — it hangs the test and
-            // turns red via the runner's outer timeout instead; the 15 s
-            // ceiling only absorbs slow-CI scheduling jitter on the live path.
+            $this->assertNull($caught, 'a wedged POST-SENTINEL child must not refuse a completed run (once-031)');
+            $this->assertCount(16, $seen, 'the whole stream is delivered despite the wedge');
+            // The escalated windows still bound the wait (total 0.9 s); a
+            // regression to the unbounded blocking wait cannot fail THIS
+            // assertion — it hangs the test and turns red via the runner's
+            // outer timeout instead; the 15 s ceiling only absorbs slow-CI
+            // scheduling jitter on the live path.
             $this->assertLessThan(15.0, $elapsed, 'bounded escalation must land far inside an infinite hang');
+            $this->assertPoolLeftNoStrayChildren();
         });
     }
 
