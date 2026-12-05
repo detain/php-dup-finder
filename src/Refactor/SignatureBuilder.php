@@ -5,7 +5,10 @@ namespace Phpdup\Refactor;
 
 use Phpdup\Clustering\Cluster;
 use Phpdup\Util\NodePath;
+use PhpParser\Error;
 use PhpParser\Node;
+use PhpParser\Parser;
+use PhpParser\ParserFactory;
 
 /**
  * Renders a PHP-style function signature for a Cluster's suggested
@@ -33,9 +36,62 @@ use PhpParser\Node;
  * property subject its object. The mining is strictly a fallback —
  * clusters with real member names keep their old suggestions
  * byte-identically — and stays silent unless the winner is unique.
+ *
+ * output-S23 (php-dup-finder-output-021): every suggestion leaves the
+ * name path through a compilability guard. Class methods may legally be
+ * named `print`, `match`, `die` or `array`, and those words propagated
+ * verbatim into `function print(...)` — text `php -l` refuses (display
+ * quality today: the --apply leg fails loud at the reparse gate, but a
+ * shown signature should be copy-paste code, not a fatal). A reserved
+ * candidate gains the deterministic `_dup` suffix, mirroring
+ * {@see FunctionNameRegistry}'s suffix-not-poison collision voice — the
+ * verb stays readable, the bare word never surfaces. Already-compilable
+ * suggestions are returned byte-identically (the goldens prove it);
+ * cross-cluster uniqueness stays the registry's merge-point
+ * jurisdiction. The guard composes with it: the registry only ever
+ * appends to a name, and `print_dup_<id>` can never fall back into the
+ * keyword set, so the two name decisions cannot re-poison each other.
  */
 final class SignatureBuilder
 {
+    /**
+     * output-S23: language constructs that are legal member labels but
+     * illegal `function` declaration names — the fast screen, consulted
+     * with a lower-case compare (PHP reserves words case-insensitively).
+     * Not the authority: the parser arm refuses every reserved word it
+     * sees and every structurally broken name. The screen exists
+     * because php-parser's liberal grammar ACCEPTS `die` and `exit` in
+     * the declaration slot (measured, pinned in SignatureBuilderTest)
+     * and to let the common reserved candidates skip a parse.
+     * Screen ∪ parser-reject equals the interpreter-reject set on the
+     * tested vocabulary — the two arms are complementary, not redundant.
+     *
+     * @var array<string, true>
+     */
+    private const RESERVED_FUNCTION_NAME_SCREEN = [
+        'print'    => true,
+        'echo'     => true,
+        'list'     => true,
+        'match'    => true,
+        'array'    => true,
+        'die'      => true,
+        'exit'     => true,
+        'eval'     => true,
+        'include'  => true,
+        'require'  => true,
+        'unset'    => true,
+        'isset'    => true,
+        'empty'    => true,
+        'function' => true,
+        'fn'       => true,
+    ];
+
+    /** output-S23: payload-preserving suffix for a reserved candidate (registry collision shape). */
+    private const RESERVED_NAME_SUFFIX = '_dup';
+
+    /** output-S23: lazy declaration probe, host-version posture matching AstParser. */
+    private ?Parser $declarationParser = null;
+
     public function buildSignature(Cluster $cluster): void
     {
         $name = $this->suggestFunctionName($cluster);
@@ -134,7 +190,7 @@ final class SignatureBuilder
             }
         }
         if (!$names) {
-            return $this->mineNameFromTemplate($cluster) ?? 'extractedFunction';
+            return $this->ensureCompilable($this->mineNameFromTemplate($cluster) ?? 'extractedFunction');
         }
         $common = $this->longestCommonPrefix($names);
         if (strlen($common) < 3) {
@@ -153,9 +209,65 @@ final class SignatureBuilder
         }
         if ($byParts) {
             $byParts = array_values(array_unique($byParts));
-            return $common . 'By' . implode('And', $byParts);
+            return $this->ensureCompilable($common . 'By' . implode('And', $byParts));
         }
-        return $common;
+        return $this->ensureCompilable($common);
+    }
+
+    /**
+     * output-S23 (php-dup-finder-output-021): the suggestion leaves this
+     * class only as a compilable `function` name.
+     *
+     * Deterministic ladder — the name is never poisoned, only grown:
+     * keep the candidate; else keep candidate + '_dup' (the mined verb
+     * stays readable, same suffix voice FunctionNameRegistry uses for
+     * collisions); else fall to the same 'extractedFunction' floor the
+     * nameless path already uses. The last rung is unreachable for real
+     * AST names (every identifier survives one '_dup'); it exists for
+     * hand-built or cache-restored candidates that are not identifiers
+     * at all. An already-compilable name returns byte-identically.
+     */
+    private function ensureCompilable(string $candidate): string
+    {
+        if ($this->isCompilableFunctionName($candidate)) {
+            return $candidate;
+        }
+        $suffixed = $candidate . self::RESERVED_NAME_SUFFIX;
+        return $this->isCompilableFunctionName($suffixed)
+            ? $suffixed
+            : 'extractedFunction';
+    }
+
+    /**
+     * Two-arm check, first to refuse wins.
+     *
+     *  1. the language-construct screen (set lookup, lower-case compare)
+     *     — carries the `die`/`exit` class php-parser accepts;
+     *  2. the robust arm: parse `function NAME() {}` with the project's
+     *     nikic/php-parser and confirm the parse produced EXACTLY one
+     *     Function_ declaration carrying this very name. Parse failure,
+     *     a different declared name, or extra statements (a candidate
+     *     smuggling code through the slot) all refuse — the AST-shape
+     *     read is what makes the arm honest, since php-parser's grammar
+     *     is deliberately more liberal than `php -l`.
+     */
+    private function isCompilableFunctionName(string $name): bool
+    {
+        if (isset(self::RESERVED_FUNCTION_NAME_SCREEN[strtolower($name)])) {
+            return false;
+        }
+
+        $parser = $this->declarationParser ??= (new ParserFactory())->createForHostVersion();
+        try {
+            $stmts = $parser->parse("<?php function {$name}() {}") ?? [];
+        } catch (Error) {
+            return false;
+        }
+
+        $declared = $stmts[0] ?? null;
+        return $declared instanceof Node\Stmt\Function_
+            && count($stmts) === 1
+            && $declared->name->name === $name;
     }
 
     /**

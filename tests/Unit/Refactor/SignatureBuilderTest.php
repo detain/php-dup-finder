@@ -5,8 +5,14 @@ namespace Phpdup\Tests\Unit\Refactor;
 
 use PHPUnit\Framework\TestCase;
 use Phpdup\Clustering\Cluster;
+use Phpdup\Extraction\Block;
+use Phpdup\Refactor\FunctionNameRegistry;
 use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\SignatureBuilder;
+use Phpdup\Util\LineRange;
+use PhpParser\Error;
+use PhpParser\Node;
+use PhpParser\ParserFactory;
 
 final class SignatureBuilderTest extends TestCase
 {
@@ -237,6 +243,196 @@ final class SignatureBuilderTest extends TestCase
         (new SignatureBuilder())->buildSignature($cluster);
 
         $this->assertSame('function extractedFunction(): mixed', $cluster->signature);
+    }
+
+    /**
+     * output-S23 (php-dup-finder-output-021), provider arm: words that
+     * are legal member labels but illegal function-declaration names —
+     * including the full screen list plus `class`/`new`, which the
+     * screen does NOT list (only the parser arm refuses them) and an
+     * upper-case spelling (PHP reserves keywords case-insensitively).
+     *
+     * @return array<string, array{0: string}>
+     */
+    public static function reservedMemberNames(): array
+    {
+        return [
+            'print'               => ['print'],
+            'match'               => ['match'],
+            'die'                 => ['die'],
+            'array'               => ['array'],
+            'echo'                => ['echo'],
+            'list'                => ['list'],
+            'eval'                => ['eval'],
+            'exit'                => ['exit'],
+            'include'             => ['include'],
+            'require'             => ['require'],
+            'unset'               => ['unset'],
+            'isset'               => ['isset'],
+            'empty'               => ['empty'],
+            'function'            => ['function'],
+            'fn'                  => ['fn'],
+            'class (parser-only)' => ['class'],
+            'new (parser-only)'   => ['new'],
+            'PRINT (case-fold)'   => ['PRINT'],
+        ];
+    }
+
+    /**
+     * output-S23 (php-dup-finder-output-021): a member legally named
+     * print/match/die/array must NEVER surface the bare reserved word —
+     * the suggestion gains the deterministic `_dup` suffix (payload
+     * readable, FunctionNameRegistry's suffix-not-poison voice) and
+     * stays parseable by the registry's own name venue.
+     *
+     * @dataProvider reservedMemberNames
+     */
+    public function testReservedMemberNameIsNeverSuggestedBare(string $reserved): void
+    {
+        $cluster = new Cluster('TEST', [$this->memberNamed($reserved)], 1.0, false);
+
+        (new SignatureBuilder())->buildSignature($cluster);
+
+        $sig = (string)$cluster->signature;
+        $this->assertSame('function ' . $reserved . '_dup(): mixed', $sig);
+        $this->assertNotSame('function ' . $reserved . '(): mixed', $sig);
+        $this->assertSame(
+            $reserved . '_dup',
+            FunctionNameRegistry::nameOf($sig),
+            'a guarded suggestion must stay readable by the registry name venue'
+        );
+    }
+
+    /**
+     * output-S23: the mining path mints verbs from hole-free call graphs
+     * and its regex happily passes `match` — the guard binds on this
+     * exit too (name-less members, mined verb reserved).
+     */
+    public function testMinedReservedVerbIsGuardedToo(): void
+    {
+        $cluster = new Cluster('TEST', [$this->memberNamed(null)], 1.0, false);
+        $cluster->generalizedAst = new Node\Stmt\Expression(
+            new Node\Expr\MethodCall(new Node\Expr\Variable('m'), new Node\Identifier('match'))
+        );
+
+        (new SignatureBuilder())->buildSignature($cluster);
+
+        $this->assertSame('function match_dup(): mixed', $cluster->signature);
+    }
+
+    /**
+     * output-S23 byte-identity arm: nothing that was compilable changes.
+     * A plain suggestion survives untouched, and a reserved BASE under
+     * the By<Role> compound stays byte-identical too — `printByStrategy`
+     * is not a keyword, the guard adds nothing where PHP is happy.
+     */
+    public function testNonReservedSuggestionsStayByteIdentical(): void
+    {
+        $plain = new Cluster('TEST', [$this->memberNamed('sendNotification')], 1.0, false);
+        (new SignatureBuilder())->buildSignature($plain);
+        $this->assertSame('function sendNotification(): mixed', $plain->signature);
+
+        $compound = new Cluster('TEST', [$this->memberNamed('print')], 1.0, false);
+        $compound->holes = [$this->hole('name', '$strategy', 'string')];
+        (new SignatureBuilder())->buildSignature($compound);
+        $this->assertSame('function printByStrategy(string $strategy): mixed', $compound->signature);
+    }
+
+    /**
+     * output-S23 fail-closed floor: a candidate that is not an
+     * identifier at all (stale cache / hand-built block; no AST name is
+     * ever shaped like this) cannot be repaired by the suffix either and
+     * lands on the same deterministic 'extractedFunction' floor the
+     * nameless path uses — never a code-smuggling "suggestion".
+     *
+     * @return array<string, array{0: string}>
+     */
+    public static function unstructurableNames(): array
+    {
+        return [
+            'embedded space' => ['foo bar'],
+            'digit lead'     => ['9lives'],
+            'code injection' => ['x(){echo 1;} function y'],
+        ];
+    }
+
+    /** @dataProvider unstructurableNames */
+    public function testBrokenCandidateFallsToTheDeterministicFloor(string $broken): void
+    {
+        $cluster = new Cluster('TEST', [$this->memberNamed($broken)], 1.0, false);
+
+        (new SignatureBuilder())->buildSignature($cluster);
+
+        $this->assertSame('function extractedFunction(): mixed', $cluster->signature);
+    }
+
+    /**
+     * output-S23 end-to-end truth (acceptance 3): every guarded
+     * suggestion for every reserved provider name passes the REAL `php
+     * -l` (rc=0) — one file each, because PHP function names are
+     * case-insensitive and `print_dup` vs `PRINT_dup` would redeclare
+     * (cross-cluster separation of such pairs stays the registry's
+     * ballot). The negative controls prove the harness is live: the
+     * bare forms the guard refuses are exactly what the interpreter
+     * rejects.
+     */
+    public function testGuardedSignaturesPassPhpLint(): void
+    {
+        foreach (self::reservedMemberNames() as [$reserved]) {
+            $cluster = new Cluster('TEST', [$this->memberNamed($reserved)], 1.0, false);
+            (new SignatureBuilder())->buildSignature($cluster);
+
+            $this->assertSame(
+                0,
+                $this->lint("<?php\n" . $cluster->signature . " {}\n"),
+                "guarded signature for member {$reserved} must compile: {$cluster->signature}"
+            );
+        }
+
+        // Negative controls: without the guard these would have been the
+        // suggestions (print via the parser arm, die via the screen arm).
+        $this->assertNotSame(0, $this->lint("<?php\nfunction print() {}\n"));
+        $this->assertNotSame(0, $this->lint("<?php\nfunction die() {}\n"));
+    }
+
+    /**
+     * Measured drift pin (output-S23): php-parser's grammar ACCEPTS
+     * `die`/`exit` declarations that php -l refuses — the screen is
+     * load-bearing for exactly this class — while it DOES refuse print/
+     * match/array/class, so the two arms are complementary, not
+     * duplicated. If a future php-parser tightens, this pin fails loud
+     * and the screen list gets reconsidered, as designed.
+     */
+    public function testPhpParserAcceptsDieExitClassWhileScreenCarriesThem(): void
+    {
+        $parser = (new ParserFactory())->createForHostVersion();
+
+        $this->assertIsArray($parser->parse('<?php function die() {}'));
+        $this->assertIsArray($parser->parse('<?php function exit() {}'));
+
+        foreach (['print', 'match', 'array', 'class'] as $word) {
+            try {
+                $parser->parse("<?php function {$word}() {}");
+                $this->fail("expected php-parser to refuse function {$word}()");
+            } catch (Error $refused) {
+                $this->assertInstanceOf(Error::class, $refused);
+            }
+        }
+    }
+
+    private function memberNamed(?string $name): Block
+    {
+        return new Block('m.php', new LineRange(1, 1), 'method', null, null, $name, new Node\Stmt\Nop());
+    }
+
+    private function lint(string $code): int
+    {
+        $file = sys_get_temp_dir() . '/phpdup_sig_lint_' . uniqid() . '.php';
+        file_put_contents($file, $code);
+        exec('php -l ' . escapeshellarg($file) . ' 2>&1', $output, $exitCode);
+        unlink($file);
+
+        return $exitCode;
     }
 
     private function hole(string $kind, string $name, string $type): Hole
