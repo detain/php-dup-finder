@@ -1542,6 +1542,22 @@ HELP;
         $kindsOpt = $input->getOption('kinds');
         if ($kindsOpt !== null) {
             $kinds = array_values(array_filter(array_map('trim', explode(',', (string)$kindsOpt))));
+            // shell-S07: `--kinds=` (and its comma-only twins `--kinds=,`,
+            // whitespace arms) used to collapse to [] right here, sail past
+            // the array_diff gate below — nothing in an empty roster is
+            // invalid — and land on Config as allowedKinds=[], whose
+            // construction rule empty-means-all silently WIDENED the run to
+            // every kind. A flag that asked for no kinds must not be the
+            // same command as no flag; refuse the empty roster at admission
+            // instead. The construction rule itself stays (that is Config
+            // doctrine, consumed by BlockExtractor), only admission tightens.
+            if ($kinds === []) {
+                $output->writeln(sprintf(
+                    '<error>phpdup: --kinds invalid: empty roster is not accepted. Valid: %s</error>',
+                    implode(',', \Phpdup\Extraction\BlockExtractor::ALL_KINDS),
+                ));
+                return null;
+            }
             $invalid = array_diff($kinds, \Phpdup\Extraction\BlockExtractor::ALL_KINDS);
             if ($invalid) {
                 $output->writeln(sprintf(
