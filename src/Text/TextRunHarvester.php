@@ -80,6 +80,31 @@ final class TextRunHarvester
         /** @var array<int, array<string, true>> $seen  file index → distinct keys (df census) */
         $seen = [];
         foreach ($files as $fi => $ft) {
+            // roster-S48 (fixes roster-059): below-window files are pre-filters,
+            // never candidates. A stream shorter than one window still mints
+            // exactly one key because windows() EOS-pads it — but '<EOS>' is not
+            // a word in the blanked alphabet (idents/numbers/strings collapse to
+            // single 'I'/'N'/'S' bytes, every other byte is a ONE-character punct
+            // token), so a pad key can only ever meet another pad key: the files
+            // it pairs are all below-window too, and no agreement seeded there
+            // can clear MIN_RUN_TOKENS — extension dies at both bounds of a
+            // position-0 seed, so the run length is exactly $n, under the
+            // configured floor at every n this tier ships (n ≤ 10 < 24; the CLI
+            // bound). The MAX_DF screen catches only the > 64-file masses; the
+            // 2..64 band leaked through: 64 identical stubs burned C(64,2) =
+            // 2,016 of the MAX_PAIRS budget per bucket, and those slots are the
+            // real pairs the cap note later mourns (roster-S50's channel).
+            // What this skip CHANGES: below-window files enter neither $pos nor
+            // the df census, so pad buckets never seed and their slots go free.
+            // What it does NOT change: windows() padding itself (the AST bags,
+            // text bags and fingerprintTokens consumers keep their short-block
+            // gram — untouched, byte-for-byte); the run output of any pair that
+            // exists today (pad pairs emitted nothing: dead work, not hidden
+            // detections); and files with EXACTLY n tokens, whose single window
+            // is a real (unpadded) key and still seeds — the guard is strict <.
+            if (count($ft->blanked()) < $this->n) {
+                continue;
+            }
             $keys = NgramFingerprint::windows($ft->blanked(), $this->n);
             if ($keys === []) {
                 continue; // shorter than one window: nothing to seed, nothing to say

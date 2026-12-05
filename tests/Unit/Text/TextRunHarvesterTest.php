@@ -4,9 +4,11 @@ declare(strict_types=1);
 namespace Phpdup\Tests\Unit\Text;
 
 use PHPUnit\Framework\TestCase;
+use Phpdup\Text\LangProfile;
 use Phpdup\Text\LangProfiles;
 use Phpdup\Text\TextFileTokens;
 use Phpdup\Text\TextRunHarvester;
+use Phpdup\Text\TextToken;
 use Phpdup\Text\TextTokenizer;
 
 /**
@@ -187,9 +189,113 @@ final class TextRunHarvesterTest extends TestCase
 
     public function testSubWindowInputIsHonestlyEmpty(): void
     {
+        // The 0-RUNS half of the roster-059 contract; the never-SEEDS half is
+        // pinned by the cap-note pair below (run output alone cannot observe
+        // pair slots at 2016 of 200,000).
         $a = $this->ft('a.js', 'one two');
         $b = $this->ft('b.js', 'one two');
         $this->assertSame([], (new TextRunHarvester())->harvest([$a, $b]));
+    }
+
+    /**
+     * roster-S48: 100 buckets x 64 stub files, each bucket sharing ONE stream
+     * of blanked punct tokens (punct survives the blanked fold verbatim, and
+     * the two bucket-index chars make each bucket's stream — hence its one
+     * window key — distinct by construction), plus one genuinely identical
+     * twin pair appended behind them. Every stub token is a single-char punct,
+     * so no '//' or '/*' sequence is ever formed.
+     *
+     * @param list<string> $perFile the shared blanked stream (punct tokens)
+     * @return list<TextFileTokens>
+     */
+    private function stubBuckets(array $perFile): array
+    {
+        $alpha = ['!', '#', '%', '&', '(', ')', '+', ',', '.', ':', ';', '=', '?', '@',
+                  '[', ']', '{', '}', '~', '^', '|', '<', '>', '-']; // 24 distinct single puncts
+        $profile = LangProfiles::profileFor('x.js');
+        $this->assertNotNull($profile, 'fixture premise: .js has a profile');
+        $tail  = array_slice($perFile, 2);
+        $files = [];
+        $seen  = [];
+        for ($b = 0; $b < 100; $b++) {
+            $stream = array_merge([$alpha[intdiv($b, 24)], $alpha[$b % 24]], $tail);
+            $this->assertCount(count($perFile), $stream);
+            $seen[implode(' ', $stream)] = true; // premise: 100 distinct streams
+            $tokens = array_map(
+                static fn (string $tok): TextToken => new TextToken(TextToken::KIND_PUNCT, $tok, 1, 0, 1, $tok),
+                $stream,
+            );
+            for ($f = 0; $f < 64; $f++) {
+                $files[] = new TextFileTokens('/tmp/s' . $b . '_' . $f . '.js', $profile, $tokens);
+            }
+        }
+        $this->assertCount(100, $seen, 'fixture premise: the 100 bucket streams are distinct');
+        $files[] = $this->ft('twin-a.js', "alpha one( 'x1' );\nbeta two( 'x2' );\ngamma three( 'x3' );\ndelta four( 'x4' );");
+        $files[] = $this->ft('twin-b.js', "zeta one( 'y1' );\neta two( 'y2' );\ntheta three( 'y3' );\niota four( 'y4' );");
+        return $files;
+    }
+
+    private const CAP_NOTE = 'token tier: candidate-pair cap 200000 reached; '
+        . 'remaining files kept their seed keys but formed no new pairs this run';
+
+    public function testBelowWindowStubsNeverSeedCapNoteStaysSilent(): void
+    {
+        // Pin 1 (roster-059 eviction proof). 6,400 files of 2 blanked tokens
+        // sit below the n=5 window: without the guard every bucket mints ONE
+        // EOS-padded key, df=64 slips under MAX_DF, and the pair loop demands
+        // 100 x C(64,2) = 201,600 slots — past MAX_PAIRS — so the cap note
+        // fires no matter which real pair the eviction starves. The guard
+        // skips them BEFORE windows(): zero pad pairs, the budget intact, and
+        // the identical twin pair BEHIND the stubs still forms its two runs.
+        // Removing the gate reddens exactly the notes() clause; the twin-run
+        // clauses hold either way (they pin the fixed, non-evicting direction).
+        $harvester = new TextRunHarvester();
+        $runs      = $harvester->harvest($this->stubBuckets(['!', '!']));
+        $this->assertSame([], $harvester->notes(), 'sub-window pad buckets must never reach the pair-cap budget');
+        $this->assertSame(
+            ['twin-a.js' => ['0:24'], 'twin-b.js' => ['0:24']],
+            $this->runMap($runs),
+            'the real pair behind the stubs still forms',
+        );
+    }
+
+    public function testExactlyWindowFilesStillSeedCapNoteProvesIt(): void
+    {
+        // Pin 2 (never over-guard the boundary). 6,400 files of EXACTLY n=5
+        // blanked tokens are one full unpadded window: the strict '<' lets
+        // them seed, and the same 201,600-slot demand that Pin 1 forbids is
+        // precisely what proves it — the cap note MUST fire. A `<=` slip would
+        // skip them (1 pair left, silent notes()) and redden this pin. Whether
+        // the twin then survives the eviction is xxh64 digest-order luck, so
+        // the runs are not asserted here — the note is the pair-slot census.
+        $harvester = new TextRunHarvester();
+        $harvester->harvest($this->stubBuckets(['!', '#', '%', '&', '(']));
+        $this->assertSame([self::CAP_NOTE], $harvester->notes());
+    }
+
+    public function testEmptyFileNeverSeedsAmongExactWindowStubs(): void
+    {
+        // The empty file's all-EOS pad key sat at df=1 even in the old census —
+        // it never paired with anything — but it is below-window, so the guard
+        // binds on it. A 64-file EXACT-window bucket (count === n, not skipped)
+        // beside it still seeds its one real key (2016 pairs, under the cap so
+        // no note) and the harvest stays a clean empty run with no eviction:
+        // the strict '<' decision is what keeps the exact crowd seeding while
+        // the empty file contributes nothing.
+        $profile = LangProfiles::profileFor('x.js');
+        $this->assertNotNull($profile);
+        $files   = [];
+        $tokens  = array_map(
+            static fn (string $tok): TextToken => new TextToken(TextToken::KIND_PUNCT, $tok, 1, 0, 1, $tok),
+            ['!', '#', '%', '&', '('],
+        );
+        for ($f = 0; $f < 64; $f++) {
+            $files[] = new TextFileTokens('/tmp/e' . $f . '.js', $profile, $tokens);
+        }
+        $files[] = new TextFileTokens('/tmp/empty.js', $profile, []);
+        $harvester = new TextRunHarvester();
+        $this->assertSame([], $harvester->harvest($files));
+        $this->assertSame([], $harvester->notes(), 'the exact-window bucket seeds without eviction; the empty pad file never does');
     }
 
     public function testConstructorRefusesWindowWidthBelowTwo(): void
