@@ -105,7 +105,7 @@ Steps:
     rows output empty for exact clusters — php-dup-finder-once-078
     DA-11).
 
-    **Coverage rule at emission (engine-S15, engine-054).** A phase-1
+    **Coverage rule at emission (engine-054).** A phase-1
     exact bucket is suppressed only when some emitted `exact=true`
     cluster already carries the WHOLE bucket. Otherwise — members that
     rode into a weaker near-dup cluster, or got split across medoid
@@ -263,7 +263,7 @@ tables (`sharedPass`, `mass`, `skip`) come from
 `NgramInvertedIndex::candidatesWithSharedMass()`, which walks the same
 postings in the same order as `candidatesFor()` and keeps a build-time
 bag snapshot per block (copy-on-write: nothing mutates indexed bags
-during enumeration; the R-4 guard rewrites only CLONE views).
+during enumeration; the guard rewrites only CLONE views).
 
 Losslessness contract: with the filter ON, the emitted candidate stream
 is an exact ORDERED SUBSEQUENCE of the OFF stream, and only pairs full
@@ -277,7 +277,7 @@ arms; budget survivor semantics) and
 over all bound inputs). Interaction matrix: inert when `ir_scoring` or
 `ml_pair_url` is armed (those tiers consume different bag species / an
 external sidecar that can accept bound-killed pairs); guard-injected
-pairs bypass the bound by design (the R-4 "never lose a pair today's
+pairs bypass the bound by design (the "never lose a pair today's
 run even considered" law). Operator escape hatch: `candidate_mass_filter`
 (boolean, default true) in the root config file only — deliberately no
 CLI flag, the `max_ted_size` precedent: a correctness-audit switch is a
@@ -288,8 +288,9 @@ refused at `.phpdup.json` discovery.
 
 Selectivity: §3 measured 42.5x/46.0x pair reductions (2.17–2.35% of
 enumerated pairs kept) with 0 of 640k true edges lost on phlix-style
-corpora. E1's scaled synthetic (8,680 blocks: 80 hub storms of 50, 60
-planted clone families, 2,000 steamroller pairs, 200 singletons) keeps
+corpora. A scaled synthetic stress corpus (8,680 blocks: 80 hub storms
+of 50, 60 planted clone families, 2,000 oversized unrelated pairs, 200
+singletons) keeps
 1,680 of 101,680 enumerated pairs — 60.5x — with 0 of 5,001 sampled
 kills accepted by full scoring and a 27.1s → 3.7s (7.3x) engine
 wall-clock while cluster fingerprints stay byte-identical.
@@ -375,7 +376,7 @@ certain bonds are structure, not duplication evidence:
 Posture: the extent maps are built ONLY when the run actually minted
 fragments (default corpora pay one scan and a null check, and the
 enumeration stays byte-identical); the guard covers every arriving
-pair — base suggestions and R-4-guard-injected ones alike; and
+pair — base suggestions and guard-injected ones alike; and
 because the lane only REMOVES, the F3 section's ordered-subsequence
 law (budget and mass bound both counting the surviving stream) is
 untouched.
@@ -502,9 +503,9 @@ anti-unification doc), `exactOnly`, `lazyAst`, `ngramSize`,
 medoid-split constants, `allowedKinds`, `windowOversized`,
 `honorGitignore`, `symbolsForced`, `lshTier` (the five-knob pair-tier
 binding completed by shell-004/shell-019, plus the once-026 lowMemory
-and M-1 kind-set additions; the `windowOversized`/`honorGitignore`
+and the kind-set additions; the `windowOversized`/`honorGitignore`
 legs joined at item-1.2/5.2, `symbolsForced` at item-3.4, `lshTier`
-at once-S163). The per-file IndexStore config key
+with the LSH candidate tier). The per-file IndexStore config key
 (`PreprocessStage::indexStoreConfigKey()`) binds the extraction-shape
 fields `minBlockSize`, `maxBlockSize`, `normalizationMode`,
 `dbAware`, `trinityCollapse`, `dbSymbolsMethods`, `dbSymbolsFunctions`,
@@ -531,7 +532,7 @@ keyed on the pre-cohort block set, so a diff-scoped replay would serve
 clusters from files outside the changed cohort — shell-018 posture).
 The per-file IndexStore caching upstream is unaffected by `--diff-base`
 (scope-free by construction). `--no-cache` disables both stores. The
-once-S36 gc sweep prunes dormant entries at load time
+gc sweep prunes dormant entries at load time
 (`CacheGc::HORIZON_DAYS` — a constant, not a config key), so it moves
 which files a store still holds, never what a key binds: no roster
 entry.
@@ -558,7 +559,7 @@ all three conjoined, not the `workers > 1` branch older prose named
 alone. Failing any arm the engine scores with the in-process twin of the
 worker body, and the serial announcement names the missing arm
 (`workers <= 1` / `pcntl not available` / `candidate pairs < 64` —
-`chooseScoringTask()`). On the windowed driver (once-S33) the 64-pair
+`chooseScoringTask()`). On the windowed driver the 64-pair
 floor is compared against the pairs generated SO FAR, which equals the
 final total once the stream closes or one window proves the floor — the
 same arithmetic the old count-first batch path used.
@@ -576,20 +577,21 @@ to scoring; there is no live union-find.
 `PairScoreWorker::score()` body mirrors the fork-zone cascade — the
 size-delta, shapelet-sketch, `max_ted_size` and `similarityThreshold`
 gates plus the containment/IR/ML arms run identically in both. Two
-divergences ship today, both inherited from the engine-S10/S15 era
+divergences ship today, both inherited from the aggregate-budget and
+first-wins eras
 and recorded as report-only rows, not silently "fixed" by prose:
 
 - The AGGREGATE APTED budget (`Clusterer::DEFAULT_MAX_TED_COST =
   100,000,000` node-pair units, charge-before-pay, loud
   `RuntimeException`) guards the SERIAL engine's direct-API surface
   only. The forked pool remains cost-unbounded in aggregate until the
-  budget-crossing-socketpair transport legs land (once-S33/once-S74).
+  budget-crossing-socketpair transport legs land.
   The shipped CLI with `workers > 1` is NOT covered by the aggregate
   guard; `workers = 1` / serial fallback is.
 - A TED refutation on the forked path ends the pair at the gate
   (`continue`); the serial engine drops refuted pairs to the IR/ML
   arms. A refuted pair therefore has a rescue lane in one engine but
-  not the other (engine-S15 first-wins era).
+  not the other.
 
 ## Complexity
 
@@ -616,7 +618,7 @@ and recorded as report-only rows, not silently "fixed" by prose:
   a verdict the domain fence rejects) and keeps no last-good fallback;
   see `docs/ML.md`.
 
-## Dated errata (2026-11-22, once-S68 doc-truth wave)
+## Dated errata (2026-11-22 doc-truth wave)
 
 - The cache section's "skip Cluster + Refactor stages entirely" (and
   the `(block_id, file, structuralHash)` key) described the pre-v4

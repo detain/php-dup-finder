@@ -69,18 +69,18 @@ the field names" into a parameterised function.
   - `observedValues` — one entry per member, in `Cluster::$members`
     order (the walk visits seed-first order, so rows are reordered
     after unification). A row is either a repr string or the
-    canonical gap marker `Hole::MISSING` (the empty string, output-S27
+    canonical gap marker `Hole::MISSING` (the empty string,
     — NOT a printable fake; reporters project `null`/`absent` from the
     data, never a magic token found in it);
   - `repr` grammar (what an observed row looks like): strings go
     through `var_export` (single-quoted with escapes), ints print
-    bare, floats `var_export` too (output-S28 — float typing survives:
+    bare, floats `var_export` too (float typing survives:
     `1.0`, not `1`); variables render `$name`, identifiers bare,
     names FQN-ish via `toString()`; expression/stmt subtrees are
     pretty-printed; unprintable shapes fall back to `<NodeType>`.
   - `degraded` — set when the hole's row set is incomplete evidence:
     a member simply had no node at the path (a shorter block), a row
-    that was never gathered, (output-S26) an optional alignment with
+    that was never gathered, an optional alignment with
     member-side extras — see step 3 — or ANY hole of a routed cluster
     (see "Member cap: routed clusters"). The flag is a hole-wide
     HEDGE — "some MISSING rows may be never-observed", never WHICH
@@ -149,7 +149,7 @@ the field names" into a parameterised function.
      the count past the cap, the ENTIRE divergent array collapses into
      one `subtree` hole instead of shipping more optional `bool`
      parameters than the `max_per_cluster` cap admits
-     (output-S26 rework).
+     (the alignment rework).
    - `optional_blocks.min_segment_length` is documented and threaded
      but NOT enforced (see Inputs) — once wired it will suppress
      promoting gaps shorter than N statements.
@@ -170,7 +170,7 @@ the field names" into a parameterised function.
 5. **Remap.** Rows emerge from the walk in internal (seed-first) slot
    order. `remapRowsByMemberId` addresses every row by the cluster
    MEMBER ID that owns it and re-emits all rows into `Cluster::$members`
-   order in one pass over all holes (php-dup-finder-once-039, S35-era)
+   order in one pass over all holes (php-dup-finder-once-039)
    — order-correct whatever the walk permutation is, and duplicate
    members (content-derived ids) pair by occurrence order. The output
    shape is unchanged: a dense positional list in member order —
@@ -188,15 +188,15 @@ the field names" into a parameterised function.
    `optional_block` holes are synthesized with the same
    observed-values-only law. `Cluster::$holePaths` is consumed by
    `ApplyExtractor`, which lands member call-site rewrites as a
-   write-window transaction with read-back verification (output-S44a/S44b):
+   write-window transaction with read-back verification:
    the abstraction keeps each member's declaration and only its body
-   delegates (output-S46), so a refused target rolls the window back
+   delegates, so a refused target rolls the window back
    instead of leaving half-rewritten files. The optional-segments
    pattern tag and the `bool $include* = false` parameter story that
    flow from steps 3-6 are what turns "block 1 has 5 stmts, block 2
    has 3 of those" into `function f(..., bool $includeFooBar = false)`.
 
-## Member cap: routed clusters (output-S57)
+## Member cap: routed clusters
 
 `AntiUnifier::MAX_UNIFY_MEMBERS` = 32 (AntiUnifier.php:140) is a code
 constant, not a config knob. A cluster with more members than that is
@@ -305,7 +305,7 @@ is an ambiguity the hole-wide `degraded` hedge exists to say out loud.
 In practice the entire `unify()` pass is microseconds-per-cluster on
 typical projects.
 
-## Member-AST release seam (shell-S49, PERF-OP-X02)
+## Member-AST release seam
 
 `RefactorStage` stops being the place member ASTs are parked for the rest
 of the run: once the four enrichment passes (anti-unification, synthesis,
@@ -319,11 +319,11 @@ EvidencePackBuilder name as the template anchor keeps its tree.
 
 The release is not a deletion: each detached block rides a run-scoped
 release ledger (window opened per `iter()`, the same discipline as the
-output-S13 facts memo). `ReportStage` re-serves exactly the ledger blocks
+RefactorStage facts memo). `ReportStage` re-serves exactly the ledger blocks
 that are members of the clusters it reports — a controlled `BlockAstLoader`
-re-load mirroring the [M-2]/[m-2] provenance law, `trustFreshScan()` on
+re-load mirroring the fork-lazy provenance rule, `trustFreshScan()` on
 fresh-scan runs — so the architectural analyzers (`SolidAnalyzer` reads
-`$m->ast`) see the same attached set as before this step existed; after
+`$m->ast`) see the same attached set as before the seam existed; after
 them the release is handed back. Members released-and-never-re-served stay
 detached, and the report tail consumes them through lanes that already
 treat an unloaded member as a first-class input on today's fork-lazy path
@@ -336,32 +336,32 @@ never release what can never reload, mirroring `ClusterStage::unloadAsts`;
 `html_script` is NOT exempt, its derive arm is a live re-derivation path),
 and members whose AST is already null (a lazy fork parent never attached
 them — the ledger records only what was detached, so the re-load restores
-exactly the set that was there). The reload carries the once-S69 plugin
-containment and once-S07 relocation-degrade notes onto the run's once-S37
-carrier with iter()'s dedup law.
+exactly the set that was there). The reload carries the plugin-containment
+and relocation-degrade notes onto the run's degrade-note carrier with
+iter()'s dedup law.
 
-## Dated notes (2026-11-22, once-S68 doc-truth wave)
+## Dated notes (2026-11-22 doc-truth wave)
 
 - `BinaryOp\Greater_` — the class name used in the worked-path example
   of this document family (it lived in the deep-dive's §example) is
   wrong on every php-parser major: `Expr\BinaryOp\Greater` (the
   trailing underscore marks a handful of reserved-word classes;
-  `Stmt\Throw_` had one, gone in v5). The deep-dive seat itself lives
-  outside this file; its correction is a sibling lane's (DW-22 report
+  `Stmt\Throw_` had one, gone in v5). The deep-dive itself lives
+  outside this file; its correction is a sibling lane's (a review report
   row — this document carries the finding's memory so the name never
   re-grows here).
 - The kind vocabulary above (`literal|identifier|name|subtree|
-  optional_block`) supersedes the pre-S15 text's `literal/name/call/
+  optional_block`) supersedes the earlier text's `literal/name/call/
   subtree/optional_block`: `call` never emitted, `identifier` did
   (DA-09), and `Hole.php`'s own docblock still lists `call` while
-  omitting `optional_block` (the class is outside this step's locks;
+  omitting `optional_block` (the class is outside this document's scope;
   report row).
 - The `min_segment_length` inertness is the one knob whose story here
   will change: whichever way the owner ruling lands (implement the
   filter in the LCS, or retire the knob), this Inputs bullet and step
   3's second cap update together.
 
-## Dated notes (2026-12-04, once-S123 docs-truth wave)
+## Dated notes (2026-12-04 docs-truth wave)
 
 - once-019 / once-068 / once-069: the placeholder grammar now
   enumerates all three generated families (`__P<n>` / `__O<n>` /
