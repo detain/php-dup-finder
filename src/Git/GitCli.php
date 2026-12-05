@@ -87,6 +87,15 @@ final class GitCli
      * finding once-232, folded here while the transport legs were open).
      * A bare `SIGKILL` is undefined without pcntl and fatals exactly when
      * a child must be killed.
+     *
+     * roster-S24 (roster-006, completing the once-232 arc): the fatality is
+     * load-bearing because the history sidecar is fail-open by CONTRACT, not
+     * by try/catch — an `Error: Undefined constant` raised on this leg inside
+     * ReportStage's armed correlate block sails through the consumer (which
+     * only ever branches on the returned code) and aborts the whole report at
+     * the exact moment it is supposed to degrade. Belted behaviorally on a
+     * pcntl-functions-disabled emulated host in
+     * tests/Unit/Git/GitCliPcntlFreeTimeoutTest.php.
      */
     private const SIGNAL_KILL = 9;
 

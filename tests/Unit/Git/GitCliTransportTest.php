@@ -22,8 +22,8 @@ use PHPUnit\Framework\TestCase;
  *    portable and deliberate);
  *  • the timeout kill rides the repo-standard numeric signal, not the
  *    pcntl-only bare `SIGKILL` constant (once-232, folded here while the
- *    transport legs were open; once-S109 carries the pcntl-less-host
- *    firing pin).
+ *    transport legs were open; the pcntl-less-host firing pin lands with
+ *    roster-S24 — GitCliPcntlFreeTimeoutTest).
  */
 final class GitCliTransportTest extends TestCase
 {
@@ -116,8 +116,9 @@ final class GitCliTransportTest extends TestCase
     }
 
     /**
-     * Fold evidence for once-232 (full pin lands with once-S109): the
-     * timeout kill legs ride the repo-standard numeric signal constant,
+     * Fold evidence for once-232 (structural arm; the pcntl-less-host
+     * behavioral firing pin is roster-S24's GitCliPcntlFreeTimeoutTest):
+     * the timeout kill legs ride the repo-standard numeric signal constant,
      * never the pcntl-only bare `SIGKILL`.
      */
     public function testTimeoutKillLegsUseTheNumericSignal(): void
