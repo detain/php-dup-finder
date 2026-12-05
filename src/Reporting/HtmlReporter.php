@@ -118,6 +118,22 @@ use SebastianBergmann\Diff\Output\StrictUnifiedDiffOutputBuilder;
  * the accepted cost by design; the memos are run-scoped and re-warmed at
  * each run boundary by {@see resetRunState()}, exactly like the output-041
  * Differ memo, so a reused instance never serves bytes from an older run.
+ *
+ * output-S15 (php-dup-finder-output-016): bounded index shape at scale.
+ * Two index costs used to grow with the report: every row's data-search
+ * embedded EVERY member's file/name/kind words, and the minimap drew one
+ * DOM anchor per cluster — at 10k clusters a multi-megabyte single document
+ * with 10k near-invisible bars. Above {@see SCALE_INDEX_THRESHOLD} clusters
+ * the index switches to its bounded shape: data-search keeps the first
+ * {@see SEARCH_MEMBER_CAP} members' words (the cluster pages still carry
+ * EVERY member — only the live client-side filter vocabulary is bounded,
+ * and it stays the full truth on every corpus at or below the threshold),
+ * and the minimap count-buckets to at most {@see MINIMAP_MAX_BARS} bars,
+ * each spanning a run of clusters: height is the run's maximum impact, the
+ * title names the covered range, and the href jumps to the run's head page.
+ * At or below the threshold both legs emit exactly the historic bytes; the
+ * size expectation is documented in docs/CLI.md on --html. No sidecar is
+ * shipped — full-member search never left the per-cluster pages.
  */
 final class HtmlReporter
 {
@@ -125,6 +141,32 @@ final class HtmlReporter
 
     /** Cluster pages rendered into one write batch before it is flushed. */
     public const DEFAULT_WRITE_BATCH = 128;
+
+    /**
+     * output-S15 (php-dup-finder-output-016): cluster count ABOVE which the
+     * index ships its bounded shape — capped data-search vocabulary and the
+     * bucketed minimap. At or below it every index byte is the shape this
+     * reporter has always emitted (small corpora, including every golden
+     * fixture, are unaffected by the scale trade).
+     */
+    private const SCALE_INDEX_THRESHOLD = 500;
+
+    /**
+     * output-S15: members whose file/name/kind words stay in a row's
+     * data-search vocabulary once the index is in its bounded shape. The
+     * cluster page keeps the complete member list; only the inline filter
+     * blob is bounded, which is what makes per-row index bytes stop growing
+     * with member count.
+     */
+    private const SEARCH_MEMBER_CAP = 10;
+
+    /**
+     * output-S15: maximum minimap bars in the bounded shape. Count-bucketing
+     * chunks the (impact-ordered) cluster list so the bar count is
+     * ceil(n / ceil(n / MAX)) — always ≤ MAX above the threshold, never one
+     * DOM anchor per cluster.
+     */
+    private const MINIMAP_MAX_BARS = 500;
 
     /**
      * once-074: the page names THIS reporter can mint, as a directory-entry
@@ -364,6 +406,12 @@ final class HtmlReporter
 
     private function renderIndex(Report $report): string
     {
+        // output-S15: the bounded shape engages above the scale threshold;
+        // below it PHP_INT_MAX keeps every member's words — byte-identical
+        // to the pre-S15 reporter on small corpora.
+        $memberCap = count($report->clusters) > self::SCALE_INDEX_THRESHOLD
+            ? self::SEARCH_MEMBER_CAP
+            : \PHP_INT_MAX;
         $minimap = $this->renderMinimap($report);
         ob_start();
         ?><!doctype html>
@@ -406,7 +454,7 @@ final class HtmlReporter
   <th>Signature</th>
 </tr></thead><tbody>
 <?php foreach ($report->clusters as $i => $c): ?>
-<tr data-search="<?= htmlspecialchars($this->searchString($c)) ?>">
+<tr data-search="<?= htmlspecialchars($this->searchString($c, $memberCap)) ?>">
   <td data-num="<?= $i + 1 ?>"><a href="<?= sprintf('cluster-%03d.html', $i + 1) ?>">#<?= $i + 1 ?></a></td>
   <td class="num" data-num="<?= $c->size() ?>"><?= $c->size() ?></td>
   <td class="num" data-num="<?= $c->similarity ?>">
@@ -517,12 +565,37 @@ final class HtmlReporter
         if ($report->clusters === []) {
             return '';
         }
+        $clusters = $report->clusters;
         $maxImpact = 1;
-        foreach ($report->clusters as $c) {
+        foreach ($clusters as $c) {
             if ($c->impact > $maxImpact) $maxImpact = $c->impact;
         }
+        // output-S15 (php-dup-finder-output-016): one anchor per cluster is
+        // the historic small-corpus shape; above the threshold the bars
+        // count-bucket so the minimap never carries a per-cluster DOM cost.
+        $bounded = count($clusters) > self::SCALE_INDEX_THRESHOLD;
+        $bars = $bounded
+            ? $this->bucketedBars($clusters, $maxImpact)
+            : $this->perClusterBars($clusters, $maxImpact);
+        $hint = $bounded
+            ? 'Bar height = highest impact within each bucket of clusters. Green = exact, blue = near-duplicate. Click to jump to a bucket’s first cluster.'
+            : 'Bar height = impact. Green = exact, blue = near-duplicate. Click to jump.';
+        return '<section class="minimap"><h2>Cluster impact distribution</h2>' .
+               '<div class="bars">' . $bars . '</div>' .
+               '<p class="hint">' . $hint . '</p>' .
+               '</section>';
+    }
+
+    /**
+     * The historic minimap leg: one bar per cluster. Kept byte-for-byte for
+     * corpora at or below {@see SCALE_INDEX_THRESHOLD} (output-S15).
+     *
+     * @param list<Cluster> $clusters
+     */
+    private function perClusterBars(array $clusters, int $maxImpact): string
+    {
         $bars = '';
-        foreach ($report->clusters as $i => $c) {
+        foreach ($clusters as $i => $c) {
             $h = max(2, (int)round(($c->impact / $maxImpact) * 60));
             $cls = $c->exact ? 'exact' : 'near';
             $bars .= sprintf(
@@ -530,16 +603,53 @@ final class HtmlReporter
                 $cls, $h, $i + 1, $i + 1, $c->impact, $c->size(),
             );
         }
-        return '<section class="minimap"><h2>Cluster impact distribution</h2>' .
-               '<div class="bars">' . $bars . '</div>' .
-               '<p class="hint">Bar height = impact. Green = exact, blue = near-duplicate. Click to jump.</p>' .
-               '</section>';
+        return $bars;
     }
 
-    private function searchString(Cluster $c): string
+    /**
+     * output-S15 scale leg (php-dup-finder-output-016): count-bucketed bars.
+     * The impact-ordered cluster list chunks into runs of
+     * ceil(n / MINIMAP_MAX_BARS), so the bar count is always ≤ 500 — never
+     * one DOM anchor per cluster. Each bar: height = the run's max impact,
+     * class = the head's exactness, href = the head's page, title names the
+     * covered range so a hover never misrepresents the bar as one cluster.
+     *
+     * @param list<Cluster> $clusters
+     */
+    private function bucketedBars(array $clusters, int $maxImpact): string
+    {
+        $count = count($clusters);
+        $chunkSize = (int)ceil($count / self::MINIMAP_MAX_BARS);
+        $bars = '';
+        for ($start = 0; $start < $count; $start += $chunkSize) {
+            $end = min($start + $chunkSize, $count);
+            $bucketMax = 0;
+            for ($i = $start; $i < $end; $i++) {
+                if ($clusters[$i]->impact > $bucketMax) $bucketMax = $clusters[$i]->impact;
+            }
+            $head = $clusters[$start];
+            $h = max(2, (int)round(($bucketMax / $maxImpact) * 60));
+            $cls = $head->exact ? 'exact' : 'near';
+            $bars .= sprintf(
+                '<a class="bar %s" style="height:%dpx" href="cluster-%03d.html" title="#%d–#%d · max impact %d · %d clusters"></a>',
+                $cls, $h, $start + 1, $start + 1, $end, $bucketMax, $end - $start,
+            );
+        }
+        return $bars;
+    }
+
+    /**
+     * A row's client-side filter vocabulary: id, signature, pattern tags and
+     * the member words. output-S15 bounds the member contribution through
+     * $memberCap in the index's scale shape (first {@see SEARCH_MEMBER_CAP}
+     * members — the cluster page keeps the rest of the vocabulary visible);
+     * below the threshold renderIndex passes PHP_INT_MAX and every member's
+     * words ride on, byte-identical to the pre-S15 reporter.
+     */
+    private function searchString(Cluster $c, int $memberCap): string
     {
         $bits = [$c->id, (string)$c->signature, implode(' ', $c->patternTags)];
-        foreach ($c->members as $m) {
+        foreach (array_slice($c->members, 0, $memberCap) as $m) {
             $bits[] = $m->file;
             $bits[] = $m->qualifiedName();
             $bits[] = $m->kind;

@@ -1755,4 +1755,196 @@ final class HtmlReporterTest extends TestCase
         $this->assertGreaterThanOrEqual($render->getStartLine(), $line);
         $this->assertLessThanOrEqual($render->getEndLine(), $line, 'the raw call must live inside the memo wrapper');
     }
+
+    // ------------------------------------------------------------------
+    // output-S15 (php-dup-finder-output-016): bounded index shape at scale.
+    // Above SCALE_INDEX_THRESHOLD clusters each row's data-search carries
+    // the first SEARCH_MEMBER_CAP members' words and the minimap
+    // count-buckets to ≤ MINIMAP_MAX_BARS bars; at or below it the index is
+    // the historic full-vocabulary shape byte for byte. Carriers are
+    // programmatic scaleReports (off-disk member paths — pages ride the
+    // honest unfetched posture, the index is what's measured). Mutation
+    // reading: reverting the cap to a full-member payload inflates the
+    // 1500-point rows and reddens BOTH the per-cluster vocab census and the
+    // two-point bytes-per-cluster drop; dropping the bucketing reddens the
+    // exact 500-bar pin.
+    // ------------------------------------------------------------------
+
+    /** Member path generator shared by the scale fixture and its vocab pins. */
+    private function scaleMemberFile(int $clusterIndex, int $memberIndex): string
+    {
+        return sprintf('/phpdup-s15/d%d/f%d_%d.php', $memberIndex % 4, $clusterIndex, $memberIndex);
+    }
+
+    /**
+     * output-S15 scale carrier: N clusters x M synthetic members. Member
+     * paths are not on disk, so cluster pages render the documented
+     * "source not read" posture cheaply; every measurement here is of
+     * index.html, which the pages cannot influence.
+     */
+    private function scaleReport(int $clusters, int $members): Report
+    {
+        $stmts = (new AstParser())->parseCode("<?php\nfunction m() { return 1; }\n");
+        $list = [];
+        for ($i = 0; $i < $clusters; $i++) {
+            $blocks = [];
+            for ($j = 0; $j < $members; $j++) {
+                $blocks[] = new Block(
+                    file: $this->scaleMemberFile($i, $j),
+                    range: new LineRange(2, 4), kind: 'function',
+                    namespace: 'App\\Mod' . ($j % 4), class: null, name: 'handler' . $j,
+                    ast: $stmts[0],
+                );
+            }
+            $cluster = new Cluster(sprintf('S15C%04d', $i), $blocks, 0.9, $i % 3 === 0);
+            $cluster->signature = 'function m(): int';
+            $cluster->patternTags = ['sql-builder'];
+            $cluster->impact = 10 + ($i % 90);
+            $cluster->confidence = 0.7;
+            $list[] = $cluster;
+        }
+        return new Report(
+            files: $clusters * $members, blocks: $clusters * $members, parseErrors: 0,
+            clusters: $list, config: Config::defaults([]),
+        );
+    }
+
+    /** DOM from an in-memory page — same libxml whitelist as parseDom(). */
+    private function domOfHtml(string $html, string $label): \DOMDocument
+    {
+        $prev = libxml_use_internal_errors(true);
+        libxml_clear_errors();
+        $doc = new \DOMDocument();
+        $loaded = $doc->loadHTML($html);
+        $errors = libxml_get_errors();
+        libxml_clear_errors();
+        libxml_use_internal_errors($prev);
+        $this->assertNotFalse($loaded, $label . ' did not parse');
+        $significant = preg_grep(
+            '/Tag (section|main|article|aside|nav|header|footer|figure|figcaption) invalid/',
+            array_map(static fn (\LibXMLError $e): string => trim($e->message), $errors),
+            PREG_GREP_INVERT,
+        );
+        $this->assertSame([], $significant, $label . ' produced libxml parse errors: ' . json_encode(array_values($significant)));
+        return $doc;
+    }
+
+    public function testScaleIndexCapsDataSearchVocabularyAboveThreshold(): void
+    {
+        $report = $this->scaleReport(501, 30);
+        $site = (new HtmlReporter())->build($report);
+        $index = $site['index.html'];
+        unset($site);
+
+        // Global census: 30 member paths exist per row, exactly the first 10
+        // ride data-search — 501 rows x 10, no more, no less. A full-member
+        // revert would count 501 x 30 here.
+        $this->assertSame(
+            501 * 10,
+            substr_count($index, '/phpdup-s15/'),
+            'bounded shape must keep exactly 10 member paths per row',
+        );
+
+        $x = new \DOMXPath($this->domOfHtml($index, 'scale index'));
+        $rows = $x->query('//tr[@data-search]');
+        $this->assertSame(501, $rows->length, 'one searchable row per cluster');
+        foreach ([0, 1, 250, 500] as $i) {
+            $search = (string)$rows->item($i)->getAttribute('data-search');
+            for ($j = 0; $j < 10; $j++) {
+                $this->assertStringContainsString(
+                    $this->scaleMemberFile($i, $j),
+                    $search,
+                    "row {$i}: kept member {$j} must stay in the filter vocabulary",
+                );
+            }
+            for ($j = 10; $j < 30; $j++) {
+                $this->assertStringNotContainsString(
+                    $this->scaleMemberFile($i, $j),
+                    $search,
+                    "row {$i}: member {$j} past the cap must not ride data-search",
+                );
+            }
+            // id/signature/tags are the unbounded part of the vocabulary.
+            $this->assertStringContainsString(sprintf('s15c%04d', $i), $search);
+            $this->assertStringContainsString('sql-builder', $search);
+        }
+    }
+
+    public function testBelowThresholdIndexKeepsFullMemberVocabularyUnchanged(): void
+    {
+        // 500 clusters: the threshold is not crossed, so the 10-member cap
+        // NEVER engages — all 15 member paths (past the cap boundary) ride
+        // every row exactly as the pre-S15 reporter emitted. Together with
+        // the hostile round-trip pin (second member's file present on a
+        // 1-cluster report) and the 3-bar minimap pin, this is the small-
+        // corpus byte-identity leg: the unchanged path still ships.
+        $report = $this->scaleReport(500, 15);
+        $site = (new HtmlReporter())->build($report);
+        $index = $site['index.html'];
+        unset($site);
+
+        $this->assertSame(
+            500 * 15,
+            substr_count($index, '/phpdup-s15/'),
+            'below-threshold rows keep EVERY member word — the cap must not engage',
+        );
+        $this->assertSame(500, substr_count($index, 'class="bar '), 'below threshold: one bar per cluster (historic shape)');
+        $this->assertStringNotContainsString('max impact', $index, 'bucketing vocabulary must not leak below the threshold');
+
+        $x = new \DOMXPath($this->domOfHtml($index, 'below-threshold index'));
+        $rows = $x->query('//tr[@data-search]');
+        $this->assertSame(500, $rows->length);
+        $search = (string)$rows->item(499)->getAttribute('data-search');
+        for ($j = 0; $j < 15; $j++) {
+            $this->assertStringContainsString($this->scaleMemberFile(499, $j), $search, "last row lost member {$j}");
+        }
+    }
+
+    public function testMinimapBucketsToMaxBarsAboveThreshold(): void
+    {
+        // Acceptance-3 DOM-count pin: 1,500 clusters must never mint 1,500
+        // anchors. Chunking is ceil(1500/500)=3 -> exactly 500 bucket bars.
+        $report = $this->scaleReport(1500, 2);
+        $site = (new HtmlReporter())->build($report);
+        $index = $site['index.html'];
+        unset($site);
+
+        $bars = substr_count($index, 'class="bar ');
+        $this->assertLessThanOrEqual(500, $bars, 'one anchor per cluster above the threshold is the output-S15 defect class');
+        $this->assertSame(500, $bars, '1500 clusters at chunk 3 must mint exactly 500 bucket bars');
+        $this->assertStringContainsString('title="#1–#3 · max impact', $index, 'a bucket bar names the cluster range it covers');
+        $this->assertStringContainsString('title="#1498–#1500 · max impact', $index, 'the last bucket names its range too');
+        $this->assertStringContainsString('3 clusters', $index, 'bucket bars state their cluster count');
+        $x = new \DOMXPath($this->domOfHtml($index, 'bucketed index'));
+        $hrefs = $x->query('//div[@class="bars"]/a/@href');
+        $this->assertSame(500, $hrefs->length);
+        $this->assertSame('cluster-001.html', $hrefs->item(0)->nodeValue, 'the first bar jumps to the first cluster');
+        $this->assertSame('cluster-1498.html', $hrefs->item(499)->nodeValue, 'the last bar jumps to its bucket head');
+    }
+
+    public function testIndexPayloadBytesPerClusterDropAcrossScale(): void
+    {
+        // Two-point sub-linearity: 500x12 (below threshold, full vocab) vs
+        // 1500x60 (bounded shape). Bytes/cluster must DROP from point A to
+        // point B. Reverting the cap makes B's rows carry 60 members —
+        // per-cluster bytes explode and the pin reddens; reverting the
+        // bucketing adds a per-cluster bar to B — reddens through the
+        // vocab-pinned census above and this arithmetic too.
+        $small = (new HtmlReporter())->build($this->scaleReport(500, 12));
+        $bytesA = strlen($small['index.html']);
+        unset($small);
+
+        $large = (new HtmlReporter())->build($this->scaleReport(1500, 60));
+        $bytesB = strlen($large['index.html']);
+        unset($large);
+
+        $perClusterA = $bytesA / 500;
+        $perClusterB = $bytesB / 1500;
+        $this->assertGreaterThan($bytesA, $bytesB, 'a bigger report still ships a bigger index (sanity, not the claim)');
+        $this->assertLessThan(
+            $perClusterA,
+            $perClusterB,
+            sprintf('per-row index bytes must shrink across scale (A=%.1fB/cluster, B=%.1fB/cluster)', $perClusterA, $perClusterB),
+        );
+    }
 }

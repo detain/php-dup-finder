@@ -147,7 +147,7 @@ and the `kinds` field row under [Field reference](#field-reference).
 
 | Option                                     | Default | Description                                                                            |
 |--------------------------------------------|---------|----------------------------------------------------------------------------------------|
-| `--html DIR`                               | —       | Write the interactive HTML report into DIR.                                            |
+| `--html DIR`                               | —       | Write the interactive HTML report into DIR. At scale the index ships a bounded shape: above 500 clusters each row's client-side filter vocabulary carries the first 10 members' paths/names/kinds (every member still appears on the cluster's own page) and the impact minimap count-buckets to at most 500 bars, so expect index bytes to grow with row count, not with members per row; reports at or below 500 clusters keep the full per-row vocabulary byte-for-byte. |
 | `--json FILE`                              | —       | Write the structured JSON dump to FILE.                                                |
 | `--sarif FILE`                             | —       | Write a SARIF 2.1.0 report to FILE (GitHub Code Scanning, GitLab Code Quality).        |
 | `--gitlab-sast FILE`                       | —       | Write a GitLab SAST v15.x report to FILE.                                              |
