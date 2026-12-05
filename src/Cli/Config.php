@@ -1123,6 +1123,112 @@ final class Config
     }
 
     /**
+     * Copy of $this with `normalizationPlugins` replaced by
+     * $normalizationPlugins — every other field carried verbatim.
+     *
+     * shell-S33 (php-dup-finder-shell-033): the once-S66 degraded-run seam
+     * lived in Command as a constructor-reflection walk that read
+     * `$config->{$name}` for every param and splatted `new Config(...$args)`.
+     * That trusted the whole constructor surface to be public promoted
+     * properties — assumed, never asserted — stayed invisible to
+     * phpstan/psalm, and could raw
+     * TypeError outside the screened arms. This is the explicit named-copy
+     * contract instead: every ctor param is written out by name, so the
+     * rebuild rides exactly the door the constructor validates.
+     *
+     * {@see self::withOverrides()} cannot do this job — it only ever threads
+     * override-dict keys and copies normalizationPlugins unchanged (a
+     * degraded run must REPLACE the roster with the surviving names, e.g.
+     * what PluginRegistry::screenClassNames() leaves standing), which is why
+     * this single-field replacement door exists beside it.
+     *
+     * The full-list posture is mechanically bound from both sides by
+     * tests/Unit/Cli/ConfigTest.php: the promotion pin (every ctor param is
+     * a public property — asserted, never assumed, the invariant the old
+     * reflection seam leaned on) and the sentinel field-completeness belt
+     * (a new ctor param missing from the copy list below resets to its
+     * default in the degraded run's config and fails the belt).
+     *
+     * @param list<string> $normalizationPlugins
+     */
+    public function withNormalizationPlugins(array $normalizationPlugins): self
+    {
+        return new self(
+            paths:                          $this->paths,
+            exclude:                        $this->exclude,
+            minBlockSize:                   $this->minBlockSize,
+            maxBlockSize:                   $this->maxBlockSize,
+            normalizationMode:              $this->normalizationMode,
+            similarityThreshold:            $this->similarityThreshold,
+            treeThreshold:                  $this->treeThreshold,
+            minClusterImpact:               $this->minClusterImpact,
+            maxDocumentFrequency:           $this->maxDocumentFrequency,
+            ngramSize:                      $this->ngramSize,
+            fingerprintIdMode:              $this->fingerprintIdMode,
+            cacheDir:                       $this->cacheDir,
+            parallelism:                    $this->parallelism,
+            htmlReportDir:                  $this->htmlReportDir,
+            jsonReportFile:                 $this->jsonReportFile,
+            workers:                        $this->workers,
+            incremental:                    $this->incremental,
+            lazyAst:                        $this->lazyAst,
+            allowedKinds:                   $this->allowedKinds,
+            optionalBlocksEnabled:          $this->optionalBlocksEnabled,
+            optionalBlocksContainment:      $this->optionalBlocksContainment,
+            optionalBlocksMinOverlap:       $this->optionalBlocksMinOverlap,
+            optionalBlocksMaxPerCluster:    $this->optionalBlocksMaxPerCluster,
+            optionalBlocksMinSegmentLength: $this->optionalBlocksMinSegmentLength,
+            sort:                           $this->sort,
+            tedWeights:                     $this->tedWeights,
+            normalizationPlugins:           $normalizationPlugins,
+            perDirectoryOverrides:          $this->perDirectoryOverrides,
+            dbAware:                        $this->dbAware,
+            trinityCollapse:                $this->trinityCollapse,
+            dbSymbolsMethods:               $this->dbSymbolsMethods,
+            dbSymbolsFunctions:             $this->dbSymbolsFunctions,
+            scorer:                         $this->scorer,
+            irThreshold:                    $this->irThreshold,
+            mlPairUrl:                      $this->mlPairUrl,
+            mlPairThreshold:                $this->mlPairThreshold,
+            debugLog:                       $this->debugLog,
+            lowMemory:                      $this->lowMemory,
+            failOnImpact:                   $this->failOnImpact,
+            maxClusters:                    $this->maxClusters,
+            baselineFile:                   $this->baselineFile,
+            baselineOutFile:                $this->baselineOutFile,
+            diffBase:                       $this->diffBase,
+            apply:                          $this->apply,
+            candidateBudget:                $this->candidateBudget,
+            candidateMassFilter:            $this->candidateMassFilter,
+            scope:                          $this->scope,
+            scoreMode:                      $this->scoreMode,
+            maxTedSize:                     $this->maxTedSize,
+            windowOversized:                $this->windowOversized,
+            honorGitignore:                 $this->honorGitignore,
+            maxHoleCoverage:                $this->maxHoleCoverage,
+            mlPairAllowPrivate:             $this->mlPairAllowPrivate,
+            llmUrl:                         $this->llmUrl,
+            llmModel:                       $this->llmModel,
+            llmMaxFindings:                 $this->llmMaxFindings,
+            llmAllowPrivate:                $this->llmAllowPrivate,
+            idiomMining:                    $this->idiomMining,
+            symbolsForced:                  $this->symbolsForced,
+            helperAdoption:                 $this->helperAdoption,
+            callSequence:                   $this->callSequence,
+            literalCensus:                  $this->literalCensus,
+            accepted:                       $this->accepted,
+            driftVocabulary:                $this->driftVocabulary,
+            history:                        $this->history,
+            historyWindowMonths:            $this->historyWindowMonths,
+            corpusRollups:                  $this->corpusRollups,
+            themes:                         $this->themes,
+            scopeLabels:                    $this->scopeLabels,
+            lshTier:                        $this->lshTier,
+            maxFileSize:                    $this->maxFileSize,
+        );
+    }
+
+    /**
      * Resolve the `exclude` value of an override dict against an inherited
      * exclude list (item 5.2 — append-merge, never an accidental wipe).
      *

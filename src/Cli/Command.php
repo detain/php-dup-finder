@@ -960,7 +960,7 @@ HELP;
                 $pluginNotes[] = $note;
                 $output->writeln('<comment>phpdup: warning: ' . self::escapeMarkup($note) . '</comment>');
             }
-            $pipelineConfig = self::withNormalizationPlugins($pipelineConfig, $survivingPlugins);
+            $pipelineConfig = $pipelineConfig->withNormalizationPlugins($survivingPlugins);
         }
         $pipelineOpts['pluginExclusionNotes'] = $pluginNotes;
 
@@ -1433,33 +1433,6 @@ HELP;
     private static function escapeMarkup(string $bytes): string
     {
         return OutputFormatter::escape($bytes);
-    }
-
-    /**
-     * Copy of $config with `normalizationPlugins` replaced by $plugins.
-     *
-     * once-S66: the degraded run must carry the SURVIVING plugin names all
-     * the way into the pipeline state (worker forks and BlockAstLoader
-     * reloads included), but Config is fully readonly and
-     * {@see Config::withOverrides()} only ever appends this field — it can
-     * never replace it. The copy therefore rebuilds through the
-     * constructor, following the named-argument reflection precedent of
-     * {@see \Phpdup\Server\Application::buildAnalyzeConfig()}: every Config
-     * ctor parameter is a public promoted property, so untouched fields
-     * read straight back off the source object.
-     *
-     * @param list<string> $plugins
-     */
-    private static function withNormalizationPlugins(Config $config, array $plugins): Config
-    {
-        $constructor = (new \ReflectionClass(Config::class))->getConstructor();
-        $args = [];
-        foreach ($constructor?->getParameters() ?? [] as $param) {
-            $name = $param->getName();
-            $args[$name] = $name === 'normalizationPlugins' ? $plugins : $config->{$name};
-        }
-
-        return new Config(...$args);
     }
 
     /**

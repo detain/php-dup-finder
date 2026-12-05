@@ -112,4 +112,214 @@ final class ConfigTest extends TestCase
             profileExclude: null,
         );
     }
+
+    // ── shell-S33 (php-dup-finder-shell-033) — reflection seam retired ───
+
+    /**
+     * Constructor-distinct, gate-passing value for EVERY Config ctor param.
+     * paths/exclude carry their own (also distinct-per-field) values; the
+     * roster belt below pins that this table covers the constructor exactly.
+     *
+     * @var array<string, mixed>
+     */
+    private const SENTINEL = [
+        'paths' => ['/s33/src'],
+        'exclude' => ['**/s33-exclude/**'],
+        'minBlockSize' => 7,
+        'maxBlockSize' => 401,
+        'normalizationMode' => 'strict',
+        'similarityThreshold' => 0.55,
+        'treeThreshold' => 0.65,
+        'minClusterImpact' => 21,
+        'maxDocumentFrequency' => 0.02,
+        'ngramSize' => 6,
+        'fingerprintIdMode' => 'un-numbered',
+        'cacheDir' => '.s33-cache',
+        'parallelism' => '2',
+        'htmlReportDir' => '/s33/html',
+        'jsonReportFile' => '/s33/report.json',
+        'workers' => 3,
+        'incremental' => false,
+        'lazyAst' => false,
+        'allowedKinds' => ['function', 'fragment'],
+        'optionalBlocksEnabled' => false,
+        'optionalBlocksContainment' => 0.57,
+        'optionalBlocksMinOverlap' => 0.58,
+        'optionalBlocksMaxPerCluster' => 4,
+        'optionalBlocksMinSegmentLength' => 2,
+        'sort' => 'members:desc',
+        'tedWeights' => 'semantic',
+        'normalizationPlugins' => ['Original\\Plugin'],
+        'perDirectoryOverrides' => ['/s33/dir' => ['min_block_size' => 9]],
+        'dbAware' => true,
+        'trinityCollapse' => true,
+        'dbSymbolsMethods' => ['save' => 'db.write'],
+        'dbSymbolsFunctions' => ['fetch' => 'db.read'],
+        'scorer' => 'ir',
+        'irThreshold' => 0.59,
+        'mlPairUrl' => 'http://pair.invalid:9090',
+        'mlPairThreshold' => 0.6,
+        'debugLog' => '/s33/debug.log',
+        'lowMemory' => true,
+        'failOnImpact' => 11,
+        'maxClusters' => 12,
+        'baselineFile' => '/s33/baseline.json',
+        'baselineOutFile' => '/s33/baseline-out.json',
+        'diffBase' => 'HEAD~1',
+        'apply' => true,
+        'candidateBudget' => 1234,
+        'candidateMassFilter' => false,
+        'scope' => 'single',
+        'scoreMode' => 'per-repo',
+        'maxTedSize' => 456,
+        'windowOversized' => false,
+        'honorGitignore' => true,
+        'maxHoleCoverage' => 0.61,
+        'mlPairAllowPrivate' => true,
+        'llmUrl' => 'http://judge.invalid',
+        'llmModel' => 's33-model',
+        'llmMaxFindings' => 222,
+        'llmAllowPrivate' => true,
+        'idiomMining' => true,
+        'symbolsForced' => true,
+        'helperAdoption' => true,
+        'callSequence' => true,
+        'literalCensus' => true,
+        'accepted' => ['PD-S33'],
+        'driftVocabulary' => ['predicates' => ['s33_predicate']],
+        'history' => true,
+        'historyWindowMonths' => 6,
+        'corpusRollups' => true,
+        'themes' => true,
+        'scopeLabels' => true,
+        'lshTier' => true,
+        'maxFileSize' => 4096,
+    ];
+
+    /**
+     * @return list<string>
+     */
+    private static function ctorParamNames(): array
+    {
+        $params = [];
+        foreach ((new \ReflectionClass(Config::class))->getConstructor()?->getParameters() ?? [] as $param) {
+            $params[] = $param->getName();
+        }
+        return $params;
+    }
+
+    /**
+     * shell-S33 acceptance 2 — the promotion pin. The retired Command-side
+     * reflection seam (once-S66) read `$config->{$name}` for every ctor
+     * param and TRUSTED each to be a public promoted property; the guard
+     * first landed as the once-S66 fix1 r1 L-1 fold (PluginRegistryTest).
+     * Config::withNormalizationPlugins() now rebuilds by explicitly naming
+     * every param at the constructor, so the same invariant guards the new
+     * seam's premise — and stays asserted, never assumed, for any future
+     * reflection caller too. One loop; drift fails in CI, not in the field.
+     */
+    public function testEveryConfigCtorParamIsAPublicPromotedProperty(): void
+    {
+        $reflection = new \ReflectionClass(Config::class);
+        $ctor = $reflection->getConstructor();
+        $this->assertNotNull($ctor, 'Config must keep a constructor for the named-copy seam');
+
+        $publicProperties = [];
+        foreach ($reflection->getProperties(\ReflectionProperty::IS_PUBLIC) as $property) {
+            $publicProperties[] = $property->getName();
+        }
+
+        foreach ($ctor->getParameters() as $param) {
+            $this->assertTrue(
+                $param->isPromoted(),
+                "Config ctor param \${$param->getName()} is not constructor-promoted — the named-copy door in Config::withNormalizationPlugins() declares the same field at the same door; a demoted param breaks that contract",
+            );
+            $this->assertContains(
+                $param->getName(),
+                $publicProperties,
+                "Config ctor param \${$param->getName()} has no same-named public property — Config::withNormalizationPlugins()'s named copy reads it off \$this and every reflection-family reader leans on this invariant (shell-S33 pin)",
+            );
+        }
+    }
+
+    /**
+     * Roster belt: SENTINEL covers the constructor exactly — a new ctor
+     * param must join the sentinel table (making the completeness belt
+     * below actually exercise it), a removed one must leave with it.
+     */
+    public function testSentinelRosterCoversTheConstructorExactly(): void
+    {
+        $expected = self::ctorParamNames();
+        sort($expected);
+        $actual = array_keys(self::SENTINEL);
+        sort($actual);
+        $this->assertSame($expected, $actual);
+    }
+
+    /**
+     * Field-completeness belt for Config::withNormalizationPlugins():
+     * starting from a config where EVERY field carries a distinctive
+     * non-default value, the copy must move exactly one field — the
+     * surviving plugin roster — and carry all others verbatim. A ctor
+     * param forgotten from the named-copy list resets to its constructor
+     * default here and fails this belt (the hazard the roster-free
+     * reflection seam could never hit, paid back for its static-analysis
+     * blindness).
+     */
+    public function testWithNormalizationPluginsReplacesOnlyThatField(): void
+    {
+        $original = new Config(...self::SENTINEL);
+        $survivors = ['Survivor\\Plugin'];
+
+        $copy = $original->withNormalizationPlugins($survivors);
+
+        $before = get_object_vars($original);
+        $after = get_object_vars($copy);
+        $this->assertSame(array_keys($before), array_keys($after));
+        $this->assertSame($survivors, $after['normalizationPlugins'], 'the named field is the one the door replaces');
+        unset($before['normalizationPlugins'], $after['normalizationPlugins']);
+        foreach ($before as $name => $value) {
+            $this->assertSame(
+                $value,
+                $after[$name],
+                "field '$name' must survive withNormalizationPlugins() verbatim — a ctor param missing from the named-copy list would silently reset to its default in a degraded run",
+            );
+        }
+    }
+
+    /**
+     * Vacuity fence: the belt above is only discriminating if every
+     * sentinel actually differs from the value a forgotten copy line
+     * would produce (the constructor default). paths/exclude are exempt —
+     * they are required params, so an omission throws ArgumentCountError
+     * instead of resetting silently.
+     */
+    public function testSentinelValuesActuallyDifferFromConstructorDefaults(): void
+    {
+        $plain = get_object_vars(new Config(paths: self::SENTINEL['paths'], exclude: self::SENTINEL['exclude']));
+        foreach (self::SENTINEL as $name => $value) {
+            if ($name === 'paths' || $name === 'exclude') {
+                continue;
+            }
+            $this->assertNotSame(
+                $value,
+                $plain[$name],
+                "sentinel '$name' equals the constructor default — the completeness belt would be blind to a copy line dropped for this field",
+            );
+        }
+    }
+
+    /**
+     * The degraded run keeps riding the constructor's own gates: a copy
+     * whose replaced roster is well-formed passes, and the source object
+     * is untouched (Config is fully readonly — the seam is copy, not mutate).
+     */
+    public function testWithNormalizationPluginsLeavesTheSourceUntouched(): void
+    {
+        $original = new Config(...self::SENTINEL);
+        $copy = $original->withNormalizationPlugins([]);
+
+        $this->assertSame(['Original\\Plugin'], $original->normalizationPlugins, 'the source roster never mutates');
+        $this->assertSame([], $copy->normalizationPlugins);
+    }
 }
