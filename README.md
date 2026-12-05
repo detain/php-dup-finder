@@ -224,6 +224,8 @@ Full reference: [`docs/CLI.md`](docs/CLI.md)
 | Release & distribution process | [`docs/RELEASE.md`](docs/RELEASE.md) |
 | Playground front-end | [`docs/PLAYGROUND.md`](docs/PLAYGROUND.md) |
 | JetBrains IDE plugin contract | [`docs/JETBRAINS_PLUGIN.md`](docs/JETBRAINS_PLUGIN.md) |
+| Plugin extension surfaces | [`docs/PLUGINS.md`](docs/PLUGINS.md) |
+| Contributing — dev setup, QA gates, full docs map (ADRs, tutorials, agent skills) | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 
 ---
 
@@ -260,6 +262,7 @@ each topic to where it actually lives. Every link is checked in CI.
   required `version` input, no floating `master` default since once-S103),
   GitLab/Jenkins/Circle/Travis recipes
 - [Tutorials](docs/tutorials/refactoring-10k-lines.md) — 10k-line walkthrough; also [Laravel in practice](docs/tutorials/laravel.md) and the [anti-unification deep dive](docs/tutorials/anti-unification-deep-dive.md)
+- [Contributing](CONTRIBUTING.md) — dev setup, test/QA gates, and the full docs map: [ADRs](docs/adr/0001-cooperative-pipeline.md), tutorials, agent skills
 - [Benchmarks](bench/README.md) — comparative harness, feature matrix, committed raw results (`bench/results/`)
 - [License](#license) — MIT
 
