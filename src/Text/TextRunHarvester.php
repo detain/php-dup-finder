@@ -96,6 +96,27 @@ use Phpdup\Fingerprint\NgramFingerprint;
  * probe census in reviews/exec/roster-S53.impl.md). The flat int-keyed
  * pair map iterates in creation order, so extension walks — and the
  * run emission they seed — keep the exact sequence of the old code.
+ *
+ * Pumps (roster-S55, fixing roster-068): harvest() ran as ONE un-yielded
+ * call — the TUI froze for the tier's whole minutes, and the cap notes
+ * that explain a truncated run surfaced only after the stall. segments()
+ * splits the SAME legs (window census, df seeding, two-pass pair
+ * formation, extension, interval merge) into a generator of
+ * {phase, done, total} ticks that PreprocessStage pumps on its existing
+ * YIELD_EVERY repaint contract; the cap disclosures are pushed at the
+ * legs they bound — the spread notes ride the 'formed' seam, the work-
+ * budget note rides the FIRST trip with an exactly predicted census
+ * (once spent, the budget cannot recover, so every later pair trips at
+ * its first unseen anchor: the count is final the moment the first trip
+ * lands) — so a capped run tells the user WHILE it still works. The
+ * final notes() list, its fixed channel order, and the run emission
+ * order are unchanged: harvest() is now the drain wrapper, byte-
+ * identical by construction, and the S53 ksort-single-venue /
+ * creation-order-iteration laws ride untouched through the seams.
+ * Fork-parallel per-file tokenization (a WorkerPool split) is NOT a leg
+ * here: pair formation is corpus-global by nature, so only the hashing
+ * walk could fork while every join after it is global — that split
+ * stays a design note (reviews/exec/roster-S55.impl.md).
  */
 final class TextRunHarvester
 {
@@ -141,22 +162,31 @@ final class TextRunHarvester
      */
     public const MAX_EXTENSION_COMPARISONS = 50_000_000;
 
+    /**
+     * roster-S55 (fixes roster-068): default tick cadence of the segments()
+     * seam — one {phase, done, total} pump per this many files/keys/pairs
+     * inside a leg (legs always also close with a boundary tick). The
+     * stage passes its own YIELD_EVERY; this default keeps a standalone
+     * drain painting at the same rhythm as the walks it mirrors.
+     */
+    public const TICK_EVERY = 32;
+
     /** @var list<string> human-readable disclosure rows (caps hit etc.); CLI surfaces them verbose */
     private array $notes = [];
 
-    /** @var int<0, max> seed sweeps whose position budget truncated, consumed (and reset) by the harvest-end note (roster-S50) */
+    /** @var int<0, max> seed sweeps whose position budget truncated, consumed (and reset) by the budget note — at the first work trip when one lands, else at the extension leg's close (roster-S50, re-timed by roster-S55) */
     private int $exhaustedSweeps = 0;
 
-    /** @var int<0, max> surviving keys whose file list the df spread cap subsampled, consumed (and reset) by the harvest-end note (roster-S52) */
+    /** @var int<0, max> surviving keys whose file list the df spread cap subsampled, consumed (and reset) by the 'formed'-seam note (roster-S52, pushed at the seam since roster-S55) */
     private int $spreadKeys = 0;
 
-    /** @var int<0, max> pairs whose shared-key set the seed spread cap subsampled, consumed (and reset) by the harvest-end note (roster-S52) */
+    /** @var int<0, max> pairs whose shared-key set the seed spread cap subsampled, consumed (and reset) by the 'formed'-seam note (roster-S52, pushed at the seam since roster-S55) */
     private int $spreadPairs = 0;
 
     /** @var int<0, max> token comparisons the extension leg spent this run (roster-S52 work counter) */
     private int $extensionComparisons = 0;
 
-    /** @var int<0, max> pairs that stopped extending on the spent work budget, consumed (and reset) by the harvest-end note (roster-S52) */
+    /** @var int<0, max> pairs that stopped extending on the spent work budget, consumed (and reset) at the first trip (roster-S55) or by the harvest-end fallback when the budget never trips (roster-S52) */
     private int $workTrippedPairs = 0;
 
     /**
@@ -176,10 +206,14 @@ final class TextRunHarvester
      * @param int<1, max>                $maxExtensionComparisons   harvest work budget; the constant default is the shipping value, the
      *                                                             seam exists so a test can watch the budget bite without minting the
      *                                                             50 M-comparison corpus (roster-S52; single-arg callers are unaffected)
+     * @param int<1, max>                $maxPairs                  candidate-pair runaway cap; the constant default is the shipping
+     *                                                             value, the seam exists so a test can watch the cap note fire
+     *                                                             INSIDE the forming legs (roster-S55; two-arg callers unaffected)
      */
     public function __construct(
         private readonly int $n = 5,
         private readonly int $maxExtensionComparisons = self::MAX_EXTENSION_COMPARISONS,
+        private readonly int $maxPairs = self::MAX_PAIRS,
     ) {
         // roster-S47: the declared int<2, max> becomes an entry door, in the
         // CliReporter promoted-validation idiom (Invalid <Class> <field>
@@ -201,6 +235,14 @@ final class TextRunHarvester
         if ($maxExtensionComparisons < 1) {
             throw new \InvalidArgumentException('Invalid TextRunHarvester maxExtensionComparisons (expected int<1, max>)');
         }
+        // roster-S55: the pair cap joins the seam family with the same
+        // promoted-validation door (static refusal, the rejected branch
+        // narrows to never for the analysers, S47 posture), so a test can
+        // watch the cap note fire INSIDE the forming legs without minting
+        // a 200k-pair stream (S52's precedent for the work budget).
+        if ($maxPairs < 1) {
+            throw new \InvalidArgumentException('Invalid TextRunHarvester maxPairs (expected int<1, max>)');
+        }
         $this->digests = new NgramFingerprint($n);
     }
 
@@ -210,6 +252,73 @@ final class TextRunHarvester
      */
     public function harvest(array $files): array
     {
+        // roster-S55 (fixes roster-068): drain wrapper over the segmented
+        // legs. A non-cooperative consumer gets the pre-S55 path byte for
+        // byte — full harvest, notes() as before (same list, same fixed
+        // channel order). src/ callers enumerated: this method's only
+        // production consumer is PreprocessStage's pump, which now rides
+        // segments() directly; the harvest() surface stays for tests and
+        // any harness built on it (TextRunHarvesterTest et al.).
+        $segments = $this->segments($files);
+        foreach ($segments as $_tick) {
+            // drain to the return value; ticks are for cooperative pumps
+        }
+
+        return $segments->getReturn();
+    }
+
+    /**
+     * roster-S55 (fixes roster-068): harvest() segmented behind a
+     * generator seam so a cooperative consumer (PreprocessStage's TUI
+     * pump) repaints through the minutes-long tier instead of freezing
+     * on one un-yielded call. Each yield is a phase tick
+     * {phase, done, total}; the leg-boundary phases (windows, formed,
+     * extended, merged) close every run, the ramp phases (census,
+     * seeding, forming-a, forming-b, extending, merging) fire every
+     * $every units of that leg's work. Drain the generator and
+     * getReturn() yields the byte-identical run list.
+     *
+     * The $every knob is eager-validated BEFORE the generator defers its
+     * body (a generator's checks would otherwise wait for the first
+     * advance — a misuse that dies at the door, not at the pump).
+     *
+     * @param list<TextFileTokens> $files
+     * @param int                  $every tick cadence in files/keys/pairs; int<1, max> at the door
+     * @return \Generator<int, array{phase: string, done: int, total: int}, mixed, list<TextRun>>
+     */
+    public function segments(array $files, int $every = self::TICK_EVERY): \Generator
+    {
+        // same promoted-validation family as the ctor doors (S47 posture:
+        // static refusal; int<1, max> narrows the rejected branch to never)
+        if ($every < 1) {
+            throw new \InvalidArgumentException('Invalid TextRunHarvester every (expected int<1, max>)');
+        }
+
+        return $this->harvestSegments($files, $every);
+    }
+
+    /**
+     * The harvest legs, verbatim, with the seams threaded between them
+     * (roster-S55). Determinism contract: the seam changes WHEN notes are
+     * pushed and WHEN ticks surface, never WHAT the final notes() list
+     * says (the fixed channel order pair-cap, df-spread, seed-spread,
+     * position, work is preserved by push-site order — position and work
+     * ride the first trip, whose counters are proven final there: every
+     * later pair trips at its first unseen anchor before the position
+     * sweep can grow and never recovers the budget) nor the order runs
+     * are emitted in (S50's rank law, S53's ksort single venue and
+     * insertion-order int ids all untouched). Abandonment: a consumer
+     * that stops draining mid-leg leaves the disclosure counters
+     * un-reset; the stage's cancel path drains silently instead (the
+     * tier's output stays the atomic unit S54 pins), and a harvester
+     * object reused across runs must complete each drain.
+     *
+     * @param list<TextFileTokens> $files
+     * @return \Generator<int, array{phase: string, done: int, total: int}, mixed, list<TextRun>>
+     */
+    private function harvestSegments(array $files, int $every): \Generator
+    {
+        $fileCount = count($files);
         /** @var array<int, array<string, list<int>>> $pos  file index → window key → start offsets */
         $pos = [];
         // roster-S51 (fixes roster-066): df is counted AT CONSTRUCTION. The
@@ -222,7 +331,13 @@ final class TextRunHarvester
         // byKey walk below read $pos's own keys and touch no second table.
         /** @var array<string, int<1, max>> $df  window key → files containing it (counted at construction) */
         $df = [];
+        $seen = 0; // roster-S55: census tick counter
         foreach ($files as $fi => $ft) {
+            // roster-S55: the hash/intern walk is the tier's minutes-long
+            // leg — tick every $every files so the pump repaints inside it.
+            if (++$seen % $every === 0) {
+                yield ['phase' => 'census', 'done' => $seen, 'total' => $fileCount];
+            }
             // roster-S48 (fixes roster-059): below-window files are pre-filters,
             // never candidates. A stream shorter than one window still mints
             // exactly one key because windows() EOS-pads it — but '<EOS>' is not
@@ -286,7 +401,13 @@ final class TextRunHarvester
         /** @var list<int> $rankOrder */
         $rankOrder = array_keys($files);
         usort($rankOrder, static fn (int $x, int $y): int => $files[$x]->file <=> $files[$y]->file ?: $x <=> $y);
+        $wseen = 0; // roster-S55: seeding-walk tick counter
         foreach ($rankOrder as $fi) {
+            // roster-S55: this walk reads $pos's per-file key tables (the
+            // S51 census can hold >1M slots) — tick every $every files.
+            if (++$wseen % $every === 0) {
+                yield ['phase' => 'seeding', 'done' => $wseen, 'total' => $fileCount];
+            }
             // roster-S51: $pos[$fi] enumerates this file's distinct keys in
             // exactly the order the retired $seen[$fi] table did (shared
             // first-incidence insertion), so the survivor lists below keep
@@ -299,6 +420,12 @@ final class TextRunHarvester
             }
         }
         ksort($byKey);
+
+        // roster-S55 post-windows seam: the seed census is complete and the
+        // one sort venue has fixed the key stream (S53); the pair-forming
+        // legs below run over $keyTotal keys.
+        $keyTotal = count($byKey);
+        yield ['phase' => 'windows', 'done' => $keyTotal, 'total' => $keyTotal];
 
         // roster-S52 (fixes roster-065), pair formation in TWO passes over
         // the same ksorted key stream — seeds arrive SPREAD, never as full
@@ -327,13 +454,21 @@ final class TextRunHarvester
         // roster-S53: the pair-id radix. Endpoints are file indices — list
         // offsets below count($files) — so a*F+b is injective over minted
         // pairs and every id stays under F*F ≤ PHP_INT_MAX.
-        $fileCount = count($files);
+        // (roster-S55: $fileCount = count($files) hoisted to the leg head —
+        // the census tick total needs it before this point.)
         /** @var array<int, int<1, max>> $pairKeyCount  pair id (a*F+b) → shared-key total */
         $pairKeyCount = [];
         /** @var array<int, list<string>> $pairSeeds  pair id (a*F+b) → spread seed list */
         $pairSeeds = [];
         $pairCount = 0;
+        $kDone     = 0; // roster-S55: pass A tick counter
         foreach ($byKey as $key => $fl) {
+            // roster-S55: per-K forming seam — pair formation is the leg the
+            // MAX_PAIRS cap note bounds; that note is pushed inline below and
+            // rides the next tick's flush, BEFORE any extension work starts.
+            if (++$kDone % $every === 0) {
+                yield ['phase' => 'forming-a', 'done' => $kDone, 'total' => $keyTotal];
+            }
             if (count($fl) > self::MAX_SEED_FILES_PER_KEY) {
                 // near-boilerplate crowd: one family must not buy 2,016
                 // slots per key out of MAX_PAIRS — seed from an evenly-
@@ -348,10 +483,14 @@ final class TextRunHarvester
                 for ($y = $x + 1; $y < $c; $y++) {
                     $id = self::pairId($fl[$x], $fl[$y], $fileCount);
                     if (!isset($pairKeyCount[$id])) {
-                        if ($pairCount >= self::MAX_PAIRS) {
+                        if ($pairCount >= $this->maxPairs) {
+                            // roster-S55: the cap reads the seam value (default
+                            // is the constant — byte-identical note and refusal
+                            // for every shipped caller), and the note lands
+                            // HERE, mid-formation, not at the harvest tail.
                             $this->notes[] = sprintf(
                                 'token tier: candidate-pair cap %d reached; remaining files kept their seed keys but formed no new pairs this run',
-                                self::MAX_PAIRS,
+                                $this->maxPairs,
                             );
                             break 3;
                         }
@@ -368,7 +507,13 @@ final class TextRunHarvester
         $spreadRanks = [];
         /** @var array<int, int<0, max>> $pairRank  pair id (a*F+b) → keys seen so far in pass B */
         $pairRank = [];
+        $bDone    = 0; // roster-S55: pass B tick counter
         foreach ($byKey as $key => $fl) {
+            // roster-S55: per-K seam on the seed-admission replay (same
+            // ksorted stream pass A walked, so the same $keyTotal total).
+            if (++$bDone % $every === 0) {
+                yield ['phase' => 'forming-b', 'done' => $bDone, 'total' => $keyTotal];
+            }
             if (count($fl) > self::MAX_SEED_FILES_PER_KEY) {
                 $fl = $this->sample($fl, self::MAX_SEED_FILES_PER_KEY); // same deterministic map as pass A
             }
@@ -399,15 +544,14 @@ final class TextRunHarvester
             }
         }
 
-        /** @var array<int, list<array{0:int, 1:int}>> $intervals  file index → [start, end) */
-        $intervals = [];
-        foreach ($pairSeeds as $id => $seeds) {
-            [$a, $b] = self::splitPairId($id, $fileCount);
-            $fa = $files[$a];
-            $fb = $files[$b];
-            $this->extendPair($fa->blanked(), $fb->blanked(), $pos[$a], $pos[$b], $seeds, $intervals, $a, $b);
-        }
-
+        // roster-S55 (fixes roster-068): the two spread disclosures are
+        // re-anchored at the 'formed' seam — they bound pair FORMATION, so
+        // they land BEFORE the extension leg they predict spend into (the
+        // old tail position left a capped corpus silent through the
+        // harvest's longest work). Channel order preserved: the note bodies
+        // below ride in the original [df-spread, seed-spread] order and
+        // still precede position/work (which push later, mid-leg).
+        //
         // roster-S52 (fixes roster-065): the two spread channels disclose
         // the same way the pair cap does — ONE aggregate line per channel,
         // pair-cap dialect, riding the existing notes() → scan_notes
@@ -434,14 +578,69 @@ final class TextRunHarvester
             );
             $this->spreadPairs = 0;
         }
+        // roster-S55 'formed' seam: formation closed, seeds resident,
+        // disclosures flushed — the extension legs start here.
+        yield ['phase' => 'formed', 'done' => $keyTotal, 'total' => $keyTotal];
+
+        /** @var array<int, list<array{0:int, 1:int}>> $intervals  file index → [start, end) */
+        $intervals = [];
+        $pairTotal  = count($pairSeeds);
+        $pairIndex  = -1; // roster-S55: position in the insertion-order walk
+        $budgetNote = false; // roster-S55: budget channels ride the FIRST trip once
+        foreach ($pairSeeds as $id => $seeds) {
+            // roster-S55: per-K seam on the extension leg — the leg the
+            // work budget bounds and the one a capped run used to sit
+            // unexplained through.
+            if (++$pairIndex % $every === 0) {
+                yield ['phase' => 'extending', 'done' => $pairIndex, 'total' => $pairTotal];
+            }
+            $tripsBefore = $this->workTrippedPairs;
+            [$a, $b] = self::splitPairId($id, $fileCount);
+            $fa = $files[$a];
+            $fb = $files[$b];
+            $this->extendPair($fa->blanked(), $fb->blanked(), $pos[$a], $pos[$b], $seeds, $intervals, $a, $b);
+            if (!$budgetNote && $this->workTrippedPairs > $tripsBefore) {
+                // roster-S55 (fixes roster-068): the budget channels ride
+                // the first trip, mid-leg. The census is EXACT there, not
+                // predicted-lucky: the work counter never recovers (no
+                // decrement exists), so every LATER pair trips at its first
+                // unseen-anchor check for exactly one increment each (fresh
+                // $seenAnchors per pair, and the trip fires at visit 1 —
+                // before that pair's 64-position sweep could grow
+                // exhaustedSweeps, which is therefore also final here).
+                // Hence: final workTripped = this pair + all later pairs,
+                // byte-identical to the old tail counter.
+                $budgetNote = true;
+                if ($this->exhaustedSweeps > 0) {
+                    $this->notes[] = sprintf(
+                        'token tier: position budget %d exhausted on %d seed sweep%s; aligned positions past the budget were not compared this run',
+                        self::MAX_POSITION_MATCHES,
+                        $this->exhaustedSweeps,
+                        $this->exhaustedSweeps === 1 ? '' : 's',
+                    );
+                    $this->exhaustedSweeps = 0;
+                }
+                $trippedFinal = $this->workTrippedPairs + $pairTotal - $pairIndex - 1;
+                $this->notes[] = sprintf(
+                    'token tier: extension-comparison budget %d exhausted; %d candidate pair%s stopped extending, agreements past their sampled anchors were not harvested this run',
+                    $this->maxExtensionComparisons,
+                    $trippedFinal,
+                    $trippedFinal === 1 ? '' : 's',
+                );
+                $this->workTrippedPairs = 0;
+            }
+        }
 
         // roster-S50 (fixes roster-055): the position budget's silent
         // decrement gets the pair cap's disclosure shape — ONE aggregate
         // line counting the seed sweeps that truncated (the pair-cap note
         // above is the grammar venue; no second dialect, no shared
         // formatter exists to reuse). The count is per (pair, seed-key)
-        // sweep, reset here so a repeat harvest() reports its own spend.
-        if ($this->exhaustedSweeps > 0) {
+        // sweep. roster-S55: when the work budget tripped, this channel
+        // already rode the trip (final there); this fallback is the
+        // no-trip lane, landing at the extension boundary — a position-
+        // only run is bounded by input size, not time-predicted work.
+        if (!$budgetNote && $this->exhaustedSweeps > 0) {
             $this->notes[] = sprintf(
                 'token tier: position budget %d exhausted on %d seed sweep%s; aligned positions past the budget were not compared this run',
                 self::MAX_POSITION_MATCHES,
@@ -453,9 +652,13 @@ final class TextRunHarvester
 
         // roster-S52: the work budget's own exhaustion line, same aggregate
         // grammar — it is the LAST note channel, after the input-size
-        // guards it bounds. The spend counter resets with the trip count so
-        // a repeat harvest() reports (and degrades on) its own work.
-        if ($this->workTrippedPairs > 0) {
+        // guards it bounds. roster-S55: the trip watch normally pushes at
+        // the first trip, so this final-count form is the defensive lane
+        // for a trip that somehow went unnoticed (counter census: it
+        // cannot — the guard check runs per pair). The spend counter resets
+        // with the trip count so a repeat harvest() reports (and degrades
+        // on) its own work.
+        if (!$budgetNote && $this->workTrippedPairs > 0) {
             $this->notes[] = sprintf(
                 'token tier: extension-comparison budget %d exhausted; %d candidate pair%s stopped extending, agreements past their sampled anchors were not harvested this run',
                 $this->maxExtensionComparisons,
@@ -465,10 +668,18 @@ final class TextRunHarvester
             $this->workTrippedPairs = 0;
         }
         $this->extensionComparisons = 0;
+        // roster-S55 'extended' seam: every sampled anchor walked or tripped.
+        yield ['phase' => 'extended', 'done' => $pairTotal, 'total' => $pairTotal];
 
         // Merge overlapping/adjacent intervals per file, then floor-check.
-        $runs = [];
+        $runs   = [];
+        $mSeen  = 0; // roster-S55: merge ramp counter
+        $mTotal = count($intervals);
         foreach ($intervals as $fi => $list) {
+            // roster-S55: per-K ramp on the last global join.
+            if (++$mSeen % $every === 0) {
+                yield ['phase' => 'merging', 'done' => $mSeen, 'total' => $mTotal];
+            }
             usort($list, static fn (array $x, array $y): int => $x[0] <=> $y[0] ?: $x[1] <=> $y[1]);
             $ft   = $files[$fi];
             $lines = $ft->lines();
@@ -489,6 +700,10 @@ final class TextRunHarvester
                 $runs[] = $this->emit($ft, $lines, $cur[0], $cur[1]);
             }
         }
+
+        // roster-S55 post-merge seam: the interval merge is the final global
+        // join; runs emitted here keep the creation order S50/S53 fixed.
+        yield ['phase' => 'merged', 'done' => $mTotal, 'total' => $mTotal];
 
         return array_values(array_filter($runs));
     }
@@ -813,6 +1028,12 @@ final class TextRunHarvester
      * The carrier is the run's scan_notes surface — summary.scan_notes in
      * the JSON payload, the audit digest and the serve report; the plain
      * CLI run does not print them, so the disclosure claim stops there.
+     *
+     * roster-S55: the channel ORDER above is unchanged; the push SITES now
+     * ride their legs — pair-cap inline in pass A, the two spread notes at
+     * the 'formed' seam, position+work at the first work-budget trip (or
+     * the extension boundary when the budget never trips) — so a capped
+     * run discloses while its long legs still run, never queued behind.
      *
      * @return list<string>
      */

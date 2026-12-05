@@ -1213,4 +1213,255 @@ final class TextRunHarvesterTest extends TestCase
             'the pair is detected correctly with regex-aware lex',
         );
     }
+
+    // ------------------------------------------------------------------
+    // roster-S55 (fixes roster-068): the harvest() legs behind the
+    // segments() seam — drain parity, per-leg pump ticks, and the cap
+    // notes landing at the legs they describe (deterministic mid-run
+    // ordering: done < total on the tick whose notes() first carries
+    // them, no wall-clock anywhere).
+    // ------------------------------------------------------------------
+
+    /**
+     * Drain gauge: advance segments() tick by tick, snapshotting notes()
+     * at every yield boundary (the stage's watermark flush sees exactly
+     * this list; its monotonicity is the notes() append-only law).
+     *
+     * @param list<TextFileTokens> $files
+     * @return array{0: list<TextRun>, 1: list<array{tick: array{phase: string, done: int, total: int}, notes: list<string>}>}
+     */
+    private function drain(TextRunHarvester $h, array $files, int $every): array
+    {
+        $segments = $h->segments($files, $every);
+        $frames   = [];
+        foreach ($segments as $tick) {
+            $frames[] = ['tick' => $tick, 'notes' => $h->notes()];
+        }
+
+        return [$segments->getReturn(), $frames];
+    }
+
+    /** @param list<array{tick: array{phase: string, done: int, total: int}, notes: list<string>}> $frames */
+    private function firstNotedFrame(array $frames): ?array
+    {
+        foreach ($frames as $frame) {
+            if ($frame['notes'] !== []) {
+                return $frame;
+            }
+        }
+        return null;
+    }
+
+    /** @return list<string> */
+    private function phases(array $frames): array
+    {
+        return array_values(array_unique(array_map(
+            static fn (array $frame): string => $frame['tick']['phase'],
+            $frames,
+        )));
+    }
+
+    public function testSegmentsRefusesEveryBelowOneAtTheDoor(): void
+    {
+        // The eager door is why segments() is a wrapper around the
+        // generator method: a check INSIDE the body would wait for the
+        // first advance and let a broken cadence reach the pump.
+        $h = new TextRunHarvester();
+        $h->segments([], 1); // boundary ticks only, proves $every=1 is admissible
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid TextRunHarvester every (expected int<1, max>)');
+        $h->segments([], 0);
+    }
+
+    public function testConstructorRefusesMaxPairsBelowOne(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid TextRunHarvester maxPairs (expected int<1, max>)');
+        new TextRunHarvester(5, 1000, 0);
+    }
+
+    public function testSeamDrainIsParityWithHarvestAcrossCorporaAndKnobs(): void
+    {
+        // Acceptance-3 at the class door: harvest() is the drain wrapper,
+        // so fresh-instance harvest, fresh-instance drain and fresh-
+        // instance drain at three cadences (1, 7, the TICK_EVERY default
+        // the stage passes) must return the SAME rows in the SAME order
+        // with the SAME note story — the knob may only move tick
+        // frequency, never a byte of the report.
+        [$biteA, $biteB] = $this->budgetBiteFixtures();
+        $crowd           = $this->dfCrowd(5);
+        foreach ([[$biteA, $biteB], $crowd] as $case => $files) {
+            $reference = new TextRunHarvester();
+            $refRows   = $this->runRows($reference->harvest($files));
+            $refNotes  = $reference->notes();
+            foreach ([1, 7, TextRunHarvester::TICK_EVERY] as $every) {
+                $drain = new TextRunHarvester();
+                [$runs, $frames] = $this->drain($drain, $files, $every);
+                $this->assertSame($refRows, $this->runRows($runs), "case {$case} every={$every}: drain rows identical");
+                $this->assertSame($refNotes, $drain->notes(), "case {$case} every={$every}: drain notes identical");
+                $this->assertNotSame([], $frames, "case {$case}: the seam yields ticks to pump");
+            }
+        }
+    }
+
+    public function testEmptyCorpusStillClosesAllFourBoundaryTicks(): void
+    {
+        // The legs' boundary ticks are unconditional: a tier that finds
+        // nothing still tells the pump it walked (the old single call gave
+        // the pump zero checkpoints on such a run).
+        $h = new TextRunHarvester();
+        [$runs, $frames] = $this->drain($h, [], 1);
+        $this->assertSame([], $runs);
+        $this->assertSame(['windows', 'formed', 'extended', 'merged'], array_column(array_column($frames, 'tick'), 'phase'));
+        foreach ($frames as $frame) {
+            $this->assertSame(0, $frame['tick']['total'], "{$frame['tick']['phase']}: zero-work total");
+        }
+        $this->assertSame([], $h->notes());
+    }
+
+    public function testEveryLegYieldsAtLeastOnePumpAtCadenceOne(): void
+    {
+        // Seam-count pin: with every=1 each leg that has work ticks at
+        // least once, and every leg closes with its boundary — the pump
+        // contract is per-phase, not merely per-run.
+        [$a, $b] = $this->budgetBiteFixtures();
+        $h       = new TextRunHarvester();
+        [, $frames] = $this->drain($h, [$a, $b], 1);
+        $phases = $this->phases($frames);
+        foreach (['census', 'seeding', 'windows', 'forming-a', 'forming-b', 'formed', 'extending', 'extended', 'merging', 'merged'] as $phase) {
+            $this->assertContains($phase, $phases, "leg {$phase} must pump at cadence 1");
+        }
+    }
+
+    public function testWorkTripNoteRidesTheFirstTripMidLegWithExactCensus(): void
+    {
+        // Acceptance-2's spine. Three identical 2,400-token streams form
+        // three pairs at seam (5, 1500); pair 0 walks once (~2,397
+        // charged), trips at its second unseen anchor, and every LATER
+        // pair is guaranteed one visit-1 trip with no position sweep ever
+        // advancing again (proof in harvestSegments). So at the first
+        // trip the workTrippedPairs census is already final — the note
+        // names all THREE pairs while pairs 1 and 2 have not even been
+        // reached: the tick that first carries it reads done=1 < total=3,
+        // and the completed drain's notes/harvest stay byte-identical to
+        // the old tail-push form.
+        $profile = LangProfiles::profileFor('x.js');
+        $this->assertNotNull($profile, 'fixture premise: .js has a profile');
+        $tokens = $this->positionedTokens(array_merge(
+            array_fill(0, 400, '@'),
+            array_fill(0, 400, '#'),
+            array_fill(0, 400, '@'),
+            array_fill(0, 400, '#'),
+            array_fill(0, 400, '@'),
+            array_fill(0, 400, '#'),
+        ));
+        $files = [
+            new TextFileTokens('/tmp/ma.js', $profile, $tokens),
+            new TextFileTokens('/tmp/mb.js', $profile, $tokens),
+            new TextFileTokens('/tmp/mc.js', $profile, $tokens),
+        ];
+
+        $drain = new TextRunHarvester(5, 1500);
+        [$runs, $frames] = $this->drain($drain, $files, 1);
+
+        $first = $this->firstNotedFrame($frames);
+        $this->assertNotNull($first, 'the trip note must surface');
+        $this->assertSame('extending', $first['tick']['phase'], 'the budget note rides the extension leg itself');
+        $this->assertSame(1, $first['tick']['done']);
+        $this->assertSame(3, $first['tick']['total']);
+        $this->assertGreaterThan($first['tick']['done'], $first['tick']['total'], 'note lands while pairs remain unwalked');
+        $this->assertSame([$this->workNote(1500, 3)], $first['notes'], 'the predicted census IS the final census');
+        $this->assertSame([$this->workNote(1500, 3)], $drain->notes(), 'and nothing else ever pushed');
+
+        $reference = new TextRunHarvester(5, 1500);
+        $refRows   = $this->runRows($reference->harvest($files));
+        $this->assertSame($refRows, $this->runRows($runs), 'drain rows == harvest rows');
+        $this->assertSame($reference->notes(), $drain->notes(), 'drain notes == harvest notes');
+        $this->assertContains('ma.js:0-2400', $refRows, 'the reached agreement survives the trip');
+        $this->assertContains('mb.js:0-2400', $refRows);
+    }
+
+    public function testSpreadNotesLandAtTheFormedSeamBeforeAnyExtensionTick(): void
+    {
+        // Acceptance-2 at the spread channels: a 41-file crowd puts every
+        // one of its 5 keys above MAX_SEED_FILES_PER_KEY, so the df-spread
+        // note is due the moment pair formation closes — and the seam
+        // pushes it at 'formed', where the old tail left it queued behind
+        // the whole extension leg. done<total is not available on the
+        // forming ramps here (5 keys total), but phase ORDER is the
+        // deterministic observable: the first frame carrying the note is
+        // the 'formed' boundary itself, and the 'extending' frames that
+        // follow still see it (mid-leg visibility).
+        $files = $this->dfCrowd(41);
+        $h     = new TextRunHarvester();
+        [$runs, $frames] = $this->drain($h, $files, 1);
+
+        $first = $this->firstNotedFrame($frames);
+        $this->assertNotNull($first);
+        $this->assertSame('formed', $first['tick']['phase'], 'the spread note must ride the leg it describes');
+        $this->assertSame([$this->dfSpreadNote(5)], $first['notes']);
+        $ext = array_values(array_filter($frames, static fn (array $f): bool => $f['tick']['phase'] === 'extending'));
+        $this->assertNotSame([], $ext, 'fixture premise: the extension leg does tick');
+        $this->assertSame([$this->dfSpreadNote(5)], $ext[0]['notes'], 'note visible while extension runs');
+        $this->assertSame([$this->dfSpreadNote(5)], $h->notes());
+        $this->assertNotSame([], $runs);
+    }
+
+    public function testPairCapNoteFiresInlineMidFormationAtTheSeam(): void
+    {
+        // The MAX_PAIRS leg at a seam cap (the roster-S55 maxPairs knob —
+        // test-only, CLI untouched): 258 buckets × 780 sampled pairs each
+        // would demand 201,240; the cap of 100 stops pass A inside its
+        // FIRST key, so the eviction note must surface on the next tick —
+        // during forming-b at done=1 of 258 — while 257 keys and every
+        // extension leg are still ahead. The old code pushed it at the
+        // same site but with no pump in between: invisible until the
+        // stall. The [cap, df-spread(1)] order and the harvest-parity
+        // pins ride it.
+        $files = $this->bucketCrowd(258);
+        $h     = new TextRunHarvester(5, TextRunHarvester::MAX_EXTENSION_COMPARISONS, 100);
+        [$runs, $frames] = $this->drain($h, $files, 1);
+
+        $capNote = sprintf(
+            'token tier: candidate-pair cap %d reached; remaining files kept their seed keys but formed no new pairs this run',
+            100,
+        );
+        $first = $this->firstNotedFrame($frames);
+        $this->assertNotNull($first);
+        $this->assertSame('forming-b', $first['tick']['phase'], 'the cap note surfaces while the mirrored stream replays');
+        $this->assertSame(1, $first['tick']['done']);
+        $this->assertSame(258, $first['tick']['total']);
+        $this->assertSame([$capNote], $first['notes']);
+
+        $dfFrame = null;
+        foreach ($frames as $frame) {
+            if (count($frame['notes']) === 2) {
+                $dfFrame = $frame;
+                break;
+            }
+        }
+        $this->assertNotNull($dfFrame, 'the df-spread census note lands later on the same list');
+        $this->assertSame('formed', $dfFrame['tick']['phase'], 'formation closed (cap-broken) — the spread census is due at its boundary');
+        $this->assertSame($capNote, $dfFrame['notes'][0]);
+        $this->assertSame($this->dfSpreadNote(1), $dfFrame['notes'][1], 'only the visited key counted spread');
+
+        $reference = new TextRunHarvester(5, TextRunHarvester::MAX_EXTENSION_COMPARISONS, 100);
+        $this->assertSame($this->runRows($reference->harvest($files)), $this->runRows($runs));
+        $this->assertSame($reference->notes(), $h->notes());
+    }
+
+    public function testDrainRepeatsIdenticallyAcrossFreshInstances(): void
+    {
+        // Acceptance-3 repeat leg: two fresh full drains at a non-
+        // boundary cadence produce the identical rows, order and note
+        // story (the harvest() twin pin's seam counterpart).
+        [$a, $b] = $this->budgetBiteFixtures();
+        $first   = new TextRunHarvester();
+        [$runs1, $frames1] = $this->drain($first, [$a, $b], 3);
+        $second  = new TextRunHarvester();
+        [$runs2, $frames2] = $this->drain($second, [$a, $b], 3);
+        $this->assertSame($this->runRows($runs1), $this->runRows($runs2));
+        $this->assertSame($first->notes(), $second->notes());
+        $this->assertSame(array_column(array_column($frames1, 'tick'), 'phase'), array_column(array_column($frames2, 'tick'), 'phase'), 'the tick script itself is a deterministic function of the corpus and the knob');
+    }
 }

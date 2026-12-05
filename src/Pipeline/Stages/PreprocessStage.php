@@ -653,7 +653,10 @@ final class PreprocessStage implements CooperativeStageInterface
         // bucket — the partial-report-by-design shortfall the php tier
         // already carries (shell-042 posture); the cancelledFiles counter
         // that would close it is roster-031's routed leg, owned by the
-        // shell/pipeline group, NOT this step.
+        // shell/pipeline group, NOT this step. roster-S55 adds: a cancel
+        // DURING the harvest pump stops the repaints but drains silently —
+        // the runs complete, so the buckets read exactly as on an
+        // uncancelled harvest (the tier's output stays atomic).
         if ($tokenTier && $textFiles !== []) {
             $factoryRuns = [];
             $sinceYield  = 0;
@@ -701,10 +704,40 @@ final class PreprocessStage implements CooperativeStageInterface
                 }
             }
 
+            // roster-S55 (fixes roster-068): the harvest runs behind the
+            // segments() seam so the TUI repaints through the tier's long
+            // legs (same YIELD_EVERY contract as the walks above), and each
+            // leg's cap disclosure is watermarked into scanNotes at its
+            // tick — a capped run explains itself WHILE still working, not
+            // after the stall. Cancellation stops the PAINTS, not the
+            // harvest: the silent drain keeps the tier's output the atomic
+            // unit roster-S54's per-file poll pins (yield count frozen at
+            // the admit loop's own, buckets keep the full-harvest law).
             $harvester = new TextRunHarvester($config->ngramSize);
-            $runs      = $harvester->harvest($factoryRuns);
-            foreach ($harvester->notes() as $note) {
-                $state->scanNotes[] = $note; // honest disclosure at the note channel
+            $segments  = $harvester->segments($factoryRuns, self::YIELD_EVERY);
+            $flushed   = 0; // notes() watermark: every pushed row rides the next tick
+            foreach ($segments as $tick) {
+                foreach (array_slice($harvester->notes(), $flushed) as $note) {
+                    $state->scanNotes[] = $note; // honest disclosure at the note channel
+                }
+                $flushed = count($harvester->notes());
+                if ($state->isCancelled()) {
+                    // roster-S55: drain without yields — cancel is a
+                    // paint stop, never a harvest truncation. while/next
+                    // (not a second foreach): the generator was already
+                    // rewound by the pump loop above.
+                    while ($segments->valid()) {
+                        $segments->next();
+                    }
+                    break;
+                }
+                $state->sampleMemory();
+                $state->debug($output, sprintf('preprocess: token tier %s progress %d/%d [%s]', $tick['phase'], $tick['done'], $tick['total'], MemoryDebug::getMemoryUsage()));
+                yield Stage::Preprocessing;
+            }
+            $runs = $segments->getReturn();
+            foreach (array_slice($harvester->notes(), $flushed) as $note) {
+                $state->scanNotes[] = $note; // tail rows after the last tick
             }
 
             $tierFingerprinter = new NgramFingerprint(
