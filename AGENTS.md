@@ -8,7 +8,7 @@ AST-based PHP duplicate-logic detector. Parses PHP, normalizes ASTs, finds param
 - `nikic/php-parser` `^5.0`, `symfony/console` `^6.4||^7.0`, `sebastian/diff` `^5.1||^6.0`.
 - SugarCraft TUI: `sugarcraft/candy-*` + `sugarcraft/sugar-*` (dev-master, vcs repos block in `composer.json`).
 - QA: PHPUnit `^10.5` · Psalm `6.20.9` · PHPStan `^2.1`.
-- `composer.lock` is **gitignored** (`.gitignore` line 2) — never stage it.
+- `composer.lock` is **tracked** (since once-S127, owner ruling #7b) — regenerate it whenever `composer.json` changes (`composer update`); CI's `composer validate --check-lock` leg fails a stale lock.
 
 ## Commands
 

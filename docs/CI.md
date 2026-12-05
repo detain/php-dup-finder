@@ -290,10 +290,13 @@ resolve. CI is structurally unaffected (every leg resolves fresh on its own
 runner), but local verification — the designated battery, golden comparisons —
 then runs against a dep set no other host can reconstruct: re-run
 `composer install` from the lock before reading a local verdict as comparable
-to CI's. Once the tracked-lock ruling lands (once-S127, owner ruling #7b) the
-lock becomes a committed, diffable fact, and CI's verify leg can then compare
-the installed tree against the lock's records and fail loudly on exactly this
-drift — the prove step this paragraph documents as owed, not as existing.
+to CI's. The tracked-lock ruling has landed (once-S127, owner ruling #7b):
+the lock is now a committed, diffable fact, every CI install leg runs
+`composer install` from it, and the verify leg added with the landing —
+`composer validate --check-lock` in the test job, ahead of the install —
+fails the build the moment the tracked lock no longer matches
+`composer.json`. The prove step this paragraph documented as owed, not as
+existing, now exists.
 
 ### Consumer composite action
 

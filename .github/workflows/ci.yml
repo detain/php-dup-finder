@@ -115,6 +115,18 @@ jobs:
           fi
           exit 0
 
+      - name: Verify composer.lock matches composer.json (once-S127)
+        # Owner ruling #7b made composer.lock a tracked file: this leg is the
+        # lock/manifest consistency gate. `composer validate --check-lock`
+        # prints "Lock file errors" and exits non-zero the moment the
+        # committed lock no longer matches the committed manifest, so a
+        # manifest edit without a re-resolve can no longer reach master
+        # silently. Fresh-clone reproducibility of the transitive tier rides
+        # the lock's frozen source refs — the 8 unpinned sugarcraft
+        # transitives once-029 enumerates are fixed by the lock, not by
+        # root-require pins (the mirror-hash-pin leg was NOT taken).
+        run: composer validate --check-lock
+
       - name: Get composer cache directory
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT
