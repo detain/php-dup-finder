@@ -3,7 +3,9 @@
 Laravel codebases benefit from phpdup's framework-aware tags
 (`controller-action`, `migration`, `eloquent-model`,
 `repository-method`, `event-listener`, `service-provider`). The
-recipes below assume a stock Laravel layout.
+recipes below assume a stock Laravel layout. Commands run from your
+project root; `bin/phpdup` stands for the phpdup launcher however you
+installed it — the checkout path or the phar on your `PATH`.
 
 ## Recommended config
 
@@ -35,10 +37,10 @@ filtered out entirely.
 
 ```bash
 # Just the controllers — usually the highest-leverage refactor target.
-phpdup analyze app/Http/Controllers --json controllers.json
+bin/phpdup analyze app/Http/Controllers --json controllers.json
 
 # Just the repositories — find duplicated query-builder chains.
-phpdup analyze app/Repositories --json repositories.json
+bin/phpdup analyze app/Repositories --json repositories.json
 ```
 
 The `controller-action` and `query-builder-chain` tags will surface
@@ -53,7 +55,7 @@ tags catch them:
 ```bash
 # Pattern tagging needs no flag: recognition runs in the refactor
 # stage of every analysis and rides every report surface.
-phpdup analyze app/Providers --json providers.json
+bin/phpdup analyze app/Providers --json providers.json
 
 # Keep only the clusters tagged as container registrations:
 jq '.clusters[] | select(.pattern_tags | index("container-registration"))' providers.json
@@ -72,7 +74,7 @@ flags controllers that mix DB calls and side-effect calls (mailer,
 event dispatch). Filter the JSON for them:
 
 ```bash
-phpdup analyze app/Http/Controllers --json out.json
+bin/phpdup analyze app/Http/Controllers --json out.json
 jq '.clusters[] | select(.architectural_findings[]?.code == "srp-mixed-concerns")' out.json
 ```
 

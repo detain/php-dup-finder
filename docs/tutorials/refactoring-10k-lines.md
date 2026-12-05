@@ -8,12 +8,14 @@ benchmark claims: the extract itself is not a committed `bench/`
 artifact, so your corpus will differ. The walkthrough's working
 goal (illustrative as well, not a measured outcome): shrink the
 project by ≈15% via mechanical refactor of the highest-impact
-clusters phpdup finds.
+clusters phpdup finds. Commands run from your project root;
+`bin/phpdup` stands for the phpdup launcher however you installed it —
+the checkout path or the phar on your `PATH`.
 
 ## 1. Profile the corpus
 
 ```bash
-phpdup analyze src/ --auto-tune --plain --summary-only
+bin/phpdup analyze src/ --auto-tune --plain --summary-only
 ```
 
 `--auto-tune` probes the corpus file count first, then picks the
@@ -40,7 +42,7 @@ count, as it does here (9354 over 6959).)
 ## 2. Generate the actionable artifacts
 
 ```bash
-phpdup analyze src/ --auto-tune \
+bin/phpdup analyze src/ --auto-tune \
     --html report/                  \
     --refactor-patch  refactor-patches/   \
     --refactor-tests  refactor-tests/     \
@@ -68,7 +70,7 @@ key is `confidence` — the Ranker's [0..1] "how safe does this
 abstraction look" score. Re-rank by confidence:
 
 ```bash
-phpdup analyze src/ --auto-tune --sort confidence:desc --limit 20 --plain
+bin/phpdup analyze src/ --auto-tune --sort confidence:desc --limit 20 --plain
 ```
 
 Look at the trailer line on each cluster — a lab-extract run
@@ -107,7 +109,7 @@ expected return value for each provider row and re-run.
 ## 6. Track progress
 
 ```bash
-phpdup analyze src/ --auto-tune --timeseries history.jsonl
+bin/phpdup analyze src/ --auto-tune --timeseries history.jsonl
 ```
 
 Each run appends a JSON line with cluster count, duplicated-line
