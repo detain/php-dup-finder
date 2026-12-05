@@ -98,6 +98,26 @@ use SebastianBergmann\Diff\Output\StrictUnifiedDiffOutputBuilder;
  * nothing — and its kill pin (testBuildMapEqualsTheLandedSiteByteForByte,
  * the S55-r1 §7b route landed here) is what makes "same bytes" more than
  * a prose promise now that the writer also deletes.
+ *
+ * output-S16 (php-dup-finder-output-025): per-run render memoization.
+ * The lexer and the differ are the two heavy legs of a cluster page, and
+ * before this step they re-ran per page even when the input was identical —
+ * twin/co-id clusters that share members paid {@see token_get_all()} and
+ * {@see Differ::diff()} again for the same bytes. Now
+ * {@see highlightPhp()} is memoized on its exact input slice and
+ * {@see renderDiff()} on `crc32(a) . ':' . crc32(b)`, so each unique input
+ * computes exactly once per run ({@see highlightComputes()} /
+ * {@see diffComputes()} are the seams; the rendered bytes are unchanged,
+ * pinned by HtmlReporterTest and by the golden HTML baseline). The keyword
+ * scan is gated behind a word-token prefilter — the per-identifier
+ * `preg_match`/`strtolower`/membership chain only runs for T_STRING-family
+ * (identifier/keyword) tokens, never for whitespace, variables, operators or
+ * punctuation — and list membership is an `isset()` on a once-built flip map
+ * instead of a linear `in_array`. A Report is a terminal render artifact
+ * (one pass over frozen inputs), so unbounded memo growth within a run is
+ * the accepted cost by design; the memos are run-scoped and re-warmed at
+ * each run boundary by {@see resetRunState()}, exactly like the output-041
+ * Differ memo, so a reused instance never serves bytes from an older run.
  */
 final class HtmlReporter
 {
@@ -143,6 +163,39 @@ final class HtmlReporter
     private int $pageWriteFlushes = 0;
 
     /**
+     * output-S16 (php-dup-finder-output-025): highlightPhp memo — exact
+     * input slice => rendered html. The Report is terminal (one render pass
+     * over frozen inputs), so the memo is unbounded within a run by design;
+     * {@see resetRunState()} clears it at every run boundary, mirroring the
+     * output-041 Differ memo, so a reused instance never serves bytes of an
+     * older run and memory cannot grow across runs.
+     *
+     * @var array<string, string>
+     */
+    private array $highlightMemo = [];
+
+    /**
+     * output-S16: renderDiff memo — crc32(a) . ':' . crc32(b) => rendered
+     * diff html. Same terminal-Report posture as {@see $highlightMemo}:
+     * unbounded within the run it belongs to, cleared at each run boundary.
+     *
+     * @var array<string, string>
+     */
+    private array $diffMemo = [];
+
+    private int $highlightComputes = 0;
+
+    private int $diffComputes = 0;
+
+    /**
+     * Once-built flip map of {@see KEYWORDS} (output-S16): the per-token
+     * membership test is an isset() instead of a linear in_array().
+     *
+     * @var array<string, true>|null
+     */
+    private static ?array $keywordFlip = null;
+
+    /**
      * @param int $writeBatchSize cluster pages held in the render batch
      *                            before a flush; 1 is the streaming writer
      *                            (each page written as it renders).
@@ -165,9 +218,10 @@ final class HtmlReporter
 
         $store = $this->sourceText ?? new SourceTextStore($report->config->paths);
 
-        // output-041: the Differ memo is run-scoped — a fresh run builds its
-        // own instance (the construction counter below stays cumulative).
-        $this->differ = null;
+        // output-041 / output-S16: the Differ instance and the render memos
+        // are run-scoped — a fresh run builds its own Differ and re-warms
+        // both caches (the construction/compute counters stay cumulative).
+        $this->resetRunState();
 
         $this->writeFile($dir . '/style.css', $this->css());
         $this->writeFile($dir . '/app.js', $this->js());
@@ -208,6 +262,44 @@ final class HtmlReporter
     }
 
     /**
+     * token_get_all computations actually run (cumulative across runs) —
+     * the output-S16 highlight seam: under memoization the count equals the
+     * number of UNIQUE input slices a render touches, not the number of
+     * highlight calls, because twin/co-id clusters repeat identical slices.
+     */
+    public function highlightComputes(): int
+    {
+        return $this->highlightComputes;
+    }
+
+    /**
+     * Differ::diff computations actually run (cumulative across runs) —
+     * the output-S16 diff seam: the count equals the number of UNIQUE
+     * (member 1, member 2) source pairs a render touches. One Differ
+     * instance per run may serve many pairs; this counts pair computations,
+     * the memo's miss path.
+     */
+    public function diffComputes(): int
+    {
+        return $this->diffComputes;
+    }
+
+    /**
+     * Run boundary (output-041, extended by output-S16): a fresh render pass
+     * rebuilds its Differ lazily and starts with cold highlight/diff memos.
+     * The memo maps are per-run (a Report is terminal: within one run the
+     * unbounded growth is the accepted cost — every cached entry pays for
+     * itself on the next page that repeats the input); the instance-level
+     * counters keep accumulating across runs.
+     */
+    private function resetRunState(): void
+    {
+        $this->differ = null;
+        $this->highlightMemo = [];
+        $this->diffMemo = [];
+    }
+
+    /**
      * Pure seam for the whole site (output-S55, php-dup-finder-output-023):
      * path => rendered html for the three static assets plus one page per
      * cluster, nothing written. It is the declared surface of the site;
@@ -224,7 +316,7 @@ final class HtmlReporter
     public function build(Report $report): array
     {
         $store = $this->sourceText ?? new SourceTextStore($report->config->paths);
-        $this->differ = null;
+        $this->resetRunState();
 
         $files = [
             'style.css'  => $this->css(),
@@ -611,17 +703,34 @@ final class HtmlReporter
         ) . '</span>';
     }
 
+    /**
+     * The pairwise diff section, memoized (output-S16,
+     * php-dup-finder-output-025): key `crc32(a) . ':' . crc32(b)`, so twin/
+     * co-id clusters repeating the same (member 1, member 2) pair render
+     * from one Differ::diff computation. This method is the memo wrapper —
+     * the ONLY raw differ invocation in the file lives on the miss path
+     * below, pinned by HtmlReporterTest's grep-gone invariant. A Report is
+     * terminal (one render pass over frozen inputs), so unbounded memo
+     * growth within a run is the accepted cost; resetRunState() re-warms
+     * the cache at each run boundary, like the output-041 Differ memo.
+     */
     private function renderDiff(string $a, string $b): string
     {
-        // output-041: one Differ per run (built lazily on the first diff
-        // page); construction was per cluster page before. Differ::diff is
-        // stateless, so the memoized instance renders identically.
+        $key = crc32($a) . ':' . crc32($b);
+        if (isset($this->diffMemo[$key])) {
+            return $this->diffMemo[$key];
+        }
+
+        // output-041: one Differ per run (built lazily on the first computed
+        // diff page); construction was per cluster page before. Differ::diff
+        // is stateless, so the memoized instance renders identically.
         if ($this->differ === null) {
             $this->differ = new Differ(new StrictUnifiedDiffOutputBuilder([
                 'fromFile' => 'member 1', 'toFile' => 'member 2',
             ]));
             $this->differBuilds++;
         }
+        $this->diffComputes++;
         $diff = $this->differ->diff($a, $b);
         $out = '';
         foreach (preg_split("/\r?\n/", $diff) ?: [] as $line) {
@@ -631,6 +740,7 @@ final class HtmlReporter
             elseif (str_starts_with($line, '@@')) $cls = 'hunk';
             $out .= '<span class="' . $cls . '">' . htmlspecialchars($line) . "</span>\n";
         }
+        $this->diffMemo[$key] = $out;
         return $out;
     }
 
@@ -669,10 +779,40 @@ final class HtmlReporter
      */
     private function highlightPhp(string $code): string
     {
+        // output-S16 (php-dup-finder-output-025): memoized on the exact
+        // input slice. Member sources recur verbatim across twin/co-id
+        // clusters and the signature repeats across pages whenever the
+        // clusters share it; token_get_all is the heavy leg, so it runs
+        // once per unique input per run (seam: highlightComputes()). The
+        // Report is terminal, so unbounded memo growth within a run is the
+        // accepted cost; resetRunState() clears the map at run boundaries.
+        if (isset($this->highlightMemo[$code])) {
+            return $this->highlightMemo[$code];
+        }
+        return $this->highlightMemo[$code] = $this->computeHighlight($code);
+    }
+
+    /**
+     * The uncached lexer path behind {@see highlightPhp()} (output-S16).
+     * The keyword arm is prefiltered: the `preg_match` / `strtolower` /
+     * membership chain runs only when the token is an array token carrying
+     * word text — every dedicated keyword ID (T_FUNCTION, T_IF, T_CLASS,
+     * T_ARRAY, T_MATCH, …) and T_STRING land behind the word-start guard,
+     * while whitespace, variables, operators and scalar punctuation skip
+     * the regex entirely. The guard (first byte in [A-Za-z_]) is a
+     * NECESSARY condition of the previous chain's regex, so the wrapped
+     * token set is unchanged and the bytes are byte-identical; keyword
+     * membership consults the once-built flip map instead of scanning the
+     * list with in_array().
+     */
+    private function computeHighlight(string $code): string
+    {
+        $this->highlightComputes++;
         $tokens = token_get_all("<?php\n" . $code);
         // Drop the synthetic opener (its text is not part of $code).
         array_shift($tokens);
 
+        $keywords = self::keywordFlip();
         $out = '';
         $count = count($tokens);
         for ($i = 0; $i < $count; $i++) {
@@ -698,8 +838,11 @@ final class HtmlReporter
                 continue;
             }
             if (
-                preg_match('/^[A-Za-z_]+$/', $text) === 1
-                && in_array(strtolower($text), self::KEYWORDS, true)
+                $id !== null
+                && $text !== ''
+                && self::isWordStart($text[0])
+                && preg_match('/^[A-Za-z_]+$/', $text) === 1
+                && isset($keywords[strtolower($text)])
                 && !$this->followedByAssign($tokens, $i)
             ) {
                 $out .= self::htmlSpan('k', $text);
@@ -708,6 +851,32 @@ final class HtmlReporter
             $out .= htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         }
         return $out;
+    }
+
+    /**
+     * The KEYWORDS list as a flip map, built exactly once per process
+     * (output-S16): turns the per-token linear in_array() into an O(1)
+     * isset(). Membership is identical for every input.
+     *
+     * @return array<string, true>
+     */
+    private static function keywordFlip(): array
+    {
+        return self::$keywordFlip ??= array_fill_keys(self::KEYWORDS, true);
+    }
+
+    /**
+     * True for bytes that can START word text: [A-Za-z_]. The first
+     * necessary condition of the keyword arm's `^[A-Za-z_]+$` shape, used
+     * as the cheap prefilter so non-word tokens never pay for the regex
+     * (output-S16).
+     */
+    private static function isWordStart(string $byte): bool
+    {
+        $o = ord($byte);
+        return ($o >= 0x41 && $o <= 0x5A)    // A-Z
+            || ($o >= 0x61 && $o <= 0x7A)    // a-z
+            || $o === 0x5F;                  // _
     }
 
     /**

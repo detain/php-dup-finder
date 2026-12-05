@@ -1448,4 +1448,216 @@ final class HtmlReporterTest extends TestCase
         $this->assertSame([], $significant, $file . ' produced libxml parse errors: ' . json_encode(array_values($significant)));
         return $doc;
     }
+
+    // ------------------------------------------------------------------
+    // output-S16 (php-dup-finder-output-025): per-run memoization of
+    // highlightPhp (exact input-slice key) and renderDiff
+    // (crc32(a) . ':' . crc32(b) key), the word-start keyword prefilter
+    // (provably byte-identical to the old per-token chain), and the
+    // grep-gone invariant that the raw differ call stays inside the
+    // renderDiff memo wrapper. Seam counters: highlightComputes() =
+    // token_get_all runs, diffComputes() = Differ::diff runs, both
+    // cumulative across runs like differBuilds().
+    // ------------------------------------------------------------------
+
+    public function testHighlightMemoDedupesPerSliceOnExactInputKeys(): void
+    {
+        $reporter = new HtmlReporter();
+        $method = new \ReflectionMethod(HtmlReporter::class, 'highlightPhp');
+        $slice = "function m(): int\n{\n    return 1 + 0;\n}";
+
+        $first = $method->invoke($reporter, $slice);
+        for ($i = 0; $i < 5; $i++) {
+            $this->assertSame($first, $method->invoke($reporter, $slice));
+        }
+        $this->assertSame(1, $reporter->highlightComputes(), 'one token_get_all for six identical calls');
+
+        $memo = (new \ReflectionProperty(HtmlReporter::class, 'highlightMemo'))->getValue($reporter);
+        $this->assertSame([$slice], array_keys($memo), 'memo key is the exact input slice');
+
+        // A distinct slice is a distinct key (no cross-contamination).
+        $other = "function m(): int\n{\n    return 2 + 0;\n}";
+        $this->assertNotSame($first, $method->invoke($reporter, $other));
+        $this->assertSame(2, $reporter->highlightComputes());
+    }
+
+    public function testDiffMemoKeyedOnCrc32PairCachesOutput(): void
+    {
+        $reporter = new HtmlReporter();
+        $method = new \ReflectionMethod(HtmlReporter::class, 'renderDiff');
+        $a = "<?php\nreturn 1 + 0;\n";
+        $b = "<?php\nreturn 2 + 0;\n";
+
+        $first = $method->invoke($reporter, $a, $b);
+        $this->assertStringContainsString('<span class="add">', $first, 'vacuous diff pair');
+        $this->assertSame($first, $method->invoke($reporter, $a, $b));
+        $this->assertSame($first, $method->invoke($reporter, $a, $b));
+        $this->assertSame(1, $reporter->diffComputes(), 'one Differ run for three identical pairs');
+        $this->assertSame(1, $reporter->differBuilds());
+
+        $memo = (new \ReflectionProperty(HtmlReporter::class, 'diffMemo'))->getValue($reporter);
+        $this->assertSame([crc32($a) . ':' . crc32($b)], array_keys($memo), 'memo key is crc32(a):crc32(b)');
+
+        // Pair order is part of the key: (b,a) is a different computation.
+        $method->invoke($reporter, $b, $a);
+        $this->assertSame(2, $reporter->diffComputes());
+    }
+
+    public function testTwinClustersRenderWithOneComputePerUniqueInput(): void
+    {
+        $root = sys_get_temp_dir() . '/phpdup-html-twin-' . uniqid();
+        mkdir($root . '/a', 0o775, true);
+        mkdir($root . '/b', 0o775, true);
+        $mk = static function (string $file, int $delta): Block {
+            $body = "<?php\nfunction m()\n{\n    return {$delta} + 7;\n}\n";
+            file_put_contents($file, $body);
+            $stmts = (new AstParser())->parseCode($body);
+            return new Block(
+                file: $file, range: new LineRange(2, 4), kind: 'function',
+                namespace: null, class: null, name: 'm', ast: $stmts[0],
+            );
+        };
+        // Same Block pair in three clusters: the twin/co-id shape where old
+        // code paid nine highlight computations and three diff runs.
+        $m1 = $mk($root . '/a/keep.php', 1);
+        $m2 = $mk($root . '/b/keep.php', 2);
+        $clusters = [];
+        foreach (['T0', 'T1', 'T2'] as $id) {
+            $cluster = new Cluster($id, [$m1, $m2], 1.0, false);
+            $cluster->signature = 'function m(): int';
+            $clusters[] = $cluster;
+        }
+        $report = new Report(
+            files: 2, blocks: 2, parseErrors: 0,
+            clusters: $clusters, config: Config::defaults([$root]),
+        );
+
+        try {
+            $reporter = new HtmlReporter();
+            $reporter->writeTo($report, $root . '/run1');
+
+            // Non-vacuous: every page rendered the signature highlight and
+            // the diff section, so the dedup below is real reuse.
+            foreach (['cluster-001', 'cluster-002', 'cluster-003'] as $page) {
+                $html = (string)file_get_contents($root . '/run1/' . $page . '.html');
+                $this->assertStringContainsString('<span class="k">function</span>', $html, $page . ' highlighted nothing');
+                $this->assertStringContainsString('<span class="add">', $html, $page . ' rendered no diff');
+            }
+            // 3 pages x (1 signature + 2 member slices) = 9 calls over 3
+            // unique inputs; 3 diff calls over 1 unique pair.
+            $this->assertSame(3, $reporter->highlightComputes());
+            $this->assertSame(1, $reporter->diffComputes());
+            $this->assertSame(1, $reporter->differBuilds());
+
+            // Run boundary re-warms (resetRunState): the second run pays its
+            // own per-unique computations; counters stay cumulative, matching
+            // the differBuilds posture pinned by output-041's test.
+            $reporter->writeTo($report, $root . '/run2');
+            $this->assertSame(6, $reporter->highlightComputes());
+            $this->assertSame(2, $reporter->diffComputes());
+            $this->assertSame(2, $reporter->differBuilds());
+        } finally {
+            $this->rrmdir($root);
+        }
+    }
+
+    /**
+     * Byte-equivalence of the keyword leg: the new prefilter must wrap
+     * EXACTLY the token set the old chain (preg on every token, linear
+     * in_array) wrapped. Reference implementation inlined here reproduces
+     * the pre-output-S16 loop verbatim over the same token stream.
+     */
+    public function testKeywordPrefilterIsByteIdenticalToOldPerTokenChain(): void
+    {
+        $reporter = new HtmlReporter();
+        $keywords = (new \ReflectionClass(HtmlReporter::class))->getReflectionConstant('KEYWORDS')->getValue();
+        $this->assertIsArray($keywords);
+        $assign = new \ReflectionMethod(HtmlReporter::class, 'followedByAssign');
+        $span = new \ReflectionMethod(HtmlReporter::class, 'htmlSpan');
+        $highlight = new \ReflectionMethod(HtmlReporter::class, 'highlightPhp');
+
+        $old = static function (string $code) use ($keywords, $assign, $span, $reporter): string {
+            $tokens = token_get_all("<?php\n" . $code);
+            array_shift($tokens);
+            $out = '';
+            $count = count($tokens);
+            for ($i = 0; $i < $count; $i++) {
+                $token = $tokens[$i];
+                $text = is_array($token) ? $token[1] : $token;
+                $id = is_array($token) ? $token[0] : null;
+                if ($id === T_COMMENT || $id === T_DOC_COMMENT) {
+                    $out .= $span->invoke($reporter, 'c', $text);
+                    continue;
+                }
+                if (
+                    $id === T_CONSTANT_ENCAPSED_STRING
+                    || $id === T_ENCAPSED_AND_WHITESPACE
+                    || $id === T_START_HEREDOC
+                    || $id === T_END_HEREDOC
+                ) {
+                    $out .= $span->invoke($reporter, 's', $text);
+                    continue;
+                }
+                if ($id === T_LNUMBER || $id === T_DNUMBER) {
+                    $out .= $span->invoke($reporter, 'n', $text);
+                    continue;
+                }
+                if (
+                    preg_match('/^[A-Za-z_]+$/', $text) === 1
+                    && in_array(strtolower($text), $keywords, true)
+                    && !$assign->invoke($reporter, $tokens, $i)
+                ) {
+                    $out .= $span->invoke($reporter, 'k', $text);
+                    continue;
+                }
+                $out .= htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+            }
+            return $out;
+        };
+
+        $snippets = [
+            'function f(): void {}',
+            '$x = null;',
+            'class Foo { public function bar(): int { return self::$x ?? parent::y; } }',
+            'if (true) { } elseif (false) { } else { }',
+            'match = 1; $match(); ARR::KEY();',
+            '/* function in comment */ // match tail',
+            "'function' and \"match\" stay strings",
+            '$s = "interpolated {$match} function";',
+            "?> html tail word function",
+            '数据_函 = 1; function 数据() {}',
+            'print "x"; echo $e; include $f;',
+            'readonly class R { public int $p; }',
+            'function',
+            'fn() => use_in_expr()',
+            '$a = match(true) { default => 1 };',
+            'foreach ($x as $k => $v) { continue 2; }',
+            'use A\\B as C; namespace D\\E;',
+            'switch ($x) { case 1: break; }',
+            'global $g; static $s; unset($u);',
+            'try { foo(); } catch (Exception $e) { throw $e; }',
+            '',
+            '   ',
+            '?> word-after-close function',
+            '$clone = clone $obj; yield 1; empty($z);',
+        ];
+        foreach ($snippets as $code) {
+            $this->assertSame(
+                $old($code),
+                $highlight->invoke($reporter, $code),
+                'prefilter diverged for snippet: ' . json_encode($code),
+            );
+        }
+    }
+
+    public function testRawDiffCallSiteConfinedToRenderDiffMemoWrapper(): void
+    {
+        $src = (string)file_get_contents(dirname(__DIR__, 3) . '/src/Reporting/HtmlReporter.php');
+        $needle = '->diff(';
+        $this->assertSame(1, substr_count($src, $needle), 'exactly one raw differ invocation may exist');
+        $render = new \ReflectionMethod(HtmlReporter::class, 'renderDiff');
+        $line = 1 + (int)substr_count(substr($src, 0, (int)strpos($src, $needle)), "\n");
+        $this->assertGreaterThanOrEqual($render->getStartLine(), $line);
+        $this->assertLessThanOrEqual($render->getEndLine(), $line, 'the raw call must live inside the memo wrapper');
+    }
 }
