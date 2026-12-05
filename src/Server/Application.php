@@ -226,11 +226,25 @@ final class Application
      * failure either: a frame fully written to a live listener that has not
      * answered inside this window is a BUFFERED admission (the worker is
      * busy behind an earlier job), not a dispatch failure — only the
-     * exchange itself being unable to complete (connect refused, short
-     * write, hang-up without any reply) rejects. Tests shrink it via
-     * {@see self::$dispatchAckTimeoutSeconds}.
+     * exchange itself being unable to complete (connect refused, a frame
+     * the deadline could not finish, hang-up without any reply) rejects.
+     * As of once-S18 the window covers the WHOLE exchange: it is armed on
+     * the socket before the frame's first byte goes out (the connect cap
+     * is a separate 1s) and a short write to a slow reader resumes under
+     * the same deadline instead of refusing a live worker. Tests shrink
+     * it via {@see self::$dispatchAckTimeoutSeconds}.
      */
     public const DISPATCH_ACK_TIMEOUT_SECONDS = 5;
+
+    /**
+     * Bound on how long any SINGLE socket operation of the dispatch ack is
+     * armed for (once-S18). PHP's streams honour an armed timeout by
+     * RETURNING — a short write, a timed-out read — which is precisely what
+     * lets {@see writeFrameUnderDeadline()} resume and the exchange re-check
+     * its wall-clock deadline instead of parking in one unbounded kernel
+     * wait. Slices never extend the window: they only subdivide it.
+     */
+    private const ACK_ARM_SLICE_SECONDS = 0.5;
 
     /**
      * @param JobQueue       $queue         Job queue used by the /jobs routes.
@@ -1079,7 +1093,8 @@ final class Application
      * (frame fully written to a live listener too busy to answer inside the
      * ack window — an honest 202, row stays pending, the held channel
      * carries the late verdict), or a genuine dispatch rejection (connect
-     * refused, short write, hang-up without any reply).
+     * refused, a frame the dispatch deadline could not finish — logged by
+     * {@see logDispatchRefusal()} — or hang-up without any reply).
      *
      * @return self::DISPATCH_ACCEPTED|self::DISPATCH_BUFFERED|self::DISPATCH_REJECTED
      */
@@ -1106,12 +1121,22 @@ final class Application
      * the late OK/FAIL for a buffered admission, or the close itself once
      * the worker is gone (see {@see asyncChannelEvent()}).
      *
+     * As of once-S18 (php-dup-finder-once-040) the exchange runs on one
+     * wall-clock deadline: the socket timeout is armed BEFORE the frame's
+     * first byte goes out (the 1s {@see stream_socket_client()} cap covers
+     * connect only) and the frame is pushed by
+     * {@see writeFrameUnderDeadline()} — a slow reader's short write
+     * RESUMES under the deadline instead of refusing a live worker — then
+     * the ack read gets the window's remainder.
+     *
      * Returns the trimmed first line; `''` when the frame was fully written
      * to a live listener that answered nothing inside
      * {@see self::DISPATCH_ACK_TIMEOUT_SECONDS} (the worker is busy behind
      * an earlier job — an admission, not a failure); and null only when the
-     * exchange itself failed: unreachable socket, short write, or the peer
-     * hung up without answering a byte.
+     * exchange itself failed: unreachable socket, a frame the deadline
+     * could not finish (each such refusal is logged with a distinct reason
+     * by {@see logDispatchRefusal()}), or the peer hung up without
+     * answering a byte.
      */
     private function exchangeAck(string $jobId, string $message): ?string
     {
@@ -1127,20 +1152,31 @@ final class Application
             return null;
         }
 
-        $written = @fwrite($socket, $message);
-        if ($written === false || $written !== strlen($message)) {
+        $deadline = microtime(true)
+            + ($this->dispatchAckTimeoutSeconds ?? self::DISPATCH_ACK_TIMEOUT_SECONDS);
+        if (!$this->writeFrameUnderDeadline($socket, $message, $jobId, $deadline)) {
             @fclose($socket);
             return null;
         }
 
-        stream_set_timeout($socket, $this->dispatchAckTimeoutSeconds ?? self::DISPATCH_ACK_TIMEOUT_SECONDS);
-        $response = @fgets($socket);
-        $noLine   = $response === false || $response === '';
-        if ($noLine && stream_get_meta_data($socket)['timed_out'] !== true) {
-            // EOF (or stream error) without a reply: the worker hung up
-            // before admitting anything — a genuine dispatch failure.
-            @fclose($socket);
-            return null;
+        // The frame is on the wire; the ack read rides the window's
+        // remainder in bounded slices: a slice expiring on a busy worker
+        // re-arms (the admission is still owed, never refused), a spent
+        // budget settles the once-002 BUFFERED verdict, and only an EOF
+        // with no reply byte at all stays a genuine dispatch failure.
+        $response = null;
+        while ($response === null && self::armStreamWindow($socket, $deadline)) {
+            $line = @fgets($socket);
+            if ($line === false) {
+                if (stream_get_meta_data($socket)['timed_out'] !== true) {
+                    // EOF (or stream error) without a reply: the worker hung
+                    // up before admitting anything — a genuine dispatch failure.
+                    @fclose($socket);
+                    return null;
+                }
+                continue; // slice expired inside the window: keep waiting
+            }
+            $response = $line;
         }
 
         // The frame is fully written into a live socket — answered now or
@@ -1149,7 +1185,96 @@ final class Application
         @stream_set_blocking($socket, false);
         $this->asyncChannels[$jobId] = $socket;
 
-        return $noLine ? '' : trim($response);
+        return $response === null ? '' : trim($response);
+    }
+
+    /**
+     * Push one RUN frame through a socket under a wall-clock deadline
+     * (once-S18).
+     *
+     * Each attempt is armed for a bounded slice of the remaining window, so
+     * a blocking stream whose worker stops draining RETURNS a short write at
+     * the slice boundary — the naive strict-length check this replaces
+     * therefore refused workers that were merely slow while their kernel
+     * queue caught up. This loop resumes from the unwritten offset instead:
+     * a RUN frame is one append-only line on a fresh connection, so the
+     * retry is idempotent — the worker sees exactly one frame, never a
+     * duplicated fragment.
+     *
+     * Every abandoned leg reports a dispatch refusal with a DISTINCT
+     * reason through {@see logDispatchRefusal()}: `write-timeout` (the
+     * deadline ran out with the frame's tail still queued), `peer-hangup`
+     * (the worker closed mid-frame), `write-error` (any other transport
+     * failure). Returns true only when every byte is on the wire.
+     *
+     * @param resource $socket blocking stream with an armed write timeout
+     */
+    private function writeFrameUnderDeadline($socket, string $message, string $jobId, float $deadline): bool
+    {
+        $total   = strlen($message);
+        $written = 0;
+        while ($written < $total) {
+            if (!self::armStreamWindow($socket, $deadline)) {
+                $this->logDispatchRefusal($jobId, 'write-timeout', $written, $total);
+
+                return false;
+            }
+
+            $chunk = @fwrite($socket, substr($message, $written));
+            if (is_int($chunk) && $chunk > 0) {
+                $written += $chunk;
+                continue;
+            }
+
+            $meta   = stream_get_meta_data($socket);
+            $reason = $meta['timed_out'] === true || microtime(true) >= $deadline
+                ? 'write-timeout'
+                : ($meta['eof'] === true ? 'peer-hangup' : 'write-error');
+            $this->logDispatchRefusal($jobId, $reason, $written, $total);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Re-arm a stream's timeout to a deadline's remaining window, at
+     * microsecond precision, optionally capped to a per-operation slice
+     * (once-S18). False means the budget is spent: callers must not START
+     * an operation with no time left on it. One started inside the window
+     * is itself bounded by PHP's socket layer to the armed timeout, so the
+     * loop's worst-case overrun is one already-armed slice, not an
+     * unbounded park.
+     *
+     * @param resource $socket blocking stream to re-arm
+     */
+    private static function armStreamWindow($socket, float $deadline, float $slice = self::ACK_ARM_SLICE_SECONDS): bool
+    {
+        $remaining = $deadline - microtime(true);
+        if ($remaining <= 0.0) {
+            return false;
+        }
+
+        $window  = min($remaining, $slice);
+        $seconds = (int) $window;
+        $micros  = min(999999, (int) round(($window - $seconds) * 1000000));
+
+        return stream_set_timeout($socket, $seconds, $micros);
+    }
+
+    /**
+     * The one dispatch-refusal line of a RUN frame that could not complete
+     * inside its window (once-S18) — operator `error_log`, never the
+     * socket, mirroring the analysis-failure posture. The distinct reason
+     * plus `at=<written>/<total>` lets an operator tell a wedged worker
+     * (long partial write) from a dead one (hang-up at zero) from a broken
+     * transport, where the old silent null left nothing to read.
+     */
+    private function logDispatchRefusal(string $jobId, string $reason, int $written, int $total): void
+    {
+        error_log('phpdup serve: dispatch-refusal: ' . $reason
+            . ' job=' . $jobId . ' at=' . $written . '/' . $total);
     }
 
     /**
