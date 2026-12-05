@@ -181,6 +181,21 @@ final class CallSequenceCensusTest extends TestCase
         self::assertSame(1, $census->sitesForMethod('STATUS')['callers'], 'method names match case-insensitively');
     }
 
+    public function testSitesForMethodShortLegRidesTheVenue(): void
+    {
+        // roster-S02 single-venue proof inside the census: the
+        // backslash-short leg now calls CensusNames::shortName, so a
+        // one-letter-namespace spelling '\A\env' and a deeper 'A\B\env'
+        // both join 'env' (byte-identical to the historic false-safe
+        // spelling), while an unrelated name is never guessed.
+        $census = new CallSequenceCensus();
+        $census->recordFileJson('f.php', self::record(['\A\env', 'A\B\env', 'unwrap'], [2, 3, 4], [[], [], []], 2, 4));
+        self::assertSame(
+            ['callers' => 2, 'locations' => ['f.php:2', 'f.php:3']],
+            $census->sitesForMethod('env'),
+        );
+    }
+
     public function testSitesForMethodExcludesHelperOwnBody(): void
     {
         $census = new CallSequenceCensus();

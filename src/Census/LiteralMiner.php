@@ -298,7 +298,7 @@ final class LiteralMiner
         }
         if ($n instanceof Node\Expr\ClassConstFetch && $n->name instanceof Node\Identifier) {
             $cls = $n->class instanceof Node\Name
-                ? substr($n->class->toString(), (int) strrpos($n->class->toString(), '\\') + 1)
+                ? CensusNames::shortName($n->class->toString())
                 : '?';
             return $cls . '::' . $n->name->name;
         }

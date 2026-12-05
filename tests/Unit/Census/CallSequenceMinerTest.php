@@ -106,6 +106,33 @@ final class CallSequenceMinerTest extends TestCase
         );
     }
 
+    public function testClassConstTokensKeepWholeUnnamespacedNames(): void
+    {
+        // roster-S02 (fixes roster-002): the legacy (int) strrpos shape
+        // cut the first character of every UNNAMESPACED class here —
+        // 'Foo::BAR' tokened 'oo::BAR' and the one-letter pair 'A::X' /
+        // 'B::X' BOTH collapsed to '::X', merging distinct constants
+        // into one census witness. Through the CensusNames venue every
+        // spelling states whole; the namespaced leg is byte-unchanged.
+        $records = self::mine(self::source(<<<'PHP'
+            <?php
+            probe(Foo::BAR, A::X, B::X, self::TAIL, static::HEAD, App\Util::SLUG);
+            render(['pad' => Boo::BAR]);
+            PHP));
+        self::assertSame(['probe', 'render'], $records[0]['names']);
+        $bag = $records[0]['args'][0];
+        self::assertContains('Foo::BAR', $bag, 'renders Foo::BAR, never oo::BAR');
+        self::assertContains('A::X', $bag);
+        self::assertContains('B::X', $bag);
+        self::assertNotSame(array_search('A::X', $bag, true), array_search('B::X', $bag, true),
+            'A::X and B::X yield DISTINCT tokens (the legacy shape emitted one shared "::X")');
+        self::assertContains('self::TAIL', $bag, 'keyword receivers state whole (legacy: elf::TAIL)');
+        self::assertContains('static::HEAD', $bag);
+        self::assertContains('Util::SLUG', $bag, 'the namespaced leg is byte-identical to the historic rendering');
+        self::assertSame(['pad=>Boo::BAR'], $records[0]['args'][1],
+            'array-item values ride the same token leg');
+    }
+
     public function testEmptyStringArgumentsSpellAsQuotes(): void
     {
         // r1 CRITICAL-1 cure: '' as a call argument (the universal

@@ -326,8 +326,7 @@ final class CallSequenceCensus
         $locations = [];
         foreach ($this->nameIndex as $token => $entry) {
             $bare    = strtolower($token);
-            $slash   = strrpos($bare, '\\');
-            $short   = $slash === false ? $bare : substr($bare, (int) $slash + 1);
+            $short   = CensusNames::shortName($bare); // the ONE backslash venue (roster-S02)
             $tailPos = strrpos($bare, '::');
             $tail    = $tailPos === false ? $bare : substr($bare, (int) $tailPos + 2);
             // Match: bare or namespace-qualified function spelling

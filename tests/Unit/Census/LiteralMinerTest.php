@@ -115,6 +115,43 @@ final class LiteralMinerTest extends TestCase
             'entry signatures sort before hashing — sample shows the canonical order');
     }
 
+    public function testArrayBucketsKeepDistinctClassConstNamesApart(): void
+    {
+        // roster-S02 grouping-level pin (not display-only): the entry
+        // signatures feed the bucket sha1, so the legacy 'oo'-truncation
+        // folded ['x'=>Foo::BAR,…] and ['x'=>Boo::BAR,…] into ONE census
+        // row (both spelled '"x"=>oo::BAR') and missed an unrelated third
+        // array too. Through the CensusNames venue the two families keep
+        // two hashes, while a re-spelling of the SAME family still folds.
+        $rows = self::rowsOf(<<<'PHP'
+            <?php
+            $one = ['x' => Foo::BAR, 'y' => 2, 'z' => 3];
+            $other = ['x' => Boo::BAR, 'y' => 2, 'z' => 3];
+            $repeat = ['z' => 3, 'y' => 2, 'x' => Foo::BAR];
+            PHP);
+        $hits = array_values(array_filter($rows, static fn(array $r): bool => $r[0] === 'array'));
+        self::assertCount(2, $hits, 'Foo::BAR and Boo::BAR fold to DIFFERENT array-bucket hashes');
+        $byHash = [];
+        foreach ($hits as $row) {
+            $byHash[$row[1]] = $row;
+        }
+        self::assertCount(2, $byHash, 'two distinct group keys, not one shared bucket');
+        $foo = null;
+        $boo = null;
+        foreach ($byHash as $row) {
+            if (str_contains($row[2], 'Foo::BAR')) {
+                $foo = $row;
+            } elseif (str_contains($row[2], 'Boo::BAR')) {
+                $boo = $row;
+            }
+        }
+        self::assertNotNull($foo);
+        self::assertNotNull($boo);
+        self::assertSame(2, $foo[4], 'the order-permuted Foo re-spelling still folds into the Foo bucket');
+        self::assertSame(1, $boo[4]);
+        self::assertSame('"x"=>Foo::BAR, "y"=>2, "z"=>3', $foo[2], 'sample states the whole class name');
+    }
+
     public function testArrayBelowDoorAndSpreadHoles(): void
     {
         $rows = self::rowsOf(<<<'PHP'

@@ -169,6 +169,44 @@ final class HelperAdoptionTest extends TestCase
         self::assertSame([], $rows[0]->callerLocations);
     }
 
+    public function testWitnessCopiesInheritOneLetterNamesThroughBothLegs(): void
+    {
+        // roster-S02 acceptance: the adoption witness copies must carry
+        // corrected names through both witness fields of the copy —
+        // `callers` (count) and `callerLocations` (sites) — which ride
+        // the two match legs of sitesForMethod: the `::`-tail leg and
+        // the backslash-short leg the CensusNames venue now owns.
+        // Here a one-letter-class helper 'A::flag' gets its callers
+        // matched via the tail leg (token 'A::flag') AND via the venue
+        // leg (token '\A\flag', a namespaced-bare call spelling) — both
+        // witness fields inherit the whole names, and the helper label
+        // itself states 'A::flag' intact.
+        $index = self::armedIndex([
+            'a.php' => self::payload([['K', 'A', 8, 'Expr_Cond', 1, [11]]]),
+            'b.php' => self::payload([['K', 'A', 8, 'Expr_Cond', 1, [7]]]),
+        ]);
+        $index->recordList('a.php', ['h1'], 11, 11, 'method');
+        $index->armCalls();
+        $index->recordCallFile('b.php', json_encode([[
+            'names' => ['A::flag'], 'lines' => [5], 'args' => [[]],
+            'firstLine' => 5, 'lastLine' => 5,
+        ]]));
+        $index->recordCallFile('c.php', json_encode([[
+            'names' => ['\A\flag'], 'lines' => [6], 'args' => [[]],
+            'firstLine' => 6, 'lastLine' => 6,
+        ]]));
+
+        $rows = HelperAdoption::analyze($index, [
+            self::block('a.php', 10, 12, 'method', 'A', 'flag'),
+        ])->rows();
+        self::assertCount(1, $rows);
+        self::assertSame('A::flag', $rows[0]->helperLabel, 'the label states the one-letter class whole');
+        self::assertSame(2, $rows[0]->callers,
+            'both match legs join the helper: the ::-tail leg (A::flag) and the shortName leg (\A\flag)');
+        self::assertSame(['b.php:5', 'c.php:6'], $rows[0]->callerLocations,
+            'the location leg inherits the same corrected join');
+    }
+
     public function testLiteralDriftGroupsUnderTheWildcardKey(): void
     {
         // Two exact spellings share abstract A: K1 (helper's own line +

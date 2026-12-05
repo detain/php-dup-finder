@@ -192,7 +192,7 @@ final class CallSequenceMiner
         }
         if ($n instanceof Node\Expr\ClassConstFetch && $n->name instanceof Node\Identifier) {
             $class = $n->class instanceof Node\Name
-                ? substr($n->class->toString(), (int) strrpos($n->class->toString(), '\\') + 1)
+                ? CensusNames::shortName($n->class->toString())
                 : '?';
             return $class . '::' . $n->name->name;
         }
