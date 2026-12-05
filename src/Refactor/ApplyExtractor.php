@@ -3016,8 +3016,19 @@ final class ApplyExtractor
             {
             }
 
+            /**
+             * Return type intentionally bare (once-036, untyped-override
+             * convention per AGENTS.md): NodeVisitorAbstract::enterNode
+             * declares no native type and a null return is php-parser's
+             * "no replacement" signal. This visitor only records the
+             * located node — it never rewrites — so @return names null
+             * alone and the inherited contract union stops leaking into
+             * analysis.
+             *
+             * @return null Always — collector visit, no replacement
+             */
             #[\Override]
-            public function enterNode(Node $node): ?Node
+            public function enterNode(Node $node)
             {
                 if ($this->found !== null) {
                     return null;
@@ -3388,8 +3399,18 @@ final class ApplyExtractor
             {
             }
 
+            /**
+             * Return type intentionally bare (once-036, untyped-override
+             * convention per AGENTS.md): NodeVisitorAbstract::enterNode
+             * declares no native type and a null return is php-parser's
+             * "no replacement" signal. The explicit @return names only
+             * the parts this visitor actually returns, so the inherited
+             * contract union stops leaking into analysis.
+             *
+             * @return null|Node Replacement node, or null to leave it as-is
+             */
             #[\Override]
-            public function enterNode(Node $node): ?Node
+            public function enterNode(Node $node)
             {
                 $id = spl_object_id($node);
                 if (isset($this->replacements[$id])) {
