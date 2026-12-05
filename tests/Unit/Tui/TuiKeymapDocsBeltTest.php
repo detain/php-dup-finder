@@ -18,6 +18,13 @@ use RuntimeException;
  *  - every key the table advertises is actually bound by the model
  *    (no dead shortcut may be documented).
  *
+ * once-S197 (php-dup-finder-once-224, UXD-09) adds the THIRD surface: the
+ * in-app `h` overlay (helpLine()) must be a SUPERSET of the binding set —
+ * every bound key appears in the overlay listing, so a dropped overlay row
+ * reddens the belt. The overlay keeps its own entry dialect (arrow glyphs
+ * for the cursor keys, merged 'PgUp/PgDn'-style fields), and OVERLAY_ALIAS
+ * is that dialect's mechanical translation back onto the bound tokens.
+ *
  * The census is source-grep, not runtime introspection: the bindings live
  * in match arms and rune comparisons, so the stable roster is the text of
  * handleKey() itself — the same posture as DocFlagParityTest's argv-vs-doc
@@ -36,6 +43,18 @@ final class TuiKeymapDocsBeltTest extends TestCase
         'Escape'   => 'Esc',
         'PageUp'   => 'PgUp',
         'PageDown' => 'PgDn',
+    ];
+
+    /**
+     * Overlay glyph => bound token: the helpLine() entry keeps the arrows
+     * (its established dialect); the belt translates them back before the
+     * superset compare (once-S197).
+     */
+    private const OVERLAY_ALIAS = [
+        '↑' => 'Up',
+        '↓' => 'Down',
+        '←' => 'Left',
+        '→' => 'Right',
     ];
 
     /**
@@ -92,6 +111,43 @@ final class TuiKeymapDocsBeltTest extends TestCase
                 $bound,
                 "Extraction anchor '{$anchor}' vanished from the bound-key census — "
                 . 'the handleKey() shape changed and this belt must be re-derived, not silently passed.',
+            );
+        }
+    }
+
+    /**
+     * UXD-09 (once-S197): overlay ⊇ binding set. The in-app `h` row is the
+     * only shortcut list a live session ever sees, so a binding dropped
+     * from helpLine() must redden this belt the same way a dropped docs row
+     * reddens the table arms. Superset, not equality: the overlay may (and
+     * does) speak its own entry dialect, translated by OVERLAY_ALIAS.
+     */
+    public function testOverlayListingsCoverEveryBinding(): void
+    {
+        $listed = array_values(array_unique(self::overlayKeys()));
+        sort($listed);
+
+        $missing = [];
+        foreach (array_unique(self::boundKeys()) as $key) {
+            if (!in_array($key, $listed, true)) {
+                $missing[] = $key;
+            }
+        }
+        sort($missing);
+
+        self::assertSame(
+            [],
+            $missing,
+            'Active TUI bindings missing from the helpLine() overlay listing: ' . implode(', ', $missing)
+            . ' — the `h` overlay must cover the whole binding set (UXD-09).',
+        );
+
+        foreach (self::ANCHOR_KEYS as $anchor) {
+            self::assertContains(
+                $anchor,
+                $listed,
+                "Overlay anchor '{$anchor}' vanished from the parsed listing — helpLine()'s entry "
+                . 'shape changed and this belt must be re-derived, not silently passed.',
             );
         }
     }
@@ -156,6 +212,53 @@ final class TuiKeymapDocsBeltTest extends TestCase
         preg_match_all('/KeyType::(\w+)\s*=>/', $code, $enums);
         foreach ($enums[1] as $case) {
             $keys[] = self::TOKEN_ALIAS[$case] ?? $case;
+        }
+
+        return $keys;
+    }
+
+    /**
+     * @return list<string> key tokens the overlay lists, each entry's leading
+     *                      slash-joined key field, arrow dialect aliased onto
+     *                      the bound tokens
+     */
+    private static function overlayKeys(): array
+    {
+        $src = self::readFile(self::MODEL_FILE);
+        if (preg_match('/private function helpLine\(int \$cols\): string\s*\{(.*?)\n    \}/s', $src, $body) !== 1) {
+            throw new RuntimeException(
+                'helpLine() body not found in src/Tui/PhpdupModel.php — the overlay moved or renamed; '
+                . 're-derive this belt against the new shape.',
+            );
+        }
+        $start = strpos($body[1], 'Keys:');
+        if ($start === false) {
+            throw new RuntimeException(
+                'No "Keys:" overlay literal in helpLine() — the one-line roster this belt reads is gone.',
+            );
+        }
+
+        // Entry shape (established dialect): one or more key tokens joined by
+        // '/' (spaced variant tolerated), then the action prose. Tokens are
+        // bare runes, Ctrl+<letter> combos, or the four arrow glyphs.
+        $token = '(?:Ctrl\+[A-Z]|[A-Za-z]+|↑|↓|←|→)';
+        $keys  = [];
+        $head  = true;
+        foreach (explode(' · ', substr($body[1], $start)) as $entry) {
+            $entry = ltrim($head ? substr($entry, strlen('Keys:')) : $entry);
+            $head  = false;
+            if (preg_match('/^' . $token . '(?:\s*\/\s*' . $token . ')*(?=\s|$)/', $entry, $field) !== 1) {
+                continue; // prose without a leading key field — not a listing row
+            }
+            foreach (preg_split('/\s*\/\s*/', $field[0]) as $raw) {
+                $keys[] = self::OVERLAY_ALIAS[$raw] ?? $raw;
+            }
+        }
+
+        if ($keys === []) {
+            throw new RuntimeException(
+                'Overlay listing parsed zero key entries — the " · "-separated entry shape broke.',
+            );
         }
 
         return $keys;

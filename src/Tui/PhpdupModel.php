@@ -994,7 +994,7 @@ final class PhpdupModel implements Model, ProgressListener
     private function helpLine(int $cols): string
     {
         return "\n" . $this->theme->muted->render(ViewState::clipToCells('  ' .
-            'Keys: ↑/↓ cycle focused pane · ←/→ navigate detail · Enter expand · PgUp/PgDn page detail · Esc dismiss · t cycle sort (impact/members/block-size/lines/similarity/confidence/name) · T flip asc/desc · h toggle help · Ctrl+C / q quit',
+            'Keys: ↑/↓ cycle focused pane · ←/→ navigate detail · Enter expand · PgUp/PgDn page detail · Home/End first/last detail page · Esc dismiss · t cycle sort (impact/members/block-size/lines/similarity/confidence/name) · T flip asc/desc · h toggle help · Ctrl+C / q quit · Ctrl+Z suspend the dashboard to the background (SIGTSTP semantics; the shell\'s fg resumes it)',
             $cols,
         ));
     }
