@@ -272,13 +272,18 @@ final class ApplyExtractor
     private const LINT_TIMEOUT_S = 30.0;
 
     /**
-     * The superglobals — names PHP binds in EVERY scope without a `global`
-     * statement, so a hoisted body reading one reads the same thing it read
-     * in the member (output-S03 door allow-list; `$this` is the tolerated
-     * context leg handled beside it).
+     * The superglobals — ALL NINE names PHP binds in EVERY scope without a
+     * `global` statement ($_GET $_POST $_SERVER $_COOKIE $_SESSION $_FILES
+     * $_REQUEST $_ENV $GLOBALS), each admitted on the SAME one-line
+     * adjudication: the engine binds them, so they are never free — a
+     * hoisted body reading one reads the same thing it read in the member,
+     * $GLOBALS included (the legitimate always-bound global-read posture)
+     * and $_REQUEST unconditionally like its siblings (output-S03 fix1,
+     * r1-m1). `$this` is the tolerated context leg handled beside the
+     * roster, not a member of it.
      */
     private const ARTIFACT_SUPER_GLOBALS = [
-        '_GET', '_POST', '_SERVER', '_COOKIE', '_SESSION', '_FILES', '_ENV', 'GLOBALS',
+        '_GET', '_POST', '_SERVER', '_COOKIE', '_SESSION', '_FILES', '_REQUEST', '_ENV', 'GLOBALS',
     ];
 
     /**
@@ -1846,8 +1851,13 @@ final class ApplyExtractor
         if ($node instanceof Node\Stmt\Catch_) {
             // php-parser 5: Catch_ carries a single capture target ($var —
             // Variable or List_/Array_ pattern), the multi-capture living
-            // inside the pattern.
-            $this->scanArtifactNode($node->var, 'destructure', $frames, $free);
+            // inside the pattern. PHP 8.0+ legal non-capturing typed catch
+            // (`catch (\Exception)`) parses $var to NULL — nothing binds,
+            // nothing reads, and the body leg walks on (the exact keyVar
+            // guard idiom; output-S03 fix1, r1-M1).
+            if ($node->var !== null) {
+                $this->scanArtifactNode($node->var, 'destructure', $frames, $free);
+            }
             $this->scanArtifactChildren($node, 'stmts', $frames, $free);
 
             return;

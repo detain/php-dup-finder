@@ -2446,15 +2446,41 @@ final class ApplyExtractorTest extends TestCase
         $this->assertDirectoryDoesNotExist($dir . '/out');
     }
 
-    public function testSuperglobalsInRegionDeclarationsAndBoundFormalsPassTheDoor(): void
+    public function testANonCapturingCatchNeitherBindsNorCrashesTheWalk(): void
     {
-        // The precision arms (the no-sledgehammer half of acceptance-2):
-        // $_GET/$_SERVER are context, $t is created inside the region,
-        // $u/$s ride the signature — a corpus of only bound reads lands.
+        // output-S03 fix1 (r1-M1): php-parser 5 types Catch_::$var as
+        // ?Variable — a PHP 8.0+ legal `catch (\Exception)` without a
+        // capture variable parses var === null. Unguarded, the walk
+        // TypeError-crashed the door instead of speaking its named-
+        // refusal surface. Mutation-reading: revert the keyVar-idiom
+        // guard and THIS arm reddens with
+        // 'TypeError: scanArtifactNode(): Argument #1 ($node) must be of
+        // type PhpParser\Node, null given' — the guard is load-bearing.
         $dir = $this->makeScratchDir();
         $cluster = $this->s03DoorCluster(
             $dir,
-            '$t = $_GET[\'x\'] ?? \'\'; $t .= $_SERVER[\'HTTP_HOST\']; return $t . $u . $s;',
+            '$t = 1; try { f(); } catch (\Exception) { g(); } return $t;',
+            'function s03($u, $s): mixed',
+        );
+
+        $files = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+
+        $this->assertNotSame([], $files, 'the non-capturing catch binds nothing and reads nothing — a sound corpus lands');
+        $this->assertPhpLints($dir . '/out/Refactored/S03D.php');
+    }
+
+    public function testSuperglobalsInRegionDeclarationsAndBoundFormalsPassTheDoor(): void
+    {
+        // The precision arms (the no-sledgehammer half of acceptance-2):
+        // $_GET/$_SERVER/$_REQUEST are context (fix1, r1-m1: the roster
+        // is ALL NINE engine-bound names — $_REQUEST was the missing
+        // one; a sound hoist reading it must never be refused), $t is
+        // created inside the region, $u/$s ride the signature — a corpus
+        // of only bound reads lands.
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster(
+            $dir,
+            '$t = $_GET[\'x\'] ?? \'\'; $t .= $_SERVER[\'HTTP_HOST\']; $t .= $_REQUEST[\'q\'] ?? \'\'; return $t . $u . $s;',
             'function s03($u, $s): mixed',
         );
 
