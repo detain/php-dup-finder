@@ -274,8 +274,22 @@ final class CandidateBudgetFlagTest extends TestCase
     {
         $root = new Config(paths: [self::scratchDir()], exclude: []);
         self::assertSame(7, $root->withOverrides(['candidate_budget' => 7])->candidateBudget);
-        // Per-dir JSON may carry numeric strings; the cast must hold.
-        self::assertSame(9, $root->withOverrides(['candidate_budget' => '9'])->candidateBudget);
+    }
+
+    public function testWithOverridesRefusesNumericStringCandidateBudget(): void
+    {
+        // shell-S34 (php-dup-finder-shell-034) FLIP (disclosed): the old
+        // arm pinned the blind (int) cast — '9' became 9 through this door
+        // ("Per-dir JSON may carry numeric strings; the cast must hold").
+        // That tolerance laundered 'banana' into a silent 0 (unlimited
+        // pair generation), so the cast is gone: Config's typed
+        // constructor is the single numeric door and strict typing refuses
+        // numeric strings as loudly as garbage. Native JSON numbers — the
+        // honest per-dir spelling — ride through unchanged (pinned above).
+        $root = new Config(paths: [self::scratchDir()], exclude: []);
+        self::assertSame(9, $root->withOverrides(['candidate_budget' => 9])->candidateBudget);
+        $this->expectException(\TypeError::class);
+        $root->withOverrides(['candidate_budget' => '9']);
     }
 
     public function testDerivedConfigNeverResetsRootBudget(): void

@@ -964,6 +964,20 @@ final class Config
      * consumed-but-not-admitted shape already occupied by db_aware,
      * scorer and apply.
      *
+     * shell-S34 (php-dup-finder-shell-034): the numeric legs pass their
+     * override values RAW — Config's typed constructor params plus the
+     * range gates in the ctor body are the single refusal door, the
+     * existing backstop the plan notes name as preferred. The old blind
+     * `(int)`/`(float)` casts laundered loader-shaped strings: `'banana'`
+     * silently became `0` (which for candidate_budget means UNLIMITED
+     * pair generation), and a decimal truncated. Native int/float values
+     * ride through exactly as before (an int into a float param still
+     * widens); anything the declared type does not accept — numeric
+     * strings included — now raises a loud TypeError at construction.
+     * The CLI/config-file leg never reaches this door with raw strings:
+     * the ConfigLoader NUMERIC_KEYS boundary parses argv values into
+     * declared types upstream, and that tier is untouched.
+     *
      * @param array<string, mixed> $overrides
      */
     public function withOverrides(array $overrides): self
@@ -971,14 +985,14 @@ final class Config
         return new self(
             paths:                          $this->paths,
             exclude:                        self::mergeExclude($this->exclude, $overrides),
-            minBlockSize:                   isset($overrides['min_block_size'])      ? (int)$overrides['min_block_size']      : $this->minBlockSize,
-            maxBlockSize:                   isset($overrides['max_block_size'])      ? (int)$overrides['max_block_size']      : $this->maxBlockSize,
+            minBlockSize:                   isset($overrides['min_block_size'])      ? $overrides['min_block_size']           : $this->minBlockSize,
+            maxBlockSize:                   isset($overrides['max_block_size'])      ? $overrides['max_block_size']           : $this->maxBlockSize,
             normalizationMode:              isset($overrides['normalization_mode'])  ? (string)$overrides['normalization_mode']: $this->normalizationMode,
-            similarityThreshold:            isset($overrides['similarity_threshold'])? (float)$overrides['similarity_threshold']: $this->similarityThreshold,
-            treeThreshold:                  isset($overrides['tree_threshold'])      ? (float)$overrides['tree_threshold']    : $this->treeThreshold,
-            minClusterImpact:               isset($overrides['min_cluster_impact'])  ? (int)$overrides['min_cluster_impact']  : $this->minClusterImpact,
-            maxDocumentFrequency:           isset($overrides['max_df'])              ? (float)$overrides['max_df']            : $this->maxDocumentFrequency,
-            ngramSize:                      isset($overrides['ngram_size'])          ? (int)$overrides['ngram_size']          : $this->ngramSize,
+            similarityThreshold:            isset($overrides['similarity_threshold'])? $overrides['similarity_threshold']       : $this->similarityThreshold,
+            treeThreshold:                  isset($overrides['tree_threshold'])      ? $overrides['tree_threshold']          : $this->treeThreshold,
+            minClusterImpact:               isset($overrides['min_cluster_impact'])  ? $overrides['min_cluster_impact']       : $this->minClusterImpact,
+            maxDocumentFrequency:           isset($overrides['max_df'])              ? $overrides['max_df']                   : $this->maxDocumentFrequency,
+            ngramSize:                      isset($overrides['ngram_size'])          ? $overrides['ngram_size']               : $this->ngramSize,
             // Root-only by design (item 1.1): per-directory files that
             // carry fingerprint_id_mode are refused at discovery time, so
             // this knob never arrives through $overrides — it is copied,
@@ -1005,15 +1019,15 @@ final class Config
             dbAware:                        isset($overrides['db_aware'])         ? (bool)$overrides['db_aware']         : $this->dbAware,
             trinityCollapse:                isset($overrides['trinity_collapse']) ? (bool)$overrides['trinity_collapse'] : $this->trinityCollapse,
             dbSymbolsMethods:               isset($overrides['db_symbols_methods'])
-    ? array_merge($this->dbSymbolsMethods, $overrides['db_symbols_methods'])
-    : $this->dbSymbolsMethods,
+                ? array_merge($this->dbSymbolsMethods, $overrides['db_symbols_methods'])
+                : $this->dbSymbolsMethods,
             dbSymbolsFunctions:             isset($overrides['db_symbols_functions'])
-    ? array_merge($this->dbSymbolsFunctions, $overrides['db_symbols_functions'])
-    : $this->dbSymbolsFunctions,
+                ? array_merge($this->dbSymbolsFunctions, $overrides['db_symbols_functions'])
+                : $this->dbSymbolsFunctions,
             scorer:                         isset($overrides['scorer']) ? (string)$overrides['scorer']     : $this->scorer,
-            irThreshold:                    isset($overrides['ir_threshold']) ? (float)$overrides['ir_threshold'] : $this->irThreshold,
+            irThreshold:                    isset($overrides['ir_threshold']) ? $overrides['ir_threshold'] : $this->irThreshold,
             mlPairUrl:                      isset($overrides['ml_pair_url']) ? (string)$overrides['ml_pair_url']  : $this->mlPairUrl,
-            mlPairThreshold:                isset($overrides['ml_pair_threshold']) ? (float)$overrides['ml_pair_threshold'] : $this->mlPairThreshold,
+            mlPairThreshold:                isset($overrides['ml_pair_threshold']) ? $overrides['ml_pair_threshold'] : $this->mlPairThreshold,
             // once-S54: root-level opt-in; hand-built callers (pipeline /
             // serve) thread it here, per-directory routes never admit it.
             mlPairAllowPrivate:             isset($overrides['ml_pair_allow_private']) ? (bool)$overrides['ml_pair_allow_private'] : $this->mlPairAllowPrivate,
@@ -1022,7 +1036,7 @@ final class Config
             // only ever move a ROOT posture across a programmatic fold.
             llmUrl:                         isset($overrides['llm_url']) ? (string)$overrides['llm_url'] : $this->llmUrl,
             llmModel:                       isset($overrides['llm_model']) ? (string)$overrides['llm_model'] : $this->llmModel,
-            llmMaxFindings:                 isset($overrides['llm_max_findings']) ? (int)$overrides['llm_max_findings'] : $this->llmMaxFindings,
+            llmMaxFindings:                 isset($overrides['llm_max_findings']) ? $overrides['llm_max_findings'] : $this->llmMaxFindings,
             llmAllowPrivate:                isset($overrides['llm_allow_private']) ? (bool)$overrides['llm_allow_private'] : $this->llmAllowPrivate,
             // shell-S22 (shell-026): debug_log, baseline, baseline_out and
             // diff_base are ROOT-ONLY on the per-directory route — discovery
@@ -1034,13 +1048,13 @@ final class Config
             // consumed-but-not-admitted shape as db_aware / scorer / apply.
             debugLog:                       isset($overrides['debug_log']) ? (string)$overrides['debug_log'] : $this->debugLog,
             lowMemory:                      isset($overrides['low_memory']) ? (bool)$overrides['low_memory'] : $this->lowMemory,
-            failOnImpact:                   isset($overrides['fail_on_impact']) ? (int)$overrides['fail_on_impact'] : $this->failOnImpact,
-            maxClusters:                    isset($overrides['max_clusters']) ? (int)$overrides['max_clusters'] : $this->maxClusters,
+            failOnImpact:                   isset($overrides['fail_on_impact']) ? $overrides['fail_on_impact'] : $this->failOnImpact,
+            maxClusters:                    isset($overrides['max_clusters']) ? $overrides['max_clusters'] : $this->maxClusters,
             baselineFile:                    isset($overrides['baseline']) ? (string)$overrides['baseline'] : $this->baselineFile,
             baselineOutFile:                 isset($overrides['baseline_out']) ? (string)$overrides['baseline_out'] : $this->baselineOutFile,
             diffBase:                        isset($overrides['diff_base']) ? (string)$overrides['diff_base'] : $this->diffBase,
             apply:                           isset($overrides['apply']) ? (bool)$overrides['apply'] : $this->apply,
-            candidateBudget:                 isset($overrides['candidate_budget']) ? (int)$overrides['candidate_budget'] : $this->candidateBudget,
+            candidateBudget:                 isset($overrides['candidate_budget']) ? $overrides['candidate_budget'] : $this->candidateBudget,
             // Item 5.1: report-level knobs, copied — never replaced —
             // per-directory. A scope filter or score stance is a fact
             // about the ONE final report; letting per-dir files vary it
