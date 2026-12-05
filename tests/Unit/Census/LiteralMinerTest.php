@@ -337,4 +337,61 @@ final class LiteralMinerTest extends TestCase
             'inner back-off: 38 b + ellipsis, no dangling lead byte');
         json_encode($rows, JSON_THROW_ON_ERROR);
     }
+
+    // ---- roster-S03 (fixes roster-015): magic ::class is not a constant read ----
+
+    public function testMagicClassFetchNeverJoinsConstBucket(): void
+    {
+        // The acceptance shape: Foo::class + Foo::BAR in one file yield
+        // ONLY the BAR row. php-parser 5 hands Foo::class to the fetch
+        // branch as a plain Identifier('class'), so without the name
+        // screen it minted a ('const', sha1("NAME\1class"), 'use') row —
+        // the bucket's dominant "magic value" was the magic word itself.
+        $rows  = self::rowsOf(<<<'PHP'
+            <?php
+            $a = Foo::class;
+            $b = Foo::BAR;
+            PHP);
+        $const = array_values(array_filter($rows, static fn(array $r): bool => $r[0] === 'const'));
+        $bar   = self::find($const, 'const', 'BAR');
+        self::assertNotNull($bar, 'the real member is censused');
+        self::assertSame(sha1("NAME\1BAR"), $bar[1], 'BAR rides the NAME-group key');
+        self::assertSame('use', $bar[3]);
+        self::assertSame(1, $bar[4]);
+        self::assertCount(1, $const, 'BAR is the ONLY const row');
+        foreach ($const as $row) {
+            self::assertNotSame('class', strtolower($row[2]), 'the class row is ABSENT by name');
+            self::assertNotSame(sha1("NAME\1class"), $row[1], '…and absent by group hash, not just out-numbered');
+        }
+    }
+
+    public function testMagicClassFetchCasingAndReceiverArmsSkipped(): void
+    {
+        // Member reads are case-insensitive in PHP, so Foo::CLASS is the
+        // same class-string literal — and self::/static:: receivers take
+        // the identical Identifier('class') path. Real members beside
+        // them still mint, so the skip screens the NAME, not the branch.
+        $rows  = self::rowsOf(<<<'PHP'
+            <?php
+            class Holder { const BAR = 1; public function m(): string {
+                $x = Foo::CLASS;
+                $y = self::class;
+                $z = static::class;
+                return Holder::BAR;
+            } }
+            PHP);
+        $const = array_values(array_filter($rows, static fn(array $r): bool => $r[0] === 'const'));
+        foreach ($const as $row) {
+            self::assertNotSame('class', strtolower($row[2]), 'no casing or receiver of ::class joins');
+            self::assertNotSame(sha1("NAME\1class"), $row[1]);
+        }
+        $barUse = null;
+        foreach ($const as $row) {
+            if ($row[3] === 'use' && strtolower($row[2]) === 'bar') {
+                $barUse = $row;
+            }
+        }
+        self::assertNotNull($barUse, 'a real member FETCH beside three magic arms still counts');
+        self::assertSame(1, $barUse[4]);
+    }
 }

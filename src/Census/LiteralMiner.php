@@ -53,7 +53,10 @@ use Phpdup\Util\TextTruncator;
  *  - 'const':    class constants and enum cases — declarations
  *                (Stmt\ClassConst / Stmt\EnumCase, roles 'decl' and
  *                'enum_case'), constant FETCHES (Expr\ClassConstFetch,
- *                role 'use'), grouped across classes by NAME alone —
+ *                role 'use' — real members only: the magic `Foo::class`
+ *                is a class-string literal, not a read, and is skipped,
+ *                per the engine's ::class law), grouped across classes
+ *                by NAME alone —
  *                self::, static::, Qual:: spellings all join one row,
  *                and five classes each declaring STATUS_MAP are the
  *                doc's "the same magic-value map copied into five
@@ -235,9 +238,25 @@ final class LiteralMiner
         }
 
         if ($node instanceof Node\Expr\ClassConstFetch && $node->name instanceof Node\Identifier) {
-            // Group key = NAME alone (cross-class copies are the point);
-            // the sample states the same content as the key promises.
-            $this->bump($acc, 'const', sha1('NAME' . "\1" . $node->name->toString()), self::clip($node->name->toString()), 'use', $line);
+            // roster-S03 (fixes roster-015): `Foo::class` is a compile-time
+            // class-string literal, not a constant read — the magic fetch
+            // never joins the 'const' bucket. php-parser 5 resolves its
+            // member name to a plain Identifier('class'), so the
+            // VarLikeIdentifier-subclass-first check (AGENTS.md) cannot
+            // guard it — the name itself must be screened, lower-cased
+            // (`Foo::CLASS` is the same magic fetch: member reads are
+            // case-insensitive). Engine precedent law: TrinityCollapser /
+            // DbOpCanonicalizer / IrLifter all gate their ::class reading
+            // through `strtolower(name) === 'class'` on a plain-Identifier
+            // test, and roster-S05 skips the same fetch at the fold tier.
+            // Spelling here rides the file idiom (this block's bump lines
+            // already call ->name->toString(); the engine trio read the
+            // ->name property — equivalent on Identifier).
+            if (strtolower($node->name->toString()) !== 'class') {
+                // Group key = NAME alone (cross-class copies are the point);
+                // the sample states the same content as the key promises.
+                $this->bump($acc, 'const', sha1('NAME' . "\1" . $node->name->toString()), self::clip($node->name->toString()), 'use', $line);
+            }
             return;
         }
     }
