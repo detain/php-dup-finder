@@ -5,6 +5,7 @@ namespace Phpdup\Reporting;
 
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
+use Phpdup\Git\GitCli;
 use Phpdup\Util\Json;
 use Phpdup\Util\PathCanonical;
 
@@ -499,9 +500,9 @@ final class BaselineStore
 
     /**
      * Best-effort HEAD sha of the first scan root for accept-time
-     * provenance. Mirrors Server binary-lookup and RepoLabels precedent:
-     * only trust git along an explicit path; absent repo (or absent
-     * git) records no sha rather than guessing. Public so the
+     * provenance; absent repo (or absent git) records no sha rather than
+     * guessing. Rides the single shell-less git transport (see
+     * {@see self::recordGitSha()}). Public so the
      * BaselineFilter's live-acceptance rows carry the same provenance
      * the store writes for registry acceptances.
      */
@@ -512,9 +513,20 @@ final class BaselineStore
 
     /**
      * Best-effort HEAD sha of the first scan root for accept-time
-     * provenance. Mirrors Server binary-lookup and RepoLabels precedent:
-     * only trust git along an explicit path; absent repo (or absent
-     * git) records no sha rather than guessing.
+     * provenance. Absent repo (or absent git) records no sha rather than
+     * guessing.
+     *
+     * once-S16 (once-138): the shell layer is gone — this was the last
+     * git call going through a `command -v` lookup (a POSIX-only probe
+     * that made provenance silently record nothing on Windows) plus a
+     * shell-string child process with argument escaping (and no GIT_*
+     * defense at all, once-037's inheritance class). It now rides
+     * GitCli::run, the single shell-less transport: env-scrubbed (a
+     * planted GIT_DIR cannot retarget the answer at another repo),
+     * deadline-bounded, portable.
+     * The verdict shape is byte-identical to the old leg: any non-zero
+     * exit (absent git, no repo, timeout) or an empty answer records
+     * null; the first stdout line, trimmed, is the sha.
      */
     private function recordGitSha(): ?string
     {
@@ -523,23 +535,14 @@ final class BaselineStore
             return null;
         }
 
-        $git = trim((string) @shell_exec('command -v git 2>/dev/null'));
-        if ($git === '') {
+        [$stdout, , $code] = GitCli::run([
+            'git', '-C', $root, 'rev-parse', 'HEAD',
+        ]);
+        if ($code !== 0) {
             return null;
         }
 
-        $output = [];
-        $status = 1;
-        @exec(
-            escapeshellarg($git) . ' -C ' . escapeshellarg($root) . ' rev-parse HEAD 2>/dev/null',
-            $output,
-            $status,
-        );
-        if ($status !== 0 || $output === []) {
-            return null;
-        }
-
-        $sha = trim($output[0]);
+        $sha = trim($stdout);
         return $sha === '' ? null : $sha;
     }
 

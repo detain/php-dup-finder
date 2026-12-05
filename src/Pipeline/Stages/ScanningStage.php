@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Pipeline\Stages;
 
 use Phpdup\Cli\Config;
+use Phpdup\Git\GitCli;
 use Phpdup\Pipeline\CooperativeStageInterface;
 use Phpdup\Pipeline\NullProgressListener;
 use Phpdup\Pipeline\PipelineState;
@@ -366,7 +367,12 @@ final class ScanningStage implements CooperativeStageInterface
         $resolved = [];
         foreach ($config->paths as $root) {
             $probeDir = is_dir($root) ? $root : dirname($root);
-            [$stdout, $stderr, $code] = self::runGit([
+            // once-S16 (once-037): the bespoke runGit copy is gone — the
+            // probe rides the single git transport (GIT_* scrubbed, wall
+            // deadline, portable closed-pipe stdin), so a GIT_DIR exported
+            // by an enclosing tool can no longer retarget this diff at
+            // another repository.
+            [$stdout, $stderr, $code] = GitCli::run([
                 'git', '-C', $probeDir,
                 'diff', '--name-only', '--no-ext-diff',
                 '--end-of-options', $revSpec, '--',
@@ -392,49 +398,6 @@ final class ScanningStage implements CooperativeStageInterface
         }
 
         return array_keys($resolved);
-    }
-
-    /**
-     * Shell-free git invocation: the array command goes straight to
-     * proc_open() (execvp — no /bin/sh word-splitting or quoting layer at
-     * all), stdout is captured as one string and stderr lands in a scratch
-     * file so a huge stdout can never deadlock against a full stderr pipe.
-     *
-     * @param list<string> $argv
-     * @return array{0: string, 1: string, 2: int} [stdout, stderr, exit code]
-     */
-    private static function runGit(array $argv): array
-    {
-        $errPath = tempnam(sys_get_temp_dir(), 'phpdup-git-stderr-');
-        if ($errPath === false) {
-            return ['', 'could not create a scratch file for git stderr', 127];
-        }
-
-        $pipes = [];
-        $proc  = proc_open($argv, [
-            0 => ['file', '/dev/null', 'r'],
-            1 => ['pipe', 'w'],
-            2 => ['file', $errPath, 'w'],
-        ], $pipes);
-        if (!is_resource($proc)) {
-            $stderr = 'could not launch ' . $argv[0];
-            @unlink($errPath);
-            return ['', $stderr, 127];
-        }
-        if (!isset($pipes[1]) || !is_resource($pipes[1])) {
-            proc_terminate($proc);
-            proc_close($proc);
-            @unlink($errPath);
-            return ['', 'git stdout pipe unavailable', 127];
-        }
-
-        $stdout = (string) stream_get_contents($pipes[1]);
-        fclose($pipes[1]);
-        $code   = proc_close($proc);
-        $stderr = (string) @file_get_contents($errPath);
-        @unlink($errPath);
-
-        return [$stdout, $stderr, $code];
     }
 
     /**

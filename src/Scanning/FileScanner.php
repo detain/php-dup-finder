@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Phpdup\Scanning;
 
+use Phpdup\Git\GitCli;
 use Phpdup\Util\PathCanonical;
 
 /**
@@ -1987,9 +1988,11 @@ final class FileScanner
      * roots — repo-relative git, named-root-correct mapping.
      *
      * Honesty guarantees, each carrying over a shell-040 / XP-03 law:
-     *  • argv-only invocation (proc_open array form: no shell layer;
-     *    `--end-of-options` pins the rev position so an option-shaped ref
-     *    is refused by git instead of being parsed as an option);
+     *  • argv-only invocation via the single git transport (GitCli::run,
+     *    once-S16: no shell layer; `--end-of-options` pins the rev
+     *    position so an option-shaped ref is refused by git instead of
+     *    being parsed as an option; the GIT_* env scrub means a planted
+     *    GIT_DIR can never retarget this probe at another repo);
      *  • git stderr never enters the filename stream (scratch file);
      *  • `-c core.quotePath=false` keeps non-ASCII changed paths as the
      *    raw bytes that exist on disk, never octal-escaped quotes that
@@ -2032,7 +2035,7 @@ final class FileScanner
             }
             $probeDir = $isDirRoot ? $rootReal : dirname($rootReal);
 
-            [$topOut, $topErr, $topCode] = self::runGitProcess([
+            [$topOut, $topErr, $topCode] = GitCli::run([
                 'git', '-C', $probeDir, 'rev-parse', '--show-toplevel',
             ]);
             $toplevel = rtrim($topOut, "\r\n");
@@ -2044,7 +2047,7 @@ final class FileScanner
                 return self::diffProbeError($probeDir, 'git printed a repository root that does not exist: ' . $toplevel, 0, 'git rev-parse --show-toplevel');
             }
 
-            [$diffOut, $diffErr, $diffCode] = self::runGitProcess([
+            [$diffOut, $diffErr, $diffCode] = GitCli::run([
                 'git', '-C', $topReal,
                 '-c', 'core.quotePath=false',
                 'diff', '--name-only', '--no-ext-diff',
@@ -2106,49 +2109,5 @@ final class FileScanner
             'paths'     => [],
             'unmatched' => [],
         ];
-    }
-
-    /**
-     * Shell-free git invocation — the proc_open array form shell-S23
-     * introduced in ScanningStage, so FileScanner owns its probe
-     * end-to-end: stdout comes back in full, stderr lands in a scratch
-     * file and can neither poison the filename stream nor deadlock a
-     * huge stdout against a full stderr pipe.
-     *
-     * @param list<string> $argv
-     * @return array{0: string, 1: string, 2: int} [stdout, stderr, exit code]
-     */
-    private static function runGitProcess(array $argv): array
-    {
-        $errPath = tempnam(sys_get_temp_dir(), 'phpdup-git-stderr-');
-        if ($errPath === false) {
-            return ['', 'could not create a scratch file for git stderr', 127];
-        }
-
-        $pipes = [];
-        $proc  = proc_open($argv, [
-            0 => ['file', '/dev/null', 'r'],
-            1 => ['pipe', 'w'],
-            2 => ['file', $errPath, 'w'],
-        ], $pipes);
-        if (!is_resource($proc)) {
-            $stderr = 'could not launch ' . $argv[0];
-            @unlink($errPath);
-            return ['', $stderr, 127];
-        }
-        if (!isset($pipes[1]) || !is_resource($pipes[1])) {
-            proc_terminate($proc);
-            proc_close($proc);
-            @unlink($errPath);
-            return ['', 'git stdout pipe unavailable', 127];
-        }
-
-        $stdout = (string) stream_get_contents($pipes[1]);
-        fclose($pipes[1]);
-        $code   = proc_close($proc);
-        $stderr = (string) @file_get_contents($errPath);
-        @unlink($errPath);
-
-        return [$stdout, $stderr, $code];
     }
 }
