@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Phpdup\Text;
 
+use Phpdup\Util\ControlText;
+
 /**
  * Item 7.1: the loose lexer of the native token tier.
  *
@@ -48,6 +50,50 @@ namespace Phpdup\Text;
  * lexes as punctuation and the line tail survives instead of being erased
  * by an unterminated string. The string scan itself is untouched, and
  * every profile without the flag lexes byte-for-byte as before.
+ *
+ * Fold doctrine (roster-063, the mint gate on the punctuation arm of
+ * tokenize()): the blanked stream IS the fold alphabet — TextBlockFactory
+ * joins it with single spaces into the InlineHTML canonical — so this door
+ * owns the fold's two invariants: control-free and valid UTF-8. The
+ * DECIDED branch, per byte class (the finding demands the decision, and
+ * the two arms differ downstream — legal punctuation keeps the skeleton
+ * token, blanking erases it):
+ *
+ *  - a well-formed multi-byte character is ONE legal-punctuation token
+ *    carrying its real bytes (strict RFC 3629 Appendix A partition:
+ *    overlongs, surrogates and past-U+10FFFF are malformed, not
+ *    characters). Such a character is text data, not garbage: collapsing
+ *    é and ï to one placeholder would fold DISTINCT words equal — a
+ *    manufactured clone the 'I'/'N'/'S' alphabet never promises outside
+ *    its declared classes — while keeping the sequence whole makes the
+ *    split defect structurally impossible: a token has no interior
+ *    boundary for a space-join to cut.
+ *  - C0, DEL and C1 bytes, and every non-well-formed high byte (lone
+ *    continuations, refused leads, truncated sequences), are erased AT
+ *    MINT to one shared visible marker — ControlText::SUBSTITUTE (U+FFFD),
+ *    the venue's own substitution character, not a forked second. Garbage
+ *    has no byte identity worth keeping: the shared marker is exactly what
+ *    makes two files differing only in control-byte VALUE or PLACEMENT
+ *    fold equal — the twin equality this fix pins — where per-byte
+ *    distinction (a hex stand-in, say) would keep folding them apart.
+ *  - printable ASCII (0x21-0x7E) rides verbatim: every ASCII fold is
+ *    byte-for-byte untouched by this gate.
+ *
+ * Totality: the gate is exhaustive ord arithmetic — the whitespace arm
+ * ({@see isWhitespaceByte}, the scanner's own vocabulary) drops LF/CR/TAB/
+ * VT/FF before the door, and the Appendix A rows partition the remaining
+ * 256 ords into sequence / placeholder / printable, each byte answering
+ * exactly one row. Two disclosed edges: a well-formed ENCODED C1 code
+ * point (C2 80–C2 9F) is a UTF-8 character whose bytes complete a legal
+ * sequence, so it rides as legal punctuation — the byte-class rule the
+ * finding names is about raw bytes, and invisible-format policing is
+ * ControlText's once-144 display arm, not the fold alphabet; and a genuine
+ * U+FFFD in a file is fold-indistinguishable from an erased byte — both
+ * read "here was garbling", exactly as every UTF-8 decoder resolves it.
+ * The string/backtick/regex arms need no gate of their own: they blank the
+ * whole literal to 'S' and comments drop whole, so no other arm can emit a
+ * raw control punct token either — pinned, with controls and split chars
+ * planted inside each literal family, in tests/Unit/Text/TextFoldMintTest.
  */
 final class TextTokenizer
 {
@@ -200,7 +246,28 @@ final class TextTokenizer
                 }
             }
 
-            // punctuation / operators ---------------------------------------
+            // punctuation / operators — the roster-063 MINT GATE (fold
+            // doctrine, class docblock). The blanked stream IS the fold
+            // alphabet, so nothing raw and unclassifiable leaves this
+            // door: a well-formed UTF-8 character is ONE legal-punctuation
+            // token (its bytes can no longer straddle a fold boundary);
+            // printable ASCII rides verbatim, byte-for-byte as before; and
+            // every other byte the whitespace arm has not already dropped
+            // — C0 controls, DEL, C1, lone continuations, refused leads,
+            // truncated sequences — is erased at mint to the shared
+            // visible marker. The raw byte stays honest in ->text.
+            $sequence = self::utf8SequenceLength($src, $i, $len);
+            if ($sequence > 1) {
+                $char     = substr($src, $i, $sequence);
+                $tokens[] = new TextToken(TextToken::KIND_PUNCT, $char, $line, $i, $i + $sequence, $char);
+                $i       += $sequence;
+                continue;
+            }
+            if (ord($c) <= 0x1F || ord($c) === 0x7F || ord($c) >= 0x80) {
+                $tokens[] = new TextToken(TextToken::KIND_PUNCT, $c, $line, $i, $i + 1, ControlText::SUBSTITUTE);
+                $i++;
+                continue;
+            }
             $tokens[] = new TextToken(TextToken::KIND_PUNCT, $c, $line, $i, $i + 1, $c);
             $i++;
         }
@@ -213,6 +280,59 @@ final class TextTokenizer
     {
         return $byte === "\n" || $byte === ' ' || $byte === "\t"
             || $byte === "\r" || $byte === "\x0B" || $byte === "\x0C";
+    }
+
+    /**
+     * Length (2, 3 or 4) of the well-formed UTF-8 sequence opening at $i,
+     * under the strict RFC 3629 Appendix A partition — E0's overlong cut,
+     * ED's surrogate cut, F0's overlong cut and F4's past-U+10FFFF cut
+     * included — or 0 when the byte at $i opens no such sequence: ASCII,
+     * lone continuation, C1, the 0xC0/0xC1 and 0xF5-0xFF leads, and any
+     * lead whose tail runs past EOF all answer 0. Totality is by
+     * construction: the 13 Appendix A rows partition all 256 ords and
+     * every ord answers exactly one row (the byte table in
+     * tests/Unit/Text/TextFoldMintTest pins the whole census).
+     */
+    private static function utf8SequenceLength(string $src, int $i, int $len): int
+    {
+        $b = ord($src[$i]);
+
+        if ($b >= 0xC2 && $b <= 0xDF) {
+            return self::tailInRange($src, $i + 1, $len, 0x80, 0xBF) ? 2 : 0;
+        }
+
+        if ($b >= 0xE0 && $b <= 0xEF) {
+            [$low, $high] = match ($b) {
+                0xE0     => [0xA0, 0xBF], // overlongs are refused
+                0xED     => [0x80, 0x9F], // surrogates are refused
+                default  => [0x80, 0xBF],
+            };
+            return self::tailInRange($src, $i + 1, $len, $low, $high)
+                && self::tailInRange($src, $i + 2, $len, 0x80, 0xBF) ? 3 : 0;
+        }
+
+        if ($b >= 0xF0 && $b <= 0xF4) {
+            [$low, $high] = match ($b) {
+                0xF0     => [0x90, 0xBF], // overlongs are refused
+                0xF4     => [0x80, 0x8F], // past U+10FFFF is refused
+                default  => [0x80, 0xBF],
+            };
+            return self::tailInRange($src, $i + 1, $len, $low, $high)
+                && self::tailInRange($src, $i + 2, $len, 0x80, 0xBF)
+                && self::tailInRange($src, $i + 3, $len, 0x80, 0xBF) ? 4 : 0;
+        }
+
+        return 0;
+    }
+
+    /** The byte at $offset exists and sits inside [ $low, $high ] — the range-shaped continuation test. */
+    private static function tailInRange(string $src, int $offset, int $len, int $low, int $high): bool
+    {
+        if ($offset >= $len) {
+            return false;
+        }
+        $b = ord($src[$offset]);
+        return $b >= $low && $b <= $high;
     }
 
     /**

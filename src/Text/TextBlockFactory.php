@@ -29,7 +29,13 @@ use Phpdup\Util\LineRange;
  *    same roll-window + master-dictionary path the AST bags use — the
  *    near-duplicate tier sees the same alphabet;
  *  - the fold string is the blanked stream, so raw file bytes (names,
- *    literals) NEVER enter the report payload by this door.
+ *    literals) NEVER enter the report payload by this door;
+ *  - since roster-063 that stream is mint-gated CONTROL-FREE and
+ *    VALID-UTF-8 (see the fold doctrine in {@see TextTokenizer}): the
+ *    space-join can no longer emit NUL/ESC/DEL, and a multi-byte
+ *    character can no longer be split into invalid halves — so the
+ *    canonical fold this factory publishes carries no arbitrary bytes
+ *    for any future consumer to inherit.
  *
  * $size is the token count — the tier's honest stand-in for node count
  * (the doc's 'size = token count proxy'); impact stays line-based via

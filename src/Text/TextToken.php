@@ -12,6 +12,11 @@ namespace Phpdup\Text;
  * re-literalled twin (type-2 by definition) still matches; a regex literal
  * (roster-058, JS-family lexing) rides 'S' too — it is a literal; keywords,
  * punctuation and operators ride through unchanged (they are the skeleton).
+ * Since roster-063 the punctuation skeleton is fold-safe at mint: a
+ * well-formed multi-byte character is ONE token whose blanked spans its
+ * 2-4 bytes (never split across the fold's space-join), and bytes the mint
+ * gate erases carry the shared replacement marker in blanked while {@see
+ * $text} stays the verbatim byte.
  * Offsets are 0-based byte offsets into the file; {@see $line} is the
  * 1-based line the token starts on, which is what mints report ranges.
  */

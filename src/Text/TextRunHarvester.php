@@ -227,8 +227,10 @@ final class TextRunHarvester
             // never candidates. A stream shorter than one window still mints
             // exactly one key because windows() EOS-pads it — but '<EOS>' is not
             // a word in the blanked alphabet (idents/numbers/strings collapse to
-            // single 'I'/'N'/'S' bytes, every other byte is a ONE-character punct
-            // token), so a pad key can only ever meet another pad key: the files
+            // single 'I'/'N'/'S' bytes, every other token is one character wide:
+            // a printable ASCII punct byte, a whole UTF-8 sequence since
+            // roster-063, or the replacement marker — never the sentinel), so a
+            // pad key can only ever meet another pad key: the files
             // it pairs are all below-window too, and no agreement seeded there
             // can clear MIN_RUN_TOKENS — extension dies at both bounds of a
             // position-0 seed, so the run length is exactly $n, under the
