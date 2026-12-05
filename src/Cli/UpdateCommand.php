@@ -23,7 +23,9 @@ use Phar;
  *      status is part of the reply (once-S91): only a 2xx response body
  *      is ever decoded as a release payload — a 401/403/404/5xx error
  *      reply is surfaced as the transport failure it is, with any
- *      Retry-After guidance reported.
+ *      Retry-After guidance reported. The reply is also byte-capped
+ *      (shell-S24, php-dup-finder-shell-025): a metadata body over the
+ *      ceiling is refused whole — never fully read, never decoded.
  *   2. Download `phpdup.phar`, then the signed release manifest
  *      (`phpdup.release.json`) and its HMAC-SHA256 signature
  *      (`phpdup.release.json.sig`). A download counts as complete only
@@ -101,6 +103,15 @@ class UpdateCommand extends SymfonyCommand
     protected ?int $fetchDeadlineOverride = null;
     protected ?int $downloadDeadlineOverride = null;
 
+    /**
+     * Byte-ceiling override for the shell-S24 fetch-cap pins
+     * (tests/Unit/Cli/UpdateCommandFetchCapTest.php seam). A property,
+     * not a parameter, for the same frozen-signature reason as the
+     * deadline overrides above. Production never sets it; null means the
+     * ceiling comes from self::MAX_BODY_BYTES just below.
+     */
+    protected ?int $fetchCapOverride = null;
+
     // ------------------------------------------------------------------
     // Transport bounds (php-dup-finder-once-110, landed by once-S43;
     // doctrine inherited from php-dup-finder-once-115/once-S92): the
@@ -127,10 +138,23 @@ class UpdateCommand extends SymfonyCommand
      * a lying endpoint (or a redirect to one) must not be able to fill
      * the destination filesystem. A release phar is single-digit MB, so
      * 64 MiB is generous headroom, deliberately far below any plausible
-     * disk. (The fetchJson reply cap is the separate open item owned by
-     * shell-S24; this lane does not mint it.)
+     * disk. (The metadata reply has its own, much smaller ceiling right
+     * below — shell-S24 minted it once that open item landed.)
      */
     private const MAX_DOWNLOAD_BYTES = 67_108_864;
+
+    /**
+     * Byte ceiling for one release-metadata reply (shell-S24,
+     * php-dup-finder-shell-025): a GitHub release JSON is tens of KB,
+     * so 4 MiB is generous headroom while still keeping a lying or
+     * hostile endpoint from streaming an unbounded body into the update
+     * process over the metadata leg. Both transport arms honour it —
+     * a declared-oversize reply is refused before any body byte is
+     * read (>= 8.4 arm), and an undeclared (or lying) body stops after
+     * cap+1 bytes and is refused whole, exactly the read-to-observe-one-
+     * more doctrine of {@see Http::readStreamUntil()}.
+     */
+    private const MAX_BODY_BYTES = 4_194_304;
 
     /** Target-vs-running outcomes of the once-S99 version_compare gate. */
     private const TARGET_OLDER   = 'older';
@@ -368,6 +392,17 @@ HELP
         // "Asset phpdup.phar not found in release unknown" instead of the
         // honest refusal the live once-S12 r1 probe recorded.
         $response = $this->fetchJson($this->releasesApiUrl(), $headers);
+
+        // shell-S24 (php-dup-finder-shell-025): an over-cap reply is a
+        // size breach, not a status failure — it surfaces first, and
+        // loudly. The ?? guard keeps the out-of-lock 3-key subclass
+        // overrides (UpdateCommandTest harnesses) flowing through as
+        // they were: no refusal key, no behaviour change.
+        $refusal = $response['refusal'] ?? null;
+        if ($refusal !== null) {
+            return $this->failed($io, $refusal);
+        }
+
         $release  = $response['json'];
 
         if ($release === null) {
@@ -866,13 +901,19 @@ HELP
      *     is refused by the post-arm net — a drip can never surface as
      *     plausible release data (once-S46 doctrine, same contract as
      *     {@see Http::streamPost()}).
+     *   - the reply is byte-capped (shell-S24, php-dup-finder-shell-025):
+     *     a `Content-Length` beyond the ceiling is refused without reading
+     *     the body, and an undeclared (or lying) body stops at cap+1 bytes
+     *     and is refused whole — over-cap never decodes, never truncates,
+     *     and never allocates past the cap. `refusal` carries the loud
+     *     reason on that path only; every other reply keeps it null.
      *   - the dial states its TLS posture explicitly (once-S88,
      *     php-dup-finder-once-196): this is the only leg that carries
      *     `Authorization`, so verification is never left to context
      *     defaults — see {@see self::tlsVerificationOptions()}.
      *
      * @param array<string, string> $headers
-     * @return array{status: int|null, json: array<string, mixed>|null, retryAfter: int|null}
+     * @return array{status: int|null, json: array<string, mixed>|null, retryAfter: int|null, refusal?: string|null}
      */
     protected function fetchJson(string $url, array $headers): array
     {
@@ -886,6 +927,12 @@ HELP
         // out-of-lock test subclasses freeze this signature's arity.
         $deadlineNs = $this->fetchDeadlineOverride
             ?? ((int) hrtime(true) + self::FETCH_DEADLINE_SEC * 1_000_000_000);
+
+        // shell-S24 (php-dup-finder-shell-025): the byte ceiling for the
+        // reply. A seam property, not a parameter — the signature just
+        // below is frozen against the out-of-lock test subclasses (same
+        // discipline as the deadline above).
+        $cap = $this->fetchCapOverride ?? self::MAX_BODY_BYTES;
 
         // once-S88 (php-dup-finder-once-196, NET-09): the ssl block was
         // absent here — the ONE token-bearing leg (Authorization:
@@ -919,21 +966,38 @@ HELP
             if ($fh === false) {
                 return $refused; // no reply at all — there is nothing to be honest about
             }
-            // The metadata reply has no byte ceiling on this leg by
-            // design (shell-S24 owns that cap); the deadline is the bound.
-            $body = Http::readStreamUntil($fh, Http::NO_BYTE_CAP, $deadlineNs);
+            // shell-S24 (php-dup-finder-shell-025): the wrapper completes
+            // the header phase inside fopen, so the declared length is
+            // known BEFORE a body byte is pulled — an endpoint that
+            // announces an over-cap reply is refused here, without ever
+            // waiting on the drip it advertised. (Header read moved up
+            // from post-fclose; the request was already the last one.)
+            $respHeaders = $isHttp ? (array) http_get_last_response_headers() : [];
+            $declared    = $isHttp ? self::declaredBodyLength($respHeaders) : null;
+            if ($declared !== null && $declared > $cap) {
+                fclose($fh);
+                return self::capRefusal($cap, $respHeaders, $isHttp,
+                    sprintf('the endpoint declares a %s-byte body', number_format($declared, 0, '.', ',')));
+            }
+            // The deadline stays the time bound; the cap is the size
+            // bound — the read takes at most cap+1 bytes.
+            $body = Http::readStreamUntil($fh, $cap, $deadlineNs);
             fclose($fh);
             if ($body === null) {
                 return $refused; // stalled or deadline-overrun read: no trustworthy body
             }
-            $respHeaders = $isHttp ? (array) http_get_last_response_headers() : [];
         } else {
             // PHP < 8.4 arm via LegacyStreamPost: the scope that performs
             // the fopen owns the response-header read, so this class must
             // not compile the deprecated magic variable anywhere — the
             // helper's deadline loop (once-S43, php-dup-finder-once-189)
             // refuses at the same granularity as the arm above.
-            [$body, $raw] = LegacyStreamPost::request($url, $ctxOpts, Http::NO_BYTE_CAP, $deadlineNs, $isHttp);
+            // shell-S24: the shared helper read is the ceiling here too —
+            // request() stops at cap+1 bytes, so the over-cap check below
+            // decides on bounded memory even on the pre-8.4 arm (that arm
+            // cannot read headers before the body — the helper owns the
+            // opening scope — so the pre-check lives on the 8.4 arm only).
+            [$body, $raw] = LegacyStreamPost::request($url, $ctxOpts, $cap, $deadlineNs, $isHttp);
             if ($body === null) {
                 return $refused;
             }
@@ -944,6 +1008,15 @@ HELP
             // this catches a transfer finishing at the EOF boundary just
             // as the deadline passed.
             return $refused;
+        }
+        if (strlen($body) > $cap) {
+            // shell-S24 (php-dup-finder-shell-025): undeclared or lying
+            // over-cap reply — both arms read one byte past the ceiling
+            // to know the difference, then stop. Nothing beyond the cap
+            // was buffered, and the whole reply is refused (never a
+            // truncated "best effort" decode).
+            return self::capRefusal($cap, $respHeaders, $isHttp,
+                'the body passed the ceiling before the stream ended');
         }
 
         $status = $isHttp ? Http::parseStatusCode($respHeaders) : null;
@@ -957,6 +1030,7 @@ HELP
             // yields a body the caller may treat as data.
             'json'       => $trusted && is_array($decoded) ? $decoded : null,
             'retryAfter' => self::parseRetryAfter($respHeaders),
+            'refusal'    => null,
         ];
     }
 
@@ -981,6 +1055,57 @@ HELP
             return $when === false ? null : max(0, $when - time());
         }
         return null;
+    }
+
+    /**
+     * The declared Content-Length of a reply in bytes, when it declares
+     * exactly one (shell-S24, php-dup-finder-shell-025). Absent or
+     * malformed is "unknown" — null, never zero: the bounded read is the
+     * backstop. Duplicate numeric lines are a framing-lie shape (the
+     * request-smuggling class {@see Http} refuses whole on streamPost);
+     * here they resolve to unknown too, and the cap+1 read still binds.
+     *
+     * @param array<array-key, mixed> $headers
+     */
+    private static function declaredBodyLength(array $headers): ?int
+    {
+        $declared = null;
+        foreach ($headers as $header) {
+            if (!is_string($header) || preg_match('/^Content-Length:\s*(\d+)\s*$/i', trim($header), $m) !== 1) {
+                continue;
+            }
+            if ($declared !== null) {
+                return null; // duplicate label — trust none of it
+            }
+            $declared = (int) $m[1];
+        }
+
+        return $declared;
+    }
+
+    /**
+     * The loud over-cap verdict (shell-S24, php-dup-finder-shell-025):
+     * refusal carries the ceiling in bytes, names the constant, and
+     * states the whole-refusal contract — the user never has to wonder
+     * whether a truncation happened.
+     *
+     * @param array<array-key, mixed> $headers
+     * @return array{status: int|null, json: null, retryAfter: int|null, refusal: string}
+     */
+    private static function capRefusal(int $cap, array $headers, bool $isHttp, string $observed): array
+    {
+        return [
+            'status'     => $isHttp ? Http::parseStatusCode($headers) : null,
+            'json'       => null,
+            'retryAfter' => self::parseRetryAfter($headers),
+            'refusal'    => sprintf(
+                'Could not fetch release info from GitHub: the reply exceeds the %s-byte metadata'
+                . ' ceiling (UpdateCommand::MAX_BODY_BYTES) — %s. An oversized metadata body is'
+                . ' refused whole; it is never fully read, truncated, or decoded.',
+                number_format($cap, 0, '.', ','),
+                $observed,
+            ),
+        ];
     }
 
     /**
