@@ -842,22 +842,27 @@ final class FileScanner
     }
 
     /**
-     * One walked subject against the watched set (once-S37): directories
-     * take the same '/'-suffixed frame the walk's own verdicts use, so a
-     * pattern that would have pruned the entry — had the walk reached the
-     * exclude verdict — counts as a live pattern. A proven-live source
-     * drops out; the census is a liveness witness, not a counter.
+     * Witness one subject the walk never delivers to an exclude verdict
+     * (shell-S29 / php-dup-finder-shell-030): a symlink pruned by the
+     * containment gate, or a path under a resetting layer that discards
+     * the root list before it is consulted. Every other walked subject
+     * marks its watched patterns inside isExcluded() itself — one matcher
+     * pass for both verdicts. These two cold paths keep the old per-
+     * watched-pattern loop so the typo witnesses stay byte-identical.
+     * Directories take the same '/'-suffixed frame the walk's own verdicts
+     * use, so a pattern that would have pruned the entry — had the walk
+     * reached the exclude verdict — counts as a live pattern. A proven-live
+     * source drops out; the census is a liveness witness, not a counter.
      */
-    private function censusWalk(string $rel, bool $isDir): void
+    private function witnessBypassedSubject(string $rel, bool $isDir): void
     {
         $subject = $isDir ? $rel . '/' : $rel;
         foreach ($this->watchedRecords as $pattern) {
-            $source = $pattern['source'];
-            if (isset($this->watchMatched[$source])) {
+            if (isset($this->watchMatched[$pattern['source']])) {
                 continue;
             }
             if ($this->matchesPattern($pattern, $subject)) {
-                $this->watchMatched[$source] = true;
+                $this->watchMatched[$pattern['source']] = true;
             }
         }
     }
@@ -938,14 +943,19 @@ final class FileScanner
                         return true;
                     }
                     if ($this->watchSources !== []) {
-                        // once-S37: every walked subject is a witness for
-                        // the typo census — in the same frame the walk's
-                        // own verdicts use (directories tested '/'-suffixed).
+                        // once-S37: every walked subject counts toward the
+                        // census gate (an un-walked tree proves nothing).
+                        // shell-S29 fold: the liveness marking itself rides
+                        // the exclude verdicts every surviving subject
+                        // passes through; the prunes below that never reach
+                        // a verdict witness at the prune instead.
                         $this->walkedSubjects++;
-                        $this->censusWalk($rel, $current->isDir());
                     }
                     $escape = $this->escapeReason($current, $rootReal);
                     if ($escape !== null) {
+                        if ($this->watchSources !== []) {
+                            $this->witnessBypassedSubject($rel, $current->isDir());
+                        }
                         $this->noteSkipSymlink($current->getPathname(), $escape);
                         return false;
                     }
@@ -1121,7 +1131,16 @@ final class FileScanner
             }
             $chain[] = $layer;
         }
-        if (!$rootSuppressed && $this->isExcluded($isDir ? $rel . '/' : $rel)) {
+        if ($rootSuppressed) {
+            if ($this->watchSources !== []) {
+                // shell-S29: the reset discards the root list before it is
+                // consulted, so the verdict path never tests its watched
+                // patterns for this subject — witness it here instead, the
+                // frame the old per-entry census used. Everywhere else the
+                // marking rides isExcluded() itself.
+                $this->witnessBypassedSubject($rel, $isDir);
+            }
+        } elseif ($this->isExcluded($isDir ? $rel . '/' : $rel)) {
             return true;
         }
         foreach ($chain as $layer) {
@@ -1279,12 +1298,65 @@ final class FileScanner
         // and patterns compile canonical (see compilePattern), so both
         // sides of every verdict meet in the same separator dialect.
         $subject = PathCanonical::separators($relPath);
+        if ($this->watchSources === []) {
+            // Unarmed (every ConfigLoader gate, every FileWatcher instance,
+            // every stock run): the historical early-return loop, byte-for-
+            // byte — an armed census can only ever be wired to a walk.
+            foreach ($this->patterns as $pattern) {
+                if ($this->matchesPattern($pattern, $subject)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return $this->isExcludedAndWitness($subject);
+    }
+
+    /**
+     * One matcher pass serving both verdicts while the typo census is armed
+     * (shell-S29 / php-dup-finder-shell-030): the ordinary exclude decision,
+     * and the liveness marking the old per-entry censusWalk paid a second
+     * full pass over the watched set for. A pattern that claims the
+     * exclusion marks itself watched-live on the attributed hit; patterns
+     * tested before that hit already gave their own verdict in this same
+     * scan, and unwitnessed watched patterns after it keep a test of their
+     * own — a watched pattern shadowed by a broader earlier rule still
+     * witnesses on the path it matches, because a shadow is not a typo.
+     */
+    private function isExcludedAndWitness(string $subject): bool
+    {
+        $verdict = false;
         foreach ($this->patterns as $pattern) {
+            if (!$verdict) {
+                if ($this->matchesPattern($pattern, $subject)) {
+                    $verdict = true;
+                    $this->markWatchedLive($pattern['source']);
+                }
+                continue;
+            }
+            if (!$this->isUnwitnessed($pattern['source'])) {
+                continue;
+            }
             if ($this->matchesPattern($pattern, $subject)) {
-                return true;
+                $this->markWatchedLive($pattern['source']);
             }
         }
-        return false;
+        return $verdict;
+    }
+
+    /** Arm of the fold: does this source still want a witness (shell-S29)? */
+    private function isUnwitnessed(string $source): bool
+    {
+        return isset($this->watchSources[$source]) && !isset($this->watchMatched[$source]);
+    }
+
+    /** Attribute a matcher hit to the census (shell-S29): live on a hit. */
+    private function markWatchedLive(string $source): void
+    {
+        if (!$this->isUnwitnessed($source)) {
+            return;
+        }
+        $this->watchMatched[$source] = true;
     }
 
     /**

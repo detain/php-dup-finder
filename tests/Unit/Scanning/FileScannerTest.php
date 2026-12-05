@@ -1624,6 +1624,106 @@ final class FileScannerTest extends TestCase
         $this->assertSame([], $scanner->inertWatchPatterns());
     }
 
+    public function testS29ShadowedWatchedPatternStillWitnesses(): void
+    {
+        // shell-S29 fold (php-dup-finder-shell-030): a watched pattern whose
+        // matches are all claimed by a broader EARLIER unwatched pattern is
+        // shadowed, not typo'd — the one pass keeps its witness (the old
+        // separate census gave it one). A naive early-return fold would
+        // wrongly emit 'exclude pattern blocked.php matched no path'.
+        $dir = $this->lockedFileTree();
+        chmod($dir . '/blocked.php', 0644);
+
+        $scanner = new FileScanner(['**/*.php', 'blocked.php'], warnOnSkip: false);
+        $scanner->watchExcludePatterns(['blocked.php']);
+        $files = iterator_to_array($scanner->scan($dir), false);
+
+        $this->assertSame([], $files, 'the broad rule excludes every php path');
+        $this->assertSame([], $scanner->inertWatchPatterns(), 'the shadowed hit still witnesses');
+    }
+
+    public function testS29EscapePrunedSymlinkStillWitnessesCensus(): void
+    {
+        // shell-S29 fold: an entry the containment gate prunes never reaches
+        // the exclude verdict that carries the marking, so the walk's cold
+        // bypass arm witnesses it — the pre-fold per-entry census gave the
+        // same verdicts, and the skip notes keep their exact bytes.
+        $tree = $this->symlinkTree();
+
+        $scanner = new FileScanner(['escape.php', 'broken.php'], warnOnSkip: false);
+        $scanner->watchExcludePatterns(['escape.php', 'broken.php']);
+        $files = iterator_to_array($scanner->scan($tree['root']), false);
+
+        $this->assertNotContains($tree['root'] . '/escape.php', $files);
+        $this->assertNotNull(
+            $this->noteFor($scanner->skipNotes(), '/escape.php (target escapes the scan root)'),
+            'the containment note is untouched by the fold',
+        );
+        $this->assertNotNull(
+            $this->noteFor($scanner->skipNotes(), '/broken.php (target does not resolve)'),
+        );
+        $this->assertSame([], $scanner->inertWatchPatterns(), 'pruned-before-verdict paths still witness');
+    }
+
+    public function testS29ResetSuppressedRootListStillWitnesses(): void
+    {
+        // shell-S29 fold: a resetting layer at the scan root discards the
+        // root list before excludesWalkPath consults it, so the verdict path
+        // cannot mark anyone — the cold bypass arm witnesses instead. The
+        // genuinely inert watched pattern keeps reporting, exactly once,
+        // with the unchanged message.
+        $dir = $this->lockedFileTree();
+        chmod($dir . '/blocked.php', 0644);
+
+        $scanner = new FileScanner(
+            ['read*.php', 'q-inert/**'],
+            warnOnSkip: false,
+            perDirExcludes: [$dir => ['exclude' => ['**/*.php'], 'reset' => true]],
+        );
+        $scanner->watchExcludePatterns(['read*.php', 'q-inert/**']);
+        $files = iterator_to_array($scanner->scan($dir), false);
+
+        $this->assertSame([], $files, 'the resetting layer excludes every php path');
+        $notes = $scanner->inertWatchPatterns();
+        $this->assertSame(
+            ['exclude pattern q-inert/** matched no path in this scan (typo?)'],
+            $notes,
+            'read*.php witnessed through the bypass; the real typo still reports',
+        );
+    }
+
+    public function testS29ArmedCensusCostsNoExtraMatcherPass(): void
+    {
+        // The fold's counting proof via the committed seam: on a tree where
+        // nothing hits, every subject pays exactly one pass over the pattern
+        // list, armed or not. The pre-fold census added a full second pass
+        // per watched pattern — restoring it (or a naive marking that still
+        // sweeps) makes the armed count climb above the unarmed floor.
+        $dir = $this->lockedFileTree();
+        chmod($dir . '/blocked.php', 0644);
+        $subjects = 4; // readable.php, blocked.php, deep/, deep/nested.php
+        $patterns = 2;
+
+        FileScanner::$matcherCalls = 0;
+        FileScanner::$countMatcherCalls = true;
+        try {
+            $armed = new FileScanner(['q1/**', 'q2/**'], warnOnSkip: false);
+            $armed->watchExcludePatterns(['q1/**', 'q2/**']);
+            iterator_to_array($armed->scan($dir), false);
+            $armedCalls = FileScanner::$matcherCalls;
+
+            $plain = new FileScanner(['q1/**', 'q2/**'], warnOnSkip: false);
+            FileScanner::$matcherCalls = 0;
+            iterator_to_array($plain->scan($dir), false);
+            $plainCalls = FileScanner::$matcherCalls;
+        } finally {
+            FileScanner::$countMatcherCalls = false;
+        }
+
+        $this->assertSame($subjects * $patterns, $plainCalls, 'unarmed walk: one pass per subject');
+        $this->assertSame($plainCalls, $armedCalls, 'armed walk costs zero extra matcher calls on no-hit paths');
+    }
+
     public function testS37MissingPathAdmissionExits2BeforePipeline(): void
     {
         // The acceptance shape of once-041 (U-05/QA-M1): /nope used to run
