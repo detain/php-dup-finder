@@ -1006,4 +1006,153 @@ final class TextRunHarvesterTest extends TestCase
         $harvester->harvest($this->bucketCrowd(258));
         $this->assertSame([self::CAP_NOTE, $this->dfSpreadNote(257)], $harvester->notes());
     }
+
+    // ------------------------------------------------------------------
+    // roster-S53 (fixes roster-069): the retired per-pair sort and the
+    // order-encoded int pair ids.
+    // ------------------------------------------------------------------
+
+    /**
+     * roster-S53 seam: pairId() is private static; reflection drives it
+     * in the sampleSeeds()/rankSet() idiom.
+     */
+    private function mintId(int $a, int $b, int $f): int
+    {
+        $seam = new \ReflectionMethod(TextRunHarvester::class, 'pairId');
+        return $seam->invoke(new TextRunHarvester(), $a, $b, $f);
+    }
+
+    /** @return array{0:int, 1:int} */
+    private function splitId(int $id, int $f): array
+    {
+        $seam = new \ReflectionMethod(TextRunHarvester::class, 'splitPairId');
+        return $seam->invoke(new TextRunHarvester(), $id, $f);
+    }
+
+    public function testPairIdRoundTripIsExactAndCollisionFree(): void
+    {
+        // Acceptance-2: every (a, b) over [0,F)×[0,F) decodes back to
+        // itself and the whole grid lands on distinct ids — mixed-radix
+        // injectivity by quotient/remainder mod F. Asserted exhaustively
+        // at the small cells; F=300 is the census (90,000 ids, all
+        // unique) plus corner round-trips so the pin stays light. The
+        // harvester mints rank-low endpoint first — rank-positional, not
+        // numeric — and the two orientations mint different ids by
+        // design; only one is ever created per pair, and the emission
+        // pin below covers that half. A wrong radix (fixed multiplier),
+        // a swapped operand, or drift in splitPairId reddens here.
+        foreach ([2, 8] as $f) {
+            $seen = [];
+            for ($a = 0; $a < $f; $a++) {
+                for ($b = 0; $b < $f; $b++) {
+                    $id = $this->mintId($a, $b, $f);
+                    $this->assertSame([$a, $b], $this->splitId($id, $f), "F={$f}: ({$a},{$b}) round trip");
+                    $seen[$id] = true;
+                }
+            }
+            $this->assertCount($f * $f, $seen, "F={$f}: distinct pairs, distinct ids");
+        }
+        $seen = [];
+        for ($a = 0; $a < 300; $a++) {
+            for ($b = 0; $b < 300; $b++) {
+                $seen[$this->mintId($a, $b, 300)] = true;
+            }
+        }
+        $this->assertCount(90_000, $seen, 'F=300: no two pairs collide on the id');
+        $this->assertSame([299, 0], $this->splitId($this->mintId(299, 0, 300), 300));
+        $this->assertSame([0, 299], $this->splitId($this->mintId(0, 299, 300), 300));
+        $this->assertNotSame($this->mintId(7, 3, 100), $this->mintId(3, 7, 100), 'orientation is honest');
+    }
+
+    public function testPairIdCeilingHoldsForEveryCorpusThatCanExist(): void
+    {
+        // Ceiling math behind pairId()'s docblock, pinned: the radix F
+        // keeps every id a*F+b below F*F, which stays int territory up
+        // to floor(sqrt(PHP_INT_MAX)) = 3,037,000,499 files; one past it
+        // the multiplication overflows to float (the shape a real breach
+        // would take). 3.04 billion live TextFileTokens cannot be a scan
+        // list, so the encoding is unbounded in practice — this pin is
+        // the arithmetic witness, not a runtime guard.
+        $ceiling = (int) sqrt(PHP_INT_MAX);
+        $this->assertSame(3_037_000_499, $ceiling, 'floor(sqrt(PHP_INT_MAX))');
+        $this->assertIsInt($ceiling * $ceiling, 'at the ceiling, F*F stays an int');
+        $this->assertIsFloat(($ceiling + 1) * ($ceiling + 1), 'one past it is float — the bound is real arithmetic');
+    }
+
+    public function testSpreadBandSeedStreamOrderPinsEmissionOrder(): void
+    {
+        // roster-S53 ORDER PIN. The t6 crowd (64 files of one 120-token
+        // template: 116 shared keys per pair, above the seed spread cap)
+        // drives BOTH order channels the retired per-pair sort certified:
+        // WHICH 40 of the 116 stream-sorted keys seed every pair, and
+        // the creation order the extension loop walks (pair ids ride a
+        // FLAT int map — insertion order is creation order; a nested
+        // [$a][$b] regrouping would reorder this exact list). The 40-row
+        // emission order and both note lines are the values a
+        // sort-intact harvest produced at tip c9c5680 — pasted from the
+        // /tmp/r53 treeA differential (zero-golden: expectations from the
+        // OLD behaviour). runMap() sorts rows and hides an order break;
+        // this face cannot. Deleting ksort($byKey), moving the single
+        // sort venue, or a mint that reorders creation reddens here, and
+        // the reverse-input leg re-asserts the S50 content-stability law
+        // at emission order (probe-measured swap-equality).
+        $files  = $this->templateGroup(64, 120, 't6');
+        $h      = new TextRunHarvester();
+        $rows   = $this->runRows($h->harvest($files));
+        $expect = [
+            't600.js:0-120', 't601.js:0-120', 't603.js:0-120', 't604.js:0-120',
+            't606.js:0-120', 't608.js:0-120', 't609.js:0-120', 't611.js:0-120',
+            't612.js:0-120', 't614.js:0-120', 't616.js:0-120', 't617.js:0-120',
+            't619.js:0-120', 't621.js:0-120', 't622.js:0-120', 't624.js:0-120',
+            't625.js:0-120', 't627.js:0-120', 't629.js:0-120', 't630.js:0-120',
+            't632.js:0-120', 't633.js:0-120', 't635.js:0-120', 't637.js:0-120',
+            't638.js:0-120', 't640.js:0-120', 't642.js:0-120', 't643.js:0-120',
+            't645.js:0-120', 't646.js:0-120', 't648.js:0-120', 't650.js:0-120',
+            't651.js:0-120', 't653.js:0-120', 't654.js:0-120', 't656.js:0-120',
+            't658.js:0-120', 't659.js:0-120', 't661.js:0-120', 't663.js:0-120',
+        ];
+        $this->assertSame($expect, $rows);
+        $this->assertSame([$this->dfSpreadNote(116), $this->seedSpreadNote(780)], $h->notes());
+        $h2   = new TextRunHarvester();
+        $rev  = array_reverse($files);
+        $rows2 = $this->runRows($h2->harvest($rev));
+        $this->assertSame($rows, $rows2, 'emission order is content-stable, not input-stable');
+        $this->assertSame($h->notes(), $h2->notes());
+    }
+
+    public function testHeavySweepSpreadPairKeepsRunsAndNotes(): void
+    {
+        // roster-S53 spread-seam pin, pasted from the treeA (sort-intact)
+        // differential: two identical 690-token streams — a 220-token
+        // position-unique template, ten '!'x5 blobs separated by unique
+        // junk, then the template again. The pair shares 221 keys, above
+        // the 40 cap, so the seed list is stream-ORDER sampled: a list
+        // arriving unsorted (or a moved sort venue) shifts the admitted
+        // ranks, and whether the '!!!!!' mass key rides the sample moves
+        // the note census (and, through the seen-anchor walk, the run
+        // story). As measured: the mass key sits OUTSIDE the sampled 40,
+        // the whole agreement lands once per file, and the single
+        // disclosure is the seed-spread note. Swap-invariance re-rides
+        // the S50 law at this shape.
+        $tpl  = array_map(static fn (int $p): string => 'q' . $p, range(0, 219));
+        $junk = [];
+        for ($b = 0; $b < 10; $b++) {
+            $junk = array_merge($junk, array_fill(0, 5, '!'));
+            for ($t = 0; $t < 20; $t++) { $junk[] = 'j' . $b . '_' . $t; }
+        }
+        $profile = LangProfiles::profileFor('x.js');
+        $this->assertNotNull($profile, 'fixture premise: .js has a profile');
+        $tokens = $this->positionedTokens(array_merge($tpl, $junk, $tpl));
+        $files  = [
+            new TextFileTokens('/tmp/hv_a.js', $profile, $tokens),
+            new TextFileTokens('/tmp/hv_b.js', $profile, $tokens),
+        ];
+        $h    = new TextRunHarvester();
+        $rows = $this->runRows($h->harvest($files));
+        $this->assertSame(['hv_a.js:0-690', 'hv_b.js:0-690'], $rows);
+        $this->assertSame([$this->seedSpreadNote(1)], $h->notes());
+        $h2 = new TextRunHarvester();
+        $this->assertSame($rows, $this->runRows($h2->harvest(array_reverse($files))), 'swap-invariant at the spread seam');
+        $this->assertSame($h->notes(), $h2->notes());
+    }
 }

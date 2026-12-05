@@ -36,8 +36,9 @@ use Phpdup\Fingerprint\NgramFingerprint;
  *    is punctuation noise, not a clone.
  *
  * Determinism (roster-S50, fixing roster-055): the harvest is invariant
- * under reordering the input list. Survivors and pair seeds are sorted
- * before iteration, and every pairing takes its A/B role — and its share
+ * under reordering the input list. Survivors are ksorted and the pair
+ * seeds ride that stream (roster-S53 retired the per-pair re-sort), and
+ * every pairing takes its A/B role — and its share
  * of the MAX_PAIRS eviction prefix — from a CONTENT-STABLE file rank
  * (paths compared, ties by input position), never from the index the
  * caller passed. Ranking closes all three order-sensitive channels at
@@ -80,6 +81,21 @@ use Phpdup\Fingerprint\NgramFingerprint;
  * door and at the rank-set seam, and the DEFAULT goldens do not feed the
  * text tier at all (their fixture dirs hold one .php file each, and the
  * tier is opt-in), so the byte-frozen snapshots cannot move with this leg.
+ *
+ * Ids (roster-S53, fixing roster-069): candidate-pair keys are the
+ * order-encoded ints pairId() mints (a*F+b, endpoints in rank order —
+ * injective mod F, bounded by F² ≤ PHP_INT_MAX for any corpus that can
+ * exist), replacing the delimiter-string mint and its explode/(int)
+ * re-parse at the extension door. The per-pair sort() retired with the
+ * re-parse: pass B appends seeds in the one ksorted key stream, a
+ * subsequence of a sorted stream is sorted, and the array-key
+ * comparator ksort runs is the order those values take under a sort
+ * anyway (the numeric-string wrinkle — all-digit xxh64 digests coerce
+ * to int keys the moment they key a map — can reorder the FULL stream
+ * against a bytes-sort, never a pair's list against its own stream;
+ * probe census in reviews/exec/roster-S53.impl.md). The flat int-keyed
+ * pair map iterates in creation order, so extension walks — and the
+ * run emission they seed — keep the exact sequence of the old code.
  */
 final class TextRunHarvester
 {
@@ -257,7 +273,8 @@ final class TextRunHarvester
         // roster-S50: membership is inserted in CONTENT-STABLE file rank
         // (paths compared, ties broken by input position), never in input
         // index order. $byKey's file lists feed pair formation twice over:
-        // the minted "a\x1Fb" id orders its endpoints by rank, so the pair's
+        // the minted pair id (roster-S53: an order-encoded int) orders its
+        // endpoints by rank, so the pair's
         // A/B role — which file sweeps the position cross-product outer,
         // and which prefix of MAX_POSITION_MATCHES budget the sweep visits —
         // is fixed by content, and the MAX_PAIRS eviction prefix keeps only
@@ -301,12 +318,17 @@ final class TextRunHarvester
         // opt-in), and the unit corpora below MAX_DF prove equality.
         // roster-S50's rank/role and eviction-prefix laws ride unchanged:
         // $fl is still rank-ordered (built off $rankOrder above), ids still
-        // mint "ranklow\x1Frankhigh", ksort still fixes the stream.
+        // take rank-low endpoints first (roster-S53 mints the id as an int
+        // instead of a delimited string), ksort still fixes the stream.
         // roster-S48's below-window pre-filter still runs before any of
         // this, so pad buckets never reach the pair budget either.
-        /** @var array<string, int<1, max>> $pairKeyCount  "a\x1Fb" → shared-key total */
+        // roster-S53: the pair-id radix. Endpoints are file indices — list
+        // offsets below count($files) — so a*F+b is injective over minted
+        // pairs and every id stays under F*F ≤ PHP_INT_MAX.
+        $fileCount = count($files);
+        /** @var array<int, int<1, max>> $pairKeyCount  pair id (a*F+b) → shared-key total */
         $pairKeyCount = [];
-        /** @var array<string, list<string>> $pairSeeds  "a\x1Fb" → spread seed list */
+        /** @var array<int, list<string>> $pairSeeds  pair id (a*F+b) → spread seed list */
         $pairSeeds = [];
         $pairCount = 0;
         foreach ($byKey as $key => $fl) {
@@ -322,7 +344,7 @@ final class TextRunHarvester
             $c = count($fl);
             for ($x = 0; $x < $c; $x++) {
                 for ($y = $x + 1; $y < $c; $y++) {
-                    $id = $fl[$x] . "\x1F" . $fl[$y];
+                    $id = self::pairId($fl[$x], $fl[$y], $fileCount);
                     if (!isset($pairKeyCount[$id])) {
                         if ($pairCount >= self::MAX_PAIRS) {
                             $this->notes[] = sprintf(
@@ -342,7 +364,7 @@ final class TextRunHarvester
 
         /** @var array<int, array<int, true>> $spreadRanks  shared-key total → sampled rank set */
         $spreadRanks = [];
-        /** @var array<string, int<0, max>> $pairRank  "a\x1Fb" → keys seen so far in pass B */
+        /** @var array<int, int<0, max>> $pairRank  pair id (a*F+b) → keys seen so far in pass B */
         $pairRank = [];
         foreach ($byKey as $key => $fl) {
             if (count($fl) > self::MAX_SEED_FILES_PER_KEY) {
@@ -351,7 +373,7 @@ final class TextRunHarvester
             $c = count($fl);
             for ($x = 0; $x < $c; $x++) {
                 for ($y = $x + 1; $y < $c; $y++) {
-                    $id = $fl[$x] . "\x1F" . $fl[$y];
+                    $id = self::pairId($fl[$x], $fl[$y], $fileCount);
                     if (!isset($pairSeeds[$id])) {
                         break 3; // pass A stopped creating pairs at this exact stream position
                     }
@@ -378,10 +400,10 @@ final class TextRunHarvester
         /** @var array<int, list<array{0:int, 1:int}>> $intervals  file index → [start, end) */
         $intervals = [];
         foreach ($pairSeeds as $id => $seeds) {
-            [$a, $b] = explode("\x1F", $id);
-            $fa = $files[(int) $a];
-            $fb = $files[(int) $b];
-            $this->extendPair($fa->blanked(), $fb->blanked(), $pos[(int) $a], $pos[(int) $b], $seeds, $intervals, (int) $a, (int) $b);
+            [$a, $b] = self::splitPairId($id, $fileCount);
+            $fa = $files[$a];
+            $fb = $files[$b];
+            $this->extendPair($fa->blanked(), $fb->blanked(), $pos[$a], $pos[$b], $seeds, $intervals, $a, $b);
         }
 
         // roster-S52 (fixes roster-065): the two spread channels disclose
@@ -504,7 +526,20 @@ final class TextRunHarvester
      */
     private function extendPair(array $ta, array $tb, array $pa, array $pb, array $sharedKeys, array &$intervals, int $ia, int $ib): void
     {
-        sort($sharedKeys); // determinism over hash-map order
+        // roster-S53 (fixes roster-069): the sort($sharedKeys) that used to
+        // sit here is deleted — the list arrives already sorted. Pass B
+        // appends in the ksorted key stream above; a subsequence of a
+        // sorted stream is sorted, and the array-key comparator ksort runs
+        // is the same mixed int/string order a value sort takes (that is
+        // why NO SORT_STRING flip was needed: listdiv census 0 under both
+        // flags). The numeric-string wrinkle the retired guard distrusted
+        // is real — all-digit xxh64 digests coerce to int keys when they
+        // first key a map, leading zeros gone, and the FULL stream then
+        // orders them differently from a bytes-sort — but it moves stream-
+        // vs-bytes, never a pair's own list vs the stream it was appended
+        // from. Probe: 204,751/204,751 pair lists unchanged by sort across
+        // the corpora table in reviews/exec/roster-S53.impl.md; the one
+        // sort venue stays ksort($byKey) at formation.
         $seeds = $this->sample($sharedKeys, self::MAX_SEEDS_PER_PAIR);
         $ca    = count($ta);
         $cb    = count($tb);
@@ -702,6 +737,43 @@ final class TextRunHarvester
             $set[self::spreadIndex($k, $total, $cap)] = true;
         }
         return $set;
+    }
+
+    /**
+     * Order-encoded candidate-pair id (roster-S53, fixing roster-069):
+     * the mixed-radix int a*F+b over the two file indices, replacing the
+     * old delimiter-string mint. Collision-free by construction: the
+     * endpoints live in [0, F) (list offsets of the harvest input), so
+     * quotient and remainder mod F recover them uniquely, and every id
+     * stays below F*F. Ceiling math: the largest id is F²−1, inside
+     * PHP_INT_MAX while F ≤ floor(sqrt(PHP_INT_MAX)) = 3,037,000,499 —
+     * far more live TextFileTokens than any addressable scan builds.
+     * Endpoints carry RANK order, not numeric order (rank-low first; its
+     * index may stand higher); the encoding assumes nothing about their
+     * relative values. The flat int-keyed pair map iterates in INSERTION
+     * order — the creation order the extension loop must keep; a nested
+     * [$a][$b] shape would regroup pairs by first endpoint and is
+     * deliberately NOT used.
+     *
+     * @param int<0, max> $a  rank-low file index
+     * @param int<0, max> $b  rank-high file index
+     * @param int<0, max> $f  radix: count($files) of the harvest input
+     */
+    private static function pairId(int $a, int $b, int $f): int
+    {
+        return $a * $f + $b;
+    }
+
+    /**
+     * The inverse of pairId(): [$a, $b] file indices decoded from a flat
+     * id via intdiv + remainder — no string round-trip.
+     *
+     * @return array{0: int, 1: int}
+     */
+    private static function splitPairId(int $id, int $f): array
+    {
+        $a = intdiv($id, $f);
+        return [$a, $id - $a * $f];
     }
 
     /**
