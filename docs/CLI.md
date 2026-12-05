@@ -887,9 +887,11 @@ EXCEPTIONS AND EXTRA LAYERS (the complete list — no others):
                     the caller's roots prints a `phpdup: warning:` load
                     note naming both sides. No profile carries `paths`;
                     a per-directory `.phpdup.json` may not either; an
-                    `analyze` left without roots by BOTH argv and the
-                    file is refused at the CLI door (exit 2, with
-                    `--validate-config` excepted).
+                    `analyze` invoked with NO CLI roots is refused at
+                    the door (exit 2) before the config file is read —
+                    a file's `paths` REPLACES the roots you pass, it
+                    cannot stand in for roots you omit (only
+                    `--validate-config` is excepted).
 
     exclude:        never a replacement. Every layer APPENDS: the live
                     list is stock defaults + profile globs + config-file
