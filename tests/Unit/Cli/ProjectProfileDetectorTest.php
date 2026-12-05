@@ -5,6 +5,7 @@ namespace Phpdup\Tests\Unit\Cli;
 
 use PHPUnit\Framework\TestCase;
 use Phpdup\Cli\Command;
+use Phpdup\Cli\ComposerJsonReader;
 use Phpdup\Cli\ProfileRegistry;
 use Phpdup\Cli\ProjectProfileDetector;
 
@@ -274,6 +275,58 @@ final class ProjectProfileDetectorTest extends TestCase
             'require' => ['detain/myadmin' => 'dev-master', 'detain/db_abstraction' => 'dev-master'],
         ])]);
         $this->assertSame('db-aware-myadmin-orm', (new ProjectProfileDetector())->detect([$root]));
+    }
+
+    /**
+     * shell-S41 (php-dup-finder-shell-042): the root composer.json is read and
+     * decoded AT MOST ONCE per detectIn() call; all 29 db-aware probes are
+     * flip-lookups into the prepared key set. The injected ComposerJsonReader
+     * counts real file_get_contents calls, pinning the CALL-scope discipline
+     * structurally: an instance-wide or static memo would collapse the
+     * two-root case to one read and redden the second assertion.
+     */
+    public function testComposerRootDecodedOncePerDetectCall(): void
+    {
+        $reader = new ComposerJsonReader();
+        $detector = new ProjectProfileDetector($reader);
+
+        $require = [];
+        foreach (range(1, 60) as $i) {
+            $require["acme{$i}/pkg{$i}"] = '^1.0';
+        }
+        $rootA = $this->mkproject(['composer.json' => json_encode([
+            'require' => $require,
+            'require-dev' => ['dev/fake' => '^1.0'],
+        ])]);
+        $this->assertSame('generic', $detector->detectIn($rootA), 'a 60-candidate full-roster walk still answers generic');
+        $this->assertSame(1, $reader->readCount(), 'the full 29-probe roster is one read, not 36 candidate probes');
+
+        $rootB = $this->mkproject(['composer.json' => json_encode(['require-dev' => ['cycle/orm' => '^3.0']])]);
+        $this->assertSame('db-aware-cycle', $detector->detectIn($rootB), 'require-dev keys ride the same prepared set');
+        $this->assertSame(2, $reader->readCount(), 'a second root re-reads: per-call cache, never instance/static memo');
+
+        $shortReader = new ComposerJsonReader();
+        $rootC = $this->mkproject([
+            'artisan' => '#!/usr/bin/env php',
+            'composer.json' => json_encode(['require' => ['laravel/framework' => '^11.0']]),
+        ]);
+        $this->assertSame('laravel', (new ProjectProfileDetector($shortReader))->detectIn($rootC));
+        $this->assertSame(0, $shortReader->readCount(), 'a marker hit short-circuits before any composer read');
+
+        $absentReader = new ComposerJsonReader();
+        $rootD = $this->mkproject([]);
+        $this->assertNull((new ProjectProfileDetector($absentReader))->detectIn($rootD));
+        $this->assertSame(0, $absentReader->readCount(), 'an absent composer.json is never read');
+
+        $badReader = new ComposerJsonReader();
+        $rootE = $this->mkproject(['composer.json' => '{"require": [oops']);
+        $this->assertSame('generic', (new ProjectProfileDetector($badReader))->detectIn($rootE), 'malformed body keeps the no-match -> generic answer');
+        $this->assertSame(1, $badReader->readCount(), 'a malformed body rides the same single read');
+
+        $scalarReader = new ComposerJsonReader();
+        $rootF = $this->mkproject(['composer.json' => json_encode(['require' => 'not-an-array'])]);
+        $this->assertSame('generic', (new ProjectProfileDetector($scalarReader))->detectIn($rootF), 'a scalar require section matches nothing, exactly as today\'s isset-on-string arm did');
+        $this->assertSame(1, $scalarReader->readCount());
     }
 
     /**

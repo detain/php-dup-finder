@@ -15,6 +15,10 @@ namespace Phpdup\Cli;
  * illuminate/database, detain/myadmin before detain/db_abstraction).
  * Returns 'generic' as the fallback so callers can always rely on a
  * non-null profile name.
+ *
+ * The root composer.json is read and decoded AT MOST ONCE per detectIn()
+ * call (shell-S41): every db-aware probe is a flip-lookup into that
+ * prepared require-key set, never a re-read of the file.
  */
 final class ProjectProfileDetector
 {
@@ -58,6 +62,16 @@ final class ProjectProfileDetector
     ];
 
     /**
+     * @param ComposerJsonReader $composerReader filesystem seam (shell-S41): injected in tests to
+     *                                            count real composer.json reads; the default
+     *                                            performs plain filesystem reads (zero behaviour change).
+     */
+    public function __construct(
+        private readonly ComposerJsonReader $composerReader = new ComposerJsonReader(),
+    ) {
+    }
+
+    /**
      * @param list<string> $paths
      */
     public function detect(array $paths): string
@@ -92,91 +106,94 @@ final class ProjectProfileDetector
         if ($this->dirExists($root, ['include/Orm', 'vendor/detain/db_abstraction'])) {
             return 'myadmin';
         }
-        if ($this->hasComposerPackage($root, 'laravel/framework')) {
+        // shell-S41: read+decode the root's composer.json AT MOST ONCE per call;
+        // every db-aware probe below is a flip-lookup into this prepared set.
+        $composerKeys = self::requireKeys($this->composerReader->read($root));
+        if (self::hasPackage($composerKeys, 'laravel/framework')) {
             return 'db-aware-laravel';
         }
-        if ($this->hasComposerPackage($root, 'illuminate/database')) {
+        if (self::hasPackage($composerKeys, 'illuminate/database')) {
             return 'db-aware-illuminate';
         }
-        if ($this->hasComposerPackage($root, 'aura/sql')) {
+        if (self::hasPackage($composerKeys, 'aura/sql')) {
             return 'db-aware-aura';
         }
-        if ($this->hasComposerPackage($root, 'atlasphp/atlas-pdo')) {
+        if (self::hasPackage($composerKeys, 'atlasphp/atlas-pdo')) {
             return 'db-aware-atlas';
         }
-        if ($this->hasComposerPackage($root, 'josh/aspantier-easy-db')) {
+        if (self::hasPackage($composerKeys, 'josh/aspantier-easy-db')) {
             return 'db-aware-easydb';
         }
-        if ($this->hasComposerPackage($root, 'dibi/dibi')) {
+        if (self::hasPackage($composerKeys, 'dibi/dibi')) {
             return 'db-aware-dibi';
         }
-        if ($this->hasComposerPackage($root, 'usmanhalalit/pixie')) {
+        if (self::hasPackage($composerKeys, 'usmanhalalit/pixie')) {
             return 'db-aware-pixie';
         }
-        if ($this->hasComposerPackage($root, 'doctrine/orm') || $this->hasComposerPackage($root, 'doctrine/doctrine-bundle')) {
+        if (self::hasPackage($composerKeys, 'doctrine/orm') || self::hasPackage($composerKeys, 'doctrine/doctrine-bundle')) {
             return 'db-aware-doctrine';
         }
-        if ($this->hasComposerPackage($root, 'cycle/orm')) {
+        if (self::hasPackage($composerKeys, 'cycle/orm')) {
             return 'db-aware-cycle';
         }
-        if ($this->hasComposerPackage($root, 'propel/propel') || $this->hasComposerPackage($root, 'propelorm/propel')) {
+        if (self::hasPackage($composerKeys, 'propel/propel') || self::hasPackage($composerKeys, 'propelorm/propel')) {
             return 'db-aware-propel';
         }
-        if ($this->hasComposerPackage($root, 'gabordemooij/redbean')) {
+        if (self::hasPackage($composerKeys, 'gabordemooij/redbean')) {
             return 'db-aware-redbean';
         }
-        if ($this->hasComposerPackage($root, 'cakephp/orm')) {
+        if (self::hasPackage($composerKeys, 'cakephp/orm')) {
             return 'db-aware-cake';
         }
-        if ($this->hasComposerPackage($root, 'codeigniter4/framework')) {
+        if (self::hasPackage($composerKeys, 'codeigniter4/framework')) {
             return 'db-aware-codeigniter';
         }
-        if ($this->hasComposerPackage($root, 'laminas/laminas-db') || $this->hasComposerPackage($root, 'zendframework/zend-db')) {
+        if (self::hasPackage($composerKeys, 'laminas/laminas-db') || self::hasPackage($composerKeys, 'zendframework/zend-db')) {
             return 'db-aware-laminas';
         }
-        if ($this->hasComposerPackage($root, 'yiisoft/yii2') || $this->hasComposerPackage($root, 'yiisoft/db')) {
+        if (self::hasPackage($composerKeys, 'yiisoft/yii2') || self::hasPackage($composerKeys, 'yiisoft/db')) {
             return 'db-aware-yii';
         }
-        if ($this->hasComposerPackage($root, 'detain/myadmin')) {
+        if (self::hasPackage($composerKeys, 'detain/myadmin')) {
             return 'db-aware-myadmin-orm';
         }
-        if ($this->hasComposerPackage($root, 'detain/db_abstraction')) {
+        if (self::hasPackage($composerKeys, 'detain/db_abstraction')) {
             return 'db-aware-myadmin';
         }
-        if ($this->hasComposerPackage($root, 'catfan/medoo')) {
+        if (self::hasPackage($composerKeys, 'catfan/medoo')) {
             return 'db-aware-medoo';
         }
-        if ($this->hasComposerPackage($root, 'php-activerecord/php-activerecord')) {
+        if (self::hasPackage($composerKeys, 'php-activerecord/php-activerecord')) {
             return 'db-aware-phpactiverecord';
         }
-        if ($this->hasComposerPackage($root, 'topthink/think-orm')) {
+        if (self::hasPackage($composerKeys, 'topthink/think-orm')) {
             return 'db-aware-thinkorm';
         }
-        if ($this->hasComposerPackage($root, 'predis/predis') || $this->hasComposerPackage($root, 'colinmollenhour/credis') || $this->hasComposerPackage($root, 'phpredis/phpredis')) {
+        if (self::hasPackage($composerKeys, 'predis/predis') || self::hasPackage($composerKeys, 'colinmollenhour/credis') || self::hasPackage($composerKeys, 'phpredis/phpredis')) {
             return 'db-aware-redis';
         }
-        if ($this->hasComposerPackage($root, 'mongodb/mongodb')) {
+        if (self::hasPackage($composerKeys, 'mongodb/mongodb')) {
             return 'db-aware-mongodb';
         }
-        if ($this->hasComposerPackage($root, 'elasticsearch/elasticsearch')) {
+        if (self::hasPackage($composerKeys, 'elasticsearch/elasticsearch')) {
             return 'db-aware-elasticsearch';
         }
-        if ($this->hasComposerPackage($root, 'laudis/neo4j-php-client')) {
+        if (self::hasPackage($composerKeys, 'laudis/neo4j-php-client')) {
             return 'db-aware-neo4j';
         }
-        if ($this->hasComposerPackage($root, 'influxdata/influxdb-client-php')) {
+        if (self::hasPackage($composerKeys, 'influxdata/influxdb-client-php')) {
             return 'db-aware-influxdb';
         }
-        if ($this->hasComposerPackage($root, 'doctrine/couchdb-odm')) {
+        if (self::hasPackage($composerKeys, 'doctrine/couchdb-odm')) {
             return 'db-aware-couchdb';
         }
-        if ($this->hasComposerPackage($root, 'couchbase/couchbase')) {
+        if (self::hasPackage($composerKeys, 'couchbase/couchbase')) {
             return 'db-aware-couchbase';
         }
-        if ($this->hasComposerPackage($root, 'j4mie/idiorm') || $this->hasComposerPackage($root, 'paris/paris')) {
+        if (self::hasPackage($composerKeys, 'j4mie/idiorm') || self::hasPackage($composerKeys, 'paris/paris')) {
             return 'db-aware-idiorm';
         }
-        if ($this->hasComposerPackage($root, 'phalcon/cphalcon')) {
+        if (self::hasPackage($composerKeys, 'phalcon/cphalcon')) {
             return 'db-aware-phalcon';
         }
         if ($this->any($root, ['composer.json'])) {
@@ -207,23 +224,47 @@ final class ProjectProfileDetector
         return false;
     }
 
-    private function hasComposerPackage(string $root, string $package): bool
+    /**
+     * Flip-lookup probe against the per-call prepared require-key set.
+     *
+     * @param array<string, true> $composerKeys
+     */
+    private static function hasPackage(array $composerKeys, string $package): bool
     {
-        $composerFile = $root . DIRECTORY_SEPARATOR . 'composer.json';
-        if (!is_file($composerFile)) {
-            return false;
-        }
-        $content = file_get_contents($composerFile);
-        if ($content === false) {
-            return false;
+        return isset($composerKeys[$package]);
+    }
+
+    /**
+     * Decode composer.json bytes into the union of the require and
+     * require-dev package keys. An absent/unreadable file, an undecodable
+     * body, and a non-array require section all answer with keys that match
+     * nothing — the exact per-candidate "no match" semantics the pre-shell-S41
+     * hasComposerPackage() showed on every one of its 36 call sites.
+     *
+     * @return array<string, true>
+     */
+    private static function requireKeys(?string $content): array
+    {
+        if ($content === null) {
+            return [];
         }
         $data = json_decode($content, true);
         if (!is_array($data)) {
-            return false;
+            return [];
         }
-        $require = $data['require'] ?? [];
-        $requireDev = $data['require-dev'] ?? [];
-        return isset($require[$package]) || isset($requireDev[$package]);
+        $keys = [];
+        foreach (['require', 'require-dev'] as $section) {
+            $declared = $data[$section] ?? [];
+            if (!is_array($declared)) {
+                continue;
+            }
+            foreach (array_keys($declared) as $name) {
+                if (is_string($name)) {
+                    $keys[$name] = true;
+                }
+            }
+        }
+        return $keys;
     }
 
     /** @return list<string> */
