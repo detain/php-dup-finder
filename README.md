@@ -20,8 +20,13 @@ and a suggested function name — ready to drop into a refactor.
 
 ![phpdup CLI scanning a fixture corpus](docs/media/cli-basic.gif)
 
-A run on `tests/Fixtures` returns its top 2 clusters by impact. Each
-cluster's "Suggested abstraction" box is the function signature
+The GIF above is a deliberately capped demo — `--limit=2` over
+`tests/Fixtures` — so it shows two clusters. A real run is bigger: a
+self-scan of phpdup's own tree, `bin/phpdup analyze src`, ends with
+`238 files · 7472 blocks · 96 clusters · 5875 duplicated lines ·
+4116 total impact`, its largest cluster an EXACT match on 56 members
+(impact 159), and the CLI prints the top 50 by impact (`--limit`).
+Each cluster's "Suggested abstraction" box is the function signature
 phpdup is recommending you extract; the "Holes" table lists every
 parameter with its inferred type and the values observed across cluster
 members. Compare with classic copy/paste detectors that only highlight
