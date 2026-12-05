@@ -566,7 +566,7 @@ final class ReportIndex
 
         $truncated = false;
         if (count($projected) > self::MAX_CLUSTERS_PER_JOB) {
-            usort($projected, static fn(array $a, array $b): int => self::cmpFloat($b['impact'] ?? null, $a['impact'] ?? null));
+            usort($projected, static fn(array $a, array $b): int => self::cmpFloat($a['impact'] ?? null, $b['impact'] ?? null));
             $projected = array_slice($projected, 0, self::MAX_CLUSTERS_PER_JOB);
             $truncated = true;
         }
@@ -595,10 +595,13 @@ final class ReportIndex
     }
 
     /**
-     * Impact order for the cap trim: nulls sort last (lowest), numbers
-     * and numeric strings compare as floats; non-numeric values are
-     * equal for this purpose (order among them is stable via usort's
-     * stable behaviour in PHP 8).
+     * Impact order for the cap trim (the head survives the slice, the
+     * tail is trimmed): numeric impacts sort descending so the smallest
+     * numbers sit nearest the cut, and nulls sort last (lowest) — a
+     * cluster row missing impact is trimmed before any numeric-impact
+     * row. Numbers and numeric strings compare as floats; non-numeric
+     * values are equal for this purpose (order among them is stable via
+     * usort's stable behaviour in PHP 8).
      */
     private static function cmpFloat(mixed $a, mixed $b): int
     {
@@ -617,7 +620,7 @@ final class ReportIndex
             return -1;
         }
 
-        return $fa <=> $fb;
+        return $fb <=> $fa;
     }
 
     /**

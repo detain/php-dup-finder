@@ -6,6 +6,7 @@ namespace Phpdup\Tests\Unit\Server;
 use Phpdup\Server\JobQueue;
 use Phpdup\Server\ReportIndex;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 
 /**
  * Projection, retention bounds and query helpers of the 8.3 index
@@ -405,6 +406,103 @@ final class ReportIndexTest extends TestCase
         $keptIds = array_column($projection['clusters'], 'id');
         $this->assertNotContains('c-0', $keptIds, 'lowest-impact cluster trimmed');
         $this->assertContains('c-' . (ReportIndex::MAX_CLUSTERS_PER_JOB + 4), $keptIds, 'highest-impact cluster kept');
+    }
+
+    /**
+     * shell-036 pin: the cap trim's stated contract is "nulls sort last
+     * (lowest)" — a cluster row missing impact is trimmed BEFORE any
+     * numeric-impact row. Four null-impact clusters ride among 5003
+     * numeric ones (impacts 1.0 .. 5003.0); with the cap at 5000 the
+     * seven trimmed rows must be exactly {the four nulls, c-1..c-3},
+     * and survivors must be numeric-first in descending impact order.
+     * The comparator's arg-order bug (cmpFloat called reversed but
+     * internally ascending-null-last, landing nulls at the kept head)
+     * is what this fixture holds shut.
+     */
+    public function testClusterCapTrimEvictsNullImpactBeforeNumericTail(): void
+    {
+        $index = $this->indexed();
+        $clusters = [];
+        for ($i = 1; $i <= ReportIndex::MAX_CLUSTERS_PER_JOB + 3; $i++) {
+            $clusters[] = self::cluster(
+                'c-' . $i,
+                [self::member('src/f' . $i . '.php', 1, 2, 'h')],
+                ['impact' => $i * 1.0]
+            );
+        }
+
+        // Splice the null-impact rows through the input order so the
+        // assertion cannot pass by accident of fixture position; usort
+        // replaces order entirely, but mixing the input keeps the
+        // fixture honest about what it pins.
+        $nullClusters = [];
+        foreach ([1, 2, 3, 4] as $n) {
+            $nullClusters[] = self::cluster(
+                'n-' . $n,
+                [self::member('src/null' . $n . '.php', 1, 2, 'h')],
+                ['impact' => null]
+            );
+        }
+        foreach ([3, 1500, 3000, count($clusters) - 1] as $slot => $position) {
+            array_splice($clusters, $position, 0, [$nullClusters[$slot]]);
+        }
+
+        $index->retain('mix', self::report($clusters));
+
+        $projection = $index->projection('mix');
+        $this->assertSame(ReportIndex::MAX_CLUSTERS_PER_JOB + 7, $projection['meta']['clusters_total']);
+        $this->assertSame(ReportIndex::MAX_CLUSTERS_PER_JOB, $projection['meta']['retained']);
+        $this->assertTrue($projection['meta']['truncated']);
+
+        $keptIds = array_column($projection['clusters'], 'id');
+
+        // Every null-impact row is in the trim tail — none survives.
+        foreach (['n-1', 'n-2', 'n-3', 'n-4'] as $nullId) {
+            $this->assertNotContains($nullId, $keptIds, 'null-impact row trimmed before any numeric row');
+        }
+
+        // The seven evictions are exactly the four nulls plus the three
+        // lowest numerics; impact-4.0 is the floor of the survivors.
+        $this->assertNotContains('c-1', $keptIds);
+        $this->assertNotContains('c-2', $keptIds);
+        $this->assertNotContains('c-3', $keptIds);
+        $this->assertContains('c-4', $keptIds, 'lowest surviving impact is numeric (4.0)');
+        $this->assertContains('c-' . (ReportIndex::MAX_CLUSTERS_PER_JOB + 3), $keptIds, 'highest-impact cluster kept');
+
+        // Survivors are numeric-first in full descending impact order.
+        $expected = [];
+        for ($i = ReportIndex::MAX_CLUSTERS_PER_JOB + 3; $i >= 4; $i--) {
+            $expected[] = 'c-' . $i;
+        }
+        $this->assertSame($expected, $keptIds, 'survivor order is numeric rows, descending impact');
+    }
+
+    /**
+     * Direct cmpFloat unit coverage of the null ordering the docblock
+     * contract promises (private static; reached via reflection per the
+     * family's existing no-seam posture).
+     */
+    public function testCmpFloatOrdersNullsLastDescendingNumericsFirst(): void
+    {
+        $cmp = new ReflectionMethod(ReportIndex::class, 'cmpFloat');
+
+        // Null vs numeric: null sorts last (lowest) in the trim order.
+        $this->assertSame(-1, $cmp->invoke(null, 5.0, null), 'numeric precedes null');
+        $this->assertSame(1, $cmp->invoke(null, null, 5.0), 'null follows numeric');
+        $this->assertSame(0, $cmp->invoke(null, null, null), 'nulls compare equal');
+
+        // Numeric vs numeric: descending — higher impact sorts first.
+        $this->assertSame(-1, $cmp->invoke(null, 7.0, 2.0));
+        $this->assertSame(1, $cmp->invoke(null, 2.0, 7.0));
+        $this->assertSame(0, $cmp->invoke(null, 4.0, 4.0));
+
+        // Numeric strings compare as floats.
+        $this->assertSame(-1, $cmp->invoke(null, '10.5', '9'));
+        $this->assertSame(1, $cmp->invoke(null, 9, '10.5'));
+
+        // Non-numeric values are equal for this purpose.
+        $this->assertSame(0, $cmp->invoke(null, 'abc', 'def'));
+        $this->assertSame(0, $cmp->invoke(null, null, 'abc'));
     }
 
     public function testGarbagePayloadShapesDegradeToEmptyProjection(): void
