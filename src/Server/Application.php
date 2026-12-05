@@ -461,7 +461,17 @@ final class Application
     private const CHANNEL_NONE  = 'none';  // no channel for this job (seamed/dev posture)
 
     /**
-     * Dispatch a single HTTP request to the appropriate route handler.
+     * Public wire entry (once-S195, php-dup-finder-once-222): dispatch one
+     * request through the route table, then stamp
+     * `X-Content-Type-Options: nosniff` on EVERY response that leaves this
+     * application — JSON routes, the readiness plain legs, the bearer 401
+     * and the header-optional MCP 202 alike. One choke point means no
+     * future route can omit the header by construction; the MCP 202 leg
+     * still carries no Content-Type claim (McpToolSurfaceTest's
+     * array-not-has-key pin is untouched — nosniff is not a content type).
+     * ServeCommand's own pre-body transport refusals (413/400/431 frames
+     * it mints before the Application is ever consulted) stay outside this
+     * surface, per the step's lock.
      *
      * @param string               $method  HTTP method (GET/POST/…).
      * @param string               $path    Request path (no query string).
@@ -476,6 +486,33 @@ final class Application
      * @return array{status:int, headers: array<string,string>, body: string}
      */
     public function handle(
+        string $method,
+        string $path,
+        string $body,
+        array $headers = [],
+        ?string $peerAddress = null
+    ): array {
+        $response = $this->route($method, $path, $body, $headers, $peerAddress);
+        $response['headers']['X-Content-Type-Options'] = 'nosniff';
+
+        return $response;
+    }
+
+    /**
+     * Dispatch a single HTTP request to the appropriate route handler.
+     * once-S195: extracted from the old handle() body verbatim — the
+     * bearer/trust doors, every route and both MCP literals below are the
+     * S18/S91-era arms, unmoved; handle() now owns only the stamp.
+     *
+     * @param string               $method  HTTP method (GET/POST/…).
+     * @param string               $path    Request path (no query string).
+     * @param string               $body    Raw request body.
+     * @param array<string,string> $headers Request headers (lowercase keys).
+     * @param string|null          $peerAddress TCP peer name for the once-S164
+     *                                      proxy attestation.
+     * @return array{status:int, headers: array<string,string>, body: string}
+     */
+    private function route(
         string $method,
         string $path,
         string $body,

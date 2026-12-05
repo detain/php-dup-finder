@@ -65,6 +65,36 @@ final class ApplicationTest extends TestCase
         $this->assertSame('ok', $response['body']);
     }
 
+    /**
+     * once-S195 (php-dup-finder-once-222, TPL-06 acceptance): the nosniff
+     * stamp rides EVERY Application response, asserted on each distinct
+     * response shape the route table can produce — the bearer-refused 401
+     * plain leg, the readiness 200, the unknown-route JSON 404 and the
+     * malformed-body JSON 400. ServeCommand echoes the headers array
+     * verbatim onto the wire (its render loop is a foreach), so an array
+     * pin at this level is a wire pin.
+     */
+    public function testEveryServeResponseCarriesXContentTypeOptionsNosniff(): void
+    {
+        $guarded = new Application(new JobQueue(), '/tmp', 'secret-token');
+        $refused = $guarded->handle('GET', '/healthz', '', []);
+        $this->assertSame(401, $refused['status']);
+        $this->assertSame('nosniff', $refused['headers']['X-Content-Type-Options'], 'even the 401 door refuses sniffing');
+
+        $admitted = $guarded->handle('GET', '/healthz', '', ['authorization' => 'Bearer secret-token']);
+        $this->assertSame(200, $admitted['status']);
+        $this->assertSame('nosniff', $admitted['headers']['X-Content-Type-Options']);
+
+        $app = new Application();
+        $missing = $app->handle('GET', '/definitely-not-a-route', '', []);
+        $this->assertSame(404, $missing['status']);
+        $this->assertSame('nosniff', $missing['headers']['X-Content-Type-Options'], 'the JSON error leg carries it too');
+
+        $broken = $app->handle('POST', '/analyze', '{', ['content-type' => 'application/json']);
+        $this->assertSame(400, $broken['status']);
+        $this->assertSame('nosniff', $broken['headers']['X-Content-Type-Options']);
+    }
+
     public function testPathTraversalRejected(): void
     {
         $app = new Application(

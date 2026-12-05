@@ -196,6 +196,25 @@ final class HtmlReporter
     private static ?array $keywordFlip = null;
 
     /**
+     * once-S195 (php-dup-finder-once-222): the CSP every report page ships
+     * as a &lt;meta&gt;, emitted before any subresource so it governs the
+     * whole document. The body left the directive shape open, so this is
+     * the minimal policy that ENFORCES without breaking the report's own
+     * surface: `default-src 'self'` confines script/style fetches to the
+     * report directory (style.css + app.js — the only references a page
+     * carries) and starves any injected remote load; `style-src 'self'
+     * 'unsafe-inline'` additionally admits the minimap bars' inline
+     * style="height:…px" attributes (renderMinimap), which the report
+     * cannot drop without flattening the chart. Scripts need NO inline
+     * exception: a page carries exactly one &lt;script&gt; tag and it is
+     * the static app.js loader (frame-counted by the frame-danger test).
+     */
+    private static function cspMeta(): string
+    {
+        return '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; style-src \'self\' \'unsafe-inline\'">';
+    }
+
+    /**
      * @param int $writeBatchSize cluster pages held in the render batch
      *                            before a flush; 1 is the streaming writer
      *                            (each page written as it renders).
@@ -349,7 +368,7 @@ final class HtmlReporter
         ob_start();
         ?><!doctype html>
 <html lang="en"><head>
-<meta charset="utf-8"><title>phpdup report</title>
+<meta charset="utf-8"><?= self::cspMeta() ?><title>phpdup report</title>
 <link rel="stylesheet" href="style.css">
 </head><body>
 <header><h1>phpdup duplicate-logic report</h1>
@@ -534,7 +553,7 @@ final class HtmlReporter
         ob_start();
         ?><!doctype html>
 <html lang="en"><head>
-<meta charset="utf-8"><title>phpdup cluster #<?= $num ?></title>
+<meta charset="utf-8"><?= self::cspMeta() ?><title>phpdup cluster #<?= $num ?></title>
 <link rel="stylesheet" href="style.css">
 </head><body>
 <header>
@@ -1034,7 +1053,18 @@ final class HtmlReporter
         if (!raw) return;
         const data = JSON.parse(raw);
         Object.entries(data).forEach(([placeholder, fields]) => {
-          const row = table.querySelector('tr[data-hole="' + placeholder + '"]');
+          // once-S195 (php-dup-finder-once-221, TPL-04): the key is parsed
+          // from stored bytes — it NEVER rides a selector string, where a
+          // crafted double-quote would escape the [data-hole="…"] attribute
+          // match and hand the attacker the selector grammar. Identity is
+          // settled by dataset equality against the very rows persist()
+          // wrote, so the comparison is byte-exact and injection-free.
+          let row = null;
+          table.querySelectorAll('tbody tr[data-hole]').forEach(candidate => {
+            if (candidate.dataset.hole === placeholder) {
+              row = candidate;
+            }
+          });
           if (!row) return;
           if (fields.suggestedName !== undefined) {
             row.querySelector('input.hole-name').value = fields.suggestedName;

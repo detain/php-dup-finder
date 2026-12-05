@@ -629,6 +629,101 @@ final class HtmlReporterTest extends TestCase
     }
 
     /**
+     * once-S195 (php-dup-finder-once-222, TPL-06 report-side leg): every
+     * page kind ships the CSP meta exactly once, inside the head and
+     * BEFORE both subresource references — a meta CSP placed after a
+     * subresource governs nothing. The policy string is pinned verbatim
+     * (r1 of once-S195) so any future directive change is a deliberate,
+     * reviewed edit of this assertion, not a silent drift of the reporter.
+     */
+    public function testCspMetaPrecedesSubresourcesOnEveryPageKind(): void
+    {
+        $root = sys_get_temp_dir() . '/phpdup-html-csp-' . uniqid();
+        mkdir($root, 0o775, true);
+        try {
+            $stmts = (new AstParser())->parseCode("<?php\nfunction m()\n{\n    return 1;\n}\n");
+            $a = new Block(file: $root . '/a.php', range: new LineRange(2, 4), kind: 'function', namespace: null, class: null, name: 'm', ast: $stmts[0]);
+            $b = new Block(file: $root . '/b.php', range: new LineRange(2, 4), kind: 'function', namespace: null, class: null, name: 'm', ast: $stmts[0]);
+            file_put_contents($root . '/a.php', "<?php\nfunction m()\n{\n    return 1;\n}\n");
+            file_put_contents($root . '/b.php', "<?php\nfunction m()\n{\n    return 2;\n}\n");
+
+            $cluster         = new Cluster('F1', [$a, $b], 1.0, false);
+            $cluster->holes  = [new Hole('$__P0', 'literal', ['x', 'y'], true)];
+            $report = new Report(
+                files: 2, blocks: 2, parseErrors: 0,
+                clusters: [$cluster], config: Config::defaults([$root]),
+            );
+
+            $dir = $root . '/out';
+            (new HtmlReporter())->writeTo($report, $dir);
+
+            $needle = '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; style-src \'self\' \'unsafe-inline\'">';
+            foreach (['index.html', 'cluster-001.html'] as $page) {
+                $html = (string)file_get_contents($dir . '/' . $page);
+                $this->assertSame(1, substr_count($html, $needle), $page . ': CSP meta count drifted');
+                $needleAt = strpos($html, $needle);
+                $linkAt   = strpos($html, '<link rel="stylesheet" href="style.css">');
+                $jsAt     = strpos($html, '<script src="app.js"></script>');
+                $this->assertIsInt($linkAt, $page . ': stylesheet loader vanished');
+                $this->assertIsInt($jsAt, $page . ': app.js loader vanished');
+                $this->assertLessThan($linkAt, $needleAt, $page . ': CSP meta placed after the stylesheet');
+                $this->assertLessThan($jsAt, $needleAt, $page . ': CSP meta placed after the script');
+                $this->assertLessThan(strpos($html, '<body>'), $needleAt, $page . ': CSP meta outside the head');
+            }
+        } finally {
+            $this->rrmdir($root);
+        }
+    }
+
+    /**
+     * once-S195 (php-dup-finder-once-221, TPL-04 acceptance): the hole
+     * restore must never splice a localStorage key into a selector. The
+     * historic line was
+     *   table.querySelector('tr[data-hole="' + placeholder + '"]')
+     * — a crafted `"` inside the stored key escaped the attribute matcher
+     * and handed the key's author the selector grammar (self-XSS shape).
+     * The cure matches rows by dataset equality against exactly the rows
+     * persist() wrote; the belt pins the dead splice shape stays dead AND
+     * the living equality is present, on the generated app.js bytes. The
+     * server-side half of the same round-trip (hostile data-hole bytes
+     * surviving htmlspecialchars verbatim) is pinned by the hostile-data
+     * test above.
+     */
+    public function testAppJsNeverInterpolatesStorageKeysIntoSelectors(): void
+    {
+        $root = sys_get_temp_dir() . '/phpdup-html-js-' . uniqid();
+        mkdir($root, 0o775, true);
+        try {
+            $stmts = (new AstParser())->parseCode("<?php\nfunction m()\n{\n    return 1;\n}\n");
+            $a = new Block(file: $root . '/a.php', range: new LineRange(2, 4), kind: 'function', namespace: null, class: null, name: 'm', ast: $stmts[0]);
+            $b = new Block(file: $root . '/b.php', range: new LineRange(2, 4), kind: 'function', namespace: null, class: null, name: 'm', ast: $stmts[0]);
+            file_put_contents($root . '/a.php', "<?php\nfunction m()\n{\n    return 1;\n}\n");
+            file_put_contents($root . '/b.php', "<?php\nfunction m()\n{\n    return 2;\n}\n");
+
+            $report = new Report(
+                files: 2, blocks: 2, parseErrors: 0,
+                clusters: [new Cluster('F1', [$a, $b], 1.0, false)],
+                config: Config::defaults([$root]),
+            );
+
+            $dir = $root . '/out';
+            (new HtmlReporter())->writeTo($report, $dir);
+            $js = (string)file_get_contents($dir . '/app.js');
+
+            // Dead-shape belt: the exact splice the finding named, plus
+            // the general grammar of ANY concatenation into a data-hole
+            // attribute selector, can never reappear.
+            $this->assertStringNotContainsString("'tr[data-hole=\"' + placeholder", $js, 'crafted key rides a selector again');
+            $this->assertStringNotContainsString('+ placeholder', $js, 'the placeholder key reaches string concatenation at all');
+            // Living-shape belt: dataset equality over the persisted rows.
+            $this->assertStringContainsString("table.querySelectorAll('tbody tr[data-hole]')", $js, 'restore leg no longer scans the persisted rows');
+            $this->assertStringContainsString('candidate.dataset.hole === placeholder', $js, 'restore leg no longer matches on dataset equality');
+        } finally {
+            $this->rrmdir($root);
+        }
+    }
+
+    /**
      * The capture-group classification keeps the atomicity guarantees the
      * single-pass design promises, observed through the real page surface:
      * a float in code is wrapped, digits inside strings and comments are not.

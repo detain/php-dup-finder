@@ -107,7 +107,11 @@ final class ApplicationReadinessTest extends TestCase
         $green = $app->handle('GET', '/healthz', '', []);
         $this->assertSame(200, $green['status']);
         $this->assertSame('ok', $green['body']);
-        $this->assertSame(['Content-Type' => 'text/plain'], $green['headers']);
+        $this->assertSame(
+            ['Content-Type' => 'text/plain', 'X-Content-Type-Options' => 'nosniff'],
+            $green['headers'],
+            'once-S195: the plain leg carries the nosniff stamp alongside its content type'
+        );
 
         // Kill the owner WITHOUT unlinking the name — exactly the crashed
         // worker's stale leftover, where every dispatch meets ECONNREFUSED.
@@ -177,7 +181,11 @@ final class ApplicationReadinessTest extends TestCase
         $health = $app->handle('GET', '/healthz', '', []);
         $this->assertSame(200, $health['status']);
         $this->assertSame('ok', $health['body']);
-        $this->assertSame(['Content-Type' => 'text/plain'], $health['headers']);
+        $this->assertSame(
+            ['Content-Type' => 'text/plain', 'X-Content-Type-Options' => 'nosniff'],
+            $health['headers'],
+            'once-S195: the nosniff stamp is shape-independent — the inline host pays it too'
+        );
     }
 
     public function testSocketNamedWithoutResultDirIsTheInlineShapeAndStaysGreen(): void
