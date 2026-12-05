@@ -7,6 +7,7 @@ use PhpParser\Node;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
 use PhpParser\PrettyPrinter\Standard;
+use Phpdup\Cli\SignalHandler;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
 use Phpdup\Normalization\Normalizer;
@@ -270,6 +271,22 @@ final class ApplyExtractor
     /** once-S04: wall deadline for one post-write `php -l` child (seconds). */
     private const LINT_TIMEOUT_S = 30.0;
 
+    /**
+     * once-S67 (php-dup-finder-once-137): write-window boundary rendezvous
+     * seam for the signal-interrupt pins — invoked with the boundary label
+     * at every check BEFORE the flag is read. Production never arms it
+     * (null ⇒ zero effect); the forked repro test pauses the window at one
+     * named boundary so the test parent can deliver its SIGINT presses
+     * deterministically, with no sleep racing any deadline.
+     */
+    private static ?\Closure $windowBoundaryProbe = null;
+
+    /** @internal once-S67 test rendezvous seam; null disarms. */
+    public static function setWindowBoundaryProbe(?\Closure $probe): void
+    {
+        self::$windowBoundaryProbe = $probe;
+    }
+
     private readonly Standard $printer;
 
     /**
@@ -483,6 +500,12 @@ final class ApplyExtractor
         //     remains honest.
         $this->assertBuffersReparse($cluster, $landings, $bootstrapPath);
 
+        // once-S67: the entry boundary. A flag already raised (e.g. a press
+        // during the plan legs of THIS cluster, or every cluster after the
+        // one that unwound) refuses here with the spine's zero-write voice
+        // — the window never opens, so there is nothing to roll back.
+        $this->windowBoundary($cluster, null);
+
         // 5. output-004 (half B): open the write window as a TRANSACTION.
         //    The snapshots are the bytes the plan read (member files carry
         //    them — no second read) and the function artifact's on-disk
@@ -552,6 +575,12 @@ final class ApplyExtractor
         //    (php-dup-finder-once-056).
         try {
             foreach ($writeOrder as $path => $bytes) {
+                // once-S67: the member boundary. The previous landing's
+                // publish is whole (once-S32/S108 tmp+rename) and every
+                // later path still carries its snapshot, so partial state
+                // here is rollback-compossible by construction — the exact
+                // point the flag is allowed to fire.
+                $this->windowBoundary($cluster, 'before landing ' . $path);
                 $this->placeLanding($path, $bytes);
             }
             $this->verifyLandings($writeOrder);
@@ -581,6 +610,11 @@ final class ApplyExtractor
             // posture as the leg above — a refused chmod aborts here and
             // the rollback takes the tree back.
             $this->chmodBackups($backups);
+            // once-S67: the commit boundary. A flag raised while the lint
+            // child was still bounded-draining (or during the mode legs)
+            // unwinds HERE — the window has not committed yet, so the
+            // rollback below takes every byte back.
+            $this->windowBoundary($cluster, 'before committing the window');
         } catch (\Throwable $failure) {
             throw $this->rollbackWriteWindow(
                 $cluster,
@@ -599,6 +633,33 @@ final class ApplyExtractor
         //    member files the window rewrote — the RefactorPatchReporter's
         //    Applied tally rides this list, so counted == verified.
         return array_keys($planned);
+    }
+
+    /**
+     * once-S67 (php-dup-finder-once-137): one write-window boundary. The
+     * optional probe rendezvous runs first (test-only), then the
+     * apply-interrupt record is read: a raised flag throws the family
+     * refusal. Inside the window the window catch turns that throw into
+     * the f56 rollback plus the composed loud failure; at the entry
+     * (null phase) the refusal is the complete zero-write spine sentence
+     * and no byte has moved. With no flag — production's every-run shape,
+     * and the ONLY shape on pcntl-less hosts, where the handler never
+     * arms and the record therefore never sets — the boundary is a null
+     * probe check and a false read.
+     */
+    private function windowBoundary(Cluster $cluster, ?string $phase): void
+    {
+        $label = $phase ?? 'before the write window opened';
+        $probe = self::$windowBoundaryProbe;
+        if ($probe !== null) {
+            $probe($label);
+        }
+        if (!SignalHandler::applyInterruptFlagged()) {
+            return;
+        }
+        throw $phase === null
+            ? InterruptedApplyRefusal::forWindowEntry($cluster)
+            : InterruptedApplyRefusal::forBoundary($cluster, $phase);
     }
 
     /**

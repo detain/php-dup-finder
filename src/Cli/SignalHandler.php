@@ -38,6 +38,19 @@ use SugarCraft\Core\Util\Proc\BoundedShutdown;
  * first press cooperative, second press reap-and-exit. A kill -TERM in
  * that window therefore unwinds and tears the pool down instead of
  * raw-dying the parent and orphaning the children behind it.
+ *
+ * once-S67 (php-dup-finder-once-137): a scope armed with applyScope: true
+ * (the --apply run) changes ONLY the second-press grammar: the second
+ * SIGINT RECORDS the apply-interrupt flag ({@see applyInterruptFlagged()})
+ * and the process LIVES — exiting from inside the handler mid write-window
+ * was the stranding class, because the f56 rollback never runs from a
+ * handler-side exit(). The window's boundary checks consume the flag and
+ * unwind through the rollback; the CLI then exits 130 from safe context
+ * ({@see consumeApplyInterrupt()}). The THIRD press keeps the old hard
+ * posture (reap-and-exit now) — the escape hatch for a wedged write stays
+ * one press away, mirroring the grace→force two-bound ladder. Presses 1
+ * and 3+ and every non-apply scope are byte-identical to the once-S75
+ * contract above.
  */
 final class SignalHandler
 {
@@ -53,6 +66,15 @@ final class SignalHandler
     private const ZOMBIE_DRAIN_SECONDS = 0.2;
 
     /**
+     * once-S67: the apply-interrupt record. Written ONLY by a dispatch
+     * running inside an applyScope: true scope (the second press), read at
+     * every write-window boundary, consumed once by the CLI to render the
+     * loud interrupt line and exit 130 from safe context. Cleared when an
+     * apply scope opens — the same fresh-scope law the press counts carry.
+     */
+    private static bool $applyInterrupted = false;
+
+    /**
      * Arm the scoped SIGINT contract for one call site.
      *
      * @param PipelineState|\Closure(int):void $onCancel       first-press sink
@@ -60,15 +82,32 @@ final class SignalHandler
      *                                                         with the same closure
      *                                                         (boot windows that
      *                                                         fork before the loop)
+     * @param bool                             $applyScope     once-S67: the second
+     *                                                         press records the
+     *                                                         apply-interrupt flag
+     *                                                         instead of exiting
+     *                                                         inside the handler
+     *                                                         (the --apply run — the
+     *                                                         press-3+ hard posture
+     *                                                         is unchanged)
      *
      * @return \Closure idempotent restorer — closes the scope, returns
      *                  the signal environment to as-found
      */
-    public static function install(PipelineState|\Closure $onCancel, bool $armTermination = false): \Closure
-    {
+    public static function install(
+        PipelineState|\Closure $onCancel,
+        bool $armTermination = false,
+        bool $applyScope = false,
+    ): \Closure {
         if (!function_exists('pcntl_signal')) {
             return static function (): void {
             };
+        }
+
+        if ($applyScope) {
+            // once-S67: a fresh apply scope never inherits a stale flag —
+            // the per-scope law the press counts obey, applied to the record.
+            self::$applyInterrupted = false;
         }
 
         $signals = $armTermination
@@ -86,8 +125,16 @@ final class SignalHandler
         $prevAsync = pcntl_async_signals(true);
 
         $presses = 0;
-        $dispatch = static function (int $signo) use (&$presses, $onCancel): void {
+        $dispatch = static function (int $signo) use (&$presses, $onCancel, $applyScope): void {
             $presses++;
+            if ($presses === 2 && $applyScope) {
+                // once-S67 (once-137): the apply posture — RECORD, never
+                // exit from in here. An exit() at this point mid write
+                // window strands the f56-era landings with no rollback;
+                // the window's boundary checks own the unwind from here.
+                self::$applyInterrupted = true;
+                return;
+            }
             if ($presses >= 2) {
                 self::reapDirectChildren();
                 exit(130);
@@ -113,6 +160,30 @@ final class SignalHandler
             }
             pcntl_async_signals($prevAsync);
         };
+    }
+
+    /**
+     * once-S67: read the apply-interrupt record without consuming it —
+     * every write-window boundary polls this, and the flag must STICK
+     * across the whole unwind (later boundaries and later clusters keep
+     * refusing with zero new writes) until the CLI owns it.
+     */
+    public static function applyInterruptFlagged(): bool
+    {
+        return self::$applyInterrupted;
+    }
+
+    /**
+     * once-S67: read-and-clear. The single consumer is the CLI's flagged
+     * arm, which renders the loud interrupt line and exits 130 from safe
+     * context — after the window that saw the flag has rolled back.
+     */
+    public static function consumeApplyInterrupt(): bool
+    {
+        $flagged             = self::$applyInterrupted;
+        self::$applyInterrupted = false;
+
+        return $flagged;
     }
 
     /**

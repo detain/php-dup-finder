@@ -2263,7 +2263,11 @@ HELP;
         // restorer — disposition AND async mode return to as-found in the
         // finally below, and a second SIGINT now exits 130 immediately
         // (reaping children) instead of the old third-press dance.
-        $restoreSignals = SignalHandler::install($state);
+        // once-S67 (php-dup-finder-once-137): an --apply run arms the
+        // apply-scope posture instead — press 2 RECORDS the flag (the
+        // window's boundary checks roll back), press 3+ keeps the hard
+        // exit above. Non-apply runs pass false and are byte-unchanged.
+        $restoreSignals = SignalHandler::install($state, applyScope: $config->apply);
         $pipeline = $buildPipeline(null);
         // shell-S23 (php-dup-finder-shell-040): drive the cooperative
         // generator here instead of Pipeline::run() so a ScanningStage that
@@ -2337,6 +2341,20 @@ HELP;
             // stays untouched.
             $output->writeln('<error>' . self::escapeMarkup($state->scanError) . '</error>');
             return ['exit' => 2, 'state' => $state];
+        }
+
+        // once-S67 (php-dup-finder-once-137): the flagged apply arm — the
+        // safe-context home of the exit 130 the apply posture moved OUT of
+        // the handler. The flag is sticky across the whole report stage,
+        // so by the time it reaches here every in-flight write window has
+        // already unwound through the f56 rollback (per-cluster refusal
+        // rows ride the apply-summary Skipped spine); a later-armed scope
+        // can never launder this into a success exit. The render rides
+        // the loud `phpdup:` error-line venue (the S12 refusal grammar:
+        // stderr-shaped console text, never report payload).
+        if ($config->apply && SignalHandler::consumeApplyInterrupt()) {
+            $output->writeln('<error>phpdup: interrupted by user (SIGINT) during apply — every in-flight write window was rolled back; already-committed clusters keep their rewrites</error>');
+            return ['exit' => 130, 'state' => $state]; // canonical SIGINT exit code, raised outside the handler
         }
 
         if ($state->isCancelled()) {
