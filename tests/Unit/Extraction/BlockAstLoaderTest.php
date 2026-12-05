@@ -1693,6 +1693,105 @@ final class BlockAstLoaderTest extends TestCase
     }
 
     /**
+     * engine-023 (cross-generation alias): the claim ledger's exclusion is
+     * PHYSICAL, so it must be read across ALL groups — the group key
+     * `file|kind|name|namespace|class` is a lineage label, not a boundary
+     * of byte identity. Two stale generations of the same physical code
+     * whose namespace field diverged (a function copied into a new
+     * namespace, body byte-identical so the shared structuralHash sails
+     * through the [M-1] content gate both ways) hint the SAME span; the
+     * strict triple carries no scope law, so pre-fix the second group —
+     * whose per-group ledger saw no foreign claim — strict-matched the
+     * node the first group already owned, and one AST object served two
+     * members. Post-fix each generation lands on its own live node.
+     */
+    public function testTwoGenerationsSharingAHintNeverAliasOneNode(): void
+    {
+        $file = $this->write('e23-alias.php', "<?php\n\nnamespace Old\\Gen;\n\n"
+            . "function gate(int \$x): int {\n    if (\$x > 4) {\n        return 1;\n    }\n    return 0;\n}\n\n"
+            . "namespace New\\Gen;\n\n"
+            . "function gate(int \$x): int {\n    if (\$x > 4) {\n        return 1;\n    }\n    return 0;\n}\n");
+
+        // Bind the hints + hashes to the real live bodies (kind function,
+        // declared name, divergent scope) through the same mint recipe the
+        // preprocessor uses. Both hint the OLD copy's span (5..10); the
+        // carrier nodes differ in scope but are byte-identical bodies.
+        $stmts = $this->parser->parseFile($file) ?? [];
+        $funcs = (new NodeFinder())->find(
+            $stmts,
+            static fn (Node $n): bool => $n instanceof Node\Stmt\Function_
+        );
+        self::assertCount(2, $funcs);
+        $hint = new LineRange(5, 10);
+        $old  = new Block($file, $hint, 'function', 'Old\Gen', null, 'gate', $funcs[0]);
+        $new  = new Block($file, new LineRange($hint->start, $hint->end), 'function', 'New\Gen', null, 'gate', $funcs[1]);
+        $this->mintHashes($file, $old, $new);
+        self::assertSame($old->structuralHash, $new->structuralHash, 'byte-identical bodies share one hash');
+        $old->unloadAst();
+        $new->unloadAst();
+
+        $loader = $this->loaderWithConfig($file);
+        $nodeOld = $loader->resolve($old);
+        $nodeNew = $loader->resolve($new);
+
+        self::assertNotNull($nodeOld);
+        self::assertNotNull($nodeNew);
+        // The whole point: distinct AST objects, one per generation.
+        // Pre-fix the second resolve() re-served the first group's claim
+        // (empty per-group exclusion) and this identity check aliased.
+        self::assertNotSame($nodeOld, $nodeNew, 'two groups must never share one live node');
+        self::assertSame(5, $nodeOld->getStartLine(), 'the old lineage keeps its own copy');
+        self::assertSame(14, $nodeNew->getStartLine(), 'the new lineage re-anchors onto ITS copy');
+        self::assertSame([5, 10], [$old->range->start, $old->range->end]);
+        self::assertSame([14, 19], [$new->range->start, $new->range->end]);
+        self::assertSame($nodeOld, $old->ast);
+        self::assertSame($nodeNew, $new->ast);
+    }
+
+    /**
+     * engine-023 (documented-refusal leg): one live twin, two stale
+     * generations whose namespace diverged — the ghost lineage's first
+     * strict claim is honoured (the strict triple stays scope-free, [M-1]
+     * gate unchanged), and the second generation now LOUDLY refuses instead
+     * of silently aliasing the occupied node: an empty survivor-less pool
+     * (its only scope twin is physically claimed across the group seam)
+     * keeps resolve()'s RuntimeException backstop. Never one shared node.
+     */
+    public function testSecondGenerationRefusesLoudlyInsteadOfAliasingTheOccupiedNode(): void
+    {
+        $file = $this->write('e23-refuse.php', "<?php\n\nnamespace New\\Gen;\n\n"
+            . "function gate(int \$x): int {\n    if (\$x > 4) {\n        return 1;\n    }\n    return 0;\n}\n");
+
+        $stmts = $this->parser->parseFile($file) ?? [];
+        $live  = (new NodeFinder())->find(
+            $stmts,
+            static fn (Node $n): bool => $n instanceof Node\Stmt\Function_
+        );
+        self::assertCount(1, $live);
+
+        // Both members hint the single live span; one carries the pre-move
+        // namespace, the other the live one. Same node carrier mints the
+        // same hash for both (byte-identity — the [M-1] gate passes both).
+        $ghost = new Block($file, new LineRange(5, 10), 'function', 'Old\Gen', null, 'gate', $live[0]);
+        $true  = new Block($file, new LineRange(5, 10), 'function', 'New\Gen', null, 'gate', $live[0]);
+        $this->mintHashes($file, $ghost, $true);
+        $ghost->unloadAst();
+        $true->unloadAst();
+
+        $loader = $this->loaderWithConfig($file);
+        $first  = $loader->resolve($ghost); // strict, scope-free: served
+        self::assertNotNull($first);
+
+        // Pre-fix the second resolve() returned THE SAME node object (the
+        // ghost's claim lived in a different group and was invisible to
+        // this ledger). Post-fix the node is taken across groups, the
+        // scope pool runs empty, and the refusal is loud.
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches('/could not relocate/');
+        $loader->resolve($true);
+    }
+
+    /**
      * once-S87 (DET-04/DET-07 scan half): the dedupe mechanics themselves,
      * pinned at the stage boundary with the census warnings they owe.
      *  - exact-duplicate roots (same disk path, any spelling) collapse

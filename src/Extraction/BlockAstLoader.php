@@ -50,9 +50,15 @@ use Phpdup\Util\LineRange;
  * loader keeps a per-GROUP claim ledger
  * — group = file + kind + declared name + namespace + enclosing class —
  * and every resolution (strict or re-anchored) must:
- *   • claim a physically distinct node (a span another stale member of
- *     the same group already owns is never served twice — this closes
- *     the "sibling drifted exactly onto my stale hint" door), and
+ *   • claim a physically distinct node — a span any other stale member
+ *     already owns is never served twice, and since engine-023 the
+ *     exclusion reads EVERY group's ledger, not just the resolving
+ *     member's own: two stale generations whose namespace/class fields
+ *     diverged (byte-identical bodies, so the [M-1] content gate passes
+ *     both) share one live span, and a per-group-only view let them
+ *     alias onto the SAME node. Physical distinctness is a property of
+ *     the bytes, not of the lineage key. This still closes the
+ *     "sibling drifted exactly onto my stale hint" door, and
  *   • preserve order: stale hints are file order (a content-preserving
  *     edit never swaps two blocks), so a member may only anchor to a
  *     candidate that sits between the nodes claimed by its hint-
@@ -325,6 +331,10 @@ final class BlockAstLoader
 
         $group   = self::groupKey($block);
         $foreign = $this->foreignClaims($group, $block);
+        // engine-023: physical exclusion reads every group's ledger — the
+        // order bookkeeping above stays group-local (stale hints are only
+        // meaningful among lineage-mates), distinctness is not.
+        $taken   = $this->foreignClaimedNodes($block);
 
         // Re-entry: this exact block was already located once in this
         // process (its range now carries the assigned truth). Serve the
@@ -336,7 +346,7 @@ final class BlockAstLoader
             if ([$block->range->start, $block->range->end] !== $claim['assigned']) {
                 continue;
             }
-            $again = $this->findStrict($block, exclude: $foreign, forceRange: $claim['assigned']);
+            $again = $this->findStrict($block, $taken, forceRange: $claim['assigned']);
             if ($again !== null) {
                 $block->ast = $again;
                 return $again;
@@ -354,7 +364,7 @@ final class BlockAstLoader
 
         $hintObj = $block->range;
         $hint    = [$hintObj->start, $hintObj->end];
-        $found   = $this->findStrict($block, exclude: $foreign);
+        $found   = $this->findStrict($block, $taken);
         // [M-1] gate: a node sitting exactly on the stale hint is only the
         // block's own if its CONTENT still matches — a different-content
         // sibling that drifted onto the hint (or any same-span stranger)
@@ -371,7 +381,7 @@ final class BlockAstLoader
             $found = null;
         }
         if ($found === null) {
-            $found = $this->findReanchored($block, $hint, $foreign);
+            $found = $this->findReanchored($block, $hint, $foreign, $taken);
         }
         if ($found === null) {
             throw new \RuntimeException(sprintf(
@@ -449,6 +459,12 @@ final class BlockAstLoader
      * Nodes and ranges already owned by OTHER blocks of the same group,
      * plus the hint each claim arrived with (order bookkeeping).
      *
+     * Group-local BY DESIGN (engine-023): stale hints are file order only
+     * among members that share a lineage key; comparing them across
+     * divergent generations would invent order laws the cache never
+     * minted. Physical distinctness is the cross-group concern — see
+     * foreignClaimedNodes().
+     *
      * @return list<array{hint: array{int,int}, assigned: array{int,int}, node: Node}>
      */
     private function foreignClaims(string $group, Block $block): array
@@ -464,10 +480,48 @@ final class BlockAstLoader
     }
 
     /**
-     * Exact kind + line-range + name match, minus any NODE a foreign
-     * member of the same group already claimed (a claimed node is
-     * somebody else's anchor — serving it twice is the silent
-     * double-anchor Vector-2 door). engine-040 (half A): exclusion runs
+     * Nodes physically claimed by any OTHER block in this process, across
+     * ALL groups (engine-023). The group key `file|kind|name|namespace|
+     * class` identifies a lineage; distinctness is a property of the live
+     * bytes. Two stale generations of the same physical code whose
+     * namespace/class field diverged (class moved into/out of a namespace,
+     * body byte-identical so the [M-1] content gate passes both) land in
+     * different groups — with a per-group ledger each generation saw an
+     * empty exclusion list and both could anchor onto the SAME node, the
+     * one-AST-object-per-member law inverted at the group seam. The
+     * exclusion therefore spans the whole ledger; the owner filter keeps
+     * a block's own claims visible to its re-entry fast path.
+     *
+     * engine-040 (half A) still governs the SHAPE of a claim: it pins the
+     * node object, never its span, so the compact nested same-line if/
+     * elseif survivors stay servable while cross-group aliasing dies.
+     *
+     * @return array<int, true> spl_object_id set of claimed nodes
+     */
+    private function foreignClaimedNodes(Block $block): array
+    {
+        $self  = spl_object_id($block);
+        $taken = [];
+        foreach ($this->claims as $groupClaims) {
+            foreach ($groupClaims as $claim) {
+                if ($claim['owner'] === $self) {
+                    continue; // own claims never exclude own re-entry
+                }
+                $taken[spl_object_id($claim['node'])] = true;
+            }
+        }
+        return $taken;
+    }
+
+    /**
+     * Exact kind + line-range + name match, minus any NODE already
+     * claimed by another block in this process — whichever group booked
+     * the claim (engine-023: the strict triple carries no scope law, so
+     * without the cross-group ledger two divergent generations strict-
+     * match the same span and alias onto one AST object). A claimed node
+     * is somebody else's anchor — serving it twice is the silent
+     * double-anchor Vector-2 door, and the group seam is not a hinge for
+     * physical bytes. engine-040 (half A): exclusion runs
      * on node identity, not span equality — a physically distinct node
      * sharing a claimed span is the nested same-line shape (compact
      * `if … } else if …`), and shadowing it turns honest relocation
@@ -483,17 +537,13 @@ final class BlockAstLoader
      * The strict triple carries no scope law (identity is the span
      * itself), so scope is not filtered here — unchanged semantics.
      *
-     * @param list<array{hint: array{int,int}, assigned: array{int,int}, node: Node}> $exclude
-     * @param array{int,int}|null                                                     $forceRange
+     * @param array<int, true>    $taken      claimed-node object-id set
+     * @param array{int,int}|null $forceRange
      */
-    private function findStrict(Block $block, array $exclude, ?array $forceRange = null): ?Node
+    private function findStrict(Block $block, array $taken, ?array $forceRange = null): ?Node
     {
         $wantStart = $forceRange[0] ?? $block->range->start;
         $wantEnd   = $forceRange[1] ?? $block->range->end;
-        $claimed   = [];
-        foreach ($exclude as $taken) {
-            $claimed[spl_object_id($taken['node'])] = true;
-        }
         foreach ($this->indexFor($block->file) as $entry) {
             if ($entry['start'] !== $wantStart || $entry['end'] !== $wantEnd) {
                 continue;
@@ -504,8 +554,8 @@ final class BlockAstLoader
             if ($block->name !== null && $entry['name'] !== $block->name) {
                 continue;
             }
-            if (isset($claimed[spl_object_id($entry['node'])])) {
-                continue; // a foreign-claimed node is never served twice
+            if (isset($taken[spl_object_id($entry['node'])])) {
+                continue; // a claimed node is never served twice — any group's claim binds
             }
             return $entry['node'];
         }
@@ -552,8 +602,11 @@ final class BlockAstLoader
      *
      * Candidates must agree on kind, declared name (when present),
      * enclosing namespace and class scope. Beyond that, only nodes not
-     * already claimed by a foreign group member and ORDER-CONSISTENT
-     * with every existing claim survive: stale hints are file order, so
+     * already physically claimed by another member of ANY group
+     * (engine-023: distinctness reads the whole ledger; engine-040 half
+     * A: by node identity, never span) and ORDER-CONSISTENT with every
+     * existing claim of the block's own group survive: stale hints are
+     * file order, so
      * a member anchors strictly below the node claimed by its
      * next-lower-hint neighbour and strictly above its next-higher one.
      * Among survivors the one whose span the edit preserved and whose
@@ -568,8 +621,9 @@ final class BlockAstLoader
      *
      * @param array{int,int}   $hint  [start,end] as originally served
      * @param list<array{hint: array{int,int}, assigned: array{int,int}, node: Node}> $foreign
+     * @param array<int, true> $taken claimed-node object-id set (all groups)
      */
-    private function findReanchored(Block $block, array $hint, array $foreign): ?Node
+    private function findReanchored(Block $block, array $hint, array $foreign, array $taken): ?Node
     {
         $candidates = [];
         $hintSpan   = $block->range->end - $block->range->start;
@@ -600,18 +654,17 @@ final class BlockAstLoader
 
         $pool = [];
         foreach ($candidates as $candidate) {
+            if (isset($taken[spl_object_id($candidate['node'])])) {
+                // physically taken — engine-023: any group's claim binds,
+                // engine-040 (half A): node identity, not span equality,
+                // because a compact single-line if/elseif nests TWO
+                // servable nodes on one exact range and the outer's claim
+                // must never shadow the inner node.
+                continue;
+            }
             $start = $candidate['node']->getStartLine();
             $ok    = true;
             foreach ($foreign as $claim) {
-                if ($claim['node'] === $candidate['node']) {
-                    // physically taken — engine-040 (half A): node
-                    // identity, not span equality, because a compact
-                    // single-line if/elseif nests TWO servable nodes on
-                    // one exact range and the outer's claim must never
-                    // shadow the inner node.
-                    $ok = false;
-                    break;
-                }
                 if ($hint[0] > $claim['hint'][0] && $start <= $claim['assigned'][0]) {
                     $ok = false; // must sit strictly below the lower neighbour
                     break;
