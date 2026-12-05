@@ -112,7 +112,7 @@ final class SarifReporter
             'locations' => [
                 [
                     'physicalLocation' => [
-                        'artifactLocation' => ['uri' => $member->file],
+                        'artifactLocation' => ['uri' => self::encodeUri($member->file)],
                         'region' => [
                             'startLine' => $member->range->start,
                             'endLine'   => $member->range->end,
@@ -139,5 +139,33 @@ final class SarifReporter
                 'hasOptionalSegments'  => in_array('optional-segments', $cluster->patternTags, true),
             ], static fn($v) => $v !== null),
         ];
+    }
+
+    /**
+     * Render a filesystem path as a valid SARIF `artifactLocation.uri`
+     * (php-dup-finder-output-024).
+     *
+     * SARIF 2.1.0 requires every uri to be a valid URI reference; a raw path
+     * containing a space, '#' or '?' (fragment/query delimiters), a non-ASCII
+     * segment, or a Windows backslash is not one, and strict consumers
+     * mis-decode or drop the location. The path is split on runs of either
+     * separator, each segment is percent-encoded in isolation (rawurlencode,
+     * RFC 3986), and the parts rejoin on '/' — so separators normalize,
+     * none survive raw, and reserved bytes inside a segment (including the
+     * ':' of a Windows drive letter, which would otherwise false-split as a
+     * scheme) encode to their percent form. Plain ASCII paths come out
+     * byte-identical to the historical raw emit.
+     *
+     * DELIBERATELY UNTOUCHED: the relative-to-scan-root path form and the
+     * `uriBaseId` / `originalUriBaseIds` convention. The finding defers that
+     * standards question, so this sink only makes the existing path a valid
+     * URI reference — a future reviewer must NOT "finish" the base-path
+     * debate here; it needs its own ruling and step.
+     */
+    private static function encodeUri(string $path): string
+    {
+        $segments = preg_split('#[/\\\\]+#', $path) ?: [$path];
+
+        return implode('/', array_map('rawurlencode', $segments));
     }
 }

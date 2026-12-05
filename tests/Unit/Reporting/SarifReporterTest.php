@@ -225,6 +225,99 @@ final class SarifReporterTest extends TestCase
         $this->assertSame('warning', $default);
     }
 
+    /**
+     * php-dup-finder-output-024: `artifactLocation.uri` must be a valid URI
+     * reference. Member paths carrying a space, a non-ASCII segment, '#',
+     * '?', and a backslash are emitted per-segment rawurlencode'd with
+     * separators normalized to '/' — no raw forbidden byte survives and
+     * parse_url never false-splits the value into scheme/query/fragment
+     * parts. Expected bytes pinned exactly (they are the shape the fix
+     * prescribes), not just "different from the raw path".
+     */
+    public function testSpecialCharacterPathsEmitValidUriReferences(): void
+    {
+        $cases = [
+            '/repo/my dir/héllo.php' => '/repo/my%20dir/h%C3%A9llo.php',
+            '/repo/weird#name.php'   => '/repo/weird%23name.php',
+            '/repo/query?file.php'   => '/repo/query%3Ffile.php',
+            '/repo/win\dir\File.php' => '/repo/win/dir/File.php',
+            // Drive-letter colon encodes to %3A — kept raw it would
+            // false-split as a scheme; normalized slashes keep the rest.
+            'C:\Projects\app.php'    => 'C%3A/Projects/app.php',
+        ];
+
+        $members = [];
+        $i = 0;
+        foreach (array_keys($cases) as $path) {
+            $members[] = new Block(
+                file: $path,
+                range: new LineRange(1, 5),
+                kind: 'function',
+                namespace: null,
+                class: null,
+                name: 'S26' . $i++,
+                ast: new \PhpParser\Node\Stmt\Nop(),
+            );
+        }
+
+        $payload = (new SarifReporter())->build(
+            new Report(1, 1, 0, [new Cluster('F0000000000000090', $members, 1.0, true)], Config::defaults([])),
+        );
+        $uris = array_map(
+            static fn(array $r): string => $r['locations'][0]['physicalLocation']['artifactLocation']['uri'],
+            $payload['runs'][0]['results'],
+        );
+
+        $this->assertSame(array_values($cases), $uris);
+
+        foreach ($uris as $uri) {
+            foreach ([' ', '#', '?', '\\'] as $forbidden) {
+                $this->assertStringNotContainsString($forbidden, $uri);
+            }
+            $parts = parse_url($uri);
+            $this->assertIsArray($parts, 'uri parses as a URI reference');
+            foreach (['scheme', 'host', 'query', 'fragment'] as $misSplit) {
+                $this->assertArrayNotHasKey($misSplit, $parts, "parse_url false-split on '{$misSplit}'");
+            }
+        }
+    }
+
+    /**
+     * Byte-freeze for the common case (acceptance 1 tail + 2): unreserved
+     * segment paths — absolute and relative-to-scan-root forms — pass
+     * through unchanged; the encoding only ever rewrites what was invalid,
+     * and no base-path/uriBaseId behaviour is added.
+     */
+    public function testPlainPathsRemainByteIdentical(): void
+    {
+        $member = static fn(string $file): Block => new Block(
+            file: $file,
+            range: new LineRange(1, 5),
+            kind: 'function',
+            namespace: null,
+            class: null,
+            name: 'S26p',
+            ast: new \PhpParser\Node\Stmt\Nop(),
+        );
+
+        $paths = [
+            '/phpdup-syn/S81a.php',
+            'src/Reporting/Report.php',
+            'tests/Fixtures/notify/send-message.php',
+            'data/report_v2.1.0~final.php',
+        ];
+
+        $payload = (new SarifReporter())->build(
+            new Report(1, 1, 0, [new Cluster('F0000000000000091', array_map($member, $paths), 1.0, true)], Config::defaults([])),
+        );
+        $uris = array_map(
+            static fn(array $r): string => $r['locations'][0]['physicalLocation']['artifactLocation']['uri'],
+            $payload['runs'][0]['results'],
+        );
+
+        $this->assertSame($paths, $uris);
+    }
+
     private function member(string $id, int $start): Block
     {
         $b = new Block(
