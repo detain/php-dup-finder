@@ -1465,4 +1465,182 @@ final class AptedDistanceTest extends TestCase
             );
         }
     }
+
+    // ------------------------------------------------------------------
+    // engine-S11 (engine-013) — TED labels carry the ref/spread flags
+    // ------------------------------------------------------------------
+
+    /**
+     * engine-013 acceptance 1 — a by-ref call argument is no longer a
+     * free relabel to the TED lens. `f($x)` vs `f(&$x)`: both trees are
+     * 7 canonical nodes (function, param-less decl trunk, the call, the
+     * Arg, the Name, two Variables — the block root folds the wrapper),
+     * every label but the Arg's now differs (`Arg#false#false` against
+     * `Arg#true#false`), so the exact DP charges exactly one unit-cost
+     * substitution: similarity = 1 − 1/7. The pre-fix score was 1.0
+     * (the flags lived only in the serializer stream), measured on the
+     * HEAD base and recorded in reviews/exec/engine-S11.impl.md.
+     */
+    public function testByRefCallArgumentChargesASubstitution(): void
+    {
+        $a = $this->canonical('<?php function f() { g($x); }');
+        $b = $this->canonical('<?php function f() { g(&$x); }');
+
+        $sim = (new AptedDistance())->similarity($a, $b, 0.0);
+        $this->assertLessThan(1.0, $sim, 'a by-ref argument must not be a 0-cost substitution (engine-013)');
+        $this->assertSame(1.0 - 1.0 / 7.0, $sim, 'exactly the one Arg label substitution is charged');
+    }
+
+    /**
+     * engine-013 acceptance 1 — the spread form likewise: `f(...$xs)`
+     * vs `f($xs)` is the same single-Arg trunk with `Arg#false#true`
+     * against `Arg#false#false`, so 1 − 1/7, never the pre-fix 1.0.
+     */
+    public function testSpreadCallArgumentChargesASubstitution(): void
+    {
+        $a = $this->canonical('<?php function f() { g(...$xs); }');
+        $b = $this->canonical('<?php function f() { g($xs); }');
+
+        $sim = (new AptedDistance())->similarity($a, $b, 0.0);
+        $this->assertLessThan(1.0, $sim, 'a spread argument must not be a 0-cost substitution (engine-013)');
+        $this->assertSame(1.0 - 1.0 / 7.0, $sim, 'exactly the one Arg label substitution is charged');
+    }
+
+    /**
+     * engine-013 acceptance 1 — the parameter side of the same pair of
+     * flags: `f(&$x)` vs `f($x)` (`Param#0#true#false` against
+     * `Param#0#false#false`) and the variadic form (`...$xs` vs `$xs`,
+     * `Param#0#false#true` against `Param#0#false#false`). Both trees
+     * are 6 canonical nodes; one substitution each ⇒ 1 − 1/6.
+     */
+    public function testByRefAndVariadicParametersChargeASubstitution(): void
+    {
+        $refA = $this->canonical('<?php function f($x) { return $x; }');
+        $refB = $this->canonical('<?php function f(&$x) { return $x; }');
+        $varA = $this->canonical('<?php function f(...$xs) { return $xs; }');
+        $varB = $this->canonical('<?php function f($xs) { return $xs; }');
+
+        $this->assertLessThan(
+            1.0,
+            (new AptedDistance())->similarity($refA, $refB, 0.0),
+            'a by-ref parameter must not be a 0-cost substitution (engine-013)'
+        );
+        $this->assertSame(1.0 - 1.0 / 6.0, (new AptedDistance())->similarity($refA, $refB, 0.0));
+        $this->assertLessThan(
+            1.0,
+            (new AptedDistance())->similarity($varA, $varB, 0.0),
+            'a variadic parameter must not be a 0-cost substitution (engine-013)'
+        );
+        $this->assertSame(1.0 - 1.0 / 6.0, (new AptedDistance())->similarity($varA, $varB, 0.0));
+    }
+
+    /**
+     * engine-013 acceptance 1 (second half) + acceptance 4 — a pair
+     * with no reference-carrying nodes keeps its PRIOR score, exact
+     * values captured on the HEAD base before the label change and
+     * pinned here on every cost configuration (op-swap 0.875 = the
+     * exact d = 1 arm of the S09 truth table, permuted = 1 − 8/11):
+     * identical flags on both sides serialize to identical fragments,
+     * so the substitution structure is untouched. The golden suite
+     * (three snapshots) is the corpus-scale proof of the same law and
+     * stayed byte-identical under the shipped arm.
+     */
+    public function testPairWithoutFlagDivergenceKeepsItsPriorScoreExactly(): void
+    {
+        $configs = self::costModelConfigs();
+
+        $opA = $this->canonical('<?php function f($x) { return $x * 2; }');
+        $opB = $this->canonical('<?php function g($y) { return $y + 2; }');
+        $permA = $this->canonical('<?php function f() { $u = 1; if ($u) { g(); } }');
+        $permB = $this->canonical('<?php function f() { if ($u) { g(); } $u = 1; }');
+        $plainA = $this->canonical('<?php function f($a, $b) { return g($a) + h($b); }');
+        $plainB = $this->canonical('<?php function f($x, $y) { return g($x) + h($y); }');
+
+        // HEAD-prior exact values (both sides) per cost configuration —
+        // captured on the unpatched base before the label change
+        // (reviews/exec/engine-S11.impl.md, score table row 'op-swap' /
+        // 'permuted' / 'plain-arg'): identical flags on both trees
+        // serialize to identical fragments, so the substitution
+        // structure — and every score here — is untouched.
+        $prior = [
+            'default'    => [0.875, 1.0 - 8.0 / 11.0],
+            'semantic'   => [0.875, 0.46153846153846156],
+            'unnumbered' => [0.875, 1.0 - 8.0 / 11.0],
+            'sem-unnum'  => [0.875, 0.46153846153846156],
+        ];
+        foreach ($configs as $config => [$model, $unnumbered]) {
+            $d = new AptedDistance($model, $unnumbered);
+            [$opPrior, $permPrior] = $prior[$config];
+            $this->assertSame($opPrior, $d->similarity($opA, $opB, 0.0), "op-swap pair moved under config '$config'");
+            $this->assertSame(
+                $permPrior,
+                $d->similarity($permA, $permB, 0.0),
+                "permuted pair moved under config '$config'"
+            );
+            $this->assertEqualsWithDelta(
+                1.0,
+                $d->similarity($plainA, $plainB, 0.0),
+                1e-12,
+                "flag-free near-dupe moved under config '$config'"
+            );
+        }
+    }
+
+    /**
+     * engine-013 acceptance 4 — the exact tier already saw the flags
+     * (the serializer stream carried `Arg#true#false` while the label
+     * was a bare `Arg`), and this step does not move the serializer
+     * bytes: walk() and labelOf() both consume AstSerializer::propTag,
+     * and the token fragments stay exactly what they were. The pins:
+     * the by-ref call pair's structural hashes differ (no false EXACT
+     * was ever possible), and propTag is the byte-exact fragment
+     * source for both flag states.
+     */
+    public function testExactTierAlreadyCarriedTheFlagsAndKeepsItsStreamBytes(): void
+    {
+        $hasher = new SubtreeHasher();
+        $a = $this->canonical('<?php function f() { g($x); }');
+        $b = $this->canonical('<?php function f() { g(&$x); }');
+
+        $this->assertNotSame(
+            $hasher->hash($a),
+            $hasher->hash($b),
+            'exact tier distinguishes by-ref before and after engine-S11 (no 0-cost false EXACT)'
+        );
+        $tokensA = \Phpdup\Util\AstSerializer::tokens($a);
+        $tokensB = \Phpdup\Util\AstSerializer::tokens($b);
+        $this->assertContains('Arg#false#false(', $tokensA, 'walk() still emits the serializer fragment via propTag');
+        $this->assertContains('Arg#true#false(', $tokensB, 'the by-ref serializer byte is unchanged by engine-S11');
+
+        // propTag is the single fragment: one TYPE_APPEND per scalar
+        // sub-node value, in sub-node-name order — the exact bytes
+        // walk() appends. Param carries flags:int too.
+        $plainArg = new \PhpParser\Node\Arg(new \PhpParser\Node\Expr\Variable('x'));
+        $this->assertSame('#false#false', \Phpdup\Util\AstSerializer::propTag($plainArg));
+        $refArg = new \PhpParser\Node\Arg(new \PhpParser\Node\Expr\Variable('x'), true, false);
+        $this->assertSame('#true#false', \Phpdup\Util\AstSerializer::propTag($refArg));
+        $plainParam = new \PhpParser\Node\Param(new \PhpParser\Node\Expr\Variable('x'));
+        $this->assertSame('#0#false#false', \Phpdup\Util\AstSerializer::propTag($plainParam));
+    }
+
+    /**
+     * engine-S11 shipped-arm disclosure — the FULL sweep (the finding's
+     * primary arm): every composite label carries propTag, not just
+     * Arg/Param, so a visibility-divergent pair of otherwise identical
+     * methods now charges real distance too (`Stmt_ClassMethod#1`
+     * against `Stmt_ClassMethod#4` plus the promoted-flag effect on
+     * `Param`). Pre-fix this pair was 1.0; the /tmp golden measurement
+     * under the shipped arm came back zero-delta on all three
+     * snapshots (the fixtures carry no flag divergence), which is why
+     * no tests/Golden change rides this commit.
+     */
+    public function testFullSweepArmCarriesFlagsBeyondArgAndParam(): void
+    {
+        $pub = $this->canonical('<?php class K { public function m() { return 1; } }');
+        $priv = $this->canonical('<?php class K { private function m() { return 1; } }');
+
+        $sim = (new AptedDistance())->similarity($pub, $priv, 0.0);
+        $this->assertLessThan(1.0, $sim, 'the full-sweep arm charges visibility-divergent method labels');
+        $this->assertSame(0.75, $sim, 'prior 1.0 (HEAD) → 0.75, disclosed in reviews/exec/engine-S11.impl.md');
+    }
 }

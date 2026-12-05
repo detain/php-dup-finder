@@ -157,6 +157,12 @@ final class AstSerializer
             return;
         }
 
+        // Structurally significant scalar props append to the type tag —
+        // the single fragment source is propTag(), shared with the TED
+        // labels (engine-S11 / engine-013) so the two lenses can never
+        // drift on by-ref / spread flags again.
+        $type .= self::propTag($node);
+
         $hasChildren = false;
         $children = [];
         foreach ($node->getSubNodeNames() as $sub) {
@@ -171,9 +177,6 @@ final class AstSerializer
                         $hasChildren = true;
                     }
                 }
-            } elseif (is_scalar($val)) {
-                // structurally significant — append to type tag
-                $type .= Delimiters::TYPE_APPEND . self::stringifyScalar($val);
             }
         }
 
@@ -196,6 +199,41 @@ final class AstSerializer
             return str_replace('\\', '_', substr($cls, strlen($prefix)));
         }
         return $cls;
+    }
+
+    /**
+     * The TYPE_APPEND scalar fragment a composite node's type tag
+     * carries in the token stream: every structurally significant
+     * scalar sub-node value — the `Arg`/`Param` by-ref and spread flags,
+     * visibility/promotion ints, include and use kinds — appended in
+     * sub-node-name order.
+     *
+     * SINGLE FRAGMENT SOURCE (engine-S11 / engine-013): walk() emits
+     * this into the serializer stream for every node, and
+     * {@see AptedDistance}'s `labelOf()` appends it to the TED label
+     * for every composite node — the finding's primary arm, shipped in
+     * full after the golden-budget measurement came back zero-delta
+     * (all three snapshots byte-identical under the sweep; the /tmp
+     * lab evidence and the before/after score table live in
+     * reviews/exec/engine-S11.impl.md). Before this helper existed the
+     * serializer saw `Arg#true#false` while the TED label was a bare
+     * `Arg`, so `f($x)` vs `f(&$x)` was a 0-cost substitution to the
+     * structural lens — the by-ref near-dup class reached the medoid
+     * ball at value-clone scores. One fragment builder, two consumers:
+     * the flags cannot drift apart again. The serializer stream itself
+     * is byte-for-byte what walk() emitted before this split, so the
+     * exact tier — which always saw the flags — is untouched.
+     */
+    public static function propTag(Node $node): string
+    {
+        $tag = '';
+        foreach ($node->getSubNodeNames() as $sub) {
+            $val = $node->$sub;
+            if (is_scalar($val)) {
+                $tag .= Delimiters::TYPE_APPEND . self::stringifyScalar($val);
+            }
+        }
+        return $tag;
     }
 
     /**

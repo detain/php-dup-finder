@@ -708,7 +708,22 @@ final class AptedDistance
     {
         $type = AstSerializer::shortType($node);
         $scalar = AstSerializer::scalarPart($node);
-        $label = $scalar === null ? $type : $type . '|' . $scalar;
+        if ($scalar === null) {
+            // engine-S11 (engine-013): a by-ref or spread Arg/Param must
+            // not be a free relabel to the TED lens. The label now
+            // carries the very TYPE_APPEND fragment walk() puts in the
+            // serializer stream — one AstSerializer::propTag() source,
+            // no duplicated flag branch — so `f($x)` vs `f(&$x)` and
+            // `f(...$xs)` vs `f($xs)` charge a substitution. Full-sweep
+            // arm (every composite, not just Arg/Param): the /tmp golden
+            // measurement came back zero-delta, so the finding's primary
+            // fix ships in full (reviews/exec/engine-S11.impl.md). The
+            // serializer stream is unchanged (walk still owns propTag),
+            // so the exact tier — which always saw the flags — holds.
+            $label = $type . AstSerializer::propTag($node);
+        } else {
+            $label = $type . '|' . $scalar;
+        }
         // Engine-S02a: name stamps fold in both modes (similarity tiers
         // are vocabulary-agnostic by aggressive mode's contract); the
         // first-occurrence counters stay behind the item-1.1 knob, in
