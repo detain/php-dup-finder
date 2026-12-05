@@ -8,9 +8,10 @@ namespace Phpdup\Semantic;
  * back to their own heuristics. Cost: zero — the call is monomorphic
  * and JIT-friendly.
  *
- * Status: NOT WIRED yet (engine-S31a catalog ledger, row 6): nothing
- * constructs any TypeProvider today. This class is the planned
- * zero-cost default once the type-upgrade path lands.
+ * Status: WIRED (once-S187): this is the argument-free default of
+ * {@see \Phpdup\Refactor\ParameterSynthesizer} — every pipeline run
+ * without a staged analyser report queries this zero-cost no-op,
+ * gets an abstention, and decides from its own heuristics.
  */
 final class NullTypeProvider implements TypeProvider
 {

@@ -4,12 +4,24 @@ declare(strict_types=1);
 namespace Phpdup\Refactor;
 
 use Phpdup\Clustering\Cluster;
+use Phpdup\Semantic\NullTypeProvider;
+use Phpdup\Semantic\PsalmTypeProvider;
+use Phpdup\Semantic\TypeProvider;
 
 /**
  * Promotes Holes (positions where members disagree) into a typed,
  * named parameter list.
  *
- * Heuristics:
+ * Provider arm (once-S187, owner ruling 3b): an optional
+ * {@see TypeProvider} — e.g. a {@see PsalmTypeProvider} built from a
+ * pre-staged psalm JSON report — is consulted AT the type-decision
+ * point of every hole. A unanimous provider answer across the hole's
+ * observed rows becomes the parameter type; any abstention (no
+ * provider, no site hit, 'mixed', or disagreeing rows) leaves today's
+ * heuristics in full charge — no behavior cliff when the provider has
+ * no answer.
+ *
+ * Heuristics (the fallback cascade):
  *
  *   - inferredType
  *       all observed values look like ints   → 'int'
@@ -128,6 +140,17 @@ final class ParameterSynthesizer
      */
     private const UNION_TYPE_ORDER = ['int', 'float', 'string', 'bool', 'null', 'class-string'];
 
+    /**
+     * The hole-type evidence source (once-S187). Defaults to the zero-cost
+     * {@see NullTypeProvider}, whose every answer is an abstention — so an
+     * argument-free construction behaves EXACTLY as before the wiring:
+     * the heuristic cascade alone.
+     */
+    public function __construct(
+        private readonly TypeProvider $types = new NullTypeProvider(),
+    ) {
+    }
+
     public function synthesize(Cluster $cluster): void
     {
         $usedNames = [];
@@ -141,7 +164,7 @@ final class ParameterSynthesizer
                 // degraded flag, not its name.
                 continue;
             }
-            $hole->inferredType = $this->inferType($hole);
+            $hole->inferredType = $this->inferType($hole, $cluster);
             $hole->suggestedName = $this->suggestName($hole, $usedNames);
         }
     }
@@ -156,16 +179,28 @@ final class ParameterSynthesizer
      *
      * Decision order mirrors the historical cascade:
      *
-     *   1. optional_block            → 'bool' (kind short-circuit, unchanged)
+     *   0. optional_block            → 'bool' (kind short-circuit, unchanged)
+     *   1. provider arm              → unanimous TypeProvider answer (once-S187)
      *   2. all rows in one arm       → that arm's type name
      *   3. 'name' hole, every row identifier-shaped → 'callable|string'
      *   4. every row typeable        → union in UNION_TYPE_ORDER
      *   5. anything untypeable       → 'mixed'
      */
-    private function inferType(Hole $hole): string
+    private function inferType(Hole $hole, Cluster $cluster): string
     {
         if ($hole->kind === 'optional_block') {
+            // A structural presence flag, not an expression — there is no
+            // typed node for the provider to have answered, so this arm
+            // stays above (and immune to) the provider consultation.
             return 'bool';
+        }
+
+        // once-S187: the external evidence gets the first real say. A
+        // provider that abstains (the documented default: null) leaves the
+        // cascade exactly as it always behaved — no cliff.
+        $providerType = $this->providerType($hole, $cluster);
+        if ($providerType !== null) {
+            return $providerType;
         }
 
         $values = $hole->observedValues;
@@ -200,6 +235,61 @@ final class ParameterSynthesizer
         // the whole hole to 'mixed' rather than a misleading partial union.
         $union = $this->unionFromCounts($counts);
         return $union ?? 'mixed';
+    }
+
+    /**
+     * The provider arm of the type decision (once-S187, owner ruling 3b).
+     *
+     * Each observed row is a site inside one cluster member, and the
+     * synthesizer holds the members positionally (rows are member-order by
+     * the Hole contract), so the hole is queried against the provider at
+     * each member BLOCK's start line — the only position the synthesizer
+     * owns. Psalm indexes its inferred types by the reported issue's line
+     * (PsalmTypeProvider), so a site it reported deeper in the block is
+     * simply unanswered: that row abstains.
+     *
+     * The agreement law is PsalmTypeProvider's own (once-S102, php-dup-
+     * finder-once-127 / INTEG-10): evidence that DISAGREES carries no
+     * single honest answer. Concretely:
+     *
+     *   - Hole::MISSING rows never vote (a witnessed absence is no
+     *     shape evidence, exactly as in classifyValue);
+     *   - provider null / '' / 'mixed' answers are abstentions by the
+     *     TypeProvider interface contract;
+     *   - one distinct answer across the voting rows → that type wins;
+     *   - zero answers, or a disagreement, → null: the heuristics below
+     *     decide, unchanged.
+     *
+     * The answer is emitted VERBATIM (provider spellings may be unions or
+     * PHPDoc-flavoured strings); every code surface already projects the
+     * type field through CodeParam::typeText(), which maps or drops
+     * unparseable members — the same contract the heuristic vocabulary
+     * ('class-string', 'callable|string') already relies on.
+     */
+    private function providerType(Hole $hole, Cluster $cluster): ?string
+    {
+        /** @var array<string, true> $answers type-string-keyed distinct hits */
+        $answers = [];
+        foreach ($hole->observedValues as $i => $value) {
+            if ($value === Hole::MISSING) {
+                continue;
+            }
+            $member = $cluster->members[$i] ?? null;
+            if ($member === null) {
+                continue;
+            }
+            $type = $this->types->typeAt($member->file, $member->range->start);
+            if ($type === null || $type === '' || strcasecmp($type, 'mixed') === 0) {
+                continue;
+            }
+            $answers[$type] = true;
+        }
+
+        if (count($answers) !== 1) {
+            return null;
+        }
+
+        return (string) array_key_first($answers);
     }
 
     /**

@@ -5,8 +5,12 @@ namespace Phpdup\Tests\Unit\Refactor;
 
 use PHPUnit\Framework\TestCase;
 use Phpdup\Clustering\Cluster;
+use Phpdup\Extraction\Block;
 use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\ParameterSynthesizer;
+use Phpdup\Refactor\SignatureBuilder;
+use Phpdup\Semantic\PsalmTypeProvider;
+use Phpdup\Util\LineRange;
 
 final class ParameterSynthesizerTest extends TestCase
 {
@@ -235,6 +239,175 @@ final class ParameterSynthesizerTest extends TestCase
     {
         $cluster = new Cluster('TEST', [], 1.0, false);
         $cluster->holes = $holes;
+        return $cluster;
+    }
+
+    // ---- once-S187 (owner ruling 3b): PsalmTypeProvider wired into the
+    // hole-type decision point. Both arms pinned: a provider HIT must
+    // CHANGE the emitted signature; every form of abstention must leave
+    // today's heuristic verdict byte-identical. ----
+
+    public function testProviderHitUpgradesMixedHoleToConcreteType(): void
+    {
+        $provider = PsalmTypeProvider::fromArray([
+            self::psalmIssue('app/Alpha.php', 10, 'string'),
+            self::psalmIssue('app/Beta.php', 12, 'string'),
+        ]);
+        $cluster = $this->memberedCluster();
+
+        (new ParameterSynthesizer($provider))->synthesize($cluster);
+
+        $hole = $cluster->holes[0];
+        $this->assertSame('string', $hole->inferredType);
+        $this->assertSame('$arg', $hole->suggestedName);
+    }
+
+    public function testProviderAbstainKeepsHeuristicVerdict(): void
+    {
+        // The empty report answers nothing (every site abstains): the
+        // identifier rows fall through the whole cascade to 'mixed',
+        // exactly as pre-wiring.
+        $cluster = $this->memberedCluster();
+
+        (new ParameterSynthesizer(PsalmTypeProvider::fromArray([])))->synthesize($cluster);
+
+        $this->assertSame('mixed', $cluster->holes[0]->inferredType);
+        $this->assertSame('$arg', $cluster->holes[0]->suggestedName);
+    }
+
+    public function testProviderHitChangesTheEmittedSignatureAbstainDoesNot(): void
+    {
+        // The acceptance pin: the SAME cluster yields DIFFERENT rendered
+        // signatures depending on the provider arm.
+        $provider = PsalmTypeProvider::fromArray([
+            self::psalmIssue('app/Alpha.php', 10, 'string'),
+            self::psalmIssue('app/Beta.php', 12, 'string'),
+        ]);
+
+        $hitCluster = $this->memberedCluster();
+        (new ParameterSynthesizer($provider))->synthesize($hitCluster);
+        (new SignatureBuilder())->buildSignature($hitCluster);
+
+        $abstainCluster = $this->memberedCluster();
+        (new ParameterSynthesizer())->synthesize($abstainCluster);
+        (new SignatureBuilder())->buildSignature($abstainCluster);
+
+        $this->assertStringContainsString('string $arg', (string) $hitCluster->signature);
+        $this->assertStringContainsString('mixed $arg', (string) $abstainCluster->signature);
+        $this->assertNotSame($abstainCluster->signature, $hitCluster->signature);
+    }
+
+    public function testProviderDisagreementCarriesNoHonestAnswerFallsBack(): void
+    {
+        // once-S102's agreement law at the hole level: two voting rows
+        // answering differently abstain the provider arm; the heuristics
+        // decide ('mixed' for these identifier rows).
+        $provider = PsalmTypeProvider::fromArray([
+            self::psalmIssue('app/Alpha.php', 10, 'string'),
+            self::psalmIssue('app/Beta.php', 12, 'int'),
+        ]);
+        $cluster = $this->memberedCluster();
+
+        (new ParameterSynthesizer($provider))->synthesize($cluster);
+
+        $this->assertSame('mixed', $cluster->holes[0]->inferredType);
+    }
+
+    public function testProviderAnswerOfMixedIsAnAbstention(): void
+    {
+        // The interface contract documents 'mixed' as "no information":
+        // it must not clobber a good heuristic verdict.
+        $provider = PsalmTypeProvider::fromArray([
+            self::psalmIssue('app/Alpha.php', 10, 'mixed'),
+            self::psalmIssue('app/Beta.php', 12, 'mixed'),
+        ]);
+        $cluster = new Cluster('TEST', [
+            self::memberBlock('app/Alpha.php', 10),
+            self::memberBlock('app/Beta.php', 12),
+        ], 1.0, false);
+        $cluster->holes = [new Hole('__P0', 'literal', ['10', '20'])];
+
+        (new ParameterSynthesizer($provider))->synthesize($cluster);
+
+        $this->assertSame('int', $cluster->holes[0]->inferredType);
+    }
+
+    public function testOptionalBlockHolesAreImmuneToTheProvider(): void
+    {
+        // A structural presence flag has no typed node; the provider arm
+        // sits BELOW the optional_block short-circuit.
+        $provider = PsalmTypeProvider::fromArray([
+            self::psalmIssue('app/Alpha.php', 10, 'string'),
+        ]);
+        $cluster = new Cluster('TEST', [
+            self::memberBlock('app/Alpha.php', 10),
+        ], 1.0, false);
+        $cluster->holes = [
+            new Hole('__O0', 'optional_block', ['some_other_logic($here);', Hole::MISSING]),
+        ];
+
+        (new ParameterSynthesizer($provider))->synthesize($cluster);
+
+        $this->assertSame('bool', $cluster->holes[0]->inferredType);
+    }
+
+    public function testMissingRowsNeverVoteOnTheProviderType(): void
+    {
+        // Row 1 is the canonical absence: its site answers 'int' and must
+        // NOT be counted (if it voted, the hole would disagree-abstain to
+        // 'mixed'); the two witnessing rows agree on 'string' → provider
+        // hit.
+        $provider = PsalmTypeProvider::fromArray([
+            self::psalmIssue('app/Alpha.php', 10, 'string'),
+            self::psalmIssue('app/Beta.php', 12, 'int'),
+            self::psalmIssue('app/Gamma.php', 14, 'string'),
+        ]);
+        $cluster = new Cluster('TEST', [
+            self::memberBlock('app/Alpha.php', 10),
+            self::memberBlock('app/Beta.php', 12),
+            self::memberBlock('app/Gamma.php', 14),
+        ], 1.0, false);
+        $cluster->holes = [
+            new Hole('__P0', 'identifier', ['$userId', Hole::MISSING, '$token']),
+        ];
+
+        (new ParameterSynthesizer($provider))->synthesize($cluster);
+
+        $this->assertSame('string', $cluster->holes[0]->inferredType);
+    }
+
+    /** @return array<string, int|string> */
+    private static function psalmIssue(string $file, int $line, string $type): array
+    {
+        return [
+            'file_path' => $file,
+            'line_from' => $line,
+            'message'   => "Argument 1 of send expects {$type}, but something provided",
+        ];
+    }
+
+    private static function memberBlock(string $file, int $start): Block
+    {
+        return new Block(
+            file: $file,
+            range: new LineRange($start, $start + 4),
+            kind: 'method',
+            namespace: null,
+            class: null,
+            name: 'notify',
+            ast: new \PhpParser\Node\Scalar\String_('x'),
+        );
+    }
+
+    private function memberedCluster(): Cluster
+    {
+        $cluster = new Cluster('TEST', [
+            self::memberBlock('app/Alpha.php', 10),
+            self::memberBlock('app/Beta.php', 12),
+        ], 1.0, false);
+        $cluster->holes = [
+            new Hole('__P0', 'identifier', ['$userId', '$token']),
+        ];
         return $cluster;
     }
 }

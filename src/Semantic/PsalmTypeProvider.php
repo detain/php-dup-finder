@@ -43,12 +43,18 @@ namespace Phpdup\Semantic;
  *    tests/Unit/Semantic/{PsalmTypeProviderTest,TypeProviderTest}.php,
  *    which pin both message shapes.
  *
- * Status: NOT WIRED (engine-S31a catalog ledger, row 5). No code
- * path constructs a TypeProvider yet; this reader is held ready for
- * the planned ParameterSynthesizer type-upgrade leg. It only parses
- * a Psalm JSON report (plain array shapes) — it does not link the
- * Psalm library, so the composer-pinned Psalm version does not
- * constrain it.
+ * Status: WIRED (once-S187, owner ruling 3b — the engine-S31a row-5
+ * plan's ParameterSynthesizer type-upgrade leg is now REALIZED).
+ * {@see \Phpdup\Refactor\ParameterSynthesizer} consults an injected
+ * TypeProvider at every hole's type-decision point: build the provider
+ * from a Psalm report ({@see fromFile()}/{@see fromArray()}) and pass it
+ * to `new ParameterSynthesizer($provider)`. A unanimous provider answer
+ * over the hole's member sites becomes the parameter type; any
+ * abstention leaves the observed-literal heuristics in full charge. The
+ * argument-free default is NullTypeProvider, so pipeline behavior is
+ * unchanged until a caller stages a report. It still only parses a
+ * Psalm JSON report (plain array shapes) — it does not link the Psalm
+ * library, so the composer-pinned Psalm version does not constrain it.
  */
 final class PsalmTypeProvider implements TypeProvider
 {

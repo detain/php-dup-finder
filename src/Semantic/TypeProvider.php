@@ -10,11 +10,14 @@ namespace Phpdup\Semantic;
  * and translate their issue/typing reports into a uniform
  * `(file, line, expr) → type-string` lookup.
  *
- * Status: NOT WIRED (engine-S31a catalog ledger, row 4). The planned
- * consumer is ParameterSynthesizer — upgrading `mixed` holes to
- * concrete types when an external analyser already inferred them —
- * but ParameterSynthesizer constructs no provider today and infers
- * from the AST alone.
+ * Status: WIRED (once-S187, owner ruling 3b — realizes the engine-S31a
+ * row-4 plan). {@see \Phpdup\Refactor\ParameterSynthesizer} consults the
+ * injected provider at every hole's type-decision point, upgrading
+ * `mixed` holes to concrete types when an external analyser already
+ * inferred them, and falls back to its own heuristics whenever the
+ * provider abstains. The argument-free default binds
+ * {@see NullTypeProvider}, so a run with no staged report behaves
+ * exactly as the pre-wiring AST-only synthesizer.
  *
  * The interface is intentionally narrow — phpdup never feeds AST
  * back to the provider, only ever queries it. This keeps providers
