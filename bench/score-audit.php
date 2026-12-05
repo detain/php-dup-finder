@@ -47,6 +47,22 @@ declare(strict_types=1);
  *       fragmentation (a 27-file family needs ~14 members in one cluster)
  *       — that is a measured gap, not a scorer bug.
  *
+ * Scoring-posture divergence (once-204 / PD-BENCH-10): the k above is
+ * DELIBERATELY laxer than the synthetic bench's OVERLAP_FLOOR (0.6 in
+ * src/Testing/BenchmarkScoreCalculator, applied by bench/score.php) —
+ * the two postures coexist by stated rule, not by accident. Bench
+ * certifies a planted family detected only when one cluster
+ * tolerance-matches >= 60% of its members; this auditor admits a ranged
+ * finding at k, an effective floor of 100% (n=1,2), 2/n (n=3 -> 67%,
+ * n=4 -> 50%, n=5 -> 40%), ceil(n/2)/n (n>=6 -> 50–57%). Rationale:
+ * real-audit ranged evidence is sparser than planted members —
+ * verified:false path errors and partial LLM-pass cites thin the
+ * admitted set — so one genuine line-evidence trail already falsifies
+ * "not found"; the strict-reproduction question stays owned by the bench
+ * floor. Consequence: audit recall and bench recall are NOT comparable
+ * figures — cite each with its posture. Same stated divergence is
+ * printed in the generated header below so every run carries it.
+ *
  * Schema tolerance (owner ruling 6 item 5 + f15 s5): report schema_version
  * "N" must carry major == JsonSchemaSpec::SCHEMA_VERSION's major (hard
  * error), differing minor only warns and continues (N/N-1 bump survival).
@@ -557,6 +573,7 @@ $md[] = '- window: ' . ($prefixes === [] ? 'ALL truth findings' : 'prefix `' . i
 $md[] = '- tolerance: ±' . $tol . ' lines, one-to-one Kuhn matching — BenchmarkScoreCalculator predicate re-derived locally (retired: floor(line/tol) bucketing, PD-BENCH-04)';
 $md[] = '- admission gate: members with `verified:false` (path absent at the scan pin) are EXCLUDED from ranged denominators; rangeless cites create graze records, never detections; origin `llm` members must pass the same gate (counts below)';
 $md[] = '- rule: ranged finding detected when tolerance-Kuhn matches >= k; k=ceil(|admitted ranged unique|/2) when >=6 else max(1, min(2, |admitted ranged|)) (clamped so 1-member cites stay detectable); cluster↔finding links by member overlap ONLY (never cluster id)';
+$md[] = '- posture: the k-rule is DELIBERATELY laxer than the synthetic bench floor (once-204 / PD-BENCH-10) — bench/score.php calls a planted family detected only at >= 60% one-to-one member matches (BenchmarkScoreCalculator::OVERLAP_FLOOR 0.6); this auditor admits at k, i.e. an effective floor of 1/1, 2/2 (n<=2), 2/3, 2/4, 2/5 = 40% (n=5), ceil(n/2)/n = 50–57% (n>=6) — every n>=5 case sits under the 60% bar. Audit truth is sparser than planted members (verified:false path errors, partial LLM-pass cites), so recall here measures a line-evidence TRAIL, not family reproduction; audit and bench recall are not comparable figures';
 $md[] = '';
 $md[] = '## Totals';
 $md[] = '';
