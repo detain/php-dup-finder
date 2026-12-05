@@ -21,8 +21,9 @@ use Phpdup\Util\ControlText;
  *
  * roster-S38 (fixes roster-029): the per-member blame answer is held as
  * porcelain RUNS end to end — the `blameByFile` memo retains one compact
- * index per file (the plan's :67/:496 cites are stale for the memo site:
- * it lives at the :77 declaration and the :584 blameFor leg), and the
+ * index per file envelope (roster-S41 fix1: the memo keys by file AND the
+ * scope digest, the same identity the disk door polices — a capture
+ * scoped for one cluster's arms never answers another's), and the
  * disk sidecar carries the same run map (HistoryCache, v2).
  *
  * Per candidate cluster (>= 2 distinct member files) it answers the
@@ -79,7 +80,7 @@ final class ClusterHistoryAnalyzer
     /** @var array<string, array{root: string, head: string}|null> abs dir -> repo resolution */
     private array $repoByDir = [];
 
-    /** @var array<string, BlameIndex|null> abs file -> parsed blame (null = unreadable) */
+    /** @var array<string, array<string, BlameIndex|null>> abs file -> scope digest -> parsed blame (null = that envelope unreadable; roster-S41 fix1 makes the memo's identity the same triple the disk door uses — C1) */
     private array $blameByFile = [];
 
     /** @var array<string, string> abs file -> unmeasurable bucket */
@@ -121,6 +122,15 @@ final class ClusterHistoryAnalyzer
      * instance. Set true only after a multi-window capture succeeds.
      */
     private ?bool $blameMultiRange = null;
+
+    /**
+     * roster-S41 fix1 (M1): does this git speak `-L` at all? The single
+     * range has been blame's since git 1.6 (2008-era); below that floor —
+     * or with an unparseable `git --version` — the lane falls back to the
+     * PRE-S41 whole-file ask under the legacy '' scope, never a wrong
+     * bucket. Latched like its multi sibling.
+     */
+    private ?bool $blameRangeSupported = null;
 
     /** roster-S41: `git --version` stdout, captured by probeGit(). */
     private string $gitVersionOut = '';
@@ -623,9 +633,6 @@ final class ClusterHistoryAnalyzer
      */
     private function blameFor(string $absFile, array $arms): ?BlameIndex
     {
-        if (array_key_exists($absFile, $this->blameByFile)) {
-            return $this->blameByFile[$absFile];
-        }
         $result = null;
         $repo   = $this->resolveRepo($absFile);
         if ($repo !== null) {
@@ -637,84 +644,145 @@ final class ClusterHistoryAnalyzer
                 // it (historic false untracked_files cascade, roster-023).
                 // Answer the honest bucket and cache the unreadability.
                 $this->issueBuckets[$absFile] = 'cross_repository_cluster';
-                $this->blameByFile[$absFile]  = null;
+                $this->blameByFile[$absFile]  = ['' => null];
                 return null;
             }
             $content = self::worktreeHash($absFile);
-            $windows = $this->blameWindows($arms);
-            $key     = $this->cache->blameKey($repo['head'], $absFile, self::scopeDigest($windows));
-            if ($content !== null) {
-                $cached = $this->cache->loadBlame($key, $repo['head'], $rel, $content);
-                if ($cached !== null) {
-                    // Warm leg, roster-S41's whole point: the scoped run
-                    // map replays and the O(file) blame walk is never
-                    // re-paid — no spawn at all on this path.
-                    $this->blameByFile[$absFile] = $cached;
-                    return $cached;
+            // roster-S41 fix1 (C1 + M1): rungs descend multi-arms →
+            // envelope → FULL FILE, each rung consulting the memo and the
+            // disk under ITS OWN scope digest — the memo's identity is now
+            // the same triple the disk door polices, so a capture scoped
+            // for one cluster's arms can never answer another's, and an
+            // envelope-shaped failure (a window past EOF, a 124 cut that
+            // coveredWindows refused) poisons only its own digest. The
+            // full rung mints the legacy '' scope: the exact pre-S41 argv
+            // and the exact pre-S41 64-hex-pair cache door, so a host
+            // without blame ranges degrades to yesterday's answer, never
+            // to an 'untracked_files' mislabel.
+            foreach ($this->blameLadder($arms) as $windows) {
+                $digest = $windows === null ? '' : self::scopeDigest($windows);
+                if (array_key_exists($digest, $this->blameByFile[$absFile] ?? [])) {
+                    return $this->blameByFile[$absFile][$digest];
                 }
-            }
-            [$stdout, $code] = $this->runScopedBlame($repo['root'], $rel, $windows);
-            if (count($windows) > 1 && $this->isImmediateRejection($stdout, $code)) {
-                // This git refuses more than one -L despite the version
-                // floor's promise: latch to envelope-only and re-ask the
-                // whole window in one range, under the envelope's own
-                // key (which may itself already be warm). Nothing was
-                // consumed of the rejected stream, so the retry is just
-                // the cheap leg.
-                $this->blameMultiRange = false;
-                $windows               = [self::envelope($arms)];
-                $key = $this->cache->blameKey($repo['head'], $absFile, self::scopeDigest($windows));
+                $key = $this->cache->blameKey($repo['head'], $absFile, $digest);
                 if ($content !== null) {
                     $cached = $this->cache->loadBlame($key, $repo['head'], $rel, $content);
                     if ($cached !== null) {
-                        $this->blameByFile[$absFile] = $cached;
+                        // Warm leg, roster-S41's whole point: the scoped
+                        // run map replays and the O(file) blame walk is
+                        // never re-paid — no spawn at all on this path.
+                        $this->blameByFile[$absFile][$digest] = $cached;
                         return $cached;
                     }
                 }
-                [$stdout, $code] = $this->runScopedBlame($repo['root'], $rel, $windows);
-            }
-            if ($code === 0) {
-                $parsed = BlameIndex::parse($stdout);
-                if ($parsed !== null) {
-                    $result = $parsed;
-                    if (count($windows) > 1) {
-                        $this->blameMultiRange = true;
+                [$stdout, $code] = $this->runScopedBlame($repo['root'], $rel, $windows ?? []);
+                if ($this->isImmediateRejection($stdout, $code)) {
+                    if ($windows !== null && count($windows) > 1) {
+                        // m2, stated: a 128 fatal for CONTENT reasons (a
+                        // pathspec the window overshoots) shares the
+                        // rejection signature and latches multi off for
+                        // the instance. Correctness-safe: the envelope and
+                        // full rungs both answer completely — only the
+                        // multi-arm economy is lost.
+                        $this->blameMultiRange = false;
                     }
-                    if ($content !== null) {
-                        // roster-S38: the run map is stored compactly;
-                        // the in-process memo below holds the same
-                        // compact index (the plan's :67/:496 cites are
-                        // stale — blameByFile is the memo). roster-S41:
-                        // stored under the scoped key — the payload's
-                        // runs answer for exactly these windows.
-                        $this->cache->storeBlame($key, $repo['head'], $rel, $content, $parsed->runs, $parsed->commits, $parsed->previousPaths);
+                    if ($windows !== null) {
+                        continue; // step the ladder down
                     }
-                } else {
+                    $this->issueBuckets[$absFile] = 'untracked_files';
+                    $this->blameByFile[$absFile][$digest] = null;
+                    return null;
+                }
+                if ($code === 0) {
+                    $parsed = BlameIndex::parse($stdout);
+                    if ($parsed !== null) {
+                        $result = $parsed;
+                        if ($windows !== null && count($windows) > 1) {
+                            $this->blameMultiRange = true;
+                        }
+                        if ($content !== null) {
+                            // roster-S38: the run map is stored compactly;
+                            // the in-process memo above holds the same
+                            // compact index. roster-S41: stored under the
+                            // rung's own key — the payload's runs answer
+                            // for exactly these windows (or, at the full
+                            // rung, for the whole file, ''-scope).
+                            $this->cache->storeBlame($key, $repo['head'], $rel, $content, $parsed->runs, $parsed->commits, $parsed->previousPaths);
+                        }
+                        $this->blameByFile[$absFile][$digest] = $result;
+                        return $result;
+                    }
                     $this->issueBuckets[$absFile] = 'history_unparseable';
+                    $this->blameByFile[$absFile][$digest] = null;
+                    return null;
                 }
-            } elseif ($code === GitCli::CODE_TIMEOUT) {
-                // roster-S41 salvage, the LOUD decision: the scoped ask
-                // covers 20-150x less walk than the whole file, so a 124
-                // here mostly means a stream cut AFTER its windows were
-                // fully narrated. roster-S26 (6682664) welded GitCli to
-                // hand back that partial stdout and never reclassify;
-                // coversWindows() decides whether the slice is the whole
-                // answer. A salvaged index is memoed but NEVER stored:
-                // the disk door's job is certifying complete captures,
-                // and an entry that rode a timeout would assert a
-                // lineage it does not have.
-                $salvaged = self::salvageScopedBlame($stdout, $windows);
-                if ($salvaged !== null) {
-                    $result = $salvaged;
-                } else {
+                if ($code === GitCli::CODE_TIMEOUT) {
+                    // roster-S41 salvage, the LOUD decision: the scoped ask
+                    // covers 20-150x less walk than the whole file, so a 124
+                    // here mostly means a stream cut AFTER its windows were
+                    // fully narrated. roster-S26 (6682664) welded GitCli to
+                    // hand back that partial stdout and never reclassify;
+                    // coversWindows() decides whether the slice is the whole
+                    // answer. A salvaged index is memoed but NEVER stored:
+                    // the disk door's job is certifying complete captures,
+                    // and an entry that rode a timeout would assert a
+                    // lineage it does not have. At the FULL rung there is no
+                    // smaller truth to fall to — the historic git_timeout
+                    // bucket answers, exactly as pre-S41.
+                    $salvaged = $windows === null ? null : self::salvageScopedBlame($stdout, $windows);
+                    if ($salvaged !== null) {
+                        $this->blameByFile[$absFile][$digest] = $salvaged;
+                        return $salvaged;
+                    }
                     $this->issueBuckets[$absFile] = 'git_timeout';
+                    $this->blameByFile[$absFile][$digest] = null;
+                    return null;
                 }
-            } else {
                 $this->issueBuckets[$absFile] = 'untracked_files';
+                $this->blameByFile[$absFile][$digest] = null;
+                return null;
             }
         }
-        $this->blameByFile[$absFile] = $result;
         return $result;
+    }
+
+    /**
+     * The rung ladder for one file's arms (roster-S41 fix1, M1): each
+     * entry is a blame ask — a window list, or null for the WHOLE FILE.
+     * Scoped rungs exist only while the probe says blame speaks -L (and
+     * -L,-L for the multi rung); below either floor, the ladder is the
+     * pre-S41 single whole-file ask. Rejections step down; the bottom's
+     * rejection is the honest 'untracked_files'.
+     *
+     * @param list<array{start: int, end: int}> $arms
+     *
+     * @return list<list<array{start: int, end: int}>|null>
+     */
+    private function blameLadder(array $arms): array
+    {
+        if (!$this->blameRangeAllowed()) {
+            return [null];
+        }
+        if (count($arms) > 1 && $this->blameMultiAllowed()) {
+            return [$arms, [self::envelope($arms)], null];
+        }
+        return [[self::envelope($arms)], null];
+    }
+
+    /**
+     * Does this git speak `-L` at all? Folklore floor 1.6 (blame ranges
+     * shipped 2008) — below it, or on an unparseable version string, the
+     * answer is the FULL-FILE fallback rung (roster-S41 fix1: the probe's
+     * 'unsupported' leg lands on yesterday's whole-file blame under the
+     * legacy '' scope, never on a mislabelled bucket). Latched; m1's
+     * unparseable leg latches false too (the regex never re-runs).
+     */
+    private function blameRangeAllowed(): bool
+    {
+        if ($this->blameRangeSupported === null) {
+            $this->blameRangeSupported = $this->gitVersionFloorMet(106);
+        }
+        return $this->blameRangeSupported;
     }
 
     /**
@@ -754,24 +822,6 @@ final class ClusterHistoryAnalyzer
     }
 
     /**
-     * The -L windows for one file's arms: one window per arm on a git that
-     * took several at least once (or promises to by version floor), else
-     * the whole envelope in one range — always the correct answer, never
-     * wider than the envelope, never a partial slice of it.
-     *
-     * @param list<array{start: int, end: int}> $arms
-     *
-     * @return list<array{start: int, end: int}>
-     */
-    private function blameWindows(array $arms): array
-    {
-        if (count($arms) > 1 && $this->blameMultiAllowed()) {
-            return $arms;
-        }
-        return [self::envelope($arms)];
-    }
-
-    /**
      * The one range covering every arm (roster-S41): arms are merged
      * ascending, so the envelope is first.start..max end — computed by
      * walk, never by a negative-capable count offset.
@@ -802,14 +852,23 @@ final class ClusterHistoryAnalyzer
      */
     private function blameMultiAllowed(): bool
     {
-        if ($this->blameMultiRange !== null) {
-            return $this->blameMultiRange;
+        if ($this->blameMultiRange === null) {
+            $this->blameMultiRange = $this->gitVersionFloorMet(200);
         }
-        if (preg_match('/version (\d+)\.(\d+)/', $this->gitVersionOut, $m) === 1) {
-            $this->blameMultiRange = (int) $m[1] * 100 + (int) $m[2] >= 200;
-            return $this->blameMultiRange;
+        return $this->blameMultiRange;
+    }
+
+    /**
+     * maj*100 + min against a floor; an unparseable version string never
+     * meets one (m1: both doors latch on their first look — the regex
+     * runs at most once per door per instance).
+     */
+    private function gitVersionFloorMet(int $floor): bool
+    {
+        if (preg_match('/version (\d+)\.(\d+)/', $this->gitVersionOut, $m) !== 1) {
+            return false;
         }
-        return false;
+        return (int) $m[1] * 100 + (int) $m[2] >= $floor;
     }
 
     /**

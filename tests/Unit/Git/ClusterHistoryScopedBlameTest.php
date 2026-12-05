@@ -327,7 +327,224 @@ final class ClusterHistoryScopedBlameTest extends TestCase
         return $sha . " 5 5 2\n" . $meta . "\n\tline five\n" . $sha . " 6 6\n\tline six\n";
     }
 
+    // ------------------------------------------------------------------ C1: scope-aware memo
+
+    public function testSharedFileDisjointEnvelopesAnswerOrderSymmetrically(): void
+    {
+        // r1 C1 rows B/C: fam1 shares a.php at 5-8 with fam2's 22-25.
+        // One analyzer instance, ONE correlate() call — both orders must
+        // answer exactly as fresh-per-cluster runs do (pre-fix the second
+        // family silently received the first family's scoped slice and
+        // mislabelled itself unmeasurable/uncommitted_member).
+        $repo   = $this->repoWithTrio();
+        $fam1   = fn () => new Cluster('fam1', [
+            $this->member($repo . '/a.php', 5, 8),
+            $this->member($repo . '/b.php', 5, 8),
+        ], 1.0, false);
+        $fam2   = fn () => new Cluster('fam2', [
+            $this->member($repo . '/a.php', 22, 25),
+            $this->member($repo . '/c.php', 22, 25),
+        ], 1.0, false);
+
+        $fresh1 = $this->analyzer($repo, $this->cacheDir())->correlate([$fam1()]);
+        $fresh2 = $this->analyzer($repo, $this->cacheDir())->correlate([$fam2()]);
+
+        $one = $this->analyzer($repo, $this->cacheDir())->correlate([$fam1(), $fam2()]);
+        self::assertSame($fresh1->rows, [$one->rows[0]], 'first family unchanged by the shared second ask');
+        self::assertSame($fresh2->rows, [$one->rows[1]], 'C1: the second family answers its OWN envelope, not the memoed slice');
+
+        $swapped = $this->analyzer($repo, $this->cacheDir())->correlate([$fam2(), $fam1()]);
+        self::assertSame($fresh2->rows, [$swapped->rows[0]]);
+        self::assertSame($fresh1->rows, [$swapped->rows[1]], 'C1 order-symmetry: [fam2,fam1] agrees with [fam1,fam2]');
+    }
+
+    public function testRepeatedCorrelateCallsOnOneInstanceStayScopeAware(): void
+    {
+        // r1 C1 row D: two correlate() calls through ONE analyzer.
+        $repo = $this->repoWithTrio();
+        $an   = $this->analyzer($repo, $this->cacheDir());
+        $r1   = $an->correlate([new Cluster('fam1', [
+            $this->member($repo . '/a.php', 5, 8),
+            $this->member($repo . '/b.php', 5, 8),
+        ], 1.0, false)]);
+        $r2   = $an->correlate([new Cluster('fam2', [
+            $this->member($repo . '/a.php', 22, 25),
+            $this->member($repo . '/c.php', 22, 25),
+        ], 1.0, false)]);
+        self::assertSame('in_sync', $r1->rows[0]['verdict']);
+        self::assertSame('in_sync', $r2->rows[0]['verdict'], 'C1 row D: the second call may not inherit the first call\'s envelope memo');
+    }
+
+    // ------------------------------------------------------------------ M1: fallback contract
+
+    public function testProbeUnsupportedFallsBackToWholeFileUnderLegacyScope(): void
+    {
+        $repo  = $this->repoWithPair(40);
+        $cache = $this->cacheDir();
+        $an    = $this->analyzer($repo, $cache);
+        $this->seedProbe($an, 'git version 1.5.4.3'); // below the -L floor
+        $cluster = new Cluster('c-s41-oldgit', [
+            $this->member($repo . '/a.php', 5, 8),
+            $this->member($repo . '/b.php', 5, 8),
+        ], 1.0, false);
+        $history = $an->correlate([$cluster]);
+
+        self::assertSame('in_sync', $history->rows[0]['verdict'], 'M1: an old-probe host answers — via the whole-file rung, not a bucket');
+        self::assertSame([], $an->notes(), 'no false untracked_files on the fallback leg');
+        $blobs = glob($cache . '/history/blame/*.json') ?: [];
+        self::assertCount(2, $blobs);
+        foreach ($blobs as $blob) {
+            self::assertSame(1, preg_match('/^[0-9a-f]{8}-[0-9a-f]{64}\.json$/', basename($blob)), 'the fallback stores under the LEGACY two-leg (\'\' scope) key');
+            $decoded = json_decode((string) file_get_contents($blob), true);
+            self::assertSame('', $decoded['scope'], 'the whole-file capture carries the empty scope leg');
+            self::assertSame(1, $decoded['runs'][0]['start'], 'the capture starts at line 1 — the pre-S41 whole-file ask');
+        }
+    }
+
+    public function testRejectedEnvelopeStepsDownToWholeFileNotToUntracked(): void
+    {
+        $repo  = $this->repoWithPair(40);
+        $cache = $this->cacheDir();
+        // a.php's window runs past EOF: the envelope ask hits git's 128
+        // 'file has only N lines' fatal — signature-indistinguishable from
+        // an unsupported-argv rejection — and the ladder must answer with
+        // the whole-file rung, never the untracked_files mislabel.
+        $an      = $this->analyzer($repo, $cache);
+        $cluster = new Cluster('c-s41-eof', [
+            $this->member($repo . '/a.php', 999, 1002),
+            $this->member($repo . '/b.php', 5, 8),
+        ], 1.0, false);
+        $history = $an->correlate([$cluster]);
+
+        $head   = GitCli::headSha($repo);
+        self::assertIsString($head);
+        $reader = new HistoryCache($cache);
+        $whole  = $reader->loadBlame(
+            $reader->blameKey($head, $repo . '/a.php'),
+            $head,
+            'a.php',
+            (string) sha1_file($repo . '/a.php'),
+        );
+        self::assertNotNull($whole, 'M1: the descended ask stored the whole-file answer under the legacy scope');
+        self::assertNull(
+            $reader->loadBlame($reader->blameKey($head, $repo . '/a.php', hash('sha256', '999,1002')), $head, 'a.php', (string) sha1_file($repo . '/a.php')),
+            'no scoped entry exists for the rejected ask — the descent replaced it, it did not shadow it',
+        );
+        self::assertFileExists($cache . '/history/blame/' . $reader->blameKey($head, $repo . '/b.php', hash('sha256', '5,8')) . '.json', 'the other file keeps its own scoped capture (descent is per-ask, not per-run)');
+        self::assertNotSame(
+            'untracked_files',
+            (string) ($history->rows[0]['reason'] ?? ''),
+            'the end-state reason is pre-S41 truth (unmeasurable uncommitted_member), never the mislabel',
+        );
+        self::assertSame('unmeasurable', $history->rows[0]['verdict']);
+        self::assertSame('uncommitted_member', $history->rows[0]['reason'], 'lines past EOF answer null in BOTH modes — byte-identical to the pre-S41 whole-file truth');
+    }
+
+    public function testWholeFileModeAndScopedModeAnswerThePairIdentically(): void
+    {
+        // Non-negotiable self-differential, pinned IN REPO: the same plant,
+        // the same cluster, two probe stances — the rows must be identical.
+        $repo = $this->repoWithPair(40);
+        $old  = $this->analyzer($repo, $this->cacheDir());
+        $this->seedProbe($old, 'git version 1.5.4.3');
+        $new  = $this->analyzer($repo, $this->cacheDir());
+        $pair = fn (): Cluster => new Cluster('c-s41-parity', [
+            $this->member($repo . '/a.php', 5, 8),
+            $this->member($repo . '/b.php', 5, 8),
+        ], 1.0, false);
+        self::assertSame($old->correlate([$pair()])->rows, $new->correlate([$pair()])->rows, 'M1 fallback leg: full-file and scoped captures agree verdict-for-verdict');
+    }
+
+    public function testImmediateRejectionTaxonomyAtTheDoor(): void
+    {
+        $method = new \ReflectionMethod(ClusterHistoryAnalyzer::class, 'isImmediateRejection');
+        self::assertTrue($method->invoke(null, '', 128), 'empty stream + real fatal is the unsupported-argv signature');
+        self::assertFalse($method->invoke(null, 'bytes', 128), 'a fatal AFTER output already rode in is content, not argv');
+        foreach ([GitCli::CODE_TIMEOUT, GitCli::CODE_OUTPUT_LIMIT, GitCli::CODE_NO_LAUNCH] as $transport) {
+            self::assertFalse($method->invoke(null, '', $transport), 'code ' . $transport . ' is a transport verdict GitCli owns');
+        }
+        self::assertFalse($method->invoke(null, '', 0), 'success is never a rejection');
+    }
+
+    public function testVersionFloorsGateTheLadderRungs(): void
+    {
+        $ladder = new \ReflectionMethod(ClusterHistoryAnalyzer::class, 'blameLadder');
+        $arms   = [['start' => 5, 'end' => 8], ['start' => 22, 'end' => 25]];
+        $run = static function (string $version) use ($ladder, $arms): array {
+            $an = (new \ReflectionClass(ClusterHistoryAnalyzer::class))->newInstanceWithoutConstructor();
+            (new \ReflectionProperty(ClusterHistoryAnalyzer::class, 'gitVersionOut'))->setValue($an, $version);
+            return $ladder->invoke($an, $arms);
+        };
+        $unparseable = $run('totally unexpected banner');
+        self::assertCount(1, $unparseable);
+        self::assertNull($unparseable[0], 'no version parse -> ONLY the whole-file rung (m1: this latches the multi door false too)');
+        $old = $run('git version 1.5.4.3');
+        self::assertSame([null], $old, 'below the -L floor -> whole-file fallback rung, the M1 contract leg');
+        $self = $run('git version 1.8.4');
+        self::assertCount(2, $self);
+        self::assertIsArray($self[0], 'ranges yes, multi no -> envelope rung leads');
+        self::assertSame([5, 25], [$self[0][0]['start'], $self[0][0]['end']], 'the envelope spans arms end to end');
+        self::assertNull($self[1]);
+        $modern = $run('git version 2.43.0');
+        self::assertCount(3, $modern);
+        self::assertSame($arms, $modern[0], 'supported host -> multi-arm ask leads');
+        // m1 latch: drive blameMultiAllowed on the unparseable instance.
+        $an = (new \ReflectionClass(ClusterHistoryAnalyzer::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty(ClusterHistoryAnalyzer::class, 'gitVersionOut'))->setValue($an, 'banner without digits');
+        self::assertFalse((new \ReflectionMethod(ClusterHistoryAnalyzer::class, 'blameMultiAllowed'))->invoke($an));
+        self::assertFalse((new \ReflectionProperty(ClusterHistoryAnalyzer::class, 'blameMultiRange'))->getValue($an), 'm1: the unparseable leg LATCHES false — the regex never re-runs');
+    }
+
+    public function testMergeSpansFusesAdjacentAndOverlappingWithStableDigest(): void
+    {
+        $merge   = new \ReflectionMethod(ClusterHistoryAnalyzer::class, 'mergeSpans');
+        $digest  = new \ReflectionMethod(ClusterHistoryAnalyzer::class, 'scopeDigest');
+        $adjacent = $merge->invoke(null, [['start' => 9, 'end' => 12], ['start' => 5, 'end' => 8]]);
+        self::assertSame([['start' => 5, 'end' => 12]], $adjacent, 'm3: touching spans fuse (9 == 8+1) — the digest-stability rule');
+        self::assertSame(hash('sha256', '5,12'), $digest->invoke(null, $adjacent), 'fused adjacency spells ONE window');
+        $overlap = $merge->invoke(null, [['start' => 5, 'end' => 8], ['start' => 7, 'end' => 12]]);
+        self::assertSame([['start' => 5, 'end' => 12]], $overlap);
+        $disjoint = $merge->invoke(null, [['start' => 22, 'end' => 25], ['start' => 5, 'end' => 8]]);
+        self::assertSame([['start' => 5, 'end' => 8], ['start' => 22, 'end' => 25]], $disjoint, 'order-independent merge: input order never moves the digest');
+        self::assertSame(hash('sha256', '5,8|22,25'), $digest->invoke(null, $disjoint));
+    }
+
     // ------------------------------------------------------------------ fixture helpers
+
+    /**
+     * Fake-probe seam (M1 pins): the version banner is a property, the
+     * availability latch is preset so probeGit's once-guard never
+     * re-captures the real binary over the seeded stance.
+     */
+    private function seedProbe(ClusterHistoryAnalyzer $analyzer, string $versionOut): void
+    {
+        (new \ReflectionProperty(ClusterHistoryAnalyzer::class, 'gitAvailable'))->setValue($analyzer, true);
+        (new \ReflectionProperty(ClusterHistoryAnalyzer::class, 'gitVersionOut'))->setValue($analyzer, $versionOut);
+    }
+
+    /** Three 40-line files: a==b inside 5-8, a==c inside 22-25, disjointly. */
+    private function repoWithTrio(): string
+    {
+        $repo = $this->scratch();
+        mkdir($repo, 0o700, true);
+        $this->gitIn($repo, ['-c', 'init.defaultBranch=main', 'init', '-q']);
+        $this->configureIdentity($repo);
+        $shared58  = ['$shared_ab = sqrt(5);', '$shared_ab = sqrt(6);', '$shared_ab = sqrt(7);', '$shared_ab = sqrt(8);'];
+        $shared225 = ['$shared_ac = sqrt(22);', '$shared_ac = sqrt(23);', '$shared_ac = sqrt(24);', '$shared_ac = sqrt(25);'];
+        $write = static function (string $name, array $overrides) use ($repo): void {
+            $lines = ['<?php'];
+            for ($i = 2; $i <= 40; $i++) {
+                $lines[] = $overrides[$i] ?? ('$pad' . $i . ' = ' . $i . ';');
+            }
+            file_put_contents($repo . '/' . $name, implode("\n", $lines) . "\n");
+        };
+        $write('a.php', array_combine(range(5, 8), $shared58) + array_combine(range(22, 25), $shared225));
+        $write('b.php', array_combine(range(5, 8), $shared58));
+        $write('c.php', array_combine(range(22, 25), $shared225));
+        $this->gitIn($repo, ['add', '-A']);
+        $this->gitIn($repo, ['commit', '-q', '-m', 'Seed trio']);
+        return $repo;
+    }
 
     /** A 40-line twin pair whose lines 5-8 are identical: 'function body' shape. */
     private function repoWithPair(int $lines): string

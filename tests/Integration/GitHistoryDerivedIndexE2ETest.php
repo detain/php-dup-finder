@@ -440,7 +440,14 @@ final class GitHistoryDerivedIndexE2ETest extends TestCase
     {
         return array (
   'git --version' => 1,
-  'git blame' => 15,
+  // roster-S41 fix1 (M1) LOUD pin-move: 15 -> 16. The untracked-pair
+  // member's envelope ask now STEPS the ladder down to the whole-file
+  // rung before answering 'untracked_files' (the plan-mandated fallback:
+  // an empty-stdout rejection is argv-shape-indistinguishable from a
+  // pathspec fatal, so the lane re-asks the legacy whole-file blame
+  // rather than bucket early). Verdicts are UNMOVED — the norms golden
+  // right above this pin asserts them byte-identically.
+  'git blame' => 16,
   'git log' => 1,
   'git rev-parse' => 2,
 );
