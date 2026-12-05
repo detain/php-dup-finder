@@ -9,6 +9,7 @@ use Phpdup\Refactor\ClassKindApplyRefusal;
 use Phpdup\Refactor\FragmentApplyRefusal;
 use Phpdup\Refactor\FunctionNameRegistry;
 use Phpdup\Refactor\HtmlFragmentApplyRefusal;
+use Phpdup\Refactor\ReplayedRangesApplyRefusal;
 use Phpdup\Refactor\ScriptKindApplyRefusal;
 use Phpdup\Refactor\TextKindApplyRefusal;
 use Phpdup\Refactor\WindowApplyRefusal;
@@ -2353,6 +2354,18 @@ HELP;
         // after-pump arm below fire ONLY for --stage runs that stop
         // before Reporting (no body is rendered there, so the claim
         // still lands where once-S37 placed it).
+        // shell-S48 (OUT[apply-replayed-ranges]): when the apply posture is
+        // armed, the same provenance is no longer a warning — it is the
+        // refusal ground. The replayed member line ranges are the SAVING
+        // run's bytes; anchoring member rewrites at them could land edits at
+        // the wrong lines of the current files (the warning-then-write story
+        // the plan's PDR repro walked into). Refuse HERE, at the exact seam
+        // once-S198 chose: ClusterStage has settled the provenance, the
+        // Reporting stage — and with it every sink, the apply writer among
+        // them — has not started. Zero bytes: the throw rides the typed-halt
+        // arm below (the S12 loud `phpdup:` voice, exit 1), never the boxed
+        // dump. Report posture is untouched: un-armed runs still claim with
+        // the warning line and render.
         $replayClaimed = false;
         try {
             foreach ($gen as $yielded) {
@@ -2361,6 +2374,9 @@ HELP;
                     && $state->clustersReplayed
                     && !$state->isCancelled()
                 ) {
+                    if ($config->apply) {
+                        throw ReplayedRangesApplyRefusal::forReplay();
+                    }
                     $output->writeln(self::REPLAY_PROVENANCE_LINE);
                     $replayClaimed = true;
                 }
@@ -2370,7 +2386,7 @@ HELP;
                     break;
                 }
             }
-        } catch (CandidateBudgetException | ScriptKindApplyRefusal | WindowApplyRefusal | FragmentApplyRefusal | ClassKindApplyRefusal | HtmlFragmentApplyRefusal | TextKindApplyRefusal | ReportWriteException $e) {
+        } catch (CandidateBudgetException | ScriptKindApplyRefusal | WindowApplyRefusal | FragmentApplyRefusal | ClassKindApplyRefusal | HtmlFragmentApplyRefusal | TextKindApplyRefusal | ReplayedRangesApplyRefusal | ReportWriteException $e) {
             // ft-n2: the budget halt is a runtime stop, not an invalid
             // invocation — its message already names every remedy. Render
             // it as the clean `phpdup:` error line (the same posture the
@@ -2388,6 +2404,10 @@ HELP;
             // window's WritesReportFile spine) is a loud typed runtime
             // halt, never a Symfony throwable dump, and never a laundered
             // success: it reaches this render, exit 1, no summary claim.
+            // shell-S48: the replayed-ranges apply door mints its refusal
+            // as a family member precisely to ride this posture — the
+            // message is run-scope doctrine prose with no path bytes, but
+            // it passes the same escape as every sibling.
             $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return ['exit' => 1, 'state' => $state];
         } finally {
@@ -2441,7 +2461,15 @@ HELP;
         // gate blocks (a gate trip still explains its own provenance — and
         // a gate trip after a rendered body was already preceded by the
         // pre-body claim).
+        // A THROW IS NOT AN OPTION HERE — this arm lives below the pump's
+        // typed-halt catch; the render duplicates that venue's literal
+        // posture so both arms speak one voice. Un-armed runs keep the
+        // once-S37 claim line untouched.
         if (!$replayClaimed && $state->clustersReplayed) {
+            if ($config->apply) {
+                $output->writeln('<error>phpdup: ' . Markup::escape(ReplayedRangesApplyRefusal::forReplay()->getMessage()) . '</error>');
+                return ['exit' => 1, 'state' => $state];
+            }
             $output->writeln(self::REPLAY_PROVENANCE_LINE);
         }
 

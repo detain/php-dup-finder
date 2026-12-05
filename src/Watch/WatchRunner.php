@@ -10,6 +10,7 @@ use Phpdup\Pipeline\PipelineState;
 use Phpdup\Refactor\ClassKindApplyRefusal;
 use Phpdup\Refactor\FragmentApplyRefusal;
 use Phpdup\Refactor\HtmlFragmentApplyRefusal;
+use Phpdup\Refactor\ReplayedRangesApplyRefusal;
 use Phpdup\Refactor\TextKindApplyRefusal;
 use Phpdup\Refactor\ScriptKindApplyRefusal;
 use Phpdup\Refactor\WindowApplyRefusal;
@@ -379,12 +380,17 @@ final class WatchRunner
             $this->pipeline->run($state, $this->output);
             $this->consecutivePassFailures = 0;
             return true;
-        } catch (CandidateBudgetException | ScriptKindApplyRefusal | WindowApplyRefusal | FragmentApplyRefusal | ClassKindApplyRefusal | HtmlFragmentApplyRefusal | TextKindApplyRefusal $e) {
+        } catch (CandidateBudgetException | ScriptKindApplyRefusal | WindowApplyRefusal | FragmentApplyRefusal | ClassKindApplyRefusal | HtmlFragmentApplyRefusal | TextKindApplyRefusal | ReplayedRangesApplyRefusal $e) {
             // shell-S34: a ScriptKindApplyRefusal::forBlock message embeds
             // the offending block's file path — raw filesystem bytes. The
             // window sibling (E2 r1 MAJOR-1) embeds the same material:
             // both refusals carry the block path and line range, so the
             // markup escape stays on every typed-halt render.
+            // shell-S48: the replayed-ranges apply door reaches this surface
+            // through the apply SINK choke (the watch driver has no
+            // pre-Reporting claim seam of its own) — a warm-replay tick with
+            // the apply posture armed halts as one clean `phpdup:` row per
+            // the family posture, not a pass-failure crash count.
             $this->output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return true;
         } catch (\Throwable $e) {

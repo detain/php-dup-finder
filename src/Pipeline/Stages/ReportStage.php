@@ -19,6 +19,7 @@ use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\ProgressListener;
 use Phpdup\Pipeline\Stage;
 use Phpdup\Refactor\FunctionNameRegistry;
+use Phpdup\Refactor\ReplayedRangesApplyRefusal;
 use Phpdup\Reporting\AuditMdReporter;
 use Phpdup\Reporting\BaselineFilter;
 use Phpdup\Reporting\BaselineStore;
@@ -1083,7 +1084,24 @@ final class ReportStage implements CooperativeStageInterface
             [
                 'task' => 'writing apply output',
                 'target' => $this->applyDir,
-                'emit' => function (string $target) use ($report, $sourceText): string {
+                'emit' => function (string $target) use ($report, $sourceText, $state): string {
+                    // shell-S48 (OUT[apply-replayed-ranges]) — the sink
+                    // choke. The analyze driver refuses at the Reporting
+                    // PRE-stage seam (and at the --stage fallback) so this
+                    // leg never runs under replay there; this guard is the
+                    // door itself for EVERY other driver that reaches the
+                    // apply sink with replayed ranges — the watch runner's
+                    // typed-halt row, the TUI's toast halt, and any future
+                    // sink-ordering that separates the warning seam from
+                    // this write. BEFORE the reporter, before the dry-run
+                    // preview diff, before ApplyExtractor and every atomic
+                    // writer: a replayed run's member line ranges are the
+                    // saving run's bytes, and neither posture may anchor on
+                    // them. The family voice rides each driver's own
+                    // typed-halt surface; zero bytes either way.
+                    if ($state->clustersReplayed) {
+                        throw ReplayedRangesApplyRefusal::forReplay();
+                    }
                     // output-S05 (php-dup-finder-output-005): thread the
                     // confinement roots — the leg src/Cli/Command.php's
                     // once-S29 comment promised ('threading the root

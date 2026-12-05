@@ -16,6 +16,7 @@ use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\HtmlFragmentApplyRefusal;
 use Phpdup\Refactor\InterruptedApplyRefusal;
 use Phpdup\Refactor\OptionalBlockApplyRefusal;
+use Phpdup\Refactor\ReplayedRangesApplyRefusal;
 use Phpdup\Refactor\ScriptKindApplyRefusal;
 use Phpdup\Refactor\TextKindApplyRefusal;
 use Phpdup\Refactor\WindowApplyRefusal;
@@ -29,7 +30,8 @@ use Phpdup\Util\LineRange;
  * sentence skeleton into {@see ApplyRefusal}; what may NOT move is the
  * OUTPUT. Every message the typed classes in the family mint — the six
  * kind doors plus the three transactional siblings (once-S47 counted
- * eight; output-S03's free-variable door makes nine) — is byte-pinned
+ * eight; output-S03's free-variable door makes nine; shell-S48's
+ * replayed-ranges door makes ten) — is byte-pinned
  * here (prose included — these literals are the words the pre-fold files
  * carried, so an edit to any CORE/KIND/SUFFIX constant reddens this belt
  * instead of silently re-shaping an operator-facing refusal). The SCRIPT
@@ -180,6 +182,25 @@ final class ApplyRefusalFamilyBeltTest extends TestCase
             . 'time they would read locals that live only in the member function body, so the applied tree would '
             . 'answer differently without any error. The tree is unchanged; no files were written.',
             $many->getMessage(),
+        );
+
+        // shell-S48 joins the transactional run-scope door as the tenth
+        // family member: replay provenance qualifies the WHOLE run (no
+        // cluster id to name), so it speaks '%s: refusing --apply — %s'
+        // with the family's zero-writes closing clause and the operator's
+        // --no-incremental cure. Byte-pinned here so an edit to the CORE or
+        // the cause redds the belt instead of re-shaping an
+        // operator-facing refusal.
+        $replay = ReplayedRangesApplyRefusal::forReplay();
+        $this->assertInstanceOf(ApplyRefusal::class, $replay);
+        $this->assertInstanceOf(\RuntimeException::class, $replay);
+        $this->assertSame(
+            'a run whose clusters were replayed from the cluster cache: refusing --apply — '
+            . 'member line ranges are from the saving run, not re-derived from current bytes, so anchoring a '
+            . 'member rewrite at them could land edits at the wrong lines of the current files. The tree is '
+            . 'unchanged; no member files were rewritten and no apply artifact was written. Re-run with '
+            . '--no-incremental to rebuild the clusters and their ranges from the current bytes.',
+            $replay->getMessage(),
         );
     }
 
