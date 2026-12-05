@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace Phpdup\Refactor;
 
-use Phpdup\Clustering\Cluster;
-use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
 
 /**
@@ -28,43 +26,19 @@ use Phpdup\Extraction\BlockExtractor;
  *
  * Under the exit contract (docs/CLI.md), a runtime refusal is exit 1 —
  * Command::dispatch() catches it by type and prints the `phpdup:` line.
+ *
+ * once-S47 (php-dup-finder-once-114): templates folded into
+ * {@see ApplyRefusal}; messages byte-identical to the per-file copies.
  */
-final class TextKindApplyRefusal extends \RuntimeException
+final class TextKindApplyRefusal extends ApplyRefusal
 {
-    private const CORE =
+    protected const CORE =
         "'text'-kind blocks are lexical folds of non-PHP files (item 7.1): the token stream of a .js/.yaml/.tpl "
         . 'body is clone evidence, not PHP, so apply/patch — which must hand back extractable PHP — is refused in v1';
 
-    /** The apply/dry-run patch surfaces: refuse per cluster before any work happens. */
-    public static function forCluster(Cluster $cluster, string $surface): self
-    {
-        $count = 0;
-        foreach ($cluster->members as $member) {
-            if ($member->kind === BlockExtractor::TEXT_KIND) {
-                ++$count;
-            }
-        }
-        return new self(sprintf(
-            '%s: %s refused cluster %s, which carries %d text-kind member(s).',
-            self::CORE,
-            $surface,
-            $cluster->id,
-            $count,
-        ));
-    }
+    protected const KIND = BlockExtractor::TEXT_KIND;
 
-    /** The BlockAstLoader surface: a text fold was never unloaded; loading one is a bug ask. */
-    public static function forBlock(Block $block, string $surface): self
-    {
-        return new self(sprintf(
-            '%s: %s was asked to load the text block %s in %s (%s). Text folds are minted complete by the token '
-            . 'tier harvest and have no PHP parse to re-derive from; their ast/canonical pair is never legitimately '
-            . 'unloaded. Name --kinds text to mint them, and read their clusters as evidence.',
-            self::CORE,
-            $surface,
-            $block->qualifiedName(),
-            $block->file,
-            (string) $block->range,
-        ));
-    }
+    protected const BLOCK_SUFFIX = '. Text folds are minted complete by the token tier harvest and have no PHP '
+        . 'parse to re-derive from; their ast/canonical pair is never legitimately unloaded. Name --kinds text '
+        . 'to mint them, and read their clusters as evidence.';
 }

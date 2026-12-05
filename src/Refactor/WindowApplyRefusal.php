@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace Phpdup\Refactor;
 
-use Phpdup\Clustering\Cluster;
-use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
 
 /**
@@ -30,44 +28,19 @@ use Phpdup\Extraction\BlockExtractor;
  * Under the exit contract (docs/CLI.md), a runtime refusal is exit 1 —
  * Command::dispatch() catches it by type and prints the friendly
  * `phpdup:` line, mirroring the ScriptKindApplyRefusal precedent.
+ *
+ * once-S47 (php-dup-finder-once-114): templates folded into
+ * {@see ApplyRefusal}; messages byte-identical to the per-file copies.
  */
-final class WindowApplyRefusal extends \RuntimeException
+final class WindowApplyRefusal extends ApplyRefusal
 {
-    private const CORE =
+    protected const CORE =
         "'window'-kind blocks are synthetic statement cuts from oversized bodies (item 1.2): they have no "
         . 'parse-tree position a relocation pass could anchor to and their boundaries are not extractable '
         . 'units, so AST-addressing operations on them are refused in v1';
 
-    /** The apply/dry-run patch surfaces: refuse per cluster before any work happens. */
-    public static function forCluster(Cluster $cluster, string $surface): self
-    {
-        $count = 0;
-        foreach ($cluster->members as $member) {
-            if ($member->kind === BlockExtractor::WINDOW_KIND) {
-                ++$count;
-            }
-        }
-        return new self(sprintf(
-            '%s: %s refused cluster %s, which carries %d window-kind member(s).',
-            self::CORE,
-            $surface,
-            $cluster->id,
-            $count,
-        ));
-    }
+    protected const KIND = BlockExtractor::WINDOW_KIND;
 
-    /** The BlockAstLoader relocation surface: refuse per block, loudly. */
-    public static function forBlock(Block $block, string $surface): self
-    {
-        return new self(sprintf(
-            '%s: %s was asked to load the window block %s in %s (%s). '
-            . 'Windows keep their extracted AST instead of being relocated; lower max_block_size (or raise '
-            . 'it toward the cost ceiling you accept) to make the parent body itself comparable.',
-            self::CORE,
-            $surface,
-            $block->qualifiedName(),
-            $block->file,
-            (string) $block->range,
-        ));
-    }
+    protected const BLOCK_SUFFIX = '. Windows keep their extracted AST instead of being relocated; lower '
+        . 'max_block_size (or raise it toward the cost ceiling you accept) to make the parent body itself comparable.';
 }

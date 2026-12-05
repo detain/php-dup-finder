@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace Phpdup\Refactor;
 
-use Phpdup\Clustering\Cluster;
-use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
 
 /**
@@ -37,45 +35,24 @@ use Phpdup\Extraction\BlockExtractor;
  *
  * Under the exit contract (docs/CLI.md), a runtime refusal is exit 1 —
  * Command::dispatch() catches it by type and prints the `phpdup:` line.
+ *
+ * once-S47 (php-dup-finder-once-114): templates folded into
+ * {@see ApplyRefusal}. The forBlock sentence keeps its distinct opening
+ * (no '. ' after the paren — the window-scanner clause reads on from it)
+ * via BLOCK_SUFFIX; every byte of both messages is identical to the
+ * per-file copies the fold replaced.
  */
-final class HtmlFragmentApplyRefusal extends \RuntimeException
+final class HtmlFragmentApplyRefusal extends ApplyRefusal
 {
-    private const CORE =
+    protected const CORE =
         "'html_script'-kind blocks are mixed-language folds of template <script> windows (item 7.2b): raw-markup "
         . 'sentinel members and real PHP statements share one wrapper, so apply/patch — which must hand back '
         . 'extractable PHP — is refused in v1';
 
-    /** The apply/dry-run patch surfaces: refuse per cluster before any work happens. */
-    public static function forCluster(Cluster $cluster, string $surface): self
-    {
-        $count = 0;
-        foreach ($cluster->members as $member) {
-            if ($member->kind === BlockExtractor::HTML_SCRIPT_KIND) {
-                ++$count;
-            }
-        }
-        return new self(sprintf(
-            '%s: %s refused cluster %s, which carries %d html_script-kind member(s).',
-            self::CORE,
-            $surface,
-            $cluster->id,
-            $count,
-        ));
-    }
+    protected const KIND = BlockExtractor::HTML_SCRIPT_KIND;
 
-    /** The BlockAstLoader relocation surface: fire only when re-derivation lost the fold. */
-    public static function forBlock(Block $block, string $surface): self
-    {
-        return new self(sprintf(
-            '%s: %s was asked to load the html_script block %s in %s (%s) and the window scanner could not '
-            . 're-derive that (position, lineage) fold from the CURRENT file bytes — the template changed under '
-            . 'a warm cache. Folds are re-derived from raw text, never guessed; re-scan the file to refresh. '
-            . 'Name --kinds html_script to mint them, and read their clusters as evidence.',
-            self::CORE,
-            $surface,
-            $block->qualifiedName(),
-            $block->file,
-            (string) $block->range,
-        ));
-    }
+    protected const BLOCK_SUFFIX = ' and the window scanner could not re-derive that (position, lineage) fold '
+        . 'from the CURRENT file bytes — the template changed under a warm cache. Folds are re-derived from raw '
+        . 'text, never guessed; re-scan the file to refresh. Name --kinds html_script to mint them, and read '
+        . 'their clusters as evidence.';
 }

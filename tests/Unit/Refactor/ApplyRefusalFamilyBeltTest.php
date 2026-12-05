@@ -1,0 +1,196 @@
+<?php
+declare(strict_types=1);
+
+namespace Phpdup\Tests\Unit\Refactor;
+
+use PhpParser\Node;
+use PHPUnit\Framework\TestCase;
+use Phpdup\Clustering\Cluster;
+use Phpdup\Extraction\Block;
+use Phpdup\Extraction\BlockExtractor;
+use Phpdup\Refactor\ApplyRefusal;
+use Phpdup\Refactor\ClassKindApplyRefusal;
+use Phpdup\Refactor\FragmentApplyRefusal;
+use Phpdup\Refactor\Hole;
+use Phpdup\Refactor\HtmlFragmentApplyRefusal;
+use Phpdup\Refactor\InterruptedApplyRefusal;
+use Phpdup\Refactor\OptionalBlockApplyRefusal;
+use Phpdup\Refactor\ScriptKindApplyRefusal;
+use Phpdup\Refactor\TextKindApplyRefusal;
+use Phpdup\Refactor\WindowApplyRefusal;
+use Phpdup\Util\LineRange;
+
+/**
+ * once-S47 (php-dup-finder-once-114) — the family belt for the folded
+ * apply-refusal base.
+ *
+ * The fold moved two sprintf templates, a member-count loop and a shared
+ * sentence skeleton into {@see ApplyRefusal}; what may NOT move is the
+ * OUTPUT. Every message the eight typed classes mint is byte-pinned here
+ * (prose included — these literals are the words the pre-fold files
+ * carried, so an edit to any CORE/KIND/SUFFIX constant reddens this belt
+ * instead of silently re-shaping an operator-facing refusal). The SCRIPT
+ * binding carries the finding's drift law: {@see ApplyRefusal::SCRIPT_KIND}
+ * must stay the literal BlockExtractor mints and must stay a member of
+ * ALL_KINDS — a future rename of either side without the other is exactly
+ * the drift class once-114 counted.
+ */
+final class ApplyRefusalFamilyBeltTest extends TestCase
+{
+    private const SURFACE = 'Belt';
+    private const CLUSTER_ID = 'C-b1';
+
+    /** Pre-fold doctrine prose, verbatim — the message leads. */
+    private const CORES = [
+        'script'      => "'script'-kind blocks are synthetic top-level folds (item 1.3): they have no parse-tree position a relocation pass could anchor to and no member call sites to rewrite, so AST-addressing operations on them are refused in v1",
+        'class'       => "'class'-kind blocks are shape-fingerprinted declarations (item 2.3): their extraction is a structural hierarchy rewrite (pull-up / template-method), not the single-function extraction ApplyExtractor performs, so AST-addressing operations on class clusters are refused in v1",
+        'window'      => "'window'-kind blocks are synthetic statement cuts from oversized bodies (item 1.2): they have no parse-tree position a relocation pass could anchor to and their boundaries are not extractable units, so AST-addressing operations on them are refused in v1",
+        'fragment'    => "'fragment'-kind blocks are synthetic statement runs from the shared miner (item 2.1): they have no parse-tree position a relocation pass could anchor to and their boundaries are not extractable units, so AST-addressing operations on them are refused in v1",
+        'html_script' => "'html_script'-kind blocks are mixed-language folds of template <script> windows (item 7.2b): raw-markup sentinel members and real PHP statements share one wrapper, so apply/patch — which must hand back extractable PHP — is refused in v1",
+        'text'        => "'text'-kind blocks are lexical folds of non-PHP files (item 7.1): the token stream of a .js/.yaml/.tpl body is clone evidence, not PHP, so apply/patch — which must hand back extractable PHP — is refused in v1",
+    ];
+
+    /**
+     * @return array<string, array{0: class-string<ApplyRefusal>, 1: string}>
+     */
+    public static function kindDoorProvider(): array
+    {
+        return [
+            'script'      => [ScriptKindApplyRefusal::class, 'script'],
+            'class'       => [ClassKindApplyRefusal::class, 'class'],
+            'window'      => [WindowApplyRefusal::class, 'window'],
+            'fragment'    => [FragmentApplyRefusal::class, 'fragment'],
+            'html_script' => [HtmlFragmentApplyRefusal::class, 'html_script'],
+            'text'        => [TextKindApplyRefusal::class, 'text'],
+        ];
+    }
+
+    /**
+     * The per-cluster sentence: exactly the pre-fold bytes — CORE prose,
+     * surface, cluster id, the species count, the kind word.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('kindDoorProvider')]
+    public function testForClusterMessageIsBytePinned(string $door, string $kind): void
+    {
+        $cluster = new Cluster(self::CLUSTER_ID, [
+            $this->block($kind, 'm1'),
+            $this->block($kind, 'm2'),
+            $this->block('function', 'helper'),
+        ], 1.0, false);
+
+        $message = $door::forCluster($cluster, self::SURFACE)->getMessage();
+
+        $this->assertSame(
+            self::CORES[$kind] . ': Belt refused cluster C-b1, which carries 2 ' . $kind . '-kind member(s).',
+            $message,
+        );
+    }
+
+    /**
+     * The per-block sentence: exactly the pre-fold bytes — verb variance
+     * ('operate on' only on the class door), the one html_script suffix
+     * that reads on without the '. ' separator, and each advice sentence.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('kindDoorProvider')]
+    public function testForBlockMessageIsBytePinned(string $door, string $kind): void
+    {
+        $message = $door::forBlock($this->block($kind, 'target'), self::SURFACE)->getMessage();
+
+        $this->assertSame(
+            self::CORES[$kind] . ': Belt was asked to ' . $this->verb($kind) . ' the ' . $kind
+            . ' block target in x.php (3-9)' . $this->suffix($kind),
+            $message,
+        );
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('kindDoorProvider')]
+    public function testFamilyTypesSurviveTheFold(string $door, string $kind): void
+    {
+        $refusal = $door::forBlock($this->block($kind, 'target'), self::SURFACE);
+
+        $this->assertInstanceOf($door, $refusal, 'callers still receive their named type');
+        $this->assertInstanceOf(ApplyRefusal::class, $refusal, 'the family is catchable as one root');
+        $this->assertInstanceOf(\RuntimeException::class, $refusal, 'every pre-fold catch surface stays valid');
+    }
+
+    public function testScriptKindBindingIsTheDriftLaw(): void
+    {
+        $this->assertSame('script', ApplyRefusal::SCRIPT_KIND, 'the species name is this literal');
+        $this->assertContains(
+            ApplyRefusal::SCRIPT_KIND,
+            BlockExtractor::ALL_KINDS,
+            'and it is a kind BlockExtractor actually mints',
+        );
+    }
+
+    public function testTransactionalDoorsMintTheirSentencesByteIdentically(): void
+    {
+        $cluster = new Cluster(self::CLUSTER_ID, [$this->block('function', 'm1')], 1.0, false);
+        $hole    = new Hole('$__P0', 'optional_block');
+
+        $optional = OptionalBlockApplyRefusal::forHole($cluster, $hole, 'stmts/0/expr', 'flag', 'int');
+        $this->assertInstanceOf(ApplyRefusal::class, $optional);
+        $this->assertSame(
+            'an optional_block hole whose template segment cannot be carried into the artifact as a gated '
+            . 'statement: refusing cluster C-b1 — optional hole $__P0 (knob $flag) addresses stmts/0/expr, '
+            . 'which holds int, not a statement the `if ($flag)` gate could carry; wrapping would delete the '
+            . 'segment, and a silently dropped optional segment is the exact defect this refusal exists to '
+            . 'stop. The tree is unchanged; no files were written.',
+            $optional->getMessage(),
+        );
+
+        $preWindow = InterruptedApplyRefusal::forWindowEntry($cluster);
+        $this->assertInstanceOf(ApplyRefusal::class, $preWindow);
+        $this->assertSame(
+            'ApplyExtractor: refusing cluster C-b1 — interrupted by SIGINT before the write window opened; no files were written.',
+            $preWindow->getMessage(),
+        );
+
+        $boundary = InterruptedApplyRefusal::forBoundary($cluster, 'before committing the window');
+        $this->assertSame(
+            'interrupted by SIGINT before committing the window',
+            $boundary->getMessage(),
+            'the rollback-composed fragment is NOT a refusal sentence — it keeps its bare shape',
+        );
+    }
+
+    public function testSharedSkeletonIsTheTransactionalShape(): void
+    {
+        // The two transactional doors speak '%s: refusing cluster %s — %s';
+        // pinning the shape once guards the helper against re-forking.
+        $probe = new class () extends ApplyRefusal {
+            public static function mint(string $door, string $id, string $cause): string
+            {
+                return self::refusingCluster($door, $id, $cause);
+            }
+        };
+
+        $this->assertSame(
+            'Door: refusing cluster C-x — because reasons.',
+            $probe::mint('Door', 'C-x', 'because reasons.'),
+        );
+    }
+
+    private function verb(string $kind): string
+    {
+        return $kind === 'class' ? 'operate on' : 'load';
+    }
+
+    private function suffix(string $kind): string
+    {
+        return match ($kind) {
+            'script' => '. Run with lazy_ast=false (or --no-lazy-ast) so script blocks keep their extracted AST instead of being relocated.',
+            'class' => '. Class clusters are read as evidence — the class_shape table names the shared members and their verdicts; extraction is refused in v1.',
+            'window' => '. Windows keep their extracted AST instead of being relocated; lower max_block_size (or raise it toward the cost ceiling you accept) to make the parent body itself comparable.',
+            'fragment' => '. Fragments keep their extracted AST instead of being relocated; name --kinds fragment to mint them, and read their clusters as evidence — extraction is refused in v1.',
+            'html_script' => ' and the window scanner could not re-derive that (position, lineage) fold from the CURRENT file bytes — the template changed under a warm cache. Folds are re-derived from raw text, never guessed; re-scan the file to refresh. Name --kinds html_script to mint them, and read their clusters as evidence.',
+            'text' => '. Text folds are minted complete by the token tier harvest and have no PHP parse to re-derive from; their ast/canonical pair is never legitimately unloaded. Name --kinds text to mint them, and read their clusters as evidence.',
+            default => $this->fail('unknown species ' . $kind),
+        };
+    }
+
+    private function block(string $kind, string $name): Block
+    {
+        return new Block('x.php', new LineRange(3, 9), $kind, null, null, $name, new Node\Stmt\Nop());
+    }
+}

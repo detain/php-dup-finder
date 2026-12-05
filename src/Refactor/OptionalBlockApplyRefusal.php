@@ -27,10 +27,15 @@ use Phpdup\Clustering\Cluster;
  * row speaks it. A direct library caller gets the typed throw — it extends
  * \RuntimeException like every other mid-window refusal, so the existing
  * \RuntimeException catch posture of the loud zero-write family is unchanged.
+ *
+ * once-S47 (php-dup-finder-once-114): joined the {@see ApplyRefusal} family
+ * root; the pre-window sentence rides that base's shared refusingCluster()
+ * skeleton (the shape this door and InterruptedApplyRefusal already spoke
+ * in common). Message bytes unchanged.
  */
-final class OptionalBlockApplyRefusal extends \RuntimeException
+final class OptionalBlockApplyRefusal extends ApplyRefusal
 {
-    private const CORE =
+    protected const CORE =
         'an optional_block hole whose template segment cannot be carried into the artifact as a gated statement';
 
     /**
@@ -40,17 +45,19 @@ final class OptionalBlockApplyRefusal extends \RuntimeException
      */
     public static function forHole(Cluster $cluster, Hole $hole, string $pathKey, string $knobName, string $slotType): self
     {
-        return new self(sprintf(
-            '%s: refusing cluster %s — optional hole %s (knob $%s) addresses %s, which holds %s, not a statement '
-            . 'the `if ($%s)` gate could carry; wrapping would delete the segment, and a silently dropped optional '
-            . 'segment is the exact defect this refusal exists to stop. The tree is unchanged; no files were written.',
+        return new self(self::refusingCluster(
             self::CORE,
             $cluster->id,
-            $hole->placeholder,
-            $knobName,
-            $pathKey,
-            $slotType,
-            $knobName,
+            sprintf(
+                'optional hole %s (knob $%s) addresses %s, which holds %s, not a statement '
+                . 'the `if ($%s)` gate could carry; wrapping would delete the segment, and a silently dropped optional '
+                . 'segment is the exact defect this refusal exists to stop. The tree is unchanged; no files were written.',
+                $hole->placeholder,
+                $knobName,
+                $pathKey,
+                $slotType,
+                $knobName,
+            ),
         ));
     }
 }

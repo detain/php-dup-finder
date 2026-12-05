@@ -562,6 +562,128 @@ final class PerDirOverrideBeltTest extends TestCase
      *
      * @return array<string,mixed> emitted key => sentinel value
      */
+    /**
+     * once-S47 (php-dup-finder-once-114, leg 3) — door-table totality.
+     * The folded validate()'s admission surface must equal the pre-fold
+     * one exactly: every KNOWN_KEYS member is either a row of
+     * ConfigLoader::ADMISSION_DOORS or one of the enumerated special legs
+     * below, and nothing beyond them. A key in the table but not in
+     * KNOWN_KEYS is a permanently-unreachable table entry (the unknown-
+     * key screen refuses it before the loop ever runs); a key in
+     * KNOWN_KEYS in neither roster is a door the fold DROPPED. Both
+     * directions are a loud red here, never a silent admission change.
+     */
+    public function testDoorTableIsEveryAdmittedConfigKey(): void
+    {
+        $doors = (new \ReflectionClass(ConfigLoader::class))->getConstant('ADMISSION_DOORS');
+        self::assertIsArray($doors, 'the door table must exist for the belt to read');
+        /** The nine special legs + the list-of-strings family, exactly as validate() interleaves them. */
+        $specials = [
+            'paths', 'exclude', 'kinds',
+            'optional_blocks', 'sort', 'ml_pair_url', 'llm_url',
+            'accepted', 'drift_flags', 'db_symbols', 'normalization', 'report',
+        ];
+        $admitted = array_merge(array_keys($doors), $specials);
+        $known    = ConfigLoader::KNOWN_KEYS;
+
+        $orphans = array_values(array_diff($admitted, $known));
+        self::assertSame([], $orphans, 'a door-table/special key is not a KNOWN_KEYS member (dead or divergent admission)');
+        $missing = array_values(array_diff($known, $admitted));
+        self::assertSame([], $missing, 'a KNOWN_KEYS member has no admission door (the fold dropped a check)');
+        self::assertSame(
+            count($admitted),
+            count(array_unique($admitted)),
+            'a key must not be admitted twice (table row AND special leg)',
+        );
+    }
+
+    /**
+     * once-S47: the table's numeric rows and the flat NUMERIC_KEYS
+     * coercion domains must stay one equation. A bound that moved in the
+     * door table without moving the coercion boundary (or vice versa)
+     * lets a CLI-passed value and a file-carried value answer different
+     * ranges for the same key — the exact drift family this whole step
+     * exists to close.
+     */
+    public function testDoorTableNumericDomainsEqualNumericKeys(): void
+    {
+        $doors   = (new \ReflectionClass(ConfigLoader::class))->getConstant('ADMISSION_DOORS');
+        $numeric = (new \ReflectionClass(ConfigLoader::class))->getConstant('NUMERIC_KEYS');
+        self::assertIsArray($doors);
+        self::assertIsArray($numeric);
+
+        $expected = [];
+        foreach ($doors as $key => $door) {
+            if ($door[0] === 'int') {
+                $expected[$key] = ['int', $door[1], $door[2]];
+            } elseif ($door[0] === 'f01') {
+                $expected[$key] = ['float', 0.0, 1.0];
+            }
+        }
+        $flat = $numeric;
+        unset($flat['optional_blocks_containment']); // nested-only alias, not a root door
+        ksort($expected);
+        ksort($flat);
+        self::assertSame($expected, $flat, 'door-table numeric rows diverged from the NUMERIC_KEYS coercion roster');
+    }
+
+    /**
+     * once-S47: the folded loop admits in TABLE order, never in payload
+     * order, and the special legs interleave at their historical
+     * positions. These probes are the behavioral proof: each pair carries
+     * TWO violations and must answer with the historically-first one no
+     * matter how the payload lists them. The sort/ted_weights probe pins
+     * that the special leg still runs BEFORE the doors that follow it —
+     * moving a leg across a segment boundary reddens this arm.
+     */
+    public function testFoldedAdmissionAnswersInTheHistoricalOrder(): void
+    {
+        $loader = new ConfigLoader();
+
+        foreach ([['workers' => 'x', 'themes' => 'x'], ['themes' => 'x', 'workers' => 'x']] as $payload) {
+            try {
+                $loader->validate($payload);
+                self::fail('two-violation payload must answer with the historically-first door');
+            } catch (\RuntimeException $e) {
+                self::assertSame('workers must be an integer', $e->getMessage());
+            }
+        }
+    }
+
+    /**
+     * once-S47: special legs keep their seat in the order (see
+     * testFoldedAdmissionAnswersInTheHistoricalOrder for the law).
+     */
+    public function testSpecialLegsInterleaveAtTheirHistoricalPositions(): void
+    {
+        $loader = new ConfigLoader();
+
+        // sort predates the ted_weights door (and everything after it).
+        try {
+            $loader->validate(['sort' => 123, 'ted_weights' => 'nope']);
+            self::fail('two-violation payload must answer with the historically-first door');
+        } catch (\RuntimeException $e) {
+            self::assertSame('sort must be a non-empty string', $e->getMessage());
+        }
+
+        // ml_pair_allow_private (a table door) predates the ml_pair_url leg.
+        try {
+            $loader->validate(['ml_pair_url' => 42, 'ml_pair_allow_private' => 'yes']);
+            self::fail('allow_private door must run before the URL leg');
+        } catch (\RuntimeException $e) {
+            self::assertSame('ml_pair_allow_private must be a boolean', $e->getMessage());
+        }
+
+        // The min/max cross rides BETWEEN the max_block_size door and the
+        // normalization_mode door (pre-fold position).
+        try {
+            $loader->validate(['min_block_size' => 50, 'max_block_size' => 10, 'normalization_mode' => 'looser']);
+            self::fail('the cross must answer before normalization_mode');
+        } catch (\RuntimeException $e) {
+            self::assertSame('min_block_size must be <= max_block_size', $e->getMessage());
+        }
+    }
+
     private static function emittedSentinels(): array
     {
         $loader = new ConfigLoader();

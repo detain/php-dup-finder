@@ -3,9 +3,6 @@ declare(strict_types=1);
 
 namespace Phpdup\Refactor;
 
-use Phpdup\Clustering\Cluster;
-use Phpdup\Extraction\Block;
-
 /**
  * Item 1.3 — the 'script' kind apply-refusal (typed, loud, never silent).
  *
@@ -25,43 +22,25 @@ use Phpdup\Extraction\Block;
  * limitation. Under the exit contract (docs/CLI.md), a runtime refusal is
  * exit 1 — Command::dispatch() catches it by type and prints the friendly
  * `phpdup:` line, mirroring the CandidateBudgetException precedent.
+ *
+ * once-S47 (php-dup-finder-once-114): the door THIS class lived behind was
+ * the finding's drift specimen — the member test read the RAW LITERAL
+ * 'script' while its five siblings read BlockExtractor constants. The
+ * templates now ride {@see ApplyRefusal}; the species name is bound once,
+ * at {@see ApplyRefusal::SCRIPT_KIND}, which the family belt pins to the
+ * ALL_KINDS membership. The minted messages are byte-identical to the
+ * per-file copies they replace.
  */
-final class ScriptKindApplyRefusal extends \RuntimeException
+final class ScriptKindApplyRefusal extends ApplyRefusal
 {
-    private const CORE =
+    protected const CORE =
         "'script'-kind blocks are synthetic top-level folds (item 1.3): they have no parse-tree "
         . 'position a relocation pass could anchor to and no member call sites to rewrite, so '
         . 'AST-addressing operations on them are refused in v1';
 
-    /** The apply/dry-run patch surfaces: refuse per cluster before any work happens. */
-    public static function forCluster(Cluster $cluster, string $surface): self
-    {
-        $count = 0;
-        foreach ($cluster->members as $member) {
-            if ($member->kind === 'script') {
-                ++$count;
-            }
-        }
-        return new self(sprintf(
-            '%s: %s refused cluster %s, which carries %d script-kind member(s).',
-            self::CORE,
-            $surface,
-            $cluster->id,
-            $count,
-        ));
-    }
+    /** No BlockExtractor constant exists for this species — the drift's root; bound to the family now. */
+    protected const KIND = self::SCRIPT_KIND;
 
-    /** The BlockAstLoader relocation surface: refuse per block, loudly. */
-    public static function forBlock(Block $block, string $surface): self
-    {
-        return new self(sprintf(
-            '%s: %s was asked to load the script block %s in %s (%s). '
-            . 'Run with lazy_ast=false (or --no-lazy-ast) so script blocks keep their extracted AST instead of being relocated.',
-            self::CORE,
-            $surface,
-            $block->qualifiedName(),
-            $block->file,
-            (string) $block->range,
-        ));
-    }
+    protected const BLOCK_SUFFIX = '. Run with lazy_ast=false (or --no-lazy-ast) so script blocks '
+        . 'keep their extracted AST instead of being relocated.';
 }

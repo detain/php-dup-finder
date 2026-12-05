@@ -1676,6 +1676,173 @@ final class ConfigLoader
     ];
 
     /**
+     * once-S47 (php-dup-finder-once-114, leg 3) — the uniform admission
+     * doors as ONE ordered table: the ~forty hand-copied
+     * `if (array_key_exists(...)) { assert }` blocks that validate()
+     * repeated key-after-key collapse into the rows below plus the loop
+     * in {@see self::admitDoors()}.
+     *
+     * Row shape (uniform three slots, so every reader sees one shape):
+     *   [0] door kind: 'int' | 'f01' | 'bool' | 'enum' | 'string' | 'nes'
+     *   [1] int → floor (int); enum → admitted list; otherwise null
+     *   [2] int → ceiling (?int, null = unbounded); otherwise null
+     *
+     * ORDER LAW: the row sequence is exactly the block sequence validate()
+     * spoke before the fold — and validate() interleaves its special legs
+     * (the min/max cross, optional_blocks, sort, the ml_pair/llm URL
+     * doors, accepted, drift_flags, db_symbols, normalization, report) at
+     * their original positions, so the GLOBAL evaluation order — the
+     * first-violation answer a multi-violation payload gets — is
+     * unchanged byte-for-byte, message-for-message.
+     *
+     * TOTALITY LAW (pinned by
+     * tests/Unit/Cli/PerDirOverrideBeltTest.php): every key admitted by
+     * validate() is either a row of this table or one of the enumerated
+     * specials; the union equals self::KNOWN_KEYS, and this table carries
+     * no key KNOWN_KEYS lacks. The numeric rows' domains equal the flat
+     * NUMERIC_KEYS coercion table (minus the nested-only
+     * optional_blocks_containment alias) — a bound that moved in one and
+     * not the other is exactly the drift class this equation stops.
+     */
+    private const ADMISSION_DOORS = [
+        'min_block_size'           => ['int', 1, null],
+        'max_block_size'           => ['int', 1, null],
+        'normalization_mode'       => ['enum', ['strict', 'default', 'aggressive'], null],
+        'similarity_threshold'     => ['f01', null, null],
+        'tree_threshold'           => ['f01', null, null],
+        'min_cluster_impact'       => ['int', 0, null],
+        'max_df'                   => ['f01', null, null],
+        'ngram_size'               => ['int', 2, 10],
+        'cache_dir'                => ['string', null, null],
+        'parallelism'              => ['enum', ['auto', 'off', 'manual'], null],
+        'workers'                  => ['int', 0, null],
+        'candidate_budget'         => ['int', 0, null],
+        'max_ted_size'             => ['int', 1, null],
+        'max_hole_coverage'        => ['f01', null, null],
+        'incremental'              => ['bool', null, null],
+        'lazy_ast'                 => ['bool', null, null],
+        'ted_weights'              => ['enum', \Phpdup\Similarity\EditCostModel::MODELS, null],
+        'db_aware'                 => ['bool', null, null],
+        'trinity_collapse'         => ['bool', null, null],
+        'exclude_reset'            => ['bool', null, null],
+        'low_memory'               => ['bool', null, null],
+        // shell-S27 (php-dup-finder-shell-015): apply was admitted as a
+        // $known key, defaulted, and shaped into the Config ctor — but
+        // it had no door here, the only bool without one. A root config
+        // carrying "apply": "yes" passed --validate-config with exit 0
+        // and then died mid-run as a raw `Uncaught TypeError ...
+        // ($apply)` at exit 255. This door makes both doors the friendly
+        // exit 2; Command's load door additionally catches \TypeError as
+        // a class (shell-S27).
+        'apply'                    => ['bool', null, null],
+        // F3 (item 0.5): same voice as the bool family — a non-boolean
+        // here is a typo, and a typo must not silently flip the
+        // mass-bound filter on or off.
+        'candidate_mass_filter'    => ['bool', null, null],
+        // Items 1.2 + 0.6: same voice — a non-boolean must not silently
+        // flip the oversized-block posture (windows vs counted drops are
+        // different block species, not a shade of the same one).
+        'window_oversized'         => ['bool', null, null],
+        // Item 5.2 .gitignore leg (W2a): same voice — 'true-ish' strings
+        // must not silently flip which files the analyzer is allowed to
+        // see at all.
+        'honor_gitignore'          => ['bool', null, null],
+        // Item 3.1 ingestion (MINE-D): same voice — a non-boolean must
+        // not silently flip whether the run mines and ingests the idiom
+        // census (an armed run reprocesses every file; flipping by
+        // typo would trade a full census for a warm-replay zero).
+        'idiom_mining'             => ['bool', null, null],
+        // Item 3.4 (S4): same voice — a non-boolean must not silently
+        // flip whether the run injects forced-symbol pairs into
+        // candidate generation (an armed run changes which clusters
+        // exist; flipping by typo trades a deterministic corpus for a
+        // different one).
+        'symbols_forced'           => ['bool', null, null],
+        // once-S163 (ruling 2b): same voice — a non-boolean must not
+        // silently flip whether the LSH/Bloom candidate tier opens the
+        // second pair door (an armed run changes which candidates enter
+        // scoring; flipping by typo trades a deterministic corpus for a
+        // different one).
+        'lsh_tier'                 => ['bool', null, null],
+        // Item 3.2 adoption (MINE-D-2): same voice — a non-boolean must
+        // not silently flip whether the run re-queries the census for
+        // helper re-implementations (a typo trading a full adoption
+        // ledger for a quiet none is the misfeed this family refuses).
+        'helper_adoption'          => ['bool', null, null],
+        // Item 4.2 (git-history correlation): same voice as the bool
+        // family — a 'true'-ish typo must not silently arm git
+        // subprocesses and a conditional summary key.
+        'history'                  => ['bool', null, null],
+        // The 'last N months' bound; >= 1 because a zero/negative
+        // window would gate every history verdict to nothing.
+        'history_window_months'    => ['int', 1, null],
+        // shell-S45: the scan-admission ceiling in bytes; >= 1 because
+        // a zero/negative ceiling would refuse every file — a typo,
+        // never a posture (same shape as the max_ted_size bound).
+        'max_file_size'            => ['int', 1, null],
+        // Item 3.5 (MINE-E): same voice — a non-boolean must not
+        // silently flip whether ordered callee sequences are mined
+        // and reported (the census-family typo class).
+        'call_sequence'            => ['bool', null, null],
+        // Item 3.3 (MINE-E): same voice — a non-boolean must not
+        // silently flip whether the literal/constant census is minted
+        // and reported (the census-family typo class).
+        'literal_census'           => ['bool', null, null],
+        // Item 2.2 (ROLLUP): same voice — a non-boolean must not
+        // silently flip whether the run pays the report-stage rollup
+        // pass and grows the summary.rollups block.
+        'corpus_rollups'           => ['bool', null, null],
+        // Item 6.4 (THEME): same voice — a non-boolean must not
+        // silently flip whether the run themes its reported findings
+        // and grows the summary.themes block.
+        'themes'                   => ['bool', null, null],
+        // Item 5.1: same voice — a non-boolean must not silently flip
+        // whether the run pays the ladder census and grows
+        // summary.scope_counts / scope_ladder / member package keys.
+        'scope_labels'             => ['bool', null, null],
+        'scorer'                   => ['enum', ['default', 'ir'], null],
+        // 'numbered' keeps every legacy byte stable; 'un-numbered' is
+        // the item 1.1 (§5a) drift-tolerant mode. The third planned
+        // value 'realnames' is NOT admitted until 1.1-follow-up ships
+        // the normalization work behind it.
+        'fingerprint_id_mode'      => ['enum', \Phpdup\Cli\Config::FINGERPRINT_ID_MODES, null],
+        // Item 5.1: 'global' is the byte-identical legacy stance;
+        // per-repo groups the ns double-dip by repo; typed rewards
+        // cross-repo clones (audit posture).
+        'score_mode'               => ['enum', \Phpdup\Cli\Config::SCORE_MODES, null],
+        // Item 5.1: open-set value (any non-empty string): 'all',
+        // 'single', 'multi', an item-5.1 ladder word
+        // (intra-file|intra-package|cross-package|cross-repo), or an
+        // exact repo label. Empty is the only shape error the loader
+        // can see here; the ladder words ride ClusterScope::filter()
+        // (closed-set, checked before the label branch).
+        'scope'                    => ['nes', null, null],
+        'ir_threshold'             => ['f01', null, null],
+        // once-S54: shape-asserted BEFORE the URL leg in validate() so
+        // the key consulted for policy is already known boolean.
+        'ml_pair_allow_private'    => ['bool', null, null],
+        'ml_pair_threshold'        => ['f01', null, null],
+        // Item 8.2: the audit endpoint family — allow_private is
+        // asserted BEFORE the URL leg (same once-S54 door order: the
+        // key consulted for the address policy must already be known
+        // boolean), and the URL admission is shape-only with zero
+        // resolver calls — every message already speaks the llm_*
+        // names via LlmClient's relabel.
+        'llm_allow_private'        => ['bool', null, null],
+        'llm_model'                => ['string', null, null],
+        // The cost cap must be a real bound: 0 would silently ship a
+        // whole audit with zero verdicts (the quiet-inert family),
+        // so the domain starts at 1, capped at 1000 per the schema.
+        'llm_max_findings'         => ['int', 1, 1000],
+        'fail_on_impact'           => ['int', 0, null],
+        'max_clusters'             => ['int', 0, null],
+        'baseline'                 => ['nes', null, null],
+        'baseline_out'             => ['nes', null, null],
+        'debug_log'                => ['nes', null, null],
+        'diff_base'                => ['nes', null, null],
+    ];
+
+    /**
      * Validate a parsed config payload against the documented schema.
      *
      * Mirrors docs/config-schema.json — the mirror is PINNED, not by hand:
@@ -1684,6 +1851,16 @@ final class ConfigLoader
      * so the two can no longer drift silently. The mirror is still the
      * shape we hand-check here — we don't want a JSON-Schema validator
      * dependency just for config loading.
+     *
+     * once-S47 (php-dup-finder-once-114, leg 3): the uniform doors now
+     * speak from the self::ADMISSION_DOORS table above (the per-bool
+     * doctrine prose rides the named rows); only the door-free families —
+     * the unknown-key screen, the paths/exclude/kinds list family, and
+     * the nine special legs interleaved at their exact historical
+     * positions — keep hand-written shape below. The
+     * {@see self::admitDoors()} loop, the special admit* methods and the
+     * once-S41 warn matrix preserve the pre-fold first-violation order
+     * verbatim.
      *
      * @param array<string,mixed> $data
      * @throws \RuntimeException with a field-path on the first violation found.
@@ -1699,32 +1876,17 @@ final class ConfigLoader
             }
         }
 
-        $assertListOfStrings = static function (mixed $v, string $path) use ($where): void {
-            if (!is_array($v)) {
-                throw new \RuntimeException("$path must be an array$where");
-            }
-            $i = 0;
-            foreach ($v as $key => $item) {
-                if ($key !== $i++) {
-                    throw new \RuntimeException("$path must be a list (no string keys)$where");
-                }
-                if (!is_string($item) || $item === '') {
-                    throw new \RuntimeException("$path must contain non-empty strings$where");
-                }
-            }
-        };
-
         if (array_key_exists('paths', $data)) {
-            $assertListOfStrings($data['paths'], 'paths');
+            $this->assertListOfStrings($data['paths'], 'paths', $where);
             if ($data['paths'] === []) {
                 throw new \RuntimeException("paths must not be empty$where");
             }
         }
         if (array_key_exists('exclude', $data)) {
-            $assertListOfStrings($data['exclude'], 'exclude');
+            $this->assertListOfStrings($data['exclude'], 'exclude', $where);
         }
         if (array_key_exists('kinds', $data)) {
-            $assertListOfStrings($data['kinds'], 'kinds');
+            $this->assertListOfStrings($data['kinds'], 'kinds', $where);
             foreach ($data['kinds'] as $k) {
                 if (!in_array($k, \Phpdup\Extraction\BlockExtractor::ALL_KINDS, true)) {
                     throw new \RuntimeException(
@@ -1736,428 +1898,37 @@ final class ConfigLoader
             }
         }
 
-        $assertInt = static function (mixed $v, string $path, int $min, ?int $max = null) use ($where): void {
-            if (!is_int($v)) {
-                throw new \RuntimeException("$path must be an integer$where");
-            }
-            if ($v < $min) {
-                throw new \RuntimeException("$path must be >= $min$where");
-            }
-            if ($max !== null && $v > $max) {
-                throw new \RuntimeException("$path must be <= $max$where");
-            }
-        };
-        $assertFloat01 = static function (mixed $v, string $path) use ($where): void {
-            if (!is_int($v) && !is_float($v)) {
-                throw new \RuntimeException("$path must be a number$where");
-            }
-            $f = (float)$v;
-            if ($f < 0.0 || $f > 1.0) {
-                throw new \RuntimeException("$path must be in [0, 1]$where");
-            }
-        };
-        $assertEnum = static function (mixed $v, string $path, array $allowed) use ($where): void {
-            if (!in_array($v, $allowed, true)) {
-                throw new \RuntimeException(
-                    "$path must be one of " . implode('|', $allowed) . "$where"
-                );
-            }
-        };
+        // once-S47 (php-dup-finder-once-114): the uniform doors speak from
+        // the ADMISSION_DOORS table; the special legs below interleave at
+        // exactly the positions their hand-written blocks held. The global
+        // evaluation ORDER — which message a multi-violation payload
+        // answers with — is the pre-fold sequence verbatim.
 
-        $hasMin = array_key_exists('min_block_size', $data);
-        $hasMax = array_key_exists('max_block_size', $data);
-        if ($hasMin) {
-            $assertInt($data['min_block_size'], 'min_block_size', 1);
-        }
-        if ($hasMax) {
-            $assertInt($data['max_block_size'], 'max_block_size', 1);
-        }
-        if ($hasMin && $hasMax && (int)$data['min_block_size'] > (int)$data['max_block_size']) {
+        $this->admitDoors($data, $where, 'min_block_size', 'max_block_size');
+        if (array_key_exists('min_block_size', $data) && array_key_exists('max_block_size', $data)
+            && (int)$data['min_block_size'] > (int)$data['max_block_size']) {
             throw new \RuntimeException("min_block_size must be <= max_block_size$where");
         }
-        if (array_key_exists('normalization_mode', $data)) {
-            $assertEnum($data['normalization_mode'], 'normalization_mode', ['strict', 'default', 'aggressive']);
-        }
-        if (array_key_exists('similarity_threshold', $data)) {
-            $assertFloat01($data['similarity_threshold'], 'similarity_threshold');
-        }
-        if (array_key_exists('tree_threshold', $data)) {
-            $assertFloat01($data['tree_threshold'], 'tree_threshold');
-        }
-        if (array_key_exists('min_cluster_impact', $data)) {
-            $assertInt($data['min_cluster_impact'], 'min_cluster_impact', 0);
-        }
-        if (array_key_exists('max_df', $data)) {
-            $assertFloat01($data['max_df'], 'max_df');
-        }
-        if (array_key_exists('ngram_size', $data)) {
-            $assertInt($data['ngram_size'], 'ngram_size', 2, 10);
-        }
-        if (array_key_exists('cache_dir', $data) && !is_string($data['cache_dir'])) {
-            throw new \RuntimeException("cache_dir must be a string$where");
-        }
-        if (array_key_exists('parallelism', $data)) {
-            $assertEnum($data['parallelism'], 'parallelism', ['auto', 'off', 'manual']);
-        }
-        if (array_key_exists('workers', $data)) {
-            $assertInt($data['workers'], 'workers', 0);
-        }
-        if (array_key_exists('candidate_budget', $data)) {
-            $assertInt($data['candidate_budget'], 'candidate_budget', 0);
-        }
-        if (array_key_exists('max_ted_size', $data)) {
-            $assertInt($data['max_ted_size'], 'max_ted_size', 1);
-        }
-        if (array_key_exists('max_hole_coverage', $data)) {
-            $assertFloat01($data['max_hole_coverage'], 'max_hole_coverage');
-        }
-        foreach (['incremental', 'lazy_ast'] as $boolKey) {
-            if (array_key_exists($boolKey, $data) && !is_bool($data[$boolKey])) {
-                throw new \RuntimeException("$boolKey must be a boolean$where");
-            }
-        }
-        if (array_key_exists('optional_blocks', $data)) {
-            if (!is_array($data['optional_blocks'])) {
-                throw new \RuntimeException("optional_blocks must be an object$where");
-            }
-            $allowed = ['enabled', 'containment', 'min_overlap', 'max_per_cluster', 'min_segment_length'];
-            foreach ($data['optional_blocks'] as $k => $v) {
-                if (!in_array($k, $allowed, true)) {
-                    throw new \RuntimeException("Unknown config key 'optional_blocks.$k'$where");
-                }
-            }
-            if (array_key_exists('enabled', $data['optional_blocks']) && !is_bool($data['optional_blocks']['enabled'])) {
-                throw new \RuntimeException("optional_blocks.enabled must be a boolean$where");
-            }
-            foreach (['containment', 'min_overlap'] as $k) {
-                if (array_key_exists($k, $data['optional_blocks'])) {
-                    $assertFloat01($data['optional_blocks'][$k], "optional_blocks.$k");
-                }
-            }
-            if (array_key_exists('max_per_cluster', $data['optional_blocks'])) {
-                $assertInt($data['optional_blocks']['max_per_cluster'], 'optional_blocks.max_per_cluster', 0);
-            }
-            if (array_key_exists('min_segment_length', $data['optional_blocks'])) {
-                $assertInt($data['optional_blocks']['min_segment_length'], 'optional_blocks.min_segment_length', 1);
-            }
-        }
-        if (array_key_exists('sort', $data)) {
-            if (!is_string($data['sort']) || $data['sort'] === '') {
-                throw new \RuntimeException("sort must be a non-empty string$where");
-            }
-            try {
-                \Phpdup\Reporting\ClusterSort::parse($data['sort']);
-            } catch (\InvalidArgumentException $e) {
-                throw new \RuntimeException("sort: {$e->getMessage()}$where");
-            }
-        }
-        if (array_key_exists('ted_weights', $data)) {
-            $assertEnum($data['ted_weights'], 'ted_weights', \Phpdup\Similarity\EditCostModel::MODELS);
-        }
-        if (array_key_exists('db_aware', $data) && !is_bool($data['db_aware'])) {
-            throw new \RuntimeException("db_aware must be a boolean$where");
-        }
-        if (array_key_exists('trinity_collapse', $data) && !is_bool($data['trinity_collapse'])) {
-            throw new \RuntimeException("trinity_collapse must be a boolean$where");
-        }
-        if (array_key_exists('exclude_reset', $data) && !is_bool($data['exclude_reset'])) {
-            throw new \RuntimeException("exclude_reset must be a boolean$where");
-        }
-        if (array_key_exists('low_memory', $data) && !is_bool($data['low_memory'])) {
-            throw new \RuntimeException("low_memory must be a boolean$where");
-        }
-        if (array_key_exists('apply', $data) && !is_bool($data['apply'])) {
-            // shell-S27 (php-dup-finder-shell-015): apply was admitted as a
-            // $known key, defaulted, and shaped into the Config ctor — but
-            // it had no leg here, the only bool without one. A root config
-            // carrying "apply": "yes" passed --validate-config with exit 0
-            // and then died mid-run as a raw `Uncaught TypeError ...
-            // ($apply)` at exit 255. This leg makes both doors the
-            // friendly exit 2; Command's load door additionally catches
-            // \TypeError as a class (shell-S27).
-            throw new \RuntimeException("apply must be a boolean$where");
-        }
-        if (array_key_exists('candidate_mass_filter', $data) && !is_bool($data['candidate_mass_filter'])) {
-            // F3 (item 0.5): same voice as the bool family — a non-boolean
-            // here is a typo, and a typo must not silently flip the
-            // mass-bound filter on or off.
-            throw new \RuntimeException("candidate_mass_filter must be a boolean$where");
-        }
-        if (array_key_exists('window_oversized', $data) && !is_bool($data['window_oversized'])) {
-            // Items 1.2 + 0.6: same voice — a non-boolean must not silently
-            // flip the oversized-block posture (windows vs counted drops are
-            // different block species, not a shade of the same one).
-            throw new \RuntimeException("window_oversized must be a boolean$where");
-        }
-        if (array_key_exists('honor_gitignore', $data) && !is_bool($data['honor_gitignore'])) {
-            // Item 5.2 .gitignore leg (W2a): same voice — 'true-ish' strings
-            // must not silently flip which files the analyzer is allowed to
-            // see at all.
-            throw new \RuntimeException("honor_gitignore must be a boolean$where");
-        }
-        if (array_key_exists('idiom_mining', $data) && !is_bool($data['idiom_mining'])) {
-            // Item 3.1 ingestion (MINE-D): same voice — a non-boolean must
-            // not silently flip whether the run mines and ingests the idiom
-            // census (an armed run reprocesses every file; flipping by
-            // typo would trade a full census for a warm-replay zero).
-            throw new \RuntimeException("idiom_mining must be a boolean$where");
-        }
-        if (array_key_exists('symbols_forced', $data) && !is_bool($data['symbols_forced'])) {
-            // Item 3.4 (S4): same voice — a non-boolean must not silently
-            // flip whether the run injects forced-symbol pairs into
-            // candidate generation (an armed run changes which clusters
-            // exist; flipping by typo trades a deterministic corpus for a
-            // different one).
-            throw new \RuntimeException("symbols_forced must be a boolean$where");
-        }
-        if (array_key_exists('lsh_tier', $data) && !is_bool($data['lsh_tier'])) {
-            // once-S163 (ruling 2b): same voice — a non-boolean must not
-            // silently flip whether the LSH/Bloom candidate tier opens the
-            // second pair door (an armed run changes which candidates enter
-            // scoring; flipping by typo trades a deterministic corpus for a
-            // different one).
-            throw new \RuntimeException("lsh_tier must be a boolean$where");
-        }
-        if (array_key_exists('helper_adoption', $data) && !is_bool($data['helper_adoption'])) {
-            // Item 3.2 adoption (MINE-D-2): same voice — a non-boolean must
-            // not silently flip whether the run re-queries the census for
-            // helper re-implementations (a typo trading a full adoption
-            // ledger for a quiet none is the misfeed this family refuses).
-            throw new \RuntimeException("helper_adoption must be a boolean$where");
-        }
-        if (array_key_exists('history', $data) && !is_bool($data['history'])) {
-            // Item 4.2 (git-history correlation): same voice as the bool
-            // family — a 'true'-ish typo must not silently arm git
-            // subprocesses and a conditional summary key.
-            throw new \RuntimeException("history must be a boolean$where");
-        }
-        if (array_key_exists('history_window_months', $data)) {
-            // The 'last N months' bound; >= 1 because a zero/negative
-            // window would gate every history verdict to nothing.
-            $assertInt($data['history_window_months'], 'history_window_months', 1);
-        }
-        if (array_key_exists('max_file_size', $data)) {
-            // shell-S45: the scan-admission ceiling in bytes; >= 1 because
-            // a zero/negative ceiling would refuse every file — a typo,
-            // never a posture (same shape as the max_ted_size bound).
-            $assertInt($data['max_file_size'], 'max_file_size', 1);
-        }
-        if (array_key_exists('call_sequence', $data) && !is_bool($data['call_sequence'])) {
-            // Item 3.5 (MINE-E): same voice — a non-boolean must not
-            // silently flip whether ordered callee sequences are mined
-            // and reported (the census-family typo class).
-            throw new \RuntimeException("call_sequence must be a boolean$where");
-        }
-        if (array_key_exists('literal_census', $data) && !is_bool($data['literal_census'])) {
-            // Item 3.3 (MINE-E): same voice — a non-boolean must not
-            // silently flip whether the literal/constant census is minted
-            // and reported (the census-family typo class).
-            throw new \RuntimeException("literal_census must be a boolean$where");
-        }
-        if (array_key_exists('corpus_rollups', $data) && !is_bool($data['corpus_rollups'])) {
-            // Item 2.2 (ROLLUP): same voice — a non-boolean must not
-            // silently flip whether the run pays the report-stage rollup
-            // pass and grows the summary.rollups block.
-            throw new \RuntimeException("corpus_rollups must be a boolean$where");
-        }
-        if (array_key_exists('themes', $data) && !is_bool($data['themes'])) {
-            // Item 6.4 (THEME): same voice — a non-boolean must not
-            // silently flip whether the run themes its reported findings
-            // and grows the summary.themes block.
-            throw new \RuntimeException("themes must be a boolean$where");
-        }
-        if (array_key_exists('scope_labels', $data) && !is_bool($data['scope_labels'])) {
-            // Item 5.1: same voice — a non-boolean must not silently flip
-            // whether the run pays the ladder census and grows
-            // summary.scope_counts / scope_ladder / member package keys.
-            throw new \RuntimeException("scope_labels must be a boolean$where");
-        }
-        if (array_key_exists('scorer', $data)) {
-            $assertEnum($data['scorer'], 'scorer', ['default', 'ir']);
-        }
-        if (array_key_exists('fingerprint_id_mode', $data)) {
-            // 'numbered' keeps every legacy byte stable; 'un-numbered' is
-            // the item 1.1 (§5a) drift-tolerant mode. The third planned
-            // value 'realnames' is NOT admitted until 1.1-follow-up ships
-            // the normalization work behind it.
-            $assertEnum($data['fingerprint_id_mode'], 'fingerprint_id_mode', \Phpdup\Cli\Config::FINGERPRINT_ID_MODES);
-        }
-        if (array_key_exists('score_mode', $data)) {
-            // Item 5.1: 'global' is the byte-identical legacy stance;
-            // per-repo groups the ns double-dip by repo; typed rewards
-            // cross-repo clones (audit posture).
-            $assertEnum($data['score_mode'], 'score_mode', \Phpdup\Cli\Config::SCORE_MODES);
-        }
-        if (array_key_exists('scope', $data)) {
-            // Item 5.1: open-set value (any non-empty string): 'all',
-            // 'single', 'multi', an item-5.1 ladder word
-            // (intra-file|intra-package|cross-package|cross-repo), or an
-            // exact repo label. Empty is the only shape error the loader
-            // can see here; the ladder words ride ClusterScope::filter()
-            // (closed-set, checked before the label branch).
-            if (!is_string($data['scope']) || $data['scope'] === '') {
-                throw new \RuntimeException("scope must be a non-empty string$where");
-            }
-        }
-        if (array_key_exists('ir_threshold', $data)) {
-            $assertFloat01($data['ir_threshold'], 'ir_threshold');
-        }
-        if (array_key_exists('ml_pair_allow_private', $data) && !is_bool($data['ml_pair_allow_private'])) {
-            // once-S54: shape-asserted BEFORE the URL leg below so the
-            // key consulted for policy is already known boolean.
-            throw new \RuntimeException("ml_pair_allow_private must be a boolean$where");
-        }
-        if (array_key_exists('ml_pair_url', $data)) {
-            if (!is_string($data['ml_pair_url'])) {
-                throw new \RuntimeException("ml_pair_url must be a string$where");
-            }
-            if ($data['ml_pair_url'] !== '') {
-                // once-S54 (php-dup-finder-once-076/083/084): shape-only
-                // admission — zero resolver calls, so validating an
-                // attacker-supplied URL can never stall or exfil over
-                // DNS. Names are decided by the dial, fail-closed
-                // there. Refusals name the space and the opt-in.
-                $mlPairRefusal = \Phpdup\Ml\MlPairClient::pairUrlAdmissionError(
-                    rtrim($data['ml_pair_url'], '/') . '/score-pair',
-                    (bool)($data['ml_pair_allow_private'] ?? false),
-                );
-                if ($mlPairRefusal !== null) {
-                    throw new \RuntimeException("$mlPairRefusal$where");
-                }
-            }
-        }
-        if (array_key_exists('ml_pair_threshold', $data)) {
-            $assertFloat01($data['ml_pair_threshold'], 'ml_pair_threshold');
-        }
+        $this->admitDoors($data, $where, 'normalization_mode', 'lazy_ast');
+        $this->admitOptionalBlocks($data, $where);
+        $this->admitSort($data, $where);
+        $this->admitDoors($data, $where, 'ted_weights', 'scope_labels');
         // Item 8.2: the audit endpoint family. allow_private is asserted
         // BEFORE the URL leg (same once-S54 door order: the key consulted
         // for the address policy must already be known boolean), and the
         // URL admission is shape-only with zero resolver calls — every
         // message already speaks the llm_* names via LlmClient's relabel.
-        if (array_key_exists('llm_allow_private', $data) && !is_bool($data['llm_allow_private'])) {
-            throw new \RuntimeException("llm_allow_private must be a boolean$where");
-        }
-        if (array_key_exists('llm_url', $data)) {
-            if (!is_string($data['llm_url'])) {
-                throw new \RuntimeException("llm_url must be a string$where");
-            }
-            if ($data['llm_url'] !== '') {
-                $llmRefusal = \Phpdup\Ml\LlmClient::urlAdmissionError(
-                    $data['llm_url'],
-                    (bool)($data['llm_allow_private'] ?? false),
-                );
-                if ($llmRefusal !== null) {
-                    throw new \RuntimeException("$llmRefusal$where");
-                }
-            }
-        }
-        if (array_key_exists('llm_model', $data) && !is_string($data['llm_model'])) {
-            throw new \RuntimeException("llm_model must be a string$where");
-        }
-        if (array_key_exists('llm_max_findings', $data)) {
-            // The cost cap must be a real bound: 0 would silently ship a
-            // whole audit with zero verdicts (the quiet-inert family),
-            // so the domain starts at 1, capped at 1000 per the schema.
-            $assertInt($data['llm_max_findings'], 'llm_max_findings', 1, 1000);
-        }
-        if (array_key_exists('fail_on_impact', $data)) {
-            $assertInt($data['fail_on_impact'], 'fail_on_impact', 0);
-        }
-        if (array_key_exists('max_clusters', $data)) {
-            $assertInt($data['max_clusters'], 'max_clusters', 0);
-        }
-        if (array_key_exists('baseline', $data)) {
-            if (!is_string($data['baseline']) || $data['baseline'] === '') {
-                throw new \RuntimeException("baseline must be a non-empty string$where");
-            }
-        }
-        if (array_key_exists('baseline_out', $data)) {
-            if (!is_string($data['baseline_out']) || $data['baseline_out'] === '') {
-                throw new \RuntimeException("baseline_out must be a non-empty string$where");
-            }
-        }
-        if (array_key_exists('accepted', $data)) {
-            // Item 4.4 APPLY half: stable finding ids only — the shape
-            // gate mirrors the list-of-strings family; content matching
-            // is exact id equality in BaselineFilter, never patterned.
-            $assertListOfStrings($data['accepted'], 'accepted');
-        }
-        if (array_key_exists('drift_flags', $data)) {
-            // Item 4.1 (r1 M-1): the DriftAnalyzer vocabulary. Full block
-            // shape + predicate-roster membership validated through the
-            // same canonicalizer the load path uses, so --validate-config
-            // and a live load refuse identically.
-            self::canonicalizeDriftVocabulary($data['drift_flags'], $where);
-        }
-        if (array_key_exists('db_symbols', $data)) {
-            if (!is_array($data['db_symbols'])) {
-                throw new \RuntimeException("db_symbols must be an object$where");
-            }
-            $allowedBuckets = ['methods', 'functions'];
-            foreach (array_keys($data['db_symbols']) as $bucket) {
-                if (!in_array($bucket, $allowedBuckets, true)) {
-                    throw new \RuntimeException(
-                        "Unknown config key 'db_symbols.$bucket' (allowed: methods|functions)$where",
-                    );
-                }
-                if (!is_array($data['db_symbols'][$bucket])) {
-                    throw new \RuntimeException("db_symbols.$bucket must be an object$where");
-                }
-                $allowedOps = [
-                    \Phpdup\Normalization\DbOpRegistry::OP_READ,
-                    \Phpdup\Normalization\DbOpRegistry::OP_WRITE,
-                    \Phpdup\Normalization\DbOpRegistry::OP_DELETE,
-                    \Phpdup\Normalization\DbOpRegistry::OP_EXECUTE,
-                    \Phpdup\Normalization\DbOpRegistry::OP_QUERY,
-                ];
-                foreach ($data['db_symbols'][$bucket] as $name => $op) {
-                    if (!is_string($name) || $name === '') {
-                        throw new \RuntimeException("db_symbols.$bucket keys must be non-empty strings$where");
-                    }
-                    if (!is_string($op) || !in_array($op, $allowedOps, true)) {
-                        throw new \RuntimeException(
-                            "db_symbols.$bucket.$name must be one of " . implode('|', $allowedOps) . "$where",
-                        );
-                    }
-                }
-            }
-        }
-        if (array_key_exists('normalization', $data)) {
-            if (!is_array($data['normalization'])) {
-                throw new \RuntimeException("normalization must be an object$where");
-            }
-            foreach ($data['normalization'] as $k => $v) {
-                if ($k !== 'plugins') {
-                    throw new \RuntimeException("Unknown config key 'normalization.$k'$where");
-                }
-            }
-            if (isset($data['normalization']['plugins'])) {
-                $assertListOfStrings($data['normalization']['plugins'], 'normalization.plugins');
-            }
-        }
-        if (array_key_exists('report', $data)) {
-            if (!is_array($data['report'])) {
-                throw new \RuntimeException("report must be an object$where");
-            }
-            foreach ($data['report'] as $k => $v) {
-                if (!in_array($k, ['html', 'json'], true)) {
-                    throw new \RuntimeException("Unknown config key 'report.$k'$where");
-                }
-                if (!is_string($v)) {
-                    throw new \RuntimeException("report.$k must be a string$where");
-                }
-            }
-        }
-        if (array_key_exists('debug_log', $data)) {
-            if (!is_string($data['debug_log']) || $data['debug_log'] === '') {
-                throw new \RuntimeException("debug_log must be a non-empty string$where");
-            }
-        }
-        if (array_key_exists('diff_base', $data)) {
-            if (!is_string($data['diff_base']) || $data['diff_base'] === '') {
-                throw new \RuntimeException("diff_base must be a non-empty string$where");
-            }
-        }
+        $this->admitDoors($data, $where, 'scorer', 'ml_pair_allow_private');
+        $this->admitMlPairUrl($data, $where);
+        $this->admitDoors($data, $where, 'ml_pair_threshold', 'llm_allow_private');
+        $this->admitLlmUrl($data, $where);
+        $this->admitDoors($data, $where, 'llm_model', 'baseline_out');
+        $this->admitAccepted($data, $where);
+        $this->admitDriftFlags($data, $where);
+        $this->admitDbSymbols($data, $where);
+        $this->admitNormalization($data, $where);
+        $this->admitReport($data, $where);
+        $this->admitDoors($data, $where, 'debug_log', 'diff_base');
 
         // once-S41 (fixes once-107): NO SILENT NO-OPS on the config-only
         // producer legs. Every arming route that builds a Config is loud
@@ -2238,5 +2009,351 @@ final class ConfigLoader
         $kinds = $data['kinds'] ?? null;
         return is_array($kinds)
             && !\in_array(\Phpdup\Extraction\BlockExtractor::FRAGMENT_KIND, $kinds, true);
+    }
+
+    /**
+     * once-S47: run the uniform doors of the ADMISSION_DOORS table for the
+     * inclusive key range [$fromKey..$toKey], in table order. The range is
+     * resolved against the table itself and refuses (LogicException, never
+     * a silent skip) if either endpoint is missing or inverted — a stale
+     * call site must break loudly in the first test that touches it.
+     *
+     * @param array<string,mixed> $data
+     */
+    private function admitDoors(array $data, string $where, string $fromKey, string $toKey): void
+    {
+        $doors = self::ADMISSION_DOORS;
+        $keys  = array_keys($doors);
+        $start = array_search($fromKey, $keys, true);
+        $end   = array_search($toKey, $keys, true);
+        if ($start === false || $end === false || $start > $end) {
+            throw new \LogicException("admission door range $fromKey..$toKey is not a forward slice of ADMISSION_DOORS");
+        }
+        foreach (array_slice($doors, $start, $end - $start + 1, true) as $key => $door) {
+            if (!array_key_exists($key, $data)) {
+                continue;
+            }
+            $value = $data[$key];
+            switch ($door[0]) {
+                case 'int':
+                    $this->assertInt($value, $key, $door[1], $door[2], $where);
+                    break;
+                case 'f01':
+                    $this->assertFloat01($value, $key, $where);
+                    break;
+                case 'bool':
+                    if (!is_bool($value)) {
+                        throw new \RuntimeException("$key must be a boolean$where");
+                    }
+                    break;
+                case 'enum':
+                    $this->assertEnum($value, $key, $door[1], $where);
+                    break;
+                case 'string':
+                    if (!is_string($value)) {
+                        throw new \RuntimeException("$key must be a string$where");
+                    }
+                    break;
+                case 'nes':
+                    if (!is_string($value) || $value === '') {
+                        throw new \RuntimeException("$key must be a non-empty string$where");
+                    }
+                    break;
+                default:
+                    // Fail fast: a row that speaks no known door kind is a
+                    // typo in the table itself, and a typo must never
+                    // silently ADMIT the key it stands on.
+                    throw new \LogicException('unhandled admission door kind ' . $door[0] . " for key '$key'");
+            }
+        }
+    }
+
+    /**
+     * once-S47: the door asserters. Bodies and message grammar are the
+     * validate() closures' own words, lifted verbatim — $where arrives as
+     * a parameter now that the methods are shared between the door loop
+     * and the special legs.
+     */
+    private function assertInt(mixed $v, string $path, int $min, ?int $max, string $where): void
+    {
+        if (!is_int($v)) {
+            throw new \RuntimeException("$path must be an integer$where");
+        }
+        if ($v < $min) {
+            throw new \RuntimeException("$path must be >= $min$where");
+        }
+        if ($max !== null && $v > $max) {
+            throw new \RuntimeException("$path must be <= $max$where");
+        }
+    }
+
+    private function assertFloat01(mixed $v, string $path, string $where): void
+    {
+        if (!is_int($v) && !is_float($v)) {
+            throw new \RuntimeException("$path must be a number$where");
+        }
+        $f = (float)$v;
+        if ($f < 0.0 || $f > 1.0) {
+            throw new \RuntimeException("$path must be in [0, 1]$where");
+        }
+    }
+
+    /**
+     * @param list<string> $allowed
+     */
+    private function assertEnum(mixed $v, string $path, array $allowed, string $where): void
+    {
+        if (!in_array($v, $allowed, true)) {
+            throw new \RuntimeException(
+                "$path must be one of " . implode('|', $allowed) . "$where"
+            );
+        }
+    }
+
+    private function assertListOfStrings(mixed $v, string $path, string $where): void
+    {
+        if (!is_array($v)) {
+            throw new \RuntimeException("$path must be an array$where");
+        }
+        $i = 0;
+        foreach ($v as $key => $item) {
+            if ($key !== $i++) {
+                throw new \RuntimeException("$path must be a list (no string keys)$where");
+            }
+            if (!is_string($item) || $item === '') {
+                throw new \RuntimeException("$path must contain non-empty strings$where");
+            }
+        }
+    }
+
+    /**
+     * Special leg 1 of once-S47's ordered interleave (positions and bodies
+     * are the pre-fold blocks verbatim). Nested optional-object door.
+     *
+     * @param array<string,mixed> $data
+     */
+    private function admitOptionalBlocks(array $data, string $where): void
+    {
+        if (!array_key_exists('optional_blocks', $data)) {
+            return;
+        }
+        if (!is_array($data['optional_blocks'])) {
+            throw new \RuntimeException("optional_blocks must be an object$where");
+        }
+        $allowed = ['enabled', 'containment', 'min_overlap', 'max_per_cluster', 'min_segment_length'];
+        foreach ($data['optional_blocks'] as $k => $v) {
+            if (!in_array($k, $allowed, true)) {
+                throw new \RuntimeException("Unknown config key 'optional_blocks.$k'$where");
+            }
+        }
+        if (array_key_exists('enabled', $data['optional_blocks']) && !is_bool($data['optional_blocks']['enabled'])) {
+            throw new \RuntimeException("optional_blocks.enabled must be a boolean$where");
+        }
+        foreach (['containment', 'min_overlap'] as $k) {
+            if (array_key_exists($k, $data['optional_blocks'])) {
+                $this->assertFloat01($data['optional_blocks'][$k], "optional_blocks.$k", $where);
+            }
+        }
+        if (array_key_exists('max_per_cluster', $data['optional_blocks'])) {
+            $this->assertInt($data['optional_blocks']['max_per_cluster'], 'optional_blocks.max_per_cluster', 0, null, $where);
+        }
+        if (array_key_exists('min_segment_length', $data['optional_blocks'])) {
+            $this->assertInt($data['optional_blocks']['min_segment_length'], 'optional_blocks.min_segment_length', 1, null, $where);
+        }
+    }
+
+    /**
+     * Special leg 2: the sort grammar is ClusterSort's own; the loader only
+     * shapes the string and relays the parse refusal.
+     *
+     * @param array<string,mixed> $data
+     */
+    private function admitSort(array $data, string $where): void
+    {
+        if (!array_key_exists('sort', $data)) {
+            return;
+        }
+        if (!is_string($data['sort']) || $data['sort'] === '') {
+            throw new \RuntimeException("sort must be a non-empty string$where");
+        }
+        try {
+            \Phpdup\Reporting\ClusterSort::parse($data['sort']);
+        } catch (\InvalidArgumentException $e) {
+            throw new \RuntimeException("sort: {$e->getMessage()}$where");
+        }
+    }
+
+    /**
+     * Special leg 3 — once-S54 (php-dup-finder-once-076/083/084):
+     * shape-only admission, zero resolver calls, so validating an
+     * attacker-supplied URL can never stall or exfil over DNS. Names are
+     * decided by the dial, fail-closed there. Refusals name the space and
+     * the opt-in.
+     *
+     * @param array<string,mixed> $data
+     */
+    private function admitMlPairUrl(array $data, string $where): void
+    {
+        if (!array_key_exists('ml_pair_url', $data)) {
+            return;
+        }
+        if (!is_string($data['ml_pair_url'])) {
+            throw new \RuntimeException("ml_pair_url must be a string$where");
+        }
+        if ($data['ml_pair_url'] !== '') {
+            $mlPairRefusal = \Phpdup\Ml\MlPairClient::pairUrlAdmissionError(
+                rtrim($data['ml_pair_url'], '/') . '/score-pair',
+                (bool)($data['ml_pair_allow_private'] ?? false),
+            );
+            if ($mlPairRefusal !== null) {
+                throw new \RuntimeException("$mlPairRefusal$where");
+            }
+        }
+    }
+
+    /**
+     * Special leg 4: the audit-endpoint URL door (Item 8.2), same shape-
+     * only posture as the pair door; messages ride LlmClient's relabel.
+     *
+     * @param array<string,mixed> $data
+     */
+    private function admitLlmUrl(array $data, string $where): void
+    {
+        if (!array_key_exists('llm_url', $data)) {
+            return;
+        }
+        if (!is_string($data['llm_url'])) {
+            throw new \RuntimeException("llm_url must be a string$where");
+        }
+        if ($data['llm_url'] !== '') {
+            $llmRefusal = \Phpdup\Ml\LlmClient::urlAdmissionError(
+                $data['llm_url'],
+                (bool)($data['llm_allow_private'] ?? false),
+            );
+            if ($llmRefusal !== null) {
+                throw new \RuntimeException("$llmRefusal$where");
+            }
+        }
+    }
+
+    /**
+     * Special leg 5 — Item 4.4 APPLY half: stable finding ids only; the
+     * shape gate mirrors the list-of-strings family, content matching is
+     * exact id equality in BaselineFilter, never patterned.
+     *
+     * @param array<string,mixed> $data
+     */
+    private function admitAccepted(array $data, string $where): void
+    {
+        if (!array_key_exists('accepted', $data)) {
+            return;
+        }
+        $this->assertListOfStrings($data['accepted'], 'accepted', $where);
+    }
+
+    /**
+     * Special leg 6 — Item 4.1 (r1 M-1): the DriftAnalyzer vocabulary.
+     * Full block shape + predicate-roster membership validated through the
+     * same canonicalizer the load path uses, so --validate-config and a
+     * live load refuse identically.
+     *
+     * @param array<string,mixed> $data
+     */
+    private function admitDriftFlags(array $data, string $where): void
+    {
+        if (!array_key_exists('drift_flags', $data)) {
+            return;
+        }
+        self::canonicalizeDriftVocabulary($data['drift_flags'], $where);
+    }
+
+    /**
+     * Special leg 7: the db_symbols bucket object (methods|functions) of
+     * registry-shaped op names.
+     *
+     * @param array<string,mixed> $data
+     */
+    private function admitDbSymbols(array $data, string $where): void
+    {
+        if (!array_key_exists('db_symbols', $data)) {
+            return;
+        }
+        if (!is_array($data['db_symbols'])) {
+            throw new \RuntimeException("db_symbols must be an object$where");
+        }
+        $allowedBuckets = ['methods', 'functions'];
+        foreach (array_keys($data['db_symbols']) as $bucket) {
+            if (!in_array($bucket, $allowedBuckets, true)) {
+                throw new \RuntimeException(
+                    "Unknown config key 'db_symbols.$bucket' (allowed: methods|functions)$where",
+                );
+            }
+            if (!is_array($data['db_symbols'][$bucket])) {
+                throw new \RuntimeException("db_symbols.$bucket must be an object$where");
+            }
+            $allowedOps = [
+                \Phpdup\Normalization\DbOpRegistry::OP_READ,
+                \Phpdup\Normalization\DbOpRegistry::OP_WRITE,
+                \Phpdup\Normalization\DbOpRegistry::OP_DELETE,
+                \Phpdup\Normalization\DbOpRegistry::OP_EXECUTE,
+                \Phpdup\Normalization\DbOpRegistry::OP_QUERY,
+            ];
+            foreach ($data['db_symbols'][$bucket] as $name => $op) {
+                if (!is_string($name) || $name === '') {
+                    throw new \RuntimeException("db_symbols.$bucket keys must be non-empty strings$where");
+                }
+                if (!is_string($op) || !in_array($op, $allowedOps, true)) {
+                    throw new \RuntimeException(
+                        "db_symbols.$bucket.$name must be one of " . implode('|', $allowedOps) . "$where",
+                    );
+                }
+            }
+        }
+    }
+
+    /**
+     * Special leg 8: the normalization plugin roster.
+     *
+     * @param array<string,mixed> $data
+     */
+    private function admitNormalization(array $data, string $where): void
+    {
+        if (!array_key_exists('normalization', $data)) {
+            return;
+        }
+        if (!is_array($data['normalization'])) {
+            throw new \RuntimeException("normalization must be an object$where");
+        }
+        foreach ($data['normalization'] as $k => $v) {
+            if ($k !== 'plugins') {
+                throw new \RuntimeException("Unknown config key 'normalization.$k'$where");
+            }
+        }
+        if (isset($data['normalization']['plugins'])) {
+            $this->assertListOfStrings($data['normalization']['plugins'], 'normalization.plugins', $where);
+        }
+    }
+
+    /**
+     * Special leg 9: the report section (html|json string sinks).
+     *
+     * @param array<string,mixed> $data
+     */
+    private function admitReport(array $data, string $where): void
+    {
+        if (!array_key_exists('report', $data)) {
+            return;
+        }
+        if (!is_array($data['report'])) {
+            throw new \RuntimeException("report must be an object$where");
+        }
+        foreach ($data['report'] as $k => $v) {
+            if (!in_array($k, ['html', 'json'], true)) {
+                throw new \RuntimeException("Unknown config key 'report.$k'$where");
+            }
+            if (!is_string($v)) {
+                throw new \RuntimeException("report.$k must be a string$where");
+            }
+        }
     }
 }

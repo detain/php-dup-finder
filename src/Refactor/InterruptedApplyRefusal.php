@@ -40,8 +40,14 @@ use Phpdup\Clustering\Cluster;
  * needs ZERO edits) and on the console through the Command flagged arm,
  * which exits 130 — the canonical SIGINT code — from safe (outside the
  * handler) context. A signal-driven exit never launders into success.
+ *
+ * once-S47 (php-dup-finder-once-114): joined the {@see ApplyRefusal}
+ * family root; the pre-window sentence rides the base's shared
+ * refusingCluster() skeleton. Message bytes unchanged — including this
+ * class's in-window forBoundary() cause fragment, which stays hand-minted
+ * (it is a fragment the rollback composes, not a refusal sentence).
  */
-final class InterruptedApplyRefusal extends \RuntimeException
+final class InterruptedApplyRefusal extends ApplyRefusal
 {
     /**
      * The pre-window door: the flag was already raised before apply()
@@ -50,10 +56,10 @@ final class InterruptedApplyRefusal extends \RuntimeException
      */
     public static function forWindowEntry(Cluster $cluster): self
     {
-        return new self(sprintf(
-            'ApplyExtractor: refusing cluster %s — interrupted by SIGINT before the write window opened; '
-            . 'no files were written.',
+        return new self(self::refusingCluster(
+            'ApplyExtractor',
             $cluster->id,
+            'interrupted by SIGINT before the write window opened; no files were written.',
         ));
     }
 

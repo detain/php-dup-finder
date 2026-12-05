@@ -363,7 +363,7 @@ final class ApplyExtractor
         $outDir = $this->confineWriteTargets($cluster, $outDir);
 
         foreach ($cluster->members as $member) {
-            if ($member->kind === 'script') {
+            if ($member->kind === ApplyRefusal::SCRIPT_KIND) {
                 throw ScriptKindApplyRefusal::forCluster($cluster, 'ApplyExtractor::apply()');
             }
             // Item 1.2 law (window twin of the script guard): a synthetic

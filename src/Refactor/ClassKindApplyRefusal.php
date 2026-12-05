@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace Phpdup\Refactor;
 
-use Phpdup\Clustering\Cluster;
-use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
 
 /**
@@ -30,51 +28,30 @@ use Phpdup\Extraction\BlockExtractor;
  * Under the exit contract (docs/CLI.md), a runtime refusal is exit 1 —
  * Command's typed-halt catch and WatchRunner::runGuarded print the
  * `phpdup:` line instead of a throwable dump.
+ *
+ * Its forBlock surface is intentionally uncalled (kept as written
+ * doctrine): unlike script/window/fragment (synthetic spans the loader
+ * must refuse), a class RELOCATES — BlockAstLoader resolves class blocks
+ * and the loader-refuse arms do not apply. The anatomy survives under the
+ * {@see ApplyRefusal} templates for shape parity with the other refusal
+ * classes; its verb is the family's one variance ('operate on', where the
+ * relocation doors say 'load').
+ *
+ * once-S47 (php-dup-finder-once-114): templates folded into
+ * {@see ApplyRefusal}; messages byte-identical to the per-file copies.
  */
-final class ClassKindApplyRefusal extends \RuntimeException
+final class ClassKindApplyRefusal extends ApplyRefusal
 {
-    private const CORE =
+    protected const CORE =
         "'class'-kind blocks are shape-fingerprinted declarations (item 2.3): their extraction is a structural "
         . 'hierarchy rewrite (pull-up / template-method), not the single-function extraction ApplyExtractor performs, '
         . 'so AST-addressing operations on class clusters are refused in v1';
 
-    /** The apply/dry-run patch surfaces: refuse per cluster before any work happens. */
-    public static function forCluster(Cluster $cluster, string $surface): self
-    {
-        $count = 0;
-        foreach ($cluster->members as $member) {
-            if ($member->kind === BlockExtractor::CLASS_KIND) {
-                ++$count;
-            }
-        }
-        return new self(sprintf(
-            '%s: %s refused cluster %s, which carries %d class-kind member(s).',
-            self::CORE,
-            $surface,
-            $cluster->id,
-            $count,
-        ));
-    }
+    protected const KIND = BlockExtractor::CLASS_KIND;
 
-    /**
-     * The block-addressing surface (mirrors the synthetic species' backstop shape).
-     *
-     * Intentionally uncalled: unlike script/window/fragment (synthetic spans the
-     * loader must refuse), a class RELOCATES — BlockAstLoader resolves class
-     * blocks and the loader-refuse arms do not apply. The anatomy is kept for
-     * shape parity with the other refusal classes.
-     */
-    public static function forBlock(Block $block, string $surface): self
-    {
-        return new self(sprintf(
-            '%s: %s was asked to operate on the class block %s in %s (%s). '
-            . 'Class clusters are read as evidence — the class_shape table names the shared members and their '
-            . 'verdicts; extraction is refused in v1.',
-            self::CORE,
-            $surface,
-            $block->qualifiedName(),
-            $block->file,
-            (string) $block->range,
-        ));
-    }
+    /** The only forBlock verb variance in the family — a class is not LOADED, it is addressed. */
+    protected const BLOCK_VERB = 'operate on';
+
+    protected const BLOCK_SUFFIX = '. Class clusters are read as evidence — the class_shape table names the '
+        . 'shared members and their verdicts; extraction is refused in v1.';
 }

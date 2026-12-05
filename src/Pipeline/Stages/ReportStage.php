@@ -901,194 +901,235 @@ final class ReportStage implements CooperativeStageInterface
         // tree streams its report tail across repaints instead of arriving
         // as one multi-second freeze after the last cluster row. The writes
         // themselves stay in the original order, one per sink.
-        if ($config->jsonReportFile !== null) {
-            $state->currentTask = 'writing json report';
+        //
+        // once-S47 (php-dup-finder-once-114): the seventeen legs that spoke
+        // that shape became ONE table ({@see reportSinkTable()}) plus the
+        // loop below. The table order IS the write order, row-for-row the
+        // original sequence; the gate, the task line, the pump checkpoint,
+        // the write and the announce all keep their exact bytes and exact
+        // position in the pump stream. A disabled sink still skips every
+        // observable (currentTask untouched, no pump paid, no line written,
+        // reporter never constructed) exactly as the dropped if-blocks did.
+        foreach ($this->reportSinkTable($report, $sourceText, $state) as $sink) {
+            if ($sink['target'] === null) {
+                continue;
+            }
+            $state->currentTask = $sink['task'];
             if ($pump() >= $pumpDue) {
                 $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
                 yield Stage::Reporting;
                 $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
             }
-            (new JsonReporter($sourceText))->writeTo($report, $config->jsonReportFile);
-            $output->writeln("<info>phpdup</info> json report → {$config->jsonReportFile}");
+            $output->writeln(($sink['emit'])($sink['target']));
         }
-        if ($config->htmlReportDir !== null) {
-            $state->currentTask = 'writing html report';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new HtmlReporter($sourceText))->writeTo($report, $config->htmlReportDir);
-            $output->writeln("<info>phpdup</info> html report → {$config->htmlReportDir}/index.html");
-        }
-        if ($this->sarifFile !== null) {
-            $state->currentTask = 'writing sarif report';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new SarifReporter())->writeTo($report, $this->sarifFile);
-            $output->writeln("<info>phpdup</info> sarif report → {$this->sarifFile}");
-        }
-        if ($this->gitlabSastFile !== null) {
-            $state->currentTask = 'writing gitlab-sast report';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new GitLabSastReporter())->writeTo($report, $this->gitlabSastFile);
-            $output->writeln("<info>phpdup</info> gitlab-sast report → {$this->gitlabSastFile}");
-        }
-        if ($this->diffDir !== null) {
-            $state->currentTask = 'writing diff reports';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new DiffReporter($sourceText))->writeDir($report, $this->diffDir);
-            $output->writeln("<info>phpdup</info> diff reports → {$this->diffDir}/");
-        }
-        if ($this->patchFile !== null) {
-            $state->currentTask = 'writing cumulative patch';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new DiffReporter($sourceText))->writePatch($report, $this->patchFile);
-            $output->writeln("<info>phpdup</info> cumulative patch → {$this->patchFile}");
-        }
-        if ($this->checkstyleFile !== null) {
-            $state->currentTask = 'writing checkstyle report';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new CheckstyleReporter())->writeTo($report, $this->checkstyleFile);
-            $output->writeln("<info>phpdup</info> checkstyle report → {$this->checkstyleFile}");
-        }
-        if ($this->csvFile !== null) {
-            $state->currentTask = 'writing csv report';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new CsvReporter())->writeTo($report, $this->csvFile);
-            $output->writeln("<info>phpdup</info> csv report → {$this->csvFile}");
-        }
-        if ($this->prometheusFile !== null) {
-            $state->currentTask = 'writing prometheus report';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new PrometheusReporter())->writeTo($report, $this->prometheusFile);
-            $output->writeln("<info>phpdup</info> prometheus report → {$this->prometheusFile}");
-        }
-        if ($this->timeseriesFile !== null) {
-            $state->currentTask = 'writing timeseries record';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new TimeseriesReporter())->writeTo($report, $this->timeseriesFile);
-            $output->writeln("<info>phpdup</info> timeseries record appended → {$this->timeseriesFile}");
-        }
-        if ($this->graphvizFile !== null) {
-            $state->currentTask = 'writing graphviz dot';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new GraphvizReporter())->writeTo($report, $this->graphvizFile);
-            $output->writeln("<info>phpdup</info> graphviz dot → {$this->graphvizFile}");
-        }
-        if ($this->plantumlFile !== null) {
-            $state->currentTask = 'writing plantuml file';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new PlantumlReporter())->writeTo($report, $this->plantumlFile);
-            $output->writeln("<info>phpdup</info> plantuml file → {$this->plantumlFile}");
-        }
-        if ($this->refactorPatchDir !== null) {
-            $state->currentTask = 'writing refactor patches';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new RefactorPatchReporter($sourceText))->writeTo($report, $this->refactorPatchDir);
-            $output->writeln("<info>phpdup</info> refactor patches → {$this->refactorPatchDir}/");
-        }
-        if ($this->applyDir !== null) {
-            $state->currentTask = 'writing apply output';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new RefactorPatchReporter($sourceText))->writeTo($report, $this->applyDir, apply: true, dryRun: $this->applyDryRun);
-            // output-022 (Phase-4 outside merge): announce the artifact the
-            // chosen branch actually wrote — F1a dry-run emits the scaffold
-            // diff, F1b emits the human summary (markdown, never a `.diff`).
-            $applyArtifact = $this->applyDryRun
-                ? RefactorPatchReporter::APPLY_DIFF_FILE
-                : RefactorPatchReporter::APPLY_SUMMARY_FILE;
-            $applyLabel = $this->applyDryRun ? 'diff' : 'summary';
-            $output->writeln("<info>phpdup</info> apply {$applyLabel} → {$this->applyDir}/{$applyArtifact}");
-        }
-        if ($this->refactorTestsDir !== null) {
-            $state->currentTask = 'writing refactor test skeletons';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new RefactorTestReporter())->writeTo($report, $this->refactorTestsDir);
-            $output->writeln("<info>phpdup</info> refactor test skeletons → {$this->refactorTestsDir}/");
-        }
-        if ($this->evidencePacksDir !== null) {
-            // Item 8.1: standalone per-finding evidence packs. Rides the
-            // shared per-run SourceTextStore (output-038 single-read law)
-            // and the SAME 3.2 adoption rows PlacementAdvisor was armed
-            // with above — one join source, never a re-mine.
-            $state->currentTask = 'writing evidence packs';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new EvidencePackBuilder($sourceText, $state->sequenceIndex?->helperAdoption()?->rows()))
-                ->writeTo($report, $this->evidencePacksDir);
-            $output->writeln("<info>phpdup</info> evidence packs → {$this->evidencePacksDir}/");
-        }
-        if ($this->auditMdFile !== null) {
-            // Item 6.1: the whole-analysis markdown digest. Rides the shared
-            // per-run SourceTextStore (output-038 single-read law) and the
-            // SAME 3.2 adoption rows the pack sink above consumed — one join
-            // source, never a re-mine. File sink only: the JSON report and
-            // every default output stay byte-identical.
-            $state->currentTask = 'writing audit markdown';
-            if ($pump() >= $pumpDue) {
-                $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
-                yield Stage::Reporting;
-                $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
-            }
-            (new AuditMdReporter($sourceText, $state->sequenceIndex?->helperAdoption()?->rows()))
-                ->writeTo($report, $this->auditMdFile);
-            $output->writeln("<info>phpdup</info> audit markdown → {$this->auditMdFile}");
-        }
+    }
+
+    /**
+     * once-S47 (php-dup-finder-once-114) — the seventeen artifact-sink legs
+     * of the report tail as ONE table. Each row is the whole shape one leg
+     * spoke: the target it gates on (null ⇒ the leg is absent: no task
+     * name, no pump, no announce, no reporter construction — the inert-
+     * mount posture the un-armed run has always had, and what keeps the
+     * goldens byte-frozen), the currentTask label the TUI reads, and the
+     * emit closure that performs the write and returns the announce line.
+     *
+     * ORDER LAW: the row sequence is the original block sequence, verbatim
+     * (json, html, sarif, gitlab-sast, diff, patch, checkstyle, csv,
+     * prometheus, timeseries, graphviz, plantuml, refactor-patch, apply,
+     * refactor-tests, evidence-packs, audit-md). Sink order is observable
+     * output order and pump-timeline order; reordering rows reorders both.
+     * Reporters are constructed inside their closure at emit time — the
+     * table literal mints seventeen small closures and nothing else.
+     *
+     * The json/html targets ride the Config (per-run values); every other
+     * target is a constructor property (per-instance wiring). Adding a
+     * sink means adding one row here AND a matching entry in
+     * {@see self::activeSinkCount()} unless it is config-sourced — that
+     * counter never counted json/html (pre-fold quirk, display-scale only,
+     * kept byte-identical on purpose).
+     *
+     * @return list<array{task: string, target: string|null, emit: \Closure(string): string}>
+     */
+    private function reportSinkTable(Report $report, SourceTextStore $sourceText, PipelineState $state): array
+    {
+        $config = $state->config;
+
+        return [
+            [
+                'task' => 'writing json report',
+                'target' => $config->jsonReportFile,
+                'emit' => static function (string $target) use ($report, $sourceText): string {
+                    (new JsonReporter($sourceText))->writeTo($report, $target);
+
+                    return "<info>phpdup</info> json report → {$target}";
+                },
+            ],
+            [
+                'task' => 'writing html report',
+                'target' => $config->htmlReportDir,
+                'emit' => static function (string $target) use ($report, $sourceText): string {
+                    (new HtmlReporter($sourceText))->writeTo($report, $target);
+
+                    return "<info>phpdup</info> html report → {$target}/index.html";
+                },
+            ],
+            [
+                'task' => 'writing sarif report',
+                'target' => $this->sarifFile,
+                'emit' => static function (string $target) use ($report): string {
+                    (new SarifReporter())->writeTo($report, $target);
+
+                    return "<info>phpdup</info> sarif report → {$target}";
+                },
+            ],
+            [
+                'task' => 'writing gitlab-sast report',
+                'target' => $this->gitlabSastFile,
+                'emit' => static function (string $target) use ($report): string {
+                    (new GitLabSastReporter())->writeTo($report, $target);
+
+                    return "<info>phpdup</info> gitlab-sast report → {$target}";
+                },
+            ],
+            [
+                // Every leg owns its own DiffReporter construction — the
+                // original two blocks built two instances; kept.
+                'task' => 'writing diff reports',
+                'target' => $this->diffDir,
+                'emit' => static function (string $target) use ($report, $sourceText): string {
+                    (new DiffReporter($sourceText))->writeDir($report, $target);
+
+                    return "<info>phpdup</info> diff reports → {$target}/";
+                },
+            ],
+            [
+                'task' => 'writing cumulative patch',
+                'target' => $this->patchFile,
+                'emit' => static function (string $target) use ($report, $sourceText): string {
+                    (new DiffReporter($sourceText))->writePatch($report, $target);
+
+                    return "<info>phpdup</info> cumulative patch → {$target}";
+                },
+            ],
+            [
+                'task' => 'writing checkstyle report',
+                'target' => $this->checkstyleFile,
+                'emit' => static function (string $target) use ($report): string {
+                    (new CheckstyleReporter())->writeTo($report, $target);
+
+                    return "<info>phpdup</info> checkstyle report → {$target}";
+                },
+            ],
+            [
+                'task' => 'writing csv report',
+                'target' => $this->csvFile,
+                'emit' => static function (string $target) use ($report): string {
+                    (new CsvReporter())->writeTo($report, $target);
+
+                    return "<info>phpdup</info> csv report → {$target}";
+                },
+            ],
+            [
+                'task' => 'writing prometheus report',
+                'target' => $this->prometheusFile,
+                'emit' => static function (string $target) use ($report): string {
+                    (new PrometheusReporter())->writeTo($report, $target);
+
+                    return "<info>phpdup</info> prometheus report → {$target}";
+                },
+            ],
+            [
+                'task' => 'writing timeseries record',
+                'target' => $this->timeseriesFile,
+                'emit' => static function (string $target) use ($report): string {
+                    (new TimeseriesReporter())->writeTo($report, $target);
+
+                    return "<info>phpdup</info> timeseries record appended → {$target}";
+                },
+            ],
+            [
+                'task' => 'writing graphviz dot',
+                'target' => $this->graphvizFile,
+                'emit' => static function (string $target) use ($report): string {
+                    (new GraphvizReporter())->writeTo($report, $target);
+
+                    return "<info>phpdup</info> graphviz dot → {$target}";
+                },
+            ],
+            [
+                'task' => 'writing plantuml file',
+                'target' => $this->plantumlFile,
+                'emit' => static function (string $target) use ($report): string {
+                    (new PlantumlReporter())->writeTo($report, $target);
+
+                    return "<info>phpdup</info> plantuml file → {$target}";
+                },
+            ],
+            [
+                'task' => 'writing refactor patches',
+                'target' => $this->refactorPatchDir,
+                'emit' => static function (string $target) use ($report, $sourceText): string {
+                    (new RefactorPatchReporter($sourceText))->writeTo($report, $target);
+
+                    return "<info>phpdup</info> refactor patches → {$target}/";
+                },
+            ],
+            [
+                'task' => 'writing apply output',
+                'target' => $this->applyDir,
+                'emit' => function (string $target) use ($report, $sourceText): string {
+                    (new RefactorPatchReporter($sourceText))->writeTo($report, $target, apply: true, dryRun: $this->applyDryRun);
+                    // output-022 (Phase-4 outside merge): announce the artifact the
+                    // chosen branch actually wrote — F1a dry-run emits the scaffold
+                    // diff, F1b emits the human summary (markdown, never a `.diff`).
+                    $applyArtifact = $this->applyDryRun
+                        ? RefactorPatchReporter::APPLY_DIFF_FILE
+                        : RefactorPatchReporter::APPLY_SUMMARY_FILE;
+                    $applyLabel = $this->applyDryRun ? 'diff' : 'summary';
+
+                    return "<info>phpdup</info> apply {$applyLabel} → {$target}/{$applyArtifact}";
+                },
+            ],
+            [
+                'task' => 'writing refactor test skeletons',
+                'target' => $this->refactorTestsDir,
+                'emit' => static function (string $target) use ($report): string {
+                    (new RefactorTestReporter())->writeTo($report, $target);
+
+                    return "<info>phpdup</info> refactor test skeletons → {$target}/";
+                },
+            ],
+            [
+                // Item 8.1: standalone per-finding evidence packs. Rides the
+                // shared per-run SourceTextStore (output-038 single-read law)
+                // and the SAME 3.2 adoption rows PlacementAdvisor was armed
+                // with upstream — one join source, never a re-mine. The rows
+                // are read at emit time, exactly where the leg read them.
+                'task' => 'writing evidence packs',
+                'target' => $this->evidencePacksDir,
+                'emit' => static function (string $target) use ($report, $sourceText, $state): string {
+                    (new EvidencePackBuilder($sourceText, $state->sequenceIndex?->helperAdoption()?->rows()))
+                        ->writeTo($report, $target);
+
+                    return "<info>phpdup</info> evidence packs → {$target}/";
+                },
+            ],
+            [
+                // Item 6.1: the whole-analysis markdown digest. Rides the
+                // shared per-run SourceTextStore (output-038 single-read law)
+                // and the SAME 3.2 adoption rows the pack sink above consumed
+                // — one join source, never a re-mine. File sink only: the JSON
+                // report and every default output stay byte-identical.
+                'task' => 'writing audit markdown',
+                'target' => $this->auditMdFile,
+                'emit' => static function (string $target) use ($report, $sourceText, $state): string {
+                    (new AuditMdReporter($sourceText, $state->sequenceIndex?->helperAdoption()?->rows()))
+                        ->writeTo($report, $target);
+
+                    return "<info>phpdup</info> audit markdown → {$target}";
+                },
+            ],
+        ];
     }
 
     /**

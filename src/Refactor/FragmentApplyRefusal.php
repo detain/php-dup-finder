@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace Phpdup\Refactor;
 
-use Phpdup\Clustering\Cluster;
-use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
 
 /**
@@ -30,44 +28,19 @@ use Phpdup\Extraction\BlockExtractor;
  *
  * Under the exit contract (docs/CLI.md), a runtime refusal is exit 1 —
  * Command::dispatch() catches it by type and prints the `phpdup:` line.
+ *
+ * once-S47 (php-dup-finder-once-114): templates folded into
+ * {@see ApplyRefusal}; messages byte-identical to the per-file copies.
  */
-final class FragmentApplyRefusal extends \RuntimeException
+final class FragmentApplyRefusal extends ApplyRefusal
 {
-    private const CORE =
+    protected const CORE =
         "'fragment'-kind blocks are synthetic statement runs from the shared miner (item 2.1): they have no "
         . 'parse-tree position a relocation pass could anchor to and their boundaries are not extractable '
         . 'units, so AST-addressing operations on them are refused in v1';
 
-    /** The apply/dry-run patch surfaces: refuse per cluster before any work happens. */
-    public static function forCluster(Cluster $cluster, string $surface): self
-    {
-        $count = 0;
-        foreach ($cluster->members as $member) {
-            if ($member->kind === BlockExtractor::FRAGMENT_KIND) {
-                ++$count;
-            }
-        }
-        return new self(sprintf(
-            '%s: %s refused cluster %s, which carries %d fragment-kind member(s).',
-            self::CORE,
-            $surface,
-            $cluster->id,
-            $count,
-        ));
-    }
+    protected const KIND = BlockExtractor::FRAGMENT_KIND;
 
-    /** The BlockAstLoader relocation surface: refuse per block, loudly. */
-    public static function forBlock(Block $block, string $surface): self
-    {
-        return new self(sprintf(
-            '%s: %s was asked to load the fragment block %s in %s (%s). '
-            . 'Fragments keep their extracted AST instead of being relocated; name --kinds fragment to mint '
-            . 'them, and read their clusters as evidence — extraction is refused in v1.',
-            self::CORE,
-            $surface,
-            $block->qualifiedName(),
-            $block->file,
-            (string) $block->range,
-        ));
-    }
+    protected const BLOCK_SUFFIX = '. Fragments keep their extracted AST instead of being relocated; name '
+        . '--kinds fragment to mint them, and read their clusters as evidence — extraction is refused in v1.';
 }
