@@ -32,6 +32,7 @@ use Phpdup\Reporting\BaselineFilter;
 use Phpdup\Reporting\BaselineStore;
 use Phpdup\Reporting\ReportWriteException;
 use Phpdup\Scanning\FileScanner;
+use Phpdup\Util\CountPhrase;
 use Phpdup\Util\Markup;
 use Phpdup\Parallel\WorkerPool;
 use Symfony\Component\Console\Application;
@@ -831,31 +832,44 @@ HELP;
                 return ['code' => 2];
             }
             if ($cohort['paths'] === []) {
+                // once-S21a: the named-root count agrees with its noun and
+                // the unmatched tail routes through the seam with the verb
+                // ('is' at one path, 'are' above) — 'no changed files' is a
+                // zero-quantity plural and stays fixed prose.
+                $unmatched = count($cohort['unmatched']);
                 $output->writeln(sprintf(
-                    '<error>phpdup: --diff-base %s: no changed files match the named scan root(s); refusing the unscoped full scan%s</error>',
+                    '<error>phpdup: --diff-base %s: no changed files match the named scan %s; refusing the unscoped full scan%s</error>',
                     // shell-S34: the refusal echoes the raw argv ref.
                     Markup::escape($config->diffBase),
+                    CountPhrase::noun(count($config->paths), 'root'),
                     $cohort['unmatched'] === []
                         ? ''
-                        : ' — ' . count($cohort['unmatched']) . ' changed path(s) in range are not on disk under the roots',
+                        : ' — ' . CountPhrase::phrase($unmatched, 'changed path')
+                            . ' in range ' . ($unmatched === 1 ? 'is' : 'are') . ' not on disk under the roots',
                 ));
                 return ['code' => 2];
             }
             $diffCohort = $cohort['paths'];
             // shell-S34: the count echo carries the raw ref twice.
+            // once-S21a: cohort is non-empty here, so '1 changed file' is
+            // reachable and must agree with its noun.
             $output->writeln(sprintf(
-                "<info>phpdup</info> diff-base %s: %d changed file(s) from git diff --name-only %s..HEAD",
+                "<info>phpdup</info> diff-base %s: %s from git diff --name-only %s..HEAD",
                 Markup::escape($config->diffBase),
-                count($diffCohort),
+                CountPhrase::phrase(count($diffCohort), 'changed file'),
                 Markup::escape($config->diffBase),
             ));
             if ($cohort['unmatched'] !== []) {
                 // XP-03's "report unmatched" leg: changed-but-gone paths
                 // under a named root are disclosed, never silently dropped.
                 // shell-S34: every disclosed path is a raw git output byte.
+                // once-S21a: seam phrase + named-root noun + verb agreement.
+                $gone = count($cohort['unmatched']);
                 $output->writeln(sprintf(
-                    '<comment>phpdup: --diff-base: %d changed path(s) under the named root(s) are no longer on disk (deleted or renamed away); excluded from the cohort: %s</comment>',
-                    count($cohort['unmatched']),
+                    '<comment>phpdup: --diff-base: %s under the named %s %s no longer on disk (deleted or renamed away); excluded from the cohort: %s</comment>',
+                    CountPhrase::phrase($gone, 'changed path'),
+                    CountPhrase::noun(count($config->paths), 'root'),
+                    $gone === 1 ? 'is' : 'are',
                     implode(', ', array_map(static fn (string $p): string => Markup::escape($p), $cohort['unmatched'])),
                 ));
             }
@@ -1095,8 +1109,11 @@ HELP;
                 foreach ($dirtyTrees as $entry) {
                     $output->writeln('<error>phpdup: real apply refused — '
                         . Markup::escape($entry['root'])
-                        . ' is a git work tree with ' . count($entry['rows'])
-                        . ' uncommitted tracked change(s); the target tree is dirty</error>');
+                        // once-S21a: rows >= 1 here; '1 uncommitted tracked
+                        // change' must agree with its noun.
+                        . ' is a git work tree with '
+                        . CountPhrase::phrase(count($entry['rows']), 'uncommitted tracked change')
+                        . '; the target tree is dirty</error>');
                     foreach (array_slice($entry['rows'], 0, 8) as $row) {
                         $output->writeln('  <error>' . Markup::escape($row) . '</error>');
                     }
@@ -2549,15 +2566,21 @@ HELP;
                 }
 
                 if ($newClusters !== []) {
-                    $count = count($newClusters);
+                    // once-S21a: both baseline-gate headlines route through
+                    // the seam — the old lazy-plural spellings rendered a
+                    // dangling '(s)' suffix at every n; nouns now agree with
+                    // their counts, and the plural arms keep the pre-sweep
+                    // bytes bar that suffix (deliberate, disclosed).
+                    $phrase = CountPhrase::phrase(count($newClusters), 'new duplicate cluster');
                     $note = $excludedAccepted > 0
-                        ? " ($excludedAccepted accepted finding(s) not counted)"
+                        ? sprintf(' (%s not counted)', CountPhrase::phrase($excludedAccepted, 'accepted finding'))
                         : '';
-                    $output->writeln("<error>phpdup</error> {$count} new duplicate cluster(s) found since baseline{$note} — exit 4");
+                    $output->writeln("<error>phpdup</error> {$phrase} found since baseline{$note} — exit 4");
                     return ['exit' => 4, 'state' => $state];
                 }
                 if ($excludedAccepted > 0) {
-                    $output->writeln("<info>phpdup</info> baseline gate passed — {$excludedAccepted} accepted finding(s) excluded from the new-cluster count");
+                    $passed = CountPhrase::phrase($excludedAccepted, 'accepted finding');
+                    $output->writeln("<info>phpdup</info> baseline gate passed — {$passed} excluded from the new-cluster count");
                 }
             }
         }

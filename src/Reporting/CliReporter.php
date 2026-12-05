@@ -98,12 +98,15 @@ final class CliReporter
         $totalImpact      = array_sum(array_map(fn(Cluster $c) => $c->impact, $clusters));
 
         $out->writeln('');
+        // once-S21a: the headline wall routes through the shared pluralizer
+        // seam — '1 files · 1 clusters' was the once-043 violation family;
+        // 'total impact' is a mass noun, not a count phrase.
         $out->writeln(Banner::title('phpdup', sprintf(
-            '%d files · %d blocks · %d clusters · %d duplicated lines · %d total impact',
-            $report->files,
-            $report->blocks,
-            $clusterCount,
-            $duplicated,
+            '%s · %s · %s · %s · %d total impact',
+            CountPhrase::phrase($report->files, 'file'),
+            CountPhrase::phrase($report->blocks, 'block'),
+            CountPhrase::phrase($clusterCount, 'cluster'),
+            CountPhrase::phrase($duplicated, 'duplicated line'),
             $totalImpact,
         ), $theme, Border::rounded()));
         $out->writeln('');
@@ -116,10 +119,12 @@ final class CliReporter
             // verdict itself.
             $uncomparable = ($report->skippedFiles ?? 0) + $report->parseErrors;
             if ($uncomparable > 0) {
+                // once-S21a: the denominator is the count the noun agrees
+                // with — "1 of 1 file produced nothing comparable".
                 $out->writeln(StatusLine::warn(sprintf(
-                    'no clusters above threshold — but %d of %d files produced nothing comparable.',
+                    'no clusters above threshold — but %d of %s produced nothing comparable.',
                     $uncomparable,
-                    $report->files,
+                    CountPhrase::files($report->files),
                 ), $theme));
             } else {
                 $out->writeln(StatusLine::success('no clusters above threshold — clean.', $theme));
@@ -148,8 +153,10 @@ final class CliReporter
         }
 
         $shown = min($limit, count($clusters));
+        // once-S21a: cluster count agrees with its noun ("1 cluster(s);"
+        // was the lazy-plural form; the empty case never reaches here).
         $out->writeln(StatusLine::info(
-            sprintf('%d cluster(s); showing top %d (sorted by %s)', count($clusters), $shown, $this->sortLabel($report->config->sort)),
+            sprintf('%s; showing top %d (sorted by %s)', CountPhrase::phrase(count($clusters), 'cluster'), $shown, $this->sortLabel($report->config->sort)),
             $theme,
         ));
 
@@ -197,10 +204,12 @@ final class CliReporter
     private function renderTrailer(Report $report, int $clusterCount, int $duplicated, int $totalImpact, Theme $theme, OutputInterface $out): void
     {
         $out->writeln('');
+        // once-S21a: trailer mirrors the banner grammar through the seam
+        // ('1 duplicated line' at n=1; '0 clusters' stays plural at zero).
         $out->writeln(StatusLine::success(sprintf(
-            'summary  %d clusters · %d duplicated lines · %d total impact',
-            $clusterCount,
-            $duplicated,
+            'summary  %s · %s · %d total impact',
+            CountPhrase::phrase($clusterCount, 'cluster'),
+            CountPhrase::phrase($duplicated, 'duplicated line'),
             $totalImpact,
         ), $theme));
         $this->renderFileAccounting($report, $theme, $out);
@@ -279,7 +288,7 @@ final class CliReporter
             if ($files !== []) {
                 $shown = array_slice($files, 0, 3);
                 $bits[] = implode(', ', array_map(self::scrub(...), array_map('strval', $shown)))
-                    . (count($files) > 3 ? sprintf(' (+%d files)', count($files) - 3) : '');
+                    . (count($files) > 3 ? ' (+' . CountPhrase::files(count($files) - 3) . ')' : '');
             }
             if (isset($row['note']) && is_string($row['note']) && $row['note'] !== '') {
                 $bits[] = '"' . self::scrub($row['note']) . '"';
@@ -310,14 +319,16 @@ final class CliReporter
             return;
         }
         $totals = $rollups['totals'];
+        // once-S21a: the six rollup nouns agree with their counts through
+        // the seam; the 'rollups  ' label prefix is columnar and stays.
         $out->writeln(StatusLine::info(sprintf(
-            'rollups  %d files · %d comparable lines · %d declarations · %d call sites · %d twin file pairs · %d mirrored dirs',
-            $totals['files'],
-            $totals['comparable_lines'],
-            $totals['declarations'],
-            $totals['call_sites'],
-            $totals['twin_file_pairs'],
-            $totals['mirrored_directories'],
+            'rollups  %s · %s · %s · %s · %s · %s',
+            CountPhrase::phrase($totals['files'], 'file'),
+            CountPhrase::phrase($totals['comparable_lines'], 'comparable line'),
+            CountPhrase::phrase($totals['declarations'], 'declaration'),
+            CountPhrase::phrase($totals['call_sites'], 'call site'),
+            CountPhrase::phrase($totals['twin_file_pairs'], 'twin file pair'),
+            CountPhrase::phrase($totals['mirrored_directories'], 'mirrored dir'),
         ), $theme));
     }
 
@@ -336,10 +347,13 @@ final class CliReporter
         if ($vendored === null || $vendored['clusters'] === 0) {
             return;
         }
+        // once-S21a: '1 clusters · 1 lines demoted' was the violation; the
+        // guard above makes clusters >= 1, and the row-cap tail is a bare
+        // number with no noun to agree with.
         $out->writeln(StatusLine::info(sprintf(
-            'vendored  %d clusters · %d lines demoted to the vendored_duplicates section%s',
-            $vendored['clusters'],
-            $vendored['lines'],
+            'vendored  %s · %s demoted to the vendored_duplicates section%s',
+            CountPhrase::phrase($vendored['clusters'], 'cluster'),
+            CountPhrase::phrase($vendored['lines'], 'line'),
             $vendored['omitted'] > 0 ? sprintf(' · %d beyond the row cap', $vendored['omitted']) : '',
         ), $theme));
     }
@@ -359,19 +373,23 @@ final class CliReporter
         if ($counts === null) {
             return;
         }
+        // once-S21a: the bucket labels are fixed columnar adjectives; only
+        // the trailing identity count is a headline phrase and agrees with
+        // its noun ('of 1 reported cluster'). Zero-sum stays plural.
+        // Explicit four-bucket sum — the output-054 once-per-render guard
+        // pins the array-sum helper to the single impact total elsewhere;
+        // the ladder census states its own visible arity.
+        $reported = $counts[ClusterScope::LADDER_INTRA_FILE]
+            + $counts[ClusterScope::LADDER_INTRA_PACKAGE]
+            + $counts[ClusterScope::LADDER_CROSS_PACKAGE]
+            + $counts[ClusterScope::LADDER_CROSS_REPO];
         $out->writeln(StatusLine::info(sprintf(
-            'scope-labels  %d intra-file · %d intra-package · %d cross-package · %d cross-repo (of %d reported clusters)',
+            'scope-labels  %d intra-file · %d intra-package · %d cross-package · %d cross-repo (of %s)',
             $counts[ClusterScope::LADDER_INTRA_FILE],
             $counts[ClusterScope::LADDER_INTRA_PACKAGE],
             $counts[ClusterScope::LADDER_CROSS_PACKAGE],
             $counts[ClusterScope::LADDER_CROSS_REPO],
-            // Explicit four-bucket sum — the output-054 once-per-render
-            // guard pins the array-sum helper to the single impact total
-            // above; the ladder census states its own visible arity.
-            $counts[ClusterScope::LADDER_INTRA_FILE]
-                + $counts[ClusterScope::LADDER_INTRA_PACKAGE]
-                + $counts[ClusterScope::LADDER_CROSS_PACKAGE]
-                + $counts[ClusterScope::LADDER_CROSS_REPO],
+            CountPhrase::phrase($reported, 'reported cluster'),
         ), $theme));
     }
 
@@ -553,9 +571,11 @@ final class CliReporter
                 }
             }
             if ($gapped > 0) {
+                // once-S21a: 'had members' is person-neutral past tense, so
+                // the seam noun agreement carries the whole fix.
                 $note = sprintf(
-                    '%d hole(s) had members with no node at the hole path — shown as (gap); the signature rests on partial evidence.',
-                    $gapped,
+                    '%s had members with no node at the hole path — shown as (gap); the signature rests on partial evidence.',
+                    CountPhrase::phrase($gapped, 'hole'),
                 );
                 $out->writeln('  ' . ($decorated ? $theme->muted->render($note) : $note));
             }

@@ -10,12 +10,40 @@ namespace Phpdup\Util;
  * Prose render surfaces must agree on grammar: a lone offender reads
  * "1 file", never "1 files". Labelled columnar lines ("files  4 scanned")
  * keep fixed header nouns and are NOT candidates for these phrases.
+ *
+ * once-S21a (php-dup-finder-once-043) gives the law its users: noun() and
+ * phrase() are the ONE shared pluralizer seam — every headline site that
+ * once hand-rolled '%d files' or the lazy '%d file(s)' now composes
+ * through it. The swept vocabulary is regular -s plurals (file, block,
+ * cluster, line, path, root, hole, change, finding, declaration, site,
+ * pair, dir — compounds like 'duplicated line' inflect on the head noun,
+ * which is why callers pass the whole singular phrase).
  */
 final class CountPhrase
 {
+    /**
+     * Count-agreed bare noun — for sites where the article or the number
+     * stands outside the phrase ("the named scan root", "the named scan
+     * roots"). Singular exactly at one, regular -s plural otherwise.
+     */
+    public static function noun(int $count, string $singular): string
+    {
+        return $count === 1 ? $singular : $singular . 's';
+    }
+
+    /**
+     * Rendered "N noun" headline phrase — singular exactly at one. This is
+     * the shared pluralizer seam; the old per-site '%d files' / '%d file(s)'
+     * spellings are the violations it retires.
+     */
+    public static function phrase(int $count, string $singular): string
+    {
+        return sprintf('%d %s', $count, self::noun($count, $singular));
+    }
+
     /** Rendered "N file"/"N files" phrase, singular exactly at one. */
     public static function files(int $count): string
     {
-        return sprintf('%d %s', $count, $count === 1 ? 'file' : 'files');
+        return self::phrase($count, 'file');
     }
 }

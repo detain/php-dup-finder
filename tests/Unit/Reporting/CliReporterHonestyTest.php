@@ -205,12 +205,13 @@ final class CliReporterHonestyTest extends TestCase
 
         $this->assertSame(
             1,
-            preg_match('/(\d+) files · (\d+) blocks · (\d+) clusters · (\d+) duplicated lines · (\d+) total impact/', $rendered, $banner),
+            // once-S21a: nouns are count-agreed; capture groups unchanged.
+            preg_match('/(\d+) files? · (\d+) blocks? · (\d+) clusters? · (\d+) duplicated lines? · (\d+) total impact/', $rendered, $banner),
             'banner totals line must render',
         );
         $this->assertSame(
             1,
-            preg_match('/summary  (\d+) clusters · (\d+) duplicated lines · (\d+) total impact/', $rendered, $trailer),
+            preg_match('/summary  (\d+) clusters? · (\d+) duplicated lines? · (\d+) total impact/', $rendered, $trailer),
             'trailer totals line must render',
         );
         $this->assertSame((string)count($report->clusters), $banner[3]);
