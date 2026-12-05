@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Phpdup\Pipeline\Stages;
 
 use Phpdup\Cli\Config;
-use Phpdup\Git\GitCli;
 use Phpdup\Pipeline\CooperativeStageInterface;
 use Phpdup\Pipeline\NullProgressListener;
 use Phpdup\Pipeline\PipelineState;
@@ -65,6 +64,10 @@ final class ScanningStage implements CooperativeStageInterface
         // escapeshellarg() framing was worthless: one single-quoted token
         // is still one argv entry, and git parses a leading-`-` token as an
         // option, silently absorbing the appended `..HEAD` into its value.
+        // once-S68 (once-139): the stage no longer frames this argv itself —
+        // the probe IS FileScanner::resolveDiffCohort's, every guarantee
+        // above (and the quotePath/toplevel/unmatched hardening with it)
+        // arriving through the one shared named-root implementation.
         $diffBaseFiles = null;
         if ($config->diffBase !== null) {
             $diffBaseFiles = $this->collectDiffBaseFiles($state, $config);
@@ -274,7 +277,17 @@ final class ScanningStage implements CooperativeStageInterface
         // line below stays the stage's last word (the output-order pins
         // hold byte-exact for every pre-existing fixture).
         $inertNotes = $scanner->inertWatchPatterns();
-        $state->scanNotes = $scanner->skipNotes();
+        // once-S68 (shell-005): the diff probe's drop-notes (minted before
+        // discovery, so they lead the channel chronologically) merge into
+        // the same honest-scan census the walk writes — a shared fact (a
+        // missing root is seen by both legs) is stated once, and every
+        // dropped cohort line makes the pathSkips count honest instead of
+        // silent. A clean run merges nothing: the pre-existing notes shape
+        // is byte-identical.
+        $state->scanNotes = array_values(array_unique(
+            [...$state->scanNotes, ...$scanner->skipNotes()],
+            SORT_REGULAR,
+        ));
         if ($state->scanNotes !== []) {
             $pathSkips = count($state->scanNotes) - count($inertNotes);
             $parts = [];
@@ -345,59 +358,55 @@ final class ScanningStage implements CooperativeStageInterface
     }
 
     /**
-     * Run `git diff --name-only <ref>..HEAD` once per configured root, in
-     * that root's own repository (shell-040: no more process-cwd git), and
-     * return the resolved changed-file list. On the first failing root the
-     * probe is honest: git's real stderr (never merged into the filename
-     * list any more) is surfaced via $state->scanError and the stage
-     * aborts before discovery.
+     * Resolve the `--diff-base` cohort for the programmatic legs (serve/TUI
+     * drive the stage directly; the CLI admission already resolved its own
+     * and nulls diff_base before dispatch — once-S34). once-S68 (once-139):
+     * this leg IS {@see FileScanner::resolveDiffCohort} now — the single
+     * hardened named-root implementation riding the single git transport
+     * (once-S16). The bespoke join it replaces ran its own argv without
+     * `-c core.quotePath=false` and mapped repo-relative git paths under
+     * the scan root instead of the repo toplevel, so a non-ASCII changed
+     * path came back octal-quoted and a path under a subdir/file root
+     * joined to nothing: both vanished from the cohort WITHOUT A WORD
+     * (shell-005's silent under-count). QuotePath, the toplevel mapping
+     * (renames included — git's `--name-only` rename view answers with the
+     * destination path, which the shared toplevel mapping lands on disk)
+     * and the unmatched census all arrive via sharing, never a second
+     * hand-rolled argv (f37 precedent law: one transport implementation).
      *
-     * Repo-relative output paths are resolved against the root exactly as
-     * before — root-dir == repo-toplevel is the supported shape; subdir
-     * and file roots keep the old mapping (once-S34 owns that precision
-     * leg). Duplicate realpaths across roots are collapsed.
+     * Honesty legs, each surfaced never guessed at:
+     *  • a git failure on ANY root aborts the stage: git's real stderr
+     *    (never merged into the filename list) rides $state->scanError in
+     *    the shared refusal wording ('--diff-base git diff failed in'),
+     *    and the stage stops before discovery;
+     *  • every line the probe could not place on disk (changed in range
+     *    but deleted/renamed away under a named root, or a named root
+     *    that no longer exists) is minted into $state->scanNotes — the honest
+     *    drop census merged with the walk's notes after discovery, so a
+     *    dropped line never silently shrinks the count.
      *
-     * @return list<string>
+     * @return list<string> cohort realpaths
      */
     private function collectDiffBaseFiles(PipelineState $state, Config $config): array
     {
-        $revSpec = $config->diffBase . '..HEAD';
-
-        /** @var array<string, true> $resolved realpath-keyed set */
-        $resolved = [];
-        foreach ($config->paths as $root) {
-            $probeDir = is_dir($root) ? $root : dirname($root);
-            // once-S16 (once-037): the bespoke runGit copy is gone — the
-            // probe rides the single git transport (GIT_* scrubbed, wall
-            // deadline, portable closed-pipe stdin), so a GIT_DIR exported
-            // by an enclosing tool can no longer retarget this diff at
-            // another repository.
-            [$stdout, $stderr, $code] = GitCli::run([
-                'git', '-C', $probeDir,
-                'diff', '--name-only', '--no-ext-diff',
-                '--end-of-options', $revSpec, '--',
-            ]);
-            if ($code !== 0) {
-                $reason = trim($stderr) !== '' ? trim($stderr) : ('git exited with status ' . $code);
-                $state->scanError = 'phpdup: --diff-base git diff failed in ' . $probeDir . ': ' . $reason;
-                return [];
-            }
-            foreach (explode("\n", $stdout) as $line) {
-                $line = trim($line);
-                if ($line === '') {
-                    continue;
-                }
-                $candidate = $root . '/' . $line;
-                if (file_exists($candidate)) {
-                    $real = realpath($candidate);
-                    if ($real !== false) {
-                        $resolved[$real] = true;
-                    }
-                }
-            }
+        $cohort = FileScanner::resolveDiffCohort($config->paths, (string) $config->diffBase);
+        if ($cohort['error'] !== null) {
+            $state->scanError = $cohort['error'];
+            return [];
         }
 
-        return array_keys($resolved);
+        foreach ($cohort['unmatched'] as $dropped) {
+            // resolveDiffCohort speaks two unmatched dialects: a missing
+            // scan root (already phrased as a skip-note, and the walk
+            // states the same fact — deduped at the merge below) and a
+            // git-relative path that changed in range but is gone now.
+            $state->scanNotes[] = str_starts_with($dropped, 'scan root ')
+                ? $dropped
+                : '--diff-base path ' . $dropped . ' changed in ' . (string) $config->diffBase
+                    . '..HEAD but is no longer on disk under the named root(s) (deleted or renamed away); excluded from the cohort';
+        }
+
+        return $cohort['paths'];
     }
 
     /**
