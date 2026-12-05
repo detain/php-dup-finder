@@ -207,6 +207,24 @@ jq '.clusters | length' dupes.json
 | `--tui` | off | Show interactive SugarCraft dashboard |
 | `--watch` | off | Re-run analysis on file changes (inotify-preferred; poll fallback when the inotify extension is unavailable) |
 
+**Text-kind disclosure posture.** When the text tier is armed (`--kinds`
+naming it), phpdup folds non-PHP files into matchable blocks:
+admit-roster: js mjs cjs jsx ts tsx json tpl twig yaml yml sh bash zsh css scss html
+These are secret-dense classes by nature (deploy YAML, shell scripts,
+configs, templates). Blanking governs MATCHING only — the folded evidence
+carries the blanked projection — while every surface that embeds member
+source text (HTML source panes, the JSON source/evidence payloads,
+`--patch`/`--diff`, evidence packs, audit markdown) re-reads the file and
+publishes its ORIGINAL bytes: a password planted in a scanned `.yaml`
+appears verbatim in the report. That is the ruled posture — disclosure,
+not redaction (roster-S64, OWNER ruling 2026-12-03; there is no redaction
+knob). SARIF and GitLab SAST outputs embed no source text at all, only the
+raw file path and line coordinates. Control characters are scrubbed where
+the report mints strings (cluster names, the fold stream); secrets are
+scrubbed nowhere. Ship and store a report written over a secret-dense tree
+like the sources it quotes. The text-tier entry in
+[`docs/CLI.md`](docs/CLI.md#block-kinds) states the same posture in full.
+
 Full reference: [`docs/CLI.md`](docs/CLI.md)
 
 ---

@@ -78,6 +78,38 @@ use Phpdup\Util\LineRange;
  *    collapsed the suggestion to `extractedFunction` — a visible
  *    substitution instead of silent identity loss is the point.
  *
+ * roster-S64 (fixes roster-033; OWNER ruling 2026-12-03, arm (a)): the
+ * tier's secret-material posture is full DISCLOSURE — raw-but-disclosed,
+ * never redacted. The admitted classes are secret-dense by nature (deploy
+ * YAML, shell scripts, templates, configs, browser bundles):
+ *  - admit-roster: js mjs cjs jsx ts tsx json tpl twig yaml yml sh bash zsh css scss html
+ * The roster IS {@see LangProfiles::extensions()} — the belt
+ * tests/Unit/Text/TextDisclosurePostureTest pins this line, the README
+ * entry and the docs/CLI.md text-kind entry against it, so prose cannot
+ * rot behind the table. Blanking governs MATCHING only: the fold carries
+ * the 'S'/'I'/'N' projection, but every surface that embeds member TEXT
+ * (HtmlReporter's source panes via loadSources → SourceTextStore, the
+ * JSON source/evidence payload, DiffReporter, EvidencePackBuilder,
+ * AuditMdReporter) re-reads the file from disk and publishes its
+ * ORIGINAL bytes — a password planted in a scanned .yaml appears
+ * verbatim in the artifact, exactly as ruled. The publishers that carry
+ * no member bytes still disclose identity raw: SarifReporter and
+ * GitLabSastReporter emit the member's file path verbatim (SARIF as its
+ * percent-encoded URI form) plus line coordinates, with no source text
+ * embedded — verified at this tip, and an arm that ever starts embedding
+ * evidence would ride this same posture. No Codacy emitter ships in this
+ * tree. The scrubbed doors (S61/S62 mint arms, the tokenizer gate, the
+ * displayable() display venue, AuditMd's inline/code venues) scrub
+ * CONTROL bytes, never secrets: the ruling's second half was the mint
+ * scrub, delivered there, and the sink caveat in the bullet above stays
+ * the honest scope — no artifact byte is promised control-free beyond
+ * those doors. The redaction-knob arm was NOT ruled: there is no key,
+ * flag or substitution of secret bytes at any door, and if the owner
+ * ever rules redaction semantics it changes report payloads (breaking-
+ * ish for artifact consumers) and must re-open this contract. Practical
+ * consequence for users: a report written over a secret-dense tree
+ * contains those secrets — ship and store it like the sources it quotes.
+ *
  * $size is the token count — the tier's honest stand-in for node count
  * (the doc's 'size = token count proxy'); impact stays line-based via
  * $range (E3 machinery, no Ranker change needed or allowed).

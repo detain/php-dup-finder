@@ -145,6 +145,23 @@ shape).
   PHP exists inside a fold, so `--apply` and `--refactor-patch` refuse them
   (typed exit 1), while text rendering (`--patch`/`--diff`) stays allowed.
 
+  Disclosure posture (roster-S64, fixes roster-033; OWNER ruling
+  2026-12-03, arm (a)): the tier ships raw-but-disclosed, never redacted.
+  admit-roster: js mjs cjs jsx ts tsx json tpl twig yaml yml sh bash zsh css scss html
+  These classes are secret-dense by nature (deploy YAML, shell scripts,
+  configs), and blanking governs MATCHING only: every surface that embeds
+  member source text — the HTML source panes, the JSON source/evidence
+  payloads, `--patch`/`--diff`, evidence packs, audit markdown — re-reads
+  the file and publishes its ORIGINAL bytes, so a password in a scanned
+  `.yaml` appears verbatim in the artifact. SARIF and GitLab SAST embed no
+  source text and carry the raw file identity (path; SARIF as its
+  percent-encoded URI) plus line coordinates. The scrubbed doors (fold
+  stream, name mints, display sinks) scrub CONTROL bytes, never secrets;
+  no redaction knob exists because redaction was not the ruling. Ship and
+  store a report written over a secret-dense tree like the sources it
+  quotes; the class docblock in `src/Text/TextBlockFactory.php` is the
+  authority and the README carries the same posture for readers.
+
 Not selectable: `window` — the synthetic marker item 1.2's extraction puts on
 statement windows cut from oversized bodies; AST-addressing surfaces
 (`--apply`, refactor patches, loader relocation) refuse those clusters with a
