@@ -1078,7 +1078,23 @@ final class ReportStage implements CooperativeStageInterface
                 'task' => 'writing apply output',
                 'target' => $this->applyDir,
                 'emit' => function (string $target) use ($report, $sourceText): string {
-                    (new RefactorPatchReporter($sourceText))->writeTo($report, $target, apply: true, dryRun: $this->applyDryRun);
+                    // output-S05 (php-dup-finder-output-005): thread the
+                    // confinement roots — the leg src/Cli/Command.php's
+                    // once-S29 comment promised ('threading the root
+                    // itself from Config is the next holder's leg') and
+                    // never landed. $target is the absolutized apply
+                    // directory (the shell seam absolutizes it; the
+                    // extractor re-absolutizes idempotently) and
+                    // $report->config->paths the declared scan roots —
+                    // the plain-parameter route, no Config key. The
+                    // extractor confines generated/backup trees to the
+                    // apply root and member rewrites to the scan roots,
+                    // per-component link-walking every path in every mode.
+                    (new RefactorPatchReporter(
+                        $sourceText,
+                        applyConfinementRoot: $target,
+                        scanConfinementRoots: $report->config->paths,
+                    ))->writeTo($report, $target, apply: true, dryRun: $this->applyDryRun);
                     // output-022 (Phase-4 outside merge): announce the artifact the
                     // chosen branch actually wrote — F1a dry-run emits the scaffold
                     // diff, F1b emits the human summary (markdown, never a `.diff`).

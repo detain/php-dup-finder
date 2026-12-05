@@ -18,6 +18,7 @@ use Phpdup\Reporting\WritesReportFile;
 use Phpdup\Util\AstSerializer;
 use Phpdup\Util\AtomicFileWriter;
 use Phpdup\Util\AtomicWriteResult;
+use Phpdup\Util\PathCanonical;
 
 /**
  * Extracts a refactored function from a cluster and rewrites member call sites.
@@ -181,20 +182,27 @@ use Phpdup\Util\AtomicWriteResult;
  * every file now precedes every replacement-build diagnostic (within one
  * file the old order is byte-identical).
  *
- * output-010 (S52): the WRITE side is confined at the entry. The apply
- * directory is absolutized before anything derives from it — the
- * finding's redirect hazard is exactly the relative `refactored`
- * resolved against a mutable CWD — and neither it nor its Refactored
- * child may be a symbolic link. Every member file must be plain (or
- * absent): an is_link member refuses the cluster loudly with zero bytes
- * written, killing the planted-link member (link.php ->
- * ../../outside/target.php) arbitrary-write. When the caller passes an
- * EXPLICITLY CONFIGURED write root (constructor), every member and both
- * generated paths must also resolve inside it — a root that does not
- * resolve refuses construction fail-closed. Roots-less library mode
- * stays the S38-pinned unconstrained-by-design posture, but it still
- * gets the absolute link refusals: no mode writes through a link. The
- * files this window GENERATES (artifact, bootstrap stub) land chmod'ed to
+ * output-010 (S52) / output-S05: the WRITE side is confined at the entry
+ * AND at every landing. The apply directory is absolutized before
+ * anything derives from it — the finding's redirect hazard is exactly the
+ * relative `refactored` resolved against a mutable CWD. The link refusal
+ * is a PER-COMPONENT walk (output-S05): the planted leaf is the S52
+ * shape, the planted DIRECTORY ancestor (project/sneaky/target.php —
+ * leaf is_link false, realpath escaping) is the output-005 vector, and
+ * the same walk re-runs immediately before each landing's atomic publish
+ * so a swap between the plan and the write door is refused at the door
+ * (the finding's TOCTOU leg). When the caller passes EXPLICITLY
+ * CONFIGURED write roots (constructor — production threads the
+ * absolutized apply directory plus the scan roots from the ReportStage
+ * site, the leg Command.php's once-S29 comment named and never landed),
+ * every confined path must also sit lexically inside at least one root;
+ * a root that exists but is not a directory refuses construction
+ * fail-closed, while a not-yet-created root admits the window's own
+ * fresh tree. Roots-less library mode stays the S38-pinned
+ * unconstrained-by-design posture for containment, but it still gets the
+ * per-component link refusals: no mode writes through a link, leaf or
+ * ancestor. The files this window GENERATES (artifact, bootstrap stub)
+ * land chmod'ed to
  * GENERATED_FILE_MODE (0644, the cache-family measured mode). The once-S04
  * backups are NOT generated files: they carry the user's own bytes, so
  * each one inherits its source member's mode instead of the generated one
@@ -337,43 +345,86 @@ final class ApplyExtractor
     private array $eolPrinters = [];
 
     /**
-     * output-010 (S52): the canonical configured write root, or null for
-     * library mode (rooted-SourceTextStore doctrine: roots-less mode
-     * proceeds unconstrained BY DESIGN — only the root makes containment
-     * decidable). Stored with exactly one trailing separator so prefix
-     * comparison is boundary-safe, including the filesystem-root edge
-     * case realpath('/') feeds rtrim (rtrim('/','/') . '/' === '/').
+     * output-010 (S52) / output-S05: the configured confinement roots —
+     * every directory a write of this run is admitted to land inside.
+     * Each entry is absolutized and lexically normalized (the
+     * once-044 separator fold, then `.`/`..` collapse) and stored with
+     * exactly one trailing separator so prefix comparison is
+     * boundary-safe, including the filesystem-root edge case
+     * ('/' folds to '/' and the rtrim feeds the same '/'). The EMPTY
+     * set is library mode (rooted-SourceTextStore doctrine: roots-less
+     * mode proceeds without containment BY DESIGN — only roots make
+     * containment decidable; the per-component link walk is not
+     * decidable-from-roots and therefore runs in every mode,
+     * output-S05).
+     *
+     * @var list<string>
      */
-    private readonly ?string $canonicalRoot;
+    private readonly array $confinementRoots;
 
     /**
      * @param string|null $writeRoot output-010 (S52): an explicitly
      *                               configured directory every write must
      *                               land inside ('never CWD-default'). A
-     *                               root that does not resolve to a real
-     *                               directory refuses construction —
+     *                               root that EXISTS but does not resolve
+     *                               to a directory refuses construction —
      *                               fail-closed, the loud alternative is
      *                               silently refusing every write later.
-     *                               Null keeps the committed library
+     *                               A root that does not exist yet is
+     *                               admitted: output-S05 armed the
+     *                               parameter in production, where the
+     *                               apply directory is typically created
+     *                               BY the window itself, and the lexical
+     *                               containment of a fresh tree under its
+     *                               declared root is decidable without a
+     *                               realpath (the per-component link walk
+     *                               is what keeps the lexical and real
+     *                               forms agreeing).
+     * @param list<string> $additionalWriteRoots output-S05: the rest of
+     *                               the declared region set — production
+     *                               feeds the scan roots here, so member
+     *                               rewrites land inside the scanned tree
+     *                               while the generated/backup trees land
+     *                               inside $writeRoot (a path is confined
+     *                               if it sits lexically under ANY root;
+     *                               no root is ever CWD-defaulted). Null
+     *                               and empty keeps the committed library
      *                               posture: link refusals only, no root
-     *                               containment (the shell's root-key
-     *                               plumbing rides the next holder).
+     *                               containment (the wiring landed at the
+     *                               RefactorPatchReporter site in
+     *                               ReportStage — the leg the once-S29
+     *                               comment in src/Cli/Command.php names
+     *                               as 'threading the root itself from
+     *                               Config', delivered as the plain
+     *                               parameter instead).
      */
-    public function __construct(?string $writeRoot = null)
+    public function __construct(?string $writeRoot = null, array $additionalWriteRoots = [])
     {
         $this->printer = new Standard();
-        if ($writeRoot === null) {
-            $this->canonicalRoot = null;
-            return;
+        $roots = $writeRoot === null ? [] : [$writeRoot];
+        foreach ($additionalWriteRoots as $root) {
+            if (!is_string($root) || $root === '') {
+                throw new \InvalidArgumentException(
+                    'ApplyExtractor: refusing to operate — every additional write root must be a non-empty string (fail-closed).',
+                );
+            }
+            $roots[] = $root;
         }
-        $real = realpath($writeRoot);
-        if ($real === false || !is_dir($real)) {
-            throw new \RuntimeException(sprintf(
-                'ApplyExtractor: refusing to operate — the configured write root %s does not resolve to a directory; every write would be refused (fail-closed).',
-                $writeRoot,
-            ));
+        $normalized = [];
+        foreach ($roots as $root) {
+            // exists-but-not-a-directory is the fail-closed shape; a
+            // missing root is the window's own fresh tree (see ctor doc).
+            if (file_exists($root) && !is_dir($root)) {
+                throw new \RuntimeException(sprintf(
+                    'ApplyExtractor: refusing to operate — the configured write root %s does not resolve to a directory; every write would be refused (fail-closed).',
+                    $root,
+                ));
+            }
+            $normalized[] = self::normalizeConfinementRoot($root);
         }
-        $this->canonicalRoot = rtrim($real, '/') . '/';
+        // A fold-duplicate ('/x' vs '/x/', '/x' vs '/x/') must not
+        // double-list; unique keeps the refusal grammar terse.
+        $this->confinementRoots = array_values(array_unique($normalized));
     }
 
     /**
@@ -617,6 +668,11 @@ final class ApplyExtractor
                 // here is rollback-compossible by construction — the exact
                 // point the flag is allowed to fire.
                 $this->windowBoundary($cluster, 'before landing ' . $path);
+                // output-S05: the write-time door. The entry gate proved
+                // this path plain AT PLAN TIME; a parent swapped to a
+                // symlink since then is refused HERE, before the landing
+                // publishes — zero apply bytes route through the swap.
+                $this->confineLandingPath($cluster, $path);
                 $this->placeLanding($path, $bytes);
             }
             $this->verifyLandings($writeOrder);
@@ -699,21 +755,29 @@ final class ApplyExtractor
     }
 
     /**
-     * output-010 (S52): the entry confinement gate — absolutize the apply
-     * directory, refuse to route ANY write through a symbolic link, and
-     * (rooted mode only) demand that every target resolve inside the
-     * explicitly configured write root.
+     * output-010 (S52) / output-S05: the entry confinement gate —
+     * absolutize the apply directory, refuse to route ANY write through a
+     * symbolic link at ANY component of its path, and (rooted mode only)
+     * demand that every target sit lexically inside at least one of the
+     * configured write roots.
      *
-     * The link refusals are mode-independent: an absent path is not a
-     * link (is_link false, file_exists false) so a legitimate new tree
-     * still lands, while a planted link — the finding's
-     * link.php -> ../../outside/target.php member AND its
-     * pre-planted-refactored/ directory sibling — refuses the cluster in
-     * the S44a loud zero-write spine ('no files were written'). Rooted
-     * mode additionally resolves each path (or, for not-yet-existing
-     * generated dirs, their deepest existing ancestor) and refuses
-     * anything landing outside the root: escaping through the root by
-     * plain-path adjacency is as unwelcome as escaping through a link.
+     * The link refusals are mode-independent and PER-COMPONENT (the
+     * output-S05 hardening of the S52 leaf-only probe): an absent path is
+     * not a link (is_link false, file_exists false) so a legitimate new
+     * tree still lands, while a planted link — the finding's
+     * link.php -> ../../outside/target.php leaf member AND the directory-
+     * component form the output-005 finding names (`project/sneaky/
+     * target.php`, leaf plain, realpath escaping) — refuses the cluster
+     * in the S44a loud zero-write spine ('no files were written'). The
+     * walk compares the ENTRY-OBSERVED path, so the only way a recorded
+     * path can resolve away from that prefix is by traversing a link —
+     * which is exactly what the refusal catches, in every mode. Rooted
+     * mode additionally refuses anything landing outside every declared
+     * root: escaping through the roots by plain-path adjacency (`..`
+     * hops) is as unwelcome as escaping through a link. The same
+     * no-link walk re-runs at every landing ({@see
+     * confineLandingPath()}), which is what turns this door from a plan-
+     * time promise into the TOCTOU defence the finding asked for.
      *
      * @return string the absolutized apply directory every later path derives from
      */
@@ -820,11 +884,12 @@ final class ApplyExtractor
     }
 
     /**
-     * Confinement of ONE write-path component: never a symbolic link (any
-     * mode); under a configured root, must resolve inside it (rooted
-     * mode). $role names the component for the diagnostic ('member file',
-     * 'the apply directory', ...). Refusals carry the spine voice and
-     * precede every byte.
+     * Confinement of ONE write target: never routed through a symbolic
+     * link (any mode, any depth); under configured write roots, must sit
+     * lexically inside at least one of them (rooted mode). $role names
+     * the component for the diagnostic ('member file', 'the apply
+     * directory', ...). Refusals carry the spine voice and precede every
+     * byte.
      */
     private function confinePath(Cluster $cluster, string $role, string $path): void
     {
@@ -836,10 +901,64 @@ final class ApplyExtractor
             ));
         }
 
+        $this->refuseLinkRoutedPath($cluster, $role, $path);
+
+        if ($this->confinementRoots === []) {
+            return; // library mode: containment undecidable (S38-pinned
+            // doctrine), but the per-component link walk above — the
+            // output-S05 hardening — has already refused every route that
+            // leaves the entry-observed prefix through a link.
+        }
+
+        // Lexical containment replaces the S52-era realpath-deepest-
+        // existing-ancestor walk: with the no-link walk standing, a
+        // confined path has no link to resolve, so its realpath and its
+        // normalized form agree for every component that EXISTS — and the
+        // fresh tail (a not-yet-created tree under a declared root, the
+        // production apply directory the window itself creates) decides
+        // on the lexical form, which the old walk refused as outside the
+        // root. Escaping a root by plain-path adjacency (`..` hops) is as
+        // unwelcome as escaping through a link.
+        $lexical = self::absolutizeLexical($path);
+        foreach ($this->confinementRoots as $root) {
+            if (self::lexicalUnderRoot($lexical, $root)) {
+                return;
+            }
+        }
+        throw new \RuntimeException(sprintf(
+            'ApplyExtractor: refusing cluster %s — %s %s normalizes to %s, which escapes every configured write root (%s); '
+                . 'no files were written.',
+            $cluster->id,
+            $role,
+            $path,
+            $lexical,
+            implode(', ', $this->confinementRoots),
+        ));
+    }
+
+    /**
+     * output-S05: the per-component link refusal — the walk that replaces
+     * the S52 leaf-only probe. The recorded (entry-observed) path is the
+     * reference: if the path itself or any existing ancestor component of
+     * it IS a symbolic link, the write would resolve away from that
+     * prefix — through the link, to wherever it points — which is the
+     * arbitrary-write vector in every mode, rooted or library. Absent
+     * components are not links, so legitimate fresh trees still land.
+     * The leaf keeps its exact S52 sentence (pinned verbatim by
+     * ApplyEndToEndTest); an ancestor gets the same spine voice and names
+     * BOTH the escaping ancestor and its target, which is what the
+     * finding's refusal grammar demands.
+     *
+     * The walk stops at the lexical base ('.' — the CWD itself, never
+     * component-checked, matching the S52 posture and every rooted
+     * construction since) and at the filesystem root.
+     */
+    private function refuseLinkRoutedPath(Cluster $cluster, string $role, string $path): void
+    {
         if (is_link($path)) {
             throw new \RuntimeException(sprintf(
                 'ApplyExtractor: refusing cluster %s — %s %s is a symbolic link (target %s); writing through it would land '
-                . 'outside the path the scan recorded. The durable follow-up lives at the scan layer; no files were written.',
+                    . 'outside the path the scan recorded. The durable follow-up lives at the scan layer; no files were written.',
                 $cluster->id,
                 $role,
                 $path,
@@ -847,54 +966,112 @@ final class ApplyExtractor
             ));
         }
 
-        if ($this->canonicalRoot === null) {
-            return; // library mode: link refusals only (S38-pinned doctrine).
-        }
-
-        // Resolve what EXISTS: a fresh generated tree legitimately does not
-        // yet, so the walk may only be trusted as deep as the ancestor that
-        // does — that ancestor must live under the root.
-        $candidate = $path;
-        $resolved = realpath($candidate);
-        while ($resolved === false) {
-            $parent = dirname($candidate);
-            if ($parent === $candidate) {
-                break; // filesystem root reached unresolved — refuse below.
+        $ancestor = dirname($path);
+        while ($ancestor !== '' && $ancestor !== '.') {
+            if (is_link($ancestor)) {
+                throw new \RuntimeException(sprintf(
+                    'ApplyExtractor: refusing cluster %s — %s %s routes through the symbolic-link directory component %s '
+                        . '(target %s); writing through it would land outside the path the scan recorded. The durable '
+                        . 'follow-up lives at the scan layer; no files were written.',
+                    $cluster->id,
+                    $role,
+                    $path,
+                    $ancestor,
+                    self::describeLinkTarget($ancestor),
+                ));
             }
-            $candidate = $parent;
-            $resolved = realpath($candidate);
-        }
-        if ($resolved === false) {
-            throw new \RuntimeException(sprintf(
-                'ApplyExtractor: refusing cluster %s — %s %s does not resolve, and neither does any ancestor; its position '
-                . 'relative to the configured write root is undecidable (fail-closed); no files were written.',
-                $cluster->id,
-                $role,
-                $path,
-            ));
-        }
-        if (!$this->underRoot($resolved)) {
-            throw new \RuntimeException(sprintf(
-                'ApplyExtractor: refusing cluster %s — %s %s resolves to %s, which escapes the configured write root %s; '
-                . 'no files were written.',
-                $cluster->id,
-                $role,
-                $path,
-                $resolved,
-                $this->canonicalRoot,
-            ));
+            $parent = dirname($ancestor);
+            if ($parent === $ancestor) {
+                break; // filesystem root reached.
+            }
+            $ancestor = $parent;
         }
     }
 
     /**
-     * Boundary-safe containment: canonicalRoot always carries exactly one
-     * trailing separator, so the comparison can never treat /root-evil as
-     * inside /root. $resolvedPath is a realpath() output (no trailing
-     * separator except the filesystem root itself).
+     * output-S05: re-assert the no-link walk at the write venue, one step
+     * before the landing's atomic publish ({@see placeLanding()} /
+     * AtomicFileWriter tmp+rename). The entry gate confines the PLAN;
+     * this door confines the WRITE, which is what closes the finding's
+     * TOCTOU window (path valid at plan time, parent swapped to a symlink
+     * before the window reaches it — long analyze runs on hostile or
+     * shared trees, CI auto-apply). The refusal throws inside the window
+     * try, so the S44b rollback takes back every earlier landing: the
+     * swap never receives an apply-produced byte.
+     *
+     * Deliberately NOT applied to the rollback leg's restore writes: the
+     * snapshot originals are the user's own bytes moving back toward
+     * where the plan read them, and refusing a restore would strand the
+     * window half-rewritten — the worse failure (disclosed in the
+     * output-S05 impl report).
      */
-    private function underRoot(string $resolvedPath): bool
+    private function confineLandingPath(Cluster $cluster, string $path): void
     {
-        return str_starts_with($resolvedPath . '/', (string) $this->canonicalRoot);
+        if (preg_match('#^[a-zA-Z][a-zA-Z0-9+.\-]*://#', $path) === 1) {
+            return; // documented non-local stream-wrapper leg (placeLanding
+            // routes it to writeFile): there is no local filesystem
+            // ancestry here to walk, and no local root ever confined it.
+        }
+        $this->refuseLinkRoutedPath($cluster, 'the landing', $path);
+    }
+
+    /**
+     * Absolutize (the same CWD rule {@see absolutizeApplyDir()} applies to
+     * the apply directory) and lexically collapse a path for containment
+     * comparison: separator-folded (the once-044 PathCanonical venue),
+     * then `.` segments dropped and `..` segments resolved against the
+     * remaining components. Absolute forms collapse at the root (an
+     * over-shooting `..` at '/' stays at '/', the POSIX truth); a path
+     * that cannot be absolutized (failed getcwd with a relative input)
+     * keeps its leading `..` hops, which match no configured root and so
+     * refuse fail-closed.
+     */
+    private static function absolutizeLexical(string $path): string
+    {
+        $abs = PathCanonical::separators(self::absolutizeApplyDir($path));
+        $isAbsolute = str_starts_with($abs, '/');
+        $components = [];
+        foreach (explode('/', $abs) as $part) {
+            if ($part === '' || $part === '.') {
+                continue;
+            }
+            if ($part === '..') {
+                if ($components !== [] && end($components) !== '..') {
+                    array_pop($components);
+                    continue;
+                }
+                if (!$isAbsolute) {
+                    $components[] = '..';
+                }
+                continue; // absolute over-shoot: '/..' === '/' on POSIX.
+            }
+            $components[] = $part;
+        }
+
+        return ($isAbsolute ? '/' : '') . implode('/', $components);
+    }
+
+    /**
+     * A confinement root in the stored form: absolutized, lexically
+     * collapsed, exactly one trailing separator (boundary-safe prefix,
+     * the same law the S52 canonicalRoot carried — and the same
+     * filesystem-root edge case: '/' normalizes to '/' and the stored
+     * form carries the lone separator).
+     */
+    private static function normalizeConfinementRoot(string $root): string
+    {
+        return self::absolutizeLexical($root) . '/';
+    }
+
+    /**
+     * Boundary-safe containment: every stored root carries exactly one
+     * trailing separator, so the comparison can never treat /root-evil as
+     * inside /root. $lexicalPath is an {@see absolutizeLexical()} output
+     * (no trailing separator except the filesystem root itself).
+     */
+    private static function lexicalUnderRoot(string $lexicalPath, string $root): bool
+    {
+        return $lexicalPath !== '' && str_starts_with($lexicalPath . '/', $root);
     }
 
     /**

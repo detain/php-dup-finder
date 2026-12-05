@@ -195,11 +195,29 @@ final class RefactorPatchReporter
      * @param bool $dryRun   with apply state true: true writes the F1a
      *                       cumulative apply.diff, false performs the F1b
      *                       write-window extraction and its summary.
+     * @param string|null $applyConfinementRoot output-S05 (php-dup-finder-
+     *                       output-005): the absolutized apply directory
+     *                       threaded to {@see ApplyExtractor}'s write-root
+     *                       parameter at the F1b construction site — the
+     *                       region its generated/backup trees must sit
+     *                       inside. Null keeps the library posture (no
+     *                       root containment; the per-component link walk
+     *                       still runs in every mode).
+     * @param list<string> $scanConfinementRoots output-S05: the scan roots
+     *                       (Report config's declared paths, absolutized
+     *                       and collapsed inside the extractor) — the
+     *                       region the member rewrites must sit inside.
+     *                       Production feeds them from the ReportStage
+     *                       construction site; the plain parameter is the
+     *                       leg Command.php's once-S29 comment names,
+     *                       delivered without a Config key.
      */
     public function __construct(
         private readonly ?SourceTextStore $sourceText = null,
         private readonly bool $apply = false,
         private readonly bool $dryRun = true,
+        private readonly ?string $applyConfinementRoot = null,
+        private readonly array $scanConfinementRoots = [],
     ) {}
 
     /**
@@ -291,8 +309,19 @@ final class RefactorPatchReporter
                 }
                 $this->writeFileAtomic($dir . DIRECTORY_SEPARATOR . self::APPLY_DIFF_FILE, implode("\n", $parts));
             } else {
-                // F1b / actual apply mode: extract and write real files
-                $extractor = new ApplyExtractor();
+                // F1b / actual apply mode: extract and write real files.
+                // output-S05: the confinement roots are threaded — the
+                // GONE-invariant this step names: no production
+                // construction of ApplyExtractor runs without the
+                // declared write-root set (ReportStage feeds the
+                // absolutized apply directory + scan roots; a null/empty
+                // thread stays the library posture, never a production
+                // one). The extractor's own construction still refuses
+                // an existing-but-not-a-directory root fail-closed.
+                $extractor = new ApplyExtractor(
+                    $this->applyConfinementRoot,
+                    $this->scanConfinementRoots,
+                );
                 $skipped = [];
                 $applied = [];
                 $verifiedMemberFiles = 0;
