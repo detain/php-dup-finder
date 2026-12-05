@@ -1931,6 +1931,185 @@ final class WorkerPoolTest extends TestCase
         rewind($stream);
         return $stream;
     }
+
+    // ── once-S100 (php-dup-finder-once-212, PROC-09): child socketpair fd hygiene ──
+    //
+    // fork() copies the parent's whole fd table, and the fork loop registers
+    // each pair's parentEnd BEFORE forking the next worker, so pre-fix every
+    // later child woke holding readable duplicates of all its earlier
+    // siblings' parent ends — one worker could fread the records the parent
+    // waits for on a sibling's stream, and the stale read ends delayed the
+    // orphan EPIPE self-heal to reverse-fork order. The pins walk
+    // /proc/self/fd INSIDE real pool children (the task runs after the
+    // child-neutralisation legs once-S45 and once-S01 established — the
+    // isChild family's seat at the same fork boundary) and diff each child's
+    // socket census against the parent's pre-fork baseline: what survives the
+    // subtraction is exactly what this fork boundary handed the child, and
+    // the sweep must leave ONE readable socket — the child's own task end —
+    // in every worker, the workers' sets pairwise disjoint. Pre-fix shape:
+    // child k reads as k+1 sockets sharing inodes with every earlier
+    // sibling, failing both arms (non-vacuity mutation-proven).
+
+    /**
+     * Socket inode numbers visible in the calling process's fd table — the
+     * /proc/self/fd links shaped 'socket:[N]'. Called in the parent BEFORE
+     * the pool forks (the pre snapshot) and in each task closure inside a
+     * child AFTER the fork (the post snapshot); subtracting the pre set
+     * isolates the sockets the fork boundary itself duplicated, so external
+     * sockets held by the test runner never enter the census.
+     *
+     * @return list<int>
+     */
+    private static function socketInodes(): array
+    {
+        $inodes = [];
+        foreach ((array) @scandir('/proc/self/fd') as $entry) {
+            if (!is_numeric($entry)) {
+                continue; // '.', '..', or an unreadable fd dir
+            }
+            $target = @readlink('/proc/self/fd/' . $entry);
+            if (is_string($target) && preg_match('/^socket:\[(\d+)\]$/', $target, $m) === 1) {
+                $inodes[] = (int)$m[1];
+            }
+        }
+        return $inodes;
+    }
+
+    /** Real children plus the fd census: honest skip otherwise (S45 posture). */
+    private function requireFdSnapshotHarness(): void
+    {
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        if (!is_dir('/proc/self/fd')) {
+            $this->markTestSkipped('needs /proc/self/fd for the child fd snapshot');
+        }
+    }
+
+    public function testChildFdSnapshotReportsSiblingParentEndsGone(): void
+    {
+        // Acceptance leg 1 (PROC-09): iterate /proc/self/fd pre/post fork.
+        // Each child's filtered socket census is a SINGLETON — its own task
+        // end — and the two children share no inode. Pre-fix, the second
+        // child reported {sibling parentEnd socket, own socket}: the
+        // singleton arm names the sibling parentEnd gone, the disjointness
+        // arm proves it by socket identity, not by count alone.
+        $this->requireFdSnapshotHarness();
+        $this->withCpuEnv('2', function (): void {
+            $parentSockets = self::socketInodes();
+            $pool          = new WorkerPool(workers: 2);
+            $probes = iterator_to_array($pool->runStreaming(
+                range(1, 16),
+                static function (array $batch) use ($parentSockets): array {
+                    return [[
+                        'pid'     => getmypid(),
+                        'sockets' => array_values(array_diff(self::socketInodes(), $parentSockets)),
+                    ]];
+                },
+            ), false);
+            $this->assertCount(2, $probes, 'both workers must probe their own fd table');
+            $taskSockets = [];
+            foreach ($probes as $probe) {
+                $this->assertNotSame(getmypid(), $probe['pid'], 'the probe ran in a forked child, not the serial fallback');
+                $this->assertCount(
+                    1,
+                    $probe['sockets'],
+                    'after the sweep a child reads exactly its own task socket — sibling parentEnd fds are gone (PROC-09)'
+                );
+                $taskSockets[] = $probe['sockets'][0];
+            }
+            $this->assertCount(2, array_unique($taskSockets), 'two workers must not be reading the same socket');
+        });
+    }
+
+    public function testSiblingWorkersHoldDisjointReadableSocketSets(): void
+    {
+        // Acceptance leg 2: the multi-worker disjointness pin. Three real
+        // children (16 items, chunks 6/6/4) present pairwise DISJOINT
+        // filtered readable sets — pre-fix, the third child carried copies
+        // of both earlier parent ends and its set intersected every other
+        // child's, so both the singleton and the unique-union arms bite.
+        $this->requireFdSnapshotHarness();
+        $this->withCpuEnv('3', function (): void {
+            $parentSockets = self::socketInodes();
+            $pool          = new WorkerPool(workers: 3);
+            $probes = iterator_to_array($pool->runStreaming(
+                range(1, 16),
+                static function (array $batch) use ($parentSockets): array {
+                    return [[
+                        'pid'     => getmypid(),
+                        'sockets' => array_values(array_diff(self::socketInodes(), $parentSockets)),
+                    ]];
+                },
+            ), false);
+            $this->assertCount(3, $probes, 'three chunks must land in three children');
+            $pids        = [];
+            $taskSockets = [];
+            foreach ($probes as $probe) {
+                $this->assertNotSame(getmypid(), $probe['pid'], 'every probe ran in a forked child');
+                $pids[$probe['pid']]   = true;
+                $this->assertCount(1, $probe['sockets'], 'each worker sees only its own task socket after the sweep');
+                $taskSockets[] = $probe['sockets'][0];
+            }
+            $this->assertCount(3, $pids, 'each chunk ran in its own process');
+            $this->assertCount(3, array_unique($taskSockets), 'readable sets are disjoint: no socket is visible to two workers');
+        });
+    }
+
+    public function testCloseInheritedParentEndsClosesTheRegistryAndNothingElse(): void
+    {
+        // Direct harness through the reflection seam (the S13/S45 precedent
+        // for private child-leg helpers): EVERY registered parent end
+        // crosses to 'Unknown' while task ends — which never enter the
+        // registry by construction — stay live. A sweep that skipped an
+        // entry, stopped at the first, or grabbed the child's own face fails
+        // here without paying for a fork.
+        $first  = @stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $second = @stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $this->assertIsArray($first);
+        $this->assertIsArray($second);
+        [$ownEnd, $firstRegistered]   = $first;
+        [$otherOwnEnd, $secondRegistered] = $second;
+        try {
+            $sweep = new \ReflectionMethod(WorkerPool::class, 'closeInheritedParentEnds');
+            $sweep->invoke(null, [0 => $firstRegistered, 1 => $secondRegistered]);
+            $this->assertSame('Unknown', get_resource_type($firstRegistered), 'a registered parent end must be closed by the sweep');
+            $this->assertSame('Unknown', get_resource_type($secondRegistered), 'every registry entry is swept, not just the first');
+            $this->assertSame('stream', get_resource_type($ownEnd), 'the task end never enters the registry and must survive the sweep');
+            $this->assertSame('stream', get_resource_type($otherOwnEnd), 'the sweep has no business touching any task end');
+        } finally {
+            @fclose($ownEnd);
+            @fclose($otherOwnEnd);
+        }
+    }
+
+    public function testChildBranchSweepsTheRegistryBetweenOwnCloseAndTheTask(): void
+    {
+        // Shape pin (repo idiom, per the S12/S51 gate belts): the sweep sits
+        // ON THE CHILD ARM — right after this iteration's own parentEnd
+        // sheds, before the task consumes the wire — and the parent's
+        // registration stays AFTER the child arm, so the registry a child
+        // sweeps can never contain its own current parentEnd twice, and no
+        // parent path closes a live read end through this helper.
+        $src    = (string) file_get_contents((string) (new \ReflectionClass(WorkerPool::class))->getFileName());
+        $disarm = strpos($src, 'self::disarmInheritedSignals();');
+        $this->assertIsInt($disarm, 'the child branch keeps its signal-disarm leg');
+        $taskPos = strpos($src, 'foreach ($task($chunk)', $disarm);
+        $this->assertIsInt($taskPos, 'the child arm must reach its task loop after the hygiene legs');
+        $childArm = substr($src, $disarm, $taskPos - $disarm);
+        $this->assertMatchesRegularExpression(
+            '/@fclose\(\$parentEnd\);\s*self::closeInheritedParentEnds\(\$pipes\);/',
+            $childArm,
+            'own-end close and the registry sweep stay adjacent child-first acts, before any task byte is written'
+        );
+        $this->assertMatchesRegularExpression(
+            '/self::closeInheritedParentEnds\(\$pipes\);[\s\S]*?\$pipes\[\$idx\]/',
+            $src,
+            'the sweep reads the registry as of BEFORE the parent registers this pair — the child never sweeps its own live task pair twice'
+        );
+        $this->assertSame(1, substr_count($src, 'private static function closeInheritedParentEnds'),
+            'one sweep home — no forked duplicate of the hygiene leg');
+    }
 }
 
 /**

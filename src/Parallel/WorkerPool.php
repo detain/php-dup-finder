@@ -648,8 +648,18 @@ final class WorkerPool
                     // without it, the first finished --serve-workers>=2
                     // request unlinked the live daemon's socket and reaped
                     // its worker on the way out.
+                    //
+                    // once-S100 (php-dup-finder-once-212, PROC-09) names the
+                    // third inherited copy at this same boundary: fork() also
+                    // duplicates every EARLIER pair's parentEnd, and the line
+                    // below sheds only this iteration's own end. Until this
+                    // step, child k woke holding readable duplicates of all
+                    // its siblings' parent ends — it could consume records the
+                    // parent was waiting for on another worker's stream.
+                    // {@see closeInheritedParentEnds()} sweeps the registry.
                     self::disarmInheritedSignals();
                     @fclose($parentEnd);
+                    self::closeInheritedParentEnds($pipes);
                     try {
                         foreach ($task($chunk) as $record) {
                             self::writeRecord($childEnd, $record);
@@ -1144,6 +1154,40 @@ final class WorkerPool
         }
         foreach (self::CHILD_DISARM_SIGNALS as $signal) {
             pcntl_signal($signal, SIG_DFL);
+        }
+    }
+
+    /**
+     * once-S100 (php-dup-finder-once-212, PROC-09): shed every inherited
+     * socketpair PARENT end a forked worker woke holding.
+     *
+     * fork() copies the parent's WHOLE fd table, and the fork loop
+     * registers each pair's parentEnd into $pipes before forking the NEXT
+     * worker — so every later child carried readable duplicates of all its
+     * earlier siblings' parent ends. Two hazards ride those stale copies:
+     * a worker can fread (and consume) the records the parent is waiting
+     * for on a SIBLING's stream — one cross-child read starves the parent's
+     * drain and falsifies the sibling's chunk — and after an uncatchable
+     * parent death the extra read ends keep unrelated sockets alive,
+     * delaying awaitWritable()'s EPIPE self-heal to reverse-fork order, on
+     * top of a fd tax that grows with the pool.
+     *
+     * PHP userland cannot enumerate the fd table, so the parent's pipe
+     * registry IS the exhaustive list of socketpair ends this fork boundary
+     * creates: the child sweeps $pipes wholesale. This iteration's own
+     * parentEnd is not in it (the parent registers after the fork) and the
+     * caller sheds it beside this call; the child's task end lives only in
+     * $childEnd — the parent closed its own duplicate before this fork
+     * could ever happen. fclose() on a fork-duplicated fd touches only the
+     * closing process's table: the parent's ends and every live sibling's
+     * ends stay exactly as they were.
+     *
+     * @param array<int, resource> $siblingParentEnds the parent's $pipes map as of this fork
+     */
+    private static function closeInheritedParentEnds(array $siblingParentEnds): void
+    {
+        foreach ($siblingParentEnds as $inheritedParentEnd) {
+            @fclose($inheritedParentEnd);
         }
     }
 
