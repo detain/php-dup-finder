@@ -5,11 +5,8 @@ namespace Phpdup\Server;
 
 use JsonException;
 use Phpdup\Cli\Config;
+use Phpdup\Pipeline\PipelineFactory;
 use Phpdup\Pipeline\PipelineState;
-use Phpdup\Pipeline\Stages\ClusterStage;
-use Phpdup\Pipeline\Stages\PreprocessStage;
-use Phpdup\Pipeline\Stages\RefactorStage;
-use Phpdup\Pipeline\Stages\ScanningStage;
 use Phpdup\Reporting\JsonReporter;
 use Symfony\Component\Console\Output\NullOutput;
 
@@ -1008,10 +1005,14 @@ final class Application
             $config = $this->buildAnalyzeConfig($paths);
             $state = new PipelineState($config);
             $out   = new NullOutput();
-            (new ScanningStage())->run($state, $out);
-            (new PreprocessStage(useCache: $this->useCache))->run($state, $out);
-            (new ClusterStage(exactOnly: self::exactOnlyPosture($payload), useClusterCache: $this->useCache))->run($state, $out);
-            (new RefactorStage(useCache: $this->useCache))->run($state, $out);
+            // once-S84 (once-191): one shared driver with AnalysisWorker —
+            // this was the hand-rolled 4-stage chain duplicated across the
+            // two serve legs. Pipeline::run() drains each stage's iter()
+            // exactly as the old per-stage ->run() sequence did.
+            PipelineFactory::analysisPipeline(
+                useCache: $this->useCache,
+                exactOnly: self::exactOnlyPosture($payload),
+            )->run($state, $out);
             $report = self::buildServeReport($state, $config);
             return $this->json(200, (new JsonReporter())->build($report));
         } catch (\Throwable $e) {

@@ -5,11 +5,8 @@ namespace Phpdup\Server;
 
 use JsonException;
 use Phpdup\Cli\Config;
+use Phpdup\Pipeline\PipelineFactory;
 use Phpdup\Pipeline\PipelineState;
-use Phpdup\Pipeline\Stages\ClusterStage;
-use Phpdup\Pipeline\Stages\PreprocessStage;
-use Phpdup\Pipeline\Stages\RefactorStage;
-use Phpdup\Pipeline\Stages\ScanningStage;
 use Phpdup\Reporting\JsonReporter;
 use Phpdup\Util\Framing;
 use Symfony\Component\Console\Output\NullOutput;
@@ -1048,14 +1045,17 @@ final class AnalysisWorker
             $state = new PipelineState($config);
             $out = new NullOutput();
 
-            (new ScanningStage())->run($state, $out);
-            (new PreprocessStage(useCache: false))->run($state, $out);
+            // once-S84 (once-191): one shared driver with the sync lane —
+            // the worker's cache posture stays false-by-contract (the
+            // --serve-cache flag has no channel into this lane).
             // once-065: no hardcoded force — the frame's (already-gated)
             // `exact_only` posture decides, exactly as in the sync path,
             // so the result file carries the same full-report bytes the
             // HTTP transport would have produced for the same payload.
-            (new ClusterStage(exactOnly: Application::exactOnlyPosture($configData), useClusterCache: false))->run($state, $out);
-            (new RefactorStage(useCache: false))->run($state, $out);
+            PipelineFactory::analysisPipeline(
+                useCache: false,
+                exactOnly: Application::exactOnlyPosture($configData),
+            )->run($state, $out);
 
             $report = Application::buildServeReport($state, $config);
 
