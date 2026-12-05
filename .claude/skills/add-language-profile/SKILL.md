@@ -14,7 +14,7 @@ Creates a new auto-applied tuning profile that seeds framework-aware excludes an
 ## Critical
 
 - The profile JSON validator **rejects unknown keys**. Allowed top-level keys: `_description`, `exclude`, `kinds`, `min_block_size`, `max_block_size`, `normalization_mode`, `similarity_threshold`, `tree_threshold`, `min_cluster_impact`, `max_df`, `ngram_size`, `sort`. Anything else fails `--validate-config` and breaks `vendor/bin/phpunit`.
-- `kinds` values must come from `BlockExtractor::ALL_KINDS`: `method`, `function`, `closure`, `if`, `for`, `foreach`, `while`, `do`, `try`, `switch`, `match`. No others.
+- `kinds` values must come from `BlockExtractor::ALL_KINDS`: `function`, `method`, `closure`, `arrow`, `if`, `for`, `foreach`, `while`, `do`, `try`, `switch`, `match`, `script`, `fragment`, `class`, `html_script`, `text`. No others.
 - Profiles are folded in as **low-priority overrides** — explicit CLI flags and `--config` always win (see `src/Cli/Command.php` execute method ~line 200). Do not assume your profile values are final; pick conservative defaults.
 - Detection order in `src/Cli/ProjectProfileDetector.php` is **specificity-first**: framework-specific marker files come before the generic `composer.json` fallback. Insert your new check above the `composer.json` branch, in a position consistent with how distinctive its markers are.
 - Detection markers must be **files** (`is_file()` via `any()`), not directories. Pick markers that are nearly always present and rarely fake — entry scripts, version stamps, or required core classes.

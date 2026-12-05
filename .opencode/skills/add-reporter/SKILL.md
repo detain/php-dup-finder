@@ -5,7 +5,7 @@ description: Adds a new output format under src/Reporting/ as a final class with
 
 # add-reporter
 
-Scaffolds a new output format reporter under `src/Reporting/`, wires it into the reporting stage, and exposes it via a CLI flag — mirroring the 12 existing reporters (JSON, HTML, SARIF, GitLab SAST, Checkstyle, CSV, Prometheus, Timeseries, Graphviz, PlantUML, RefactorPatch, RefactorTest).
+Scaffolds a new output format reporter under `src/Reporting/`, wires it into the reporting stage, and exposes it via a CLI flag — mirroring the 15 existing reporters (Cli, JSON, HTML, SARIF, GitLab SAST, Checkstyle, CSV, Prometheus, Timeseries, Diff, Graphviz, PlantUML, RefactorPatch, RefactorTest, AuditMd).
 
 ## Critical
 

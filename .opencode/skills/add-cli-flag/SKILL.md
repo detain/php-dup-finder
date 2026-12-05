@@ -1,6 +1,6 @@
 ---
 name: add-cli-flag
-description: Adds a new CLI flag in src/Cli/Command.php::configure() and threads it through ConfigLoader (load + validate + shapeOverrides), Config constructor (with range check), docs/config-schema.json, docs/CLI.md, and ConfigLoaderTest. Use when the user says 'add flag', 'new CLI option', 'add --<name>', or 'expose <config> on the command line'. Enforces the kebab-case CLI / snake_case override-key / camelCase Config-property naming convention and the four flag groups (Detection tuning, Output/reports, Performance/runtime, Interactive/UI). Do NOT use for renaming an existing flag (breaking change — propose an alias instead) or for adding a new subcommand (different scaffold under SymfonyCommand).
+description: Adds a new CLI flag in src/Cli/Command.php::configure() and threads it through ConfigLoader (load + validate + shapeOverrides), Config constructor (with range check), docs/config-schema.json, docs/CLI.md, and ConfigLoaderTest. Use when the user says 'add flag', 'new CLI option', 'add --<name>', or 'expose <config> on the command line'. Enforces the kebab-case CLI / snake_case override-key / camelCase Config-property naming convention and the five configure() flag groups (Configuration, Detection tuning, Output/reports, Performance/runtime, Interactive/UI) plus the CI/Baseline help heading. Do NOT use for renaming an existing flag (breaking change — propose an alias instead) or for adding a new subcommand (different scaffold under SymfonyCommand).
 ---
 
 # add-cli-flag
@@ -34,7 +34,7 @@ Grep for the proposed flag name to confirm it does not already exist:
 Grep pattern="addOption\('<kebab-name>'" path="src/Cli/Command.php"
 ```
 
-Decide which of the four groups in `Command.php::configure()` the flag belongs to (the comment banners delimit them):
+Decide which of the five groups in `Command.php::configure()` the flag belongs to (the comment banners delimit them):
 
 - **Configuration** — config-file plumbing (`--config`, `--validate-config`)
 - **Detection tuning** — affects clustering/normalization results
