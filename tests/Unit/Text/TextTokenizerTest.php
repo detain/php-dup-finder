@@ -131,6 +131,66 @@ final class TextTokenizerTest extends TestCase
         $this->assertContains('endif', $blanked);
     }
 
+    public function testShellHashNeedsAWordBoundary(): void
+    {
+        $sh = LangProfiles::profileFor('a.sh');
+        $this->assertNotNull($sh);
+
+        // roster-057 repro: a mid-word '#' is data, not a comment — 'b'
+        // and the rest of the line survive (pre-fix the '#' opened a
+        // comment and silently clipped 'b' off this line).
+        $this->assertSame('id id # id id id', self::kindsOf($sh, "echo a#b\nf2 c"), '`echo a#b` keeps b and the line tail');
+
+        // Bread-and-butter shell forms pinned BOTH ways (acceptance-1).
+        // Spelled as double-quoted PHP with escaped dollars: real
+        // interpolation sites — the lexer demonstrably receives the
+        // literal '${...}'/'$#' bytes (an unescaped '${x#pat}' in a
+        // double-quoted string is deprecated PHP interpolation, 8.2+).
+        $this->assertSame('id id { id # id }', self::kindsOf($sh, "echo \${x#pat}"), '${x#pat} stays live code — the # is mid-word');
+        $this->assertSame('id id #', self::kindsOf($sh, "echo \$#"), '$# survives — preceding byte is $, not whitespace');
+        $this->assertSame('id id { id } id', self::kindsOf($sh, "echo \${var} ok"), 'plain ${var} survives intact');
+
+        // Boundary comments still drop (the rule is boundary, not line-start):
+        $this->assertSame('id id id', self::kindsOf($sh, "# gone\necho hi ok"), 'line-start # comment still drops');
+        $this->assertSame('id id', self::kindsOf($sh, 'echo hi # tail gone'), 'whitespace-opened mid-line comment still drops');
+    }
+
+    public function testYamlHashKeepsSpecGrammar(): void
+    {
+        $yaml = LangProfiles::profileFor('a.yml');
+        $this->assertNotNull($yaml);
+
+        // YAML's spec rule IS the whitespace-separation rule, so the fix
+        // keeps yaml behaviour honest both directions: mid-word '#' is
+        // scalar data...
+        $this->assertSame('id : id # id', self::kindsOf($yaml, 'id: value#notcomment'), 'mid-word # stays data (spec)');
+        // ...and whitespace-separated comments still drop (line-start form
+        // already pinned in testCommentFamiliesPerProfile).
+        $this->assertSame('id : id', self::kindsOf($yaml, 'id: v # comment'), 'tail comment still drops');
+    }
+
+    public function testOtherCommentDoorsUnmoved(): void
+    {
+        // The boundary guard rides the '#' arm ONLY — every other comment
+        // door lexes exactly as before the fix.
+        $css = LangProfiles::profileFor('a.css');
+        $js  = LangProfiles::profileFor('a.js');
+        $twig = LangProfiles::profileFor('a.twig');
+        $this->assertNotNull($css);
+        $this->assertNotNull($js);
+        $this->assertNotNull($twig);
+
+        // CSS carries no line door at all: hex colours sit in the stream.
+        $this->assertSame('. id { id : # id }', self::kindsOf($css, '.a { color: #fff }'), 'css # is punctuation, no door to guard');
+        $this->assertSame('id id', self::kindsOf($css, '/* gone */ id id'), 'css block /* pair unmoved');
+
+        // '/'-family openers fire unguarded, even mid-line after code.
+        $this->assertSame('id id', self::kindsOf($js, "x // gone\ny"), 'js mid-line // still drops its tail');
+
+        // Twig's {# ... #} rides the block-comment arm untouched.
+        $this->assertSame('id id', self::kindsOf($twig, '{# gone #}id id'), 'twig block pair unmoved');
+    }
+
     public function testProfileTableCoversTheDocFamilies(): void
     {
         foreach (['x.js', 'x.mjs', 'x.jsx', 'x.ts', 'x.tpl', 'x.twig', 'x.yml', 'x.yaml', 'x.sh', 'x.css', 'x.html', 'x.json'] as $path) {

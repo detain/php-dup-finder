@@ -20,6 +20,19 @@ namespace Phpdup\Text;
  * buy_license.js ≡ buy_license2.js: renamed declarations and re-valued
  * literals are invisible to the stream, while `function ( ) { return ; }`
  * shape is not.
+ *
+ * Comment doctrine (disclosed asymmetries, roster-057): a profile's line
+ * comment runs to end-of-line and its bytes are never evidence — EXCEPT
+ * that a '#' opener must sit at a word boundary: the byte before it, when
+ * any, has to be whitespace, the same set the scanner consumes between
+ * tokens. That is POSIX shell's own rule (a '#' comments only at a word
+ * start, so `echo a#b`, `${x#pat}` and `$#` keep their line tails as code)
+ * and it is YAML's spec rule too (a comment must be whitespace-separated
+ * from other tokens), so real comments still drop while mid-word hashes
+ * survive. The '/'-family openers keep their unguarded match; CSS is
+ * unaffected because its comment door is a block pair whose sequence
+ * starts with a slash — never a line '#' (hex colours like #fff sit in the
+ * stream as data); twig's {# ... #} pair rides the block-comment arm.
  */
 final class TextTokenizer
 {
@@ -56,12 +69,21 @@ final class TextTokenizer
             // comments ---------------------------------------------------
             $skipped = false;
             foreach ($profile->lineComments as $seq) {
-                if (substr($src, $i, strlen($seq)) === $seq) {
-                    $nl = strpos($src, "\n", $i);
-                    $i  = $nl === false ? $len : $nl; // the \n itself bumps the line next pass
-                    $skipped = true;
-                    break;
+                if (substr($src, $i, strlen($seq)) !== $seq) {
+                    continue;
                 }
+                // roster-057: '#' openers fire at a word boundary only —
+                // the preceding byte (when any) must be whitespace. This
+                // is the guard on the '#' arm ONLY: '/'-family sequences
+                // keep their unguarded match above (see the class
+                // docblock's comment doctrine for shell/yaml/css/twig).
+                if ($seq[0] === '#' && $i > 0 && !self::isWhitespaceByte($src[$i - 1])) {
+                    continue;
+                }
+                $nl = strpos($src, "\n", $i);
+                $i  = $nl === false ? $len : $nl; // the \n itself bumps the line next pass
+                $skipped = true;
+                break;
             }
             if ($skipped) {
                 continue;
@@ -143,5 +165,12 @@ final class TextTokenizer
         }
 
         return $tokens;
+    }
+
+    /** The scanner's whitespace vocabulary in byte form (the whitespace arm is the authority). */
+    private static function isWhitespaceByte(string $byte): bool
+    {
+        return $byte === "\n" || $byte === ' ' || $byte === "\t"
+            || $byte === "\r" || $byte === "\x0B" || $byte === "\x0C";
     }
 }
