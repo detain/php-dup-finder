@@ -15,10 +15,22 @@ use Phpdup\Extraction\Block;
  * moved from AST nodes to lines with the same numeric default), and
  * returns clusters sorted via {@see ClusterSort}.
  *
+ * Scoring is a TWO-PASS gate (output-015): pass 1 computes exactly the
+ * legs the filter consumes — impact + safety — and prunes; pass 2
+ * computes confidence + composite only on survivors. No formula moved:
+ * the safety math and the composite arithmetic are byte-identical, only
+ * WHEN the confidence/composite legs run changed. The consequence for
+ * in-place mutation: a gated cluster now carries fresh impact + safety
+ * but its previous confidence/score values (defaults on fresh
+ * clusters). Every post-rank consumer receives the filtered list — the
+ * transient full set on PipelineState is never read between rank's
+ * passes and the stage's `$state->clusters` write-back — so no payload
+ * or gate can observe an unscored row.
+ *
  * Default sort is `impact:desc` to preserve the original "biggest wins
  * first" behaviour. Pass any other {@see ClusterSort} (e.g. parsed
  * from `--sort=members` or `--sort=block-size:asc`) to change the
- * ordering — Ranker still scores impact + confidence first so the
+ * ordering — every survivor's legs are scored before sorting, so the
  * stable tie-breakers in ClusterSort can break ties consistently.
  */
 final class Ranker
@@ -60,25 +72,72 @@ final class Ranker
     }
 
     /**
+     * Scoring-leg call counters — pure observability for the output-015
+     * two-pass gate, in the spirit of the S13 seam in PatternRecognizer
+     * ({@see factWalks()}). NO production consumer reads them, so they
+     * cannot move a payload; tests open a fresh window with
+     * {@see resetSeamCounters()} and read {@see seamCounters()}.
+     *
+     * @var array<string,int>
+     */
+    private static array $seamCounters = [
+        'composite'       => 0,
+        'spread'          => 0,
+        'demotion'        => 0,
+        'propertyShuffle' => 0,
+        'routeTable'      => 0,
+        'entropy'         => 0,
+        'distinctCallees' => 0,
+    ];
+
+    public static function resetSeamCounters(): void
+    {
+        self::$seamCounters = array_fill_keys(array_keys(self::$seamCounters), 0);
+    }
+
+    /**
+     * @return array<string,int> call totals per scoring leg since the last reset
+     */
+    public static function seamCounters(): array
+    {
+        return self::$seamCounters;
+    }
+
+    /**
+     * Two-pass gate (output-015): pass 1 pays only the legs the filter
+     * consumes (impact + safety) and prunes; pass 2 pays confidence +
+     * composite on survivors only. The old order computed all four legs
+     * for every cluster before the array_filter dropped the tail — pure
+     * waste on exactly the clusters the gate exists to prune, since a
+     * filtered cluster has no post-rank consumer for its composite.
+     *
      * @param list<Cluster> $clusters
      * @return list<Cluster>
      */
     public function rank(array $clusters): array
     {
+        // Pass 1: impact + safety ONLY — the exact legs the gate reads.
+        // Neither leg depends on the other (SafetyScorer::score consumes
+        // similarity/holes/members/patternTags; impactOf consumes member
+        // ranges), so the order swap is value-preserving by inspection.
         foreach ($clusters as $c) {
-            $c->impact     = $this->impactOf($c);
-            $c->confidence = $this->confidenceOf($c);
-            $c->safety     = $this->safetyScorer->score($c);
-            // Item 6.2: composite computed after its factors exist.
-            // The min_impact/min_safety floor below keeps gating on the
-            // raw lines quantity (min_cluster_impact semantics per the
-            // doc letter); the composite only drives ordering.
-            $c->score      = $this->compositeScore($c);
+            $c->impact = $this->impactOf($c);
+            $c->safety = $this->safetyScorer->score($c);
         }
         $kept = array_values(array_filter(
             $clusters,
             fn(Cluster $c) => $c->impact >= $this->minImpact && $c->safety >= $this->minSafety,
         ));
+
+        // Pass 2: survivors only. Item 6.2: composite computed after its
+        // factors exist (confidence precedes the composite leg). The
+        // min_impact/min_safety floor above keeps gating on the raw
+        // lines quantity (min_cluster_impact semantics per the doc
+        // letter); the composite only drives ordering.
+        foreach ($kept as $c) {
+            $c->confidence = $this->confidenceOf($c);
+            $c->score      = $this->compositeScore($c);
+        }
         return $this->sort->apply($kept);
     }
 
@@ -138,6 +197,7 @@ final class Ranker
      */
     public function compositeScore(Cluster $c): float
     {
+        ++self::$seamCounters['composite'];
         if ($c->impact <= 0) {
             return 0.0;
         }
@@ -165,6 +225,7 @@ final class Ranker
      */
     public function spreadFactor(Cluster $c): float
     {
+        ++self::$seamCounters['spread'];
         $files = [];
         $dirs  = [];
         $repos = [];
@@ -200,6 +261,7 @@ final class Ranker
      */
     public function declarativeDemotion(Cluster $c): float
     {
+        ++self::$seamCounters['demotion'];
         $logSum = 0.0;
         $n      = 0;
         foreach ($c->members as $m) {
@@ -331,6 +393,7 @@ final class Ranker
      */
     private function isPropertyShuffle(array $stmts): bool
     {
+        ++self::$seamCounters['propertyShuffle'];
         $sawPropertyReturn = false;
         foreach ($stmts as $s) {
             if ($s instanceof Node\Stmt\Return_) {
@@ -366,6 +429,7 @@ final class Ranker
      *  declarative single-expression wrapper) of mostly callables. */
     private function isRouteTable(?Node $expr): bool
     {
+        ++self::$seamCounters['routeTable'];
         if (!$expr instanceof Node\Expr\Array_) {
             return false;
         }
@@ -394,6 +458,7 @@ final class Ranker
      */
     private function normalisedStmtEntropy(array $stmts): float
     {
+        ++self::$seamCounters['entropy'];
         $n = \count($stmts);
         if ($n < 2) {
             return 0.0;
@@ -421,6 +486,7 @@ final class Ranker
      */
     private function distinctCallees(Node $root): int
     {
+        ++self::$seamCounters['distinctCallees'];
         $names = [];
         $walk  = function (Node $node) use (&$walk, &$names): void {
             if ($node instanceof Node\Expr\MethodCall

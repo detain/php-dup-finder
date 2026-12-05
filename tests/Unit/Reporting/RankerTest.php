@@ -383,8 +383,130 @@ final class RankerTest extends TestCase
     }
 
     // ---------------------------------------------------------------
+    // output-015 — two-pass gate: composite legs run on survivors only
+    // ---------------------------------------------------------------
+
+    public function testGatedClustersNeverRunCompositeLegs(): void
+    {
+        // A DTO pair (9 removable lines < 20) and a low-entropy wall trio
+        // gated by lines: pass 1 prunes both, so the AST-walking
+        // composite machinery must stay entirely untouched. Under the
+        // old score-everything-first loop every counter below would be
+        // strictly positive — the pin is non-vacuous by construction.
+        Ranker::resetSeamCounters();
+        $dtoPair = new Cluster('Gated-Dto', [
+            $this->dtoBlock('g/D1.php', 1, 9, ['alpha', 'beta']),
+            $this->dtoBlock('g/D2.php', 1, 9, ['gamma', 'delta']),
+        ], 1.0, true);
+        $ranked = (new Ranker(minImpact: 20))->rank([$dtoPair]);
+        $this->assertSame([], $ranked, 'the fixture must be gated by the impact leg');
+        $seams = Ranker::seamCounters();
+        foreach ($seams as $leg => $calls) {
+            $this->assertSame(0, $calls, "gated cluster ran the $leg leg (got $calls)");
+        }
+    }
+
+    public function testSurvivorsRunEachCompositeLegOncePerCluster(): void
+    {
+        // One survivor, three wall members: each composite leg fires
+        // exactly once at cluster level and once per member for the
+        // shape scans — no hidden re-walk, no missed demotion evidence.
+        Ranker::resetSeamCounters();
+        $wall = new Cluster('Survivor-Wall', [
+            $this->wallBlock('v/V1.php', 1, 20),
+            $this->wallBlock('v/V2.php', 21, 40),
+            $this->wallBlock('v/V3.php', 41, 60),
+        ], 1.0, true);
+        $ranked = (new Ranker(minImpact: 20))->rank([$wall]);
+        $this->assertCount(1, $ranked);
+        $seams = Ranker::seamCounters();
+        $this->assertSame(1, $seams['composite'], 'survivor computes composite once');
+        $this->assertSame(1, $seams['spread']);
+        $this->assertSame(1, $seams['demotion']);
+        $this->assertSame(3, $seams['propertyShuffle']); // one per member
+        $this->assertSame(3, $seams['routeTable']);      // one per member
+        $this->assertSame(3, $seams['entropy']);         // wall bodies reach the soft leg
+        $this->assertSame(3, $seams['distinctCallees']); // and so does the callee walk
+    }
+
+    public function testGatedClustersCarryPassOneLegsOnly(): void
+    {
+        // Contract of the two-pass split on in-place mutation: the gate
+        // still consumes impact + safety, so those legs are computed on
+        // gated clusters too; confidence + score are pass-2 products and
+        // stay at their pre-rank defaults (no consumer ever reads them
+        // on a pruned row — survivors are the only post-rank payload).
+        Ranker::resetSeamCounters();
+        $gated = new Cluster('PassOne', [
+            $this->dtoBlock('h/H1.php', 1, 9, ['a', 'b']),
+            $this->dtoBlock('h/H2.php', 1, 9, ['c', 'd']),
+        ], 1.0, true);
+        (new Ranker(minImpact: 20))->rank([$gated]);
+        $this->assertSame(9, $gated->impact, 'union 18 lines x 1/2 — pass 1 ran');
+        $this->assertGreaterThan(0.0, $gated->safety, 'safety is a gate leg — pass 1 ran it');
+        $this->assertSame(0.0, $gated->confidence, 'confidence is pass-2 only');
+        $this->assertSame(0.0, $gated->score, 'composite is pass-2 only');
+        $seams = Ranker::seamCounters();
+        $this->assertSame(0, $seams['composite']);
+        $this->assertSame(0, $seams['demotion']);
+    }
+
+    public function testSurvivorScoresAreInvariantToGatedNeighbours(): void
+    {
+        // Byte-identity arm of acceptance 1: survivors must score and
+        // order EXACTLY as if the gated rows had never been in the run —
+        // the two-pass restructure may not leak any cross-cluster state
+        // (floats compared with assertSame: bit-for-bit, not tolerance).
+        $mkDto   = fn(): Cluster => new Cluster('Dto', [
+            $this->dtoBlock('i/D1.php', 1, 30, ['a', 'b']),
+            $this->dtoBlock('i/D2.php', 1, 30, ['c', 'd']),
+        ], 1.0, true);
+        $mkLogic = fn(): Cluster => new Cluster('Logic', [
+            $this->logicBlock('i/L1.php', 1, 20),
+            $this->logicBlock('i/L2.php', 21, 40),
+            $this->logicBlock('i/L3.php', 41, 60),
+        ], 1.0, true);
+        $mkGated = fn(): Cluster => new Cluster('Gated', [
+            $this->wallBlock('i/G1.php', 1, 9),
+            $this->wallBlock('i/G2.php', 1, 9),
+        ], 1.0, true); // two files at 1-9: union 18 lines, removable round(18/2)=9 < 20
+
+        $alone = (new Ranker(minImpact: 20))->rank([$mkDto(), $mkLogic()]);
+        $mixed = (new Ranker(minImpact: 20))->rank([$mkGated(), $mkDto(), $mkLogic()]);
+
+        $keyed = static fn(array $cs): array => array_map(
+            static fn(Cluster $c): array => [$c->id, $c->impact, $c->confidence, $c->safety, $c->score],
+            $cs,
+        );
+        $this->assertSame(['Logic', 'Dto'], array_map(static fn(Cluster $c) => $c->id, $alone));
+        $this->assertSame(
+            $keyed($alone),
+            $keyed($mixed),
+            'survivor scores/order drifted with gated rows present',
+        );
+    }
+
+    // ---------------------------------------------------------------
     // helpers
     // ---------------------------------------------------------------
+
+    /**
+     * One member of the doc's "simple test" wall: four repeated
+     * assign statements, no callees — reaches every private demotion
+     * scan (shuffle, route, entropy, callee walk).
+     */
+    private function wallBlock(string $file, int $start, int $end): Block
+    {
+        $stmts = [];
+        for ($i = 0; $i < 4; $i++) {
+            $stmts[] = new Node\Stmt\Expression(new Node\Expr\Assign(
+                new Node\Expr\Variable("v$i"),
+                new Node\Scalar\LNumber($i)));
+        }
+        $b = $this->block($file, $start, $end, size: 30);
+        $b->canonical = new Node\Stmt\ClassMethod('wall' . $start, ['stmts' => $stmts]);
+        return $b;
+    }
 
     private function compositeWithoutDemotion(Ranker $r, Cluster $c): float
     {
