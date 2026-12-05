@@ -24,14 +24,20 @@ function notifyMid($user, $score) {
 we want to recover the abstraction:
 
 ```php
-function notifyByThreshold(int $threshold, string $value, $user, $score) {
+function notifyByThreshold($user, $score, int $threshold, string $value): mixed
+{
     if ($score > $threshold) {
         send($value, $user);
     }
 }
 ```
 
-— **automatically**, with type-inferred parameter names.
+— **automatically**, with type-inferred parameter names, and in
+`SignatureBuilder`'s documented parameter order: the members' shared
+formals lead (`ParamIntersection` promotes the positional prefix every
+member already declares), the synthesized holes follow in unification
+order, and any defaulted `optional_block` knobs land last — PHP keeps
+defaulted parameters at the end of the list.
 
 ## Algorithm
 
@@ -51,13 +57,13 @@ candidates.
 ### 2. Path-based unification
 
 Walk the seed and every other member in lockstep. Record divergences
-as `Hole` objects keyed by AST path:
+as `Hole` objects keyed by AST path — segments are template sub-node
+names and list indices (`NodePath` grammar; the side-table key joins
+them with `/`):
 
 ```
-[
-  ['Stmt\\If_', 'cond', 'BinaryOp\\Greater_', 'right'] → '10' / '20'
-  ['Stmt\\If_', 'stmts', 0, 'expr', 'args', 0]         → "'admin'" / "'moderator'"
-]
+__P0 → ["stmts", 0, "cond", "right"]                          → 10 / 20
+__P1 → ["stmts", 0, "stmts", 0, "expr", "args", 0, "value"]  → 'admin' / 'moderator'
 ```
 
 The template AST itself is untouched — divergences live in the
@@ -118,15 +124,37 @@ The pipeline emits two scores per cluster:
 
 ## Worked example
 
-Given the notify cluster above, phpdup's pipeline reports:
+Feed the two notify functions above to `bin/phpdup analyze`. On a
+toy corpus the run widens the net (`--min-block-size 4 --max-df 0.5
+--min-impact 1`; the defaults tune for real codebases and would skip
+this pair). The `function`-kind cluster is reported verbatim — its
+location table and a second, nested-`if` cluster (same divergence,
+impact 3) elided at the `⋮` mark:
 
 ```
-Cluster #1 — similarity 1.00 — impact 5 — members 2
-holes:
-  $threshold : int    (10, 20)
-  $value     : string ('admin', 'moderator')
-patterns: config-driven
-✓ confidence 1.00 · safety 0.93
+── Cluster #1   similarity 1.00   impact 5   members 2   EXACT ─────────────────
+⋮
+── Suggested abstraction ───────────────────────────────────────────────────────
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│  function notifyByThreshold($user, $score, int $threshold, string $value): mixed  │
+└───────────────────────────────────────────────────────────────────────────────────┘
+
+── Holes ───────────────────────────────────────────────────────────────────────
+╭────────────┬────────┬─────────┬──────────────────────╮
+│ PARAM      │ TYPE   │ KIND    │ OBSERVED             │
+├────────────┼────────┼─────────┼──────────────────────┤
+│ $threshold │ int    │ literal │ 10, 20               │
+│ $value     │ string │ literal │ 'admin', 'moderator' │
+╰────────────┴────────┴─────────┴──────────────────────╯
+
+  placement: data_table — Every hole is a literal (4 distinct observed values) — the pair differs by data, not control flow; a lookup table plus one driver function replaces the cluster.
+
+  patterns: config-driven
+  ✓ confidence 1.00 · safety 1.00
 ```
 
-— exactly the abstraction we wanted.
+— exactly the abstraction we wanted: the `$user`/`$score` formals
+lead the list because both members declare that positional prefix
+(`ParamIntersection::promote`), the typed holes follow in
+unification order, and confidence 1.00 · safety 1.00 is this pair's
+measured verdict at the shipped scoring rules.
