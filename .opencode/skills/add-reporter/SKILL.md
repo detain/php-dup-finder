@@ -13,7 +13,7 @@ Scaffolds a new output format reporter under `src/Reporting/`, wires it into the
 - The public entrypoint MUST be `public function writeTo(Report $report, string $file): void`. The actual rendering MUST live in a separate pure method (`build(Report $report): string` for text formats, `build(Report $report): array` for JSON-shaped formats, or `buildLine(Report $report): string` for JSONL/streaming). Tests call the pure method — they do NOT touch the filesystem.
 - `writeTo()` MUST create the parent directory with `@mkdir($dir, 0o775, true)` before writing — see `JsonReporter::writeTo`, `CsvReporter::writeTo`.
 - After writing, `ReportStage::run()` MUST emit `<info>phpdup</info> <format> report → <file>` to the `OutputInterface`. Keep the wording consistent (lowercase format name, arrow `→`).
-- PHP 8.1 floor: every file starts with `declare(strict_types=1);`. Use constructor promotion + `readonly` for any reporter-local config (see `CliReporter`).
+- PHP 8.3 floor: every file starts with `declare(strict_types=1);`. Use constructor promotion + `readonly` for any reporter-local config (see `CliReporter`).
 - For any ANSI styling in CLI-bound output, gate `Style::new()->foreground(...)` behind `$output->isDecorated()` — `Theme::plain()` does NOT neutralize raw `Style` calls.
 - Do NOT modify `composer.lock` (gitignored) and do NOT widen `phpstan.neon` / `psalm.xml` scope beyond `src/`.
 

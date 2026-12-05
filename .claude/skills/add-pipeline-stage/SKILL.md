@@ -25,7 +25,7 @@ phpdup runs a fixed-order, fully cooperative 5-stage pipeline. Adding a stage me
 - **Honour the soft-cancel contract.** Cooperative loops consult `$state->cancelled` between yields and break out cleanly so the Reporting stage can produce a partial report — `PreprocessStage`, `ClusterStage` and `RefactorStage` all do this, and their parallel venues hand `WorkerPool`/`runStreaming` a closure returning `$state->cancelled` (shell-S12) so workers poll it too. The ONE sanctioned exception is `ReportStage` itself: producing the partial report IS its job, so it runs regardless. `Pipeline::iter()` codifies the same exemption by skipping every non-Reporting stage once cancelled.
 - **Stage order is load-bearing.** `Pipeline::iter()` walks `$stages` in array order; downstream stages read state written by upstream stages. Never insert a stage that reads `$state->blocks` before `PreprocessStage`, or `$state->clusters` before `ClusterStage`'s output. Canonical order is fixed: Scanning → Preprocessing → Clustering → Refactoring → Reporting; nothing goes after Reporting.
 - **Mutate `PipelineState` directly — do not store cross-run state on `$this`.** Stages are constructed once per pipeline build and Watch/Server re-entry rebuilds generators against a fresh state; `ReportStage`'s pump state is deliberately in-generator-locals ("a Watch/Server re-entry builds a fresh generator, never inherits a stale window").
-- **`composer.lock` is gitignored** — never `git add` it. **PHP 8.1 floor** — no standalone `:null` return type; use `:void`, `?T`, or unions.
+- **`composer.lock` is gitignored** — never `git add` it. **PHP 8.3 floor** — no standalone `:null` return type; use `:void`, `?T`, or unions.
 
 ## Instructions
 

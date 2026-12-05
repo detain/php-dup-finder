@@ -13,7 +13,7 @@ description: Adds a new cooperative stage in src/Pipeline/Stages/ following Scan
 - **Mutate `PipelineState` directly** — do not store cross-run state on `$this`. Stages are constructed once and may be reused.
 - **Honor `$state->cancelled`** in cooperative loops — break out cleanly between yields so a partial report can still be generated. The pipeline's outer loop already skips remaining stages once cancelled, but mid-stage you must respect it yourself.
 - **Canonical order is fixed**: Scanning → Preprocessing → Clustering → Refactoring → Reporting. Insertions go *between* existing stages; nothing goes after Reporting.
-- **PHP 8.1 floor** — `declare(strict_types=1)`, `final class`, constructor promotion, readonly where applicable. No standalone `:null` return types.
+- **PHP 8.3 floor** — `declare(strict_types=1)`, `final class`, constructor promotion, readonly where applicable. No standalone `:null` return types.
 
 ## Instructions
 

@@ -195,7 +195,7 @@ You forgot to add the name to `KNOWN_PROFILES` in `src/Cli/ProjectProfileDetecto
 Detection order is first-match-wins. Move the more-specific framework's branch above the more generic one. The Laravel branch sits first deliberately. If two frameworks legitimately coexist, document the conflict in the profile's `_description` and prefer the application-layer framework over the host CMS.
 
 **`vendor/bin/phpstan analyse` reports `Constant ... has unknown type`**
-Double-check the `KNOWN_PROFILES` literal stays a `list<string>` — no trailing commas inside the array on PHP 8.1, no nested arrays, no non-string entries.
+Double-check the `KNOWN_PROFILES` literal stays a `list<string>` — no trailing commas inside the array on PHP 8.3, no nested arrays, no non-string entries.
 
 **Unit test passes locally but Golden suite fails after profile change**
 You edited an existing profile rather than adding a new one. Existing profile values are baked into golden snapshots. If the change is intentional, refresh: `UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --testsuite Golden`. If not, revert and create a new profile name instead.

@@ -22,7 +22,7 @@ Adds a new CLI flag to `bin/phpdup analyze` and threads it through the full conf
   6. `tests/Unit/Cli/ConfigLoaderTest.php` — at minimum one accept + one reject test
 - **Range validation goes in BOTH `Config::__construct` (defensive) AND `ConfigLoader::validate` (early failure with field-path)**. They must agree. Mismatches mean the CLI accepts a value that `Config` then rejects mid-pipeline.
 - **Never stage `composer.lock`** (gitignored). **Never widen psalm/phpstan scope to `tests/Fixtures/`** (intentionally malformed).
-- **PHP 8.1 floor** — no `:null` standalone return; use `?T` or omit.
+- **PHP 8.3 floor** — no `:null` standalone return; use `?T` or omit.
 
 ## Instructions
 
