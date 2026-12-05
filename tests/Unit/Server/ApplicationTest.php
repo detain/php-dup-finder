@@ -2125,9 +2125,16 @@ final class ApplicationTest extends TestCase
                 $this->assertStringNotContainsString('did not produce a result', (string) $row['error']);
             }
 
-            // The daemon outlives its worker: the serial loop keeps serving.
+            // The daemon outlives its worker: the serial loop keeps
+            // SERVING — and (once-S91) its readiness leg now says so.
+            // The historic 200 here was exactly the OBS-06 conflation:
+            // green healthz over a worker whose every dispatch would
+            // refuse. kill -9 never unlinks the socket name, so the
+            // zero-byte readiness probe meets ECONNREFUSED at a stale
+            // leftover and the route honestly answers 503.
             $health = $this->s94Http($serve['port'], 'GET', '/healthz');
-            $this->assertSame(200, $health['status']);
+            $this->assertSame(503, $health['status'], 'healthz must flip red once the worker is provably dead');
+            $this->assertSame(Application::workerDownReason(), $health['body'], 'the red verdict names the dead-worker leg');
         } finally {
             $this->s94StopServe($serve);
         }
@@ -2203,10 +2210,22 @@ final class ApplicationTest extends TestCase
         $this->assertSame(404, $missing['status']);
         $this->assertSame('job not found', json_decode($missing['body'], true)['error']);
 
-        // The synchronous sibling is unaffected: same app, still answers.
+        // The read routes keep their plain shape, and healthz AGREES with
+        // the door (once-S91, php-dup-finder-once-200): a deployment whose
+        // POST /jobs is a permanent 503 must not report ready — the red
+        // verdict rides the VERBATIM refusal sentence, one truth, two
+        // routes. (The old 200 pin here was the conflation the finding
+        // names; the synchronous sibling that stays genuinely unaffected
+        // is POST /analyze, and the embedded inline-sync green is pinned
+        // in ApplicationReadinessTest.)
         $health = $app->handle('GET', '/healthz', '', []);
-        $this->assertSame(200, $health['status']);
-        $this->assertSame('ok', $health['body']);
+        $this->assertSame(503, $health['status']);
+        $this->assertSame(Application::asyncUnavailableError(), $health['body']);
+        $this->assertSame(
+            json_decode($traversal['body'], true)['error'],
+            $health['body'],
+            'healthz and POST /jobs speak one byte-identical refusal sentence'
+        );
 
         // Control: the flag alone is not the sync-mode inline run — with a
         // worker socket named, the async dispatch path opens normally.

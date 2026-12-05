@@ -24,7 +24,7 @@ exposure command.
 
 | Method | Path                    | Body                              | Returns |
 |--------|-------------------------|-----------------------------------|---------|
-| GET    | `/healthz`              | —                                 | `text/plain` `"ok"` |
+| GET    | `/healthz`              | —                                 | `text/plain` — `200` `"ok"` while ready, `503` + path-free reason when not (readiness verdict, see [Readiness (`/healthz`)](#readiness-healthz)) |
 | POST   | `/analyze`              | JSON: `{"paths":["src","lib"]}`   | `application/json` (full report) |
 | POST   | `/jobs`                 | JSON: same as `/analyze`          | `202` + `{"job_id":"…"}` (`503` "async unavailable" with no worker) |
 | GET    | `/jobs/{id}`            | —                                 | `application/json` (status + result) |
@@ -108,6 +108,48 @@ $ curl -s -X POST http://localhost:8080/analyze \
   "total_impact": 1240
 }
 ```
+
+## Readiness (`/healthz`)
+
+`GET /healthz` is a READINESS verdict for job admission, not a
+process-exists heartbeat (once-S91, php-dup-finder-once-200, OBS-06).
+The old fixed `200` let monitoring watch an async deployment stay
+"healthy" while every `POST /jobs` dispatched into a dead worker — the
+exact liveness/readiness conflation a probe must never ship. The verdict
+now mirrors, in the same decision order, what `POST /jobs` would
+actually do with the job it is being asked to admit:
+
+| Deployment shape | `GET /healthz` answer |
+|---|---|
+| Async (worker socket + result dir configured) and a live process listens on the dispatch socket | `200` `text/plain` `ok` — byte-identical to the historic verdict |
+| Async, but NO live listener owns the dispatch name (worker died, was never bound, or left a stale leftover after `kill -9`) | `503` + `Application::workerDownReason()` — path-free, byte-stable |
+| Worker-less loud-refusal deployment (`refuseJobsWithoutWorker`, no socket — the failed-spawn/phar shape) | `503` + the VERBATIM `Application::asyncUnavailableError()` sentence `POST /jobs` carries — one truth, two routes |
+| Embedded inline-sync host (`Application` constructed without a worker; `refuseJobsWithoutWorker` left false) | `200` `ok` — this process admits jobs itself, so it is genuinely ready |
+
+**The probe semantics, named.** The async leg asks the ONE live-listener
+question the worker-lifecycle legs already trust —
+`\Phpdup\Server\AnalysisWorker::socketHasLiveListener()`: a zero-byte
+`connect`-and-`close` against the unix dispatch socket. It never writes
+a byte, so it cannot consume a `RUN` frame or disturb the held dispatch
+channels; the worker's documented silent-probe posture makes an empty
+connection harmless whether it is idle or mid-job. A live listener's
+kernel accept queue answers the connect immediately — **a busy worker
+stays green**, because the buffered-admission contract already promises
+a busy-but-live worker admits with `202`, and readiness that false-reds
+it would train operators to ignore the probe. A dead name refuses the
+connect (`ECONNREFUSED`) or misses it (`ENOENT`) instantly; only a
+wedged kernel socket ever spends the probe's ~1 s connect budget. There
+is no latching and no startup-once shortcut: each request reads the
+live truth, so a respawned/rebound worker flips the verdict back to
+green on the next probe, and the green→red transition is what
+monitoring alerts on.
+
+Monitoring that wants plain *liveness* (the HTTP loop is up and
+answering) can keep using the transport itself — a half-open or stalled
+client still cannot pin `/healthz` (see the slow-loris budget under
+[Concurrency posture](#concurrency-posture)); a 401 from the bearer door
+is proof of liveness, and a `503` is proof the daemon is honestly
+telling you it cannot admit jobs.
 
 ## Security
 
@@ -263,7 +305,10 @@ That gate is honest about its own surface: with `--token` set, `GET
 header like any other client, or it reads 401 and the load balancer
 declares the daemon dead (once-S97; the routes table lists `/healthz`
 with no body because the route takes no *parameters*, not because it
-skips authentication — the sentence above is what gates it). Serve
+skips authentication — the sentence above is what gates it; once the
+door passes, the answer is the readiness verdict of [Readiness
+(`/healthz`)](#readiness-healthz), so a worker-down daemon reads
+`503`, never a silent green). Serve
 token-gated behind anything that can attach the header, or probe
 without a token.
 
@@ -585,7 +630,10 @@ full:
 
 The refusal is an admission decision, not a job: no queue row, no
 eviction accounting, no terminal state — and the door-first ordering
-is pinned in `ApplicationTest`. `ServeCommand` says the same thing
+is pinned in `ApplicationTest`. `GET /healthz` AGREES with the door
+(once-S91): the same deployment shape answers the verbatim sentence
+with `503` — see [Readiness (`/healthz`)](#readiness-healthz).
+`ServeCommand` says the same thing
 once at startup; the boot line is quoted verbatim under [Serving from
 the phar build](#serving-from-the-phar-build). An embedded host that
 constructs `Application` with `refuseJobsWithoutWorker` left false
@@ -765,11 +813,14 @@ bad client cannot starve the others:
 **Slow-loris immunity (`/healthz`).** A health probe keeps answering
 while other clients stall: a half-open connection holds the loop for at
 most the 500 ms first-byte grace, so a `GET /healthz` fired behind a
-stalling client returns 200 with sub-second worst-case latency — verified
+stalling client returns its readiness verdict (see [Readiness
+(`/healthz`)](#readiness-healthz)) with sub-second worst-case latency — verified
 live against a running `phpdup serve` in this step's exec-phase
 acceptance probe (hold one socket accepted-but-silent, fire a fresh
 `GET /healthz` inside the ≤500 ms grace window, time the reply: 200 in
-under a second); a client that starts a request and
+under a second; on an async deployment the verdict leg adds only the
+connect-only zero-byte readiness probe, instant for a live listener or a
+dead name, never a park); a client that starts a request and
 dribbles is released with 408 at the 5 s read deadline. Fresh sockets
 are never refused in either window — they ride the backlog while at
 most 64 are queued.

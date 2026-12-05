@@ -22,7 +22,11 @@ use Symfony\Component\Console\Output\NullOutput;
  * any networking stack.
  *
  * Routes:
- *   GET  /healthz               → 200, plain "ok"
+ *   GET  /healthz               → readiness verdict (once-S91): 200 plain
+ *                                 "ok" while this deployment can admit
+ *                                 jobs; 503 with a path-free reason line
+ *                                 when the async worker is dead or a
+ *                                 worker-less deployment 503s POST /jobs
  *   POST /analyze               → run phpdup synchronously on a posted
  *                                 paths[] payload, return JSON report
  *   POST /jobs                  → enqueue an analysis, return job id
@@ -66,6 +70,17 @@ use Symfony\Component\Console\Output\NullOutput;
  * is minted. The secret full-pipeline-on-the-request-loop fallback is
  * gone: a shipped phar and a failed startup spawn both land in the
  * loud-refusal shape, never a stall-then-maybe inline run.
+ *
+ * `GET /healthz` carries that admission verdict (once-S91,
+ * php-dup-finder-once-200): it is the READINESS leg, not a process-exists
+ * heartbeat. An async deployment reads the same one live-listener question
+ * the lifecycle legs already trust ({@see AnalysisWorker::socketHasLiveListener()},
+ * a zero-byte silent probe the worker's documented empty-connection posture
+ * makes harmless); a dead or never-spawned worker flips it green→red with
+ * the honest reason, and the worker-less loud-refusal deployment answers 503
+ * with the VERBATIM {@see self::asyncUnavailableError()} sentence its
+ * `POST /jobs` carries, so the two routes can never disagree to monitoring.
+ * Details in {@see self::readiness()}.
  *
  * Queue-capacity admissions (once-002): at {@see JobQueue::MAX_JOBS}
  * the queue evicts the oldest row (terminal first, then pending, then
@@ -498,7 +513,12 @@ final class Application
         }
 
         if ($method === 'GET' && $path === '/healthz') {
-            return $this->plain(200, 'ok');
+            // once-S91 (php-dup-finder-once-200): readiness, not a fixed
+            // 200. Behind the bearer/trust doors above (unchanged order —
+            // an unauthenticated probe still reads 401, never the probe
+            // verdict), the answer mirrors whether THIS process could
+            // actually admit a job right now.
+            return $this->readiness();
         }
         if ($method === 'POST' && $path === '/analyze') {
             try {
@@ -1079,6 +1099,74 @@ final class Application
     public static function asyncUnavailableError(): string
     {
         return 'async unavailable: this phpdup serve deployment has no background worker, so POST /jobs is refused instead of running inline; POST /analyze still answers synchronously';
+    }
+
+    /**
+     * The one 503 sentence the readiness leg answers `GET /healthz` with
+     * when an async deployment's worker is gone (once-S91,
+     * php-dup-finder-once-200). Path-free and byte-stable like
+     * {@see self::asyncUnavailableError()}: it names the condition (no live
+     * listener owns the dispatch socket), the consequence (`POST /jobs`
+     * dispatches would refuse), and the operator move — the daemon itself
+     * spawns its worker only at startup, so restarting the deployment is
+     * the recovery. The socket path NEVER rides the wire.
+     */
+    public static function workerDownReason(): string
+    {
+        return 'unready: no live process listens on the async dispatch socket, so POST /jobs would refuse to dispatch; restart phpdup serve to bring its worker back up';
+    }
+
+    /**
+     * `GET /healthz` — the readiness verdict (once-S91,
+     * php-dup-finder-once-200; OBS-06's fix). The old fixed 200 conflated
+     * "the daemon process is up" with "jobs can run": while a dead worker
+     * had every `POST /jobs` dispatching into a refusal, monitoring still
+     * saw green. The verdict now mirrors, in the same decision order, what
+     * {@see self::enqueueJob()} would actually do with the job it is being
+     * asked to admit:
+     *
+     * 1. Worker-less loud-refusal deployment (`refuseJobsWithoutWorker`,
+     *    no socket) — the permanent-503 shape — answers the VERBATIM
+     *    {@see self::asyncUnavailableError()} sentence: the two routes can
+     *    never disagree about this deployment's async fate.
+     * 2. Async admission shape (socket AND result dir configured) — asks
+     *    the ONE live-listener question the lifecycle legs already trust
+     *    ({@see AnalysisWorker::socketHasLiveListener()}: zero-byte
+     *    connect-and-close, harmless against a live worker idle or
+     *    mid-job per its documented silent-probe posture; instant on
+     *    ECONNREFUSED/ENOENT, bounded by its 1 s connect budget only
+     *    against a wedged kernel socket). No listener ⇒ the worker died
+     *    (or never bound) ⇒ 503 + {@see self::workerDownReason()}.
+     *    A busy worker stays GREEN: its kernel accept queue answers the
+     *    connect — readiness says the dispatch channel is live, and the
+     *    once-002 buffered-admission contract already promises a
+     *    busy-but-live worker admits (202, row pending), never a refusal.
+     * 3. Every remaining shape (embedded inline-sync host, the library
+     *    contract once-S73 left running `POST /jobs` in-process) is
+     *    genuinely ready — this process admits the job itself — and keeps
+     *    the historic byte-identical 200 `ok` verdict.
+     *
+     * No latching: each probe reads the live truth, so the flip back to
+     * green on a restarted/rebound worker needs no server-side event, and
+     * a stale-leftover name (crashed worker, unlink never ran) reads red
+     * exactly when dispatches would fail. The probe is connect-only — it
+     * never writes a byte to the worker, so it cannot consume a RUN-frame
+     * slot or disturb the held dispatch channels.
+     *
+     * @return array{status:int, headers: array<string,string>, body: string}
+     */
+    private function readiness(): array
+    {
+        if ($this->refuseJobsWithoutWorker && $this->workerSocket === null) {
+            return $this->plain(503, self::asyncUnavailableError());
+        }
+
+        if ($this->workerSocket !== null && $this->resultDir !== null
+            && !AnalysisWorker::socketHasLiveListener($this->workerSocket)) {
+            return $this->plain(503, self::workerDownReason());
+        }
+
+        return $this->plain(200, 'ok');
     }
 
     /**
