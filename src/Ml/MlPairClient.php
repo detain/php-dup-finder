@@ -177,7 +177,7 @@ use Phpdup\Util\Version;
  * `pcntl_fork()` re-initialises it in the child, so no curl handle is
  * ever driven by two processes.
  */
-final class MlPairClient implements PairScorer
+final class MlPairClient implements BatchPairScorer
 {
     /**
      * @param string $baseUrl Sidecar URL prefix ('' = disabled).
@@ -807,6 +807,12 @@ final class MlPairClient implements PairScorer
     /**
      * Score multiple `(A, B)` block pairs in a single HTTP request.
      *
+     * engine-S05 (php-dup-finder-engine-004): this method is the
+     * {@see BatchPairScorer} capability the serial Clusterer lane now
+     * probes — implementing it (not the method's existence) is what
+     * arms the batched lane; bare {@see PairScorer} doubles keep the
+     * per-pair degradation lane there.
+     *
      * Uses the /score-batch endpoint. Each `pairs` entry is ONE
      * combined feature vector — the same shape {@see self::score()}
      * POSTs to /score-pair (`feature_version` + the exact 11 fields of
@@ -844,6 +850,7 @@ final class MlPairClient implements PairScorer
      * @return list<array{similarity: float, confidence: float}|null>|null
      *         Null on transport error or malformed response.
      */
+    #[\Override]
     public function scoreBatch(array $pairs): ?array
     {
         if ($this->baseUrl === '' || $pairs === []) {

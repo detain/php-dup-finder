@@ -10,6 +10,7 @@ use Phpdup\Index\BloomCandidateIndex;
 use Phpdup\Index\LshIndex;
 use Phpdup\Index\NgramInvertedIndex;
 use Phpdup\Index\SymbolIndex;
+use Phpdup\Ml\BatchPairScorer;
 use Phpdup\Ml\PairScorer;
 use Phpdup\Reporting\FindingId;
 use Phpdup\Similarity\ContainmentSimilarity;
@@ -181,6 +182,16 @@ final class Clusterer
         // byte-identical (§5f trailing-param posture — every existing
         // construction untouched).
         private readonly bool $lshTier = false,
+        // engine-S05 (php-dup-finder-engine-004): how many ML-fallthrough
+        // candidates the serial lane buffers before one batch flush. The
+        // fork lane already amortizes one scoreBatch() per resident window
+        // (ClusterStage::CANDIDATE_WINDOW pairs per dispatch); the serial
+        // lane used to pay one synchronous round-trip per pair. Chunking
+        // mirrors the fork window (DEFAULT_ML_BATCH_CHUNK), and the seam
+        // is injectable so the multi-chunk flush law is unit-testable at
+        // fixture scale. Trailing param (§5f posture): every existing
+        // construction is untouched.
+        private readonly int $mlBatchChunk = self::DEFAULT_ML_BATCH_CHUNK,
     ) {
         if ($this->minSplitSize < 2) {
             throw new \InvalidArgumentException(sprintf(
@@ -198,6 +209,12 @@ final class Clusterer
             throw new \InvalidArgumentException(sprintf(
                 'maxTedCost must be >= 1 (0 or negative would refuse every TED pair); got %d. Use Clusterer::UNLIMITED_TED_COST to disable the guard.',
                 $this->maxTedCost,
+            ));
+        }
+        if ($this->mlBatchChunk < 1) {
+            throw new \InvalidArgumentException(sprintf(
+                'mlBatchChunk must be >= 1 (0 or negative would never fill a batch chunk, starving the flush); got %d.',
+                $this->mlBatchChunk,
             ));
         }
         $this->containment = new ContainmentSimilarity();
@@ -325,6 +342,21 @@ final class Clusterer
 
     /** Sentinel budget for {@see generateCandidatePairs()} meaning "no cap". */
     public const UNLIMITED_CANDIDATE_PAIRS = PHP_INT_MAX;
+
+    /**
+     * engine-S05 (php-dup-finder-engine-004): ML-candidate batch size for
+     * the SERIAL pair-scoring lane. The fork lane scores each resident
+     * window through PairScoreWorker, which collects the window's ML
+     * fallthroughs and answers them with ONE scoreBatch() call
+     * (amortized HTTP round-trips since option-6 wiring). The serial lane
+     * buffered nothing — every fallthrough pair paid its own synchronous
+     * /score-pair round-trip. It now chunks fallthroughs at this size,
+     * mirroring the fork window: {@see \Phpdup\Pipeline\Stages\ClusterStage::CANDIDATE_WINDOW}
+     * is the one window number, and a pinned test keeps the two values
+     * equal (drift trap: this const cannot reference ClusterStage without
+     * inverting the Pipeline→Clustering dependency edge).
+     */
+    public const DEFAULT_ML_BATCH_CHUNK = 262_144;
 
     /**
      * Generate the candidate-pair list (a_id, b_id) for parallel scoring.
@@ -1374,6 +1406,21 @@ final class Clusterer
      * engines cannot drift their wording apart (parity pinned in
      * {@see \Phpdup\Tests\Unit\Clustering\TedSizeGateTest}).
      *
+     * engine-S05 (php-dup-finder-engine-004): the ML tier is no longer a
+     * per-pair synchronous round-trip. Fallthrough pairs are buffered and
+     * flushed in chunks of $mlBatchChunk (mirroring the fork window), each
+     * flush ONE scoreBatch() call when the scorer implements
+     * {@see BatchPairScorer}; per-pair {@see PairScorer::score()} remains
+     * the degradation lane (capability-less scorer, or a batch that
+     * returned null whole). Edges an ML flush accepts trail the inline
+     * edges of their chunk inside the $edges store; no downstream consumer
+     * reads edge arrival order (unique candidate pair keys make the
+     * engine-S12 first-wins dedup inert, union-find and the running-min
+     * ledger commute, and cluster emission re-sorts by member position —
+     * engine-S26), so the batched and degraded lanes yield byte-equal
+     * CLUSTER output for the same scores (pinned in
+     * {@see \Phpdup\Tests\Unit\Clustering\MlPairTierClustererTest}).
+     *
      * @return list<array{0:string,1:string,2:float,3:string}>
      */
     private function scorePairsSerially(BlockIndex $index): array
@@ -1383,6 +1430,10 @@ final class Clusterer
         // engine-010: cumulative node-product charged for APTED verdicts.
         $tedCost = 0;
         $tedVerdicts = 0;
+        // engine-S05: buffered ML-fallthrough candidates awaiting a batch
+        // flush — [blockA, blockB, aId, bId] per pair, in loop order.
+        /** @var list<array{0: Block, 1: Block, 2: string, 3: string}> $mlBuffer */
+        $mlBuffer = [];
         foreach ($pairs as [$aId, $bId]) {
             $a = $index->get($aId);
             $b = $index->get($bId);
@@ -1520,15 +1571,79 @@ final class Clusterer
             }
             // ML pair-tier (option 6). Last-chance scoring against
             // an external model. Returns null on transport failure
-            // so unavailability never breaks the run.
+            // so unavailability never breaks the run. engine-S05
+            // (engine-004): the candidate is buffered, not dialled —
+            // one batched round-trip per chunk replaces one per pair.
             if ($this->mlPairClient !== null) {
-                $mlScore = $this->mlPairClient->score($a, $b);
-                if ($mlScore !== null && $mlScore['similarity'] >= $this->mlPairThreshold) {
-                    $edges[] = [$aId, $bId, $mlScore['similarity'], MatchTier::Ml->value];
+                $mlBuffer[] = [$a, $b, $aId, $bId];
+                if (count($mlBuffer) >= $this->mlBatchChunk) {
+                    foreach ($this->scoreMlChunk($mlBuffer) as $mlEdge) {
+                        $edges[] = $mlEdge;
+                    }
+                    $mlBuffer = [];
                 }
             }
         }
+        // engine-S05: the final PARTIAL chunk flushes before return — no
+        // buffered pair is ever silently dropped.
+        if ($mlBuffer !== []) {
+            foreach ($this->scoreMlChunk($mlBuffer) as $mlEdge) {
+                $edges[] = $mlEdge;
+            }
+        }
         return $edges;
+    }
+
+    /**
+     * Score one buffered chunk of ML-fallthrough pairs (engine-S05).
+     *
+     * Batched lane: a scorer implementing {@see BatchPairScorer} answers
+     * the whole chunk with ONE scoreBatch() call — the fork window's
+     * shape. Per-pair {@see PairScorer::score()} is the degradation lane
+     * and stays first-class: it serves capability-less scorers (older
+     * transports, bare test doubles) and a batch whose verdict came back
+     * null whole (transport failure), exactly as PairScoreWorker's
+     * "Batch failed — fall back to individual scoring" arm does.
+     *
+     * Chunk-internal verdict order is positional (the BatchPairScorer
+     * contract voids any misaligned response whole), so both lanes accept
+     * the same edges for the same scores.
+     *
+     * @param list<array{0: Block, 1: Block, 2: string, 3: string}> $chunk
+     * @return list<array{0:string,1:string,2:float,3:string}>
+     */
+    private function scoreMlChunk(array $chunk): array
+    {
+        $scorer = $this->mlPairClient;
+        if ($scorer === null || $chunk === []) {
+            return [];
+        }
+        $verdicts = null;
+        if ($scorer instanceof BatchPairScorer) {
+            $verdicts = $scorer->scoreBatch(array_map(
+                static fn(array $c): array => [$c[0], $c[1]],
+                $chunk,
+            ));
+        }
+        $out = [];
+        if ($verdicts === null) {
+            // Degradation lane: per-pair scoring (capability-less scorer,
+            // or a batch refused whole). Null verdicts skip their pair.
+            foreach ($chunk as [$a, $b, $aId, $bId]) {
+                $mlScore = $scorer->score($a, $b);
+                if ($mlScore !== null && $mlScore['similarity'] >= $this->mlPairThreshold) {
+                    $out[] = [$aId, $bId, $mlScore['similarity'], MatchTier::Ml->value];
+                }
+            }
+            return $out;
+        }
+        foreach ($chunk as $idx => $c) {
+            $mlScore = $verdicts[$idx] ?? null;
+            if ($mlScore !== null && $mlScore['similarity'] >= $this->mlPairThreshold) {
+                $out[] = [$c[2], $c[3], $mlScore['similarity'], MatchTier::Ml->value];
+            }
+        }
+        return $out;
     }
 
     /**
