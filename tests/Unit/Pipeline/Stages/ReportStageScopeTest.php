@@ -13,7 +13,9 @@ use Phpdup\Pipeline\Stages\ReportStage;
 use Phpdup\Reporting\ClusterScope;
 use Phpdup\Reporting\JsonReporter;
 use Phpdup\Util\LineRange;
+use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\NullOutput;
+use Symfony\Component\Console\Output\OutputInterface;
 
 /**
  * Item 5.1 — ReportStage is the enforcement point for both halves of
@@ -139,6 +141,63 @@ final class ReportStageScopeTest extends TestCase
         $this->assertEqualsWithDelta(1.00, $t['safety'], 1e-9);
     }
 
+    /**
+     * shell-S08 (php-dup-finder-shell-009): the scope-miss hint carries two
+     * free-form tokens — `--scope` is user input, and repo labels are
+     * filesystem-derived bytes (a scan root's basename admits anything the
+     * OS allows; a cloned directory can be named to steer a console).
+     * Pre-fix both entered writeln RAW: a `<fg=oops>`-shaped scope THROWS
+     * at report finish, killing the tail of an otherwise successful run
+     * (the finding's undefined-tag crash class — the installed console
+     * renders its styled-tag exception), and `<info>`-shaped label bytes
+     * get swallowed as markup instead of printing. Both now pass through
+     * the shell-S34 escape at the sink, mirroring PreprocessStage::escapeMarkup.
+     *
+     * Both decorated postures are pinned because Output::writeln formats in
+     * either one: decorated interprets tags (and throws), plain silently
+     * strips them — raw bytes lose in both directions.
+     */
+    public function testScopeMissHintWritesFreeFormBytesAsLiteralText(): void
+    {
+        // `repo<x>name` is the finding's literal acceptance shape; the
+        // closing-tag-less `repo<info>name` is the steering shape.
+        foreach (['repo<x>name', 'repo<info>name'] as $rootName) {
+            mkdir($this->tmp . '/' . $rootName . '/src', 0o775, true);
+        }
+        $scope    = 'nope<fg=oops>repo';
+        $expected = 'phpdup: --scope=nope<fg=oops>repo matched no clusters;'
+            . ' repo labels present in this run: repo<info>name, repo<x>name';
+
+        foreach ([true, false] as $decorated) {
+            $posture = $decorated ? 'decorated' : 'plain';
+            // Fresh objects per run — rank mutates in place.
+            $cluster = $this->cluster('MARKUP', [
+                $this->member($this->tmp . '/repo<x>name/src/A.php', 'Ns\\A', '', ''),
+                $this->member($this->tmp . '/repo<info>name/src/B.php', 'Ns\\B', '', ''),
+            ]);
+            $out = new BufferedOutput(BufferedOutput::VERBOSITY_NORMAL, $decorated);
+
+            $report = $this->runStage(
+                [$cluster],
+                $scope,
+                'global',
+                $out,
+                [$this->tmp . '/repo<x>name', $this->tmp . '/repo<info>name'],
+            );
+
+            $this->assertSame([], $this->ids($report), "ghost scope empties the report ($posture)");
+            $hintLines = array_values(array_filter(
+                explode("\n", $out->fetch()),
+                static fn(string $line): bool => str_contains($line, 'matched no clusters'),
+            ));
+            $this->assertCount(1, $hintLines, "hint renders exactly once ($posture)");
+            // Round-trip identity: the formatter receives the escaped form
+            // and emits the ORIGINAL bytes — no ANSI steering, no swallowed
+            // tag, no trailing-backslash residue.
+            $this->assertSame($expected, $hintLines[0], "literal bytes survive the formatter ($posture)");
+        }
+    }
+
     private function configFor(array $paths, string $scope, string $scoreMode): Config
     {
         return new Config(
@@ -151,12 +210,15 @@ final class ReportStageScopeTest extends TestCase
         );
     }
 
-    /** @param list<Cluster> $clusters */
-    private function runStage(array $clusters, string $scope, string $scoreMode): \Phpdup\Reporting\Report
+    /**
+     * @param list<Cluster> $clusters
+     * @param list<string>|null $roots scan roots for this run (default: repoA + repoB)
+     */
+    private function runStage(array $clusters, string $scope, string $scoreMode, ?OutputInterface $output = null, ?array $roots = null): \Phpdup\Reporting\Report
     {
         // Fresh objects per run — rank mutates in place.
         $state = new PipelineState($this->configFor(
-            [$this->tmp . '/repoA', $this->tmp . '/repoB'],
+            $roots ?? [$this->tmp . '/repoA', $this->tmp . '/repoB'],
             $scope,
             $scoreMode,
         ));
@@ -164,7 +226,7 @@ final class ReportStageScopeTest extends TestCase
         $state->files    = ['x.php'];
         $state->blocks   = $clusters[0]->members;
 
-        (new ReportStage(limit: 50, showStats: false))->run($state, new NullOutput());
+        (new ReportStage(limit: 50, showStats: false))->run($state, $output ?? new NullOutput());
 
         $this->assertNotNull($state->report, 'two roots -> scope filter must have run');
         return $state->report;

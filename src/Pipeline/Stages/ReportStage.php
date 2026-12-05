@@ -333,8 +333,13 @@ final class ReportStage implements CooperativeStageInterface
             if ($labels !== []) {
                 $hint = sprintf(
                     'phpdup: --scope=%s matched no clusters; repo labels present in this run: %s',
-                    $config->scope,
-                    implode(', ', array_keys($labels)),
+                    // shell-S08 (php-dup-finder-shell-009): both tokens are
+                    // free-form bytes — --scope is user input, repo labels
+                    // are filesystem-derived — so both are markup material
+                    // at this writeln sink. shell-S34 escape law, mirrored
+                    // from PreprocessStage::escapeMarkup.
+                    self::escapeMarkup($config->scope),
+                    self::escapeMarkup(implode(', ', array_keys($labels))),
                 );
                 // True stderr on the CLI (ConsoleOutput); every other host
                 // (TUI, NullOutput tests) keeps the passed stream unchanged.
@@ -1002,6 +1007,22 @@ final class ReportStage implements CooperativeStageInterface
             }
         }
         return $active;
+    }
+
+    /**
+     * shell-S08 (php-dup-finder-shell-009): $bytes as literal console text —
+     * the shell-S34 law documented in full at ScanningStage::escapeMarkup()
+     * and mirrored at PreprocessStage. Like both models this is the STATIC
+     * OutputFormatter::escape(): it binds to no formatter instance, because
+     * the writer never knows which formatter (or decorated posture) receives
+     * the line — Output::writeln formats in BOTH postures, so escaping the
+     * input covers decorated interpretation and plain stripping alike. The
+     * round-trip guarantee keeps every existing render pin exact: values
+     * without `<`/`>`/trailing "\" pass through byte-for-byte.
+     */
+    private static function escapeMarkup(string $bytes): string
+    {
+        return OutputFormatter::escape($bytes);
     }
 
     /**
