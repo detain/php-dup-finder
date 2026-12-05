@@ -69,6 +69,37 @@ self-scan of phpdup's own tree, `bin/phpdup analyze src`, ends with
 
 ## Quick start
 
+### Prerequisites
+
+**Platform.** phpdup runs on **PHP 8.3 or newer** — the floor is
+`"php": "^8.3"` in [`composer.json`](composer.json), and the CI matrix
+tests 8.3, 8.4 and 8.5. Two extensions are hard requirements:
+**`ext-hash`** and **`ext-mbstring`** sit in `composer.json`'s `require`
+(not `suggest`), so `composer install` refuses without them — and a phar
+run needs them in the host PHP as well.
+
+**Feature-gating extensions.** Five more change what a run can do without
+ever blocking it:
+
+| Extension | Gates | Without it |
+|-----------|-------|------------|
+| `ext-pcntl` + `ext-posix` | the forked worker pool (`--workers`/`-j`) and the cooperative SIGINT/SIGTERM handling | phpdup prints a serial-fallback notice at default verbosity and scans in-process on one core (same results, no speedup) |
+| `ext-curl` | outbound HTTP for the `--ml-pair-url` sidecar and `phpdup audit` LLM batches | both legs ride PHP's stream transport instead — curl is the arm with the richer error reporting |
+| `ext-gmp` | the n-gram similarity popcount fast path | a byte-table fallback runs automatically |
+| `ext-inotify` | kernel file events behind `--watch` | the watcher falls back to polling |
+
+**A cold-cache install is a long step.** From source, `composer install`
+downloads the whole locked graph — a little over 100 packages, including
+the pinned `sugarcraft/*` dist-zips fetched from GitHub. `composer.lock`
+is committed (since once-S127), so every clone installs exactly the same
+dependency bytes: no per-clone re-resolution and no drift between
+machines. The download itself is still a multi-minute first step — plan
+around it. The serve-tier deep dive for the fallback notices and worker
+posture is
+[`docs/SERVER.md`](docs/SERVER.md#concurrency-posture) ("Concurrency
+posture"); `composer.json`'s `suggest` block carries the accelerator
+notes.
+
 ### Install
 
 > **Status (verified against the live releases API, 2026-11-22):** no tag has
