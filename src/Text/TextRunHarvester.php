@@ -17,6 +17,10 @@ use Phpdup\Fingerprint\NgramFingerprint;
  * Guards, all disclosed constants:
  *  - {@see MAX_DF}: a window key living in more files than this is
  *    boilerplate (doctype lines, `{`-runs) — it seeds nothing;
+ *  - {@see MAX_SEED_FILES_PER_KEY} (roster-S52): a key this close to the
+ *    boilerplate ceiling (its df above the spread cap) forms pairs from an
+ *    evenly-spaced FILE subsample, disclosed by one aggregate note — one
+ *    boilerplate family can no longer monopolise the pair budget;
  *  - {@see MAX_PAIRS}: runaway pair guard for pathological corpora;
  *    the cap degrades harvest coverage honestly (a note is emitted);
  *  - {@see MAX_SEEDS_PER_PAIR}/{@see MAX_POSITION_MATCHES}: each disjoint
@@ -24,6 +28,10 @@ use Phpdup\Fingerprint\NgramFingerprint;
  *    run, so pair work is evenly-sampled and bounded, never exhaustive;
  *    a sweep that exhausts its position budget stops early and is
  *    disclosed by a note, exactly like the pair cap (roster-S50);
+ *  - {@see MAX_EXTENSION_COMPARISONS} (roster-S52): the harvest-wide WORK
+ *    budget — every guard above measures input size; this one measures
+ *    the token comparisons the LCE extension actually spends. Exhaustion
+ *    stops further extension, lands honest in notes(), never silent;
  *  - {@see MIN_RUN_TOKENS}/{@see MIN_RUN_LINES}: floors below which a run
  *    is punctuation noise, not a clone.
  *
@@ -51,6 +59,27 @@ use Phpdup\Fingerprint\NgramFingerprint;
  * (NgramFingerprint::intern(), the engine-011 residency door the AST bags
  * already use). Keys stay byte-identical and first-incidence-ordered, so
  * the rank/ksort/pair determinism laws above are untouched by this leg.
+ *
+ * Work (roster-S52, fixing roster-065): pair formation used to materialise
+ * each pair's FULL shared-key membership set (Σ over keys of C(df,2) inserts
+ * and resident slots — 20.1M entries and 1.44 GB on the 320-file near-clone
+ * corpus, a fatal 4 GB OOM at 1,600 files) and the extension leg re-derived
+ * the same maximal agreement from every one of its seeds inside one pair
+ * (~25.8B token comparisons, 132 s of the 145 s run). The fix bounds both:
+ * seeds arrive SPREAD not as memberships — formation runs in two passes over
+ * the same ksorted key stream (counts, then evenly-spaced rank selection),
+ * so resident slots become pairs × ≤ MAX_SEEDS_PER_PAIR; near-boilerplate
+ * keys (df above MAX_SEED_FILES_PER_KEY) pair from an evenly-spaced file
+ * subsample; a per-pair seen-anchor set walks each maximal agreement once
+ * per pair (every further anchor inside a proven-equal window at the same
+ * shift re-derives the identical interval — the walk stops at the first
+ * mismatch on each side, which is position-independent); and the harvest-
+ * level extension-comparison budget bounds the worst case with a note.
+ * Exhaustive equals spread whenever nothing exceeds a cap — the small
+ * corpora under MAX_DF seed exactly as before, pinned both at the sample()
+ * door and at the rank-set seam, and the DEFAULT goldens do not feed the
+ * text tier at all (their fixture dirs hold one .php file each, and the
+ * tier is opt-in), so the byte-frozen snapshots cannot move with this leg.
  */
 final class TextRunHarvester
 {
@@ -69,14 +98,49 @@ final class TextRunHarvester
     /** Evenly-spaced window seeds taken per candidate pair. */
     public const MAX_SEEDS_PER_PAIR = 40;
 
+    /**
+     * roster-S52: a surviving key whose df exceeds this seeds its pairs
+     * from at most this many evenly-spaced files of its rank-ordered list
+     * (the cap mirrors MAX_SEEDS_PER_PAIR's value on the file dimension:
+     * C(40,2) = 780 pairs per key against the old C(64,2) = 2,016, so a
+     * boilerplate family cannot monopolise MAX_PAIRS). Below the cap the
+     * file list is exhaustive — small corpora pair exactly as before.
+     */
+    public const MAX_SEED_FILES_PER_KEY = 40;
+
     /** Position cross-product budget per seed key per pair. */
     public const MAX_POSITION_MATCHES = 64;
+
+    /**
+     * roster-S52: harvest-wide budget on token comparisons SPENT by the
+     * LCE extension (the guards above all size the INPUT; none measured
+     * work — the finding's point). Each executed anchor walk charges its
+     * matched steps plus one terminator per direction ($l + $r + 2: the
+     * boundary-stop case over-charges by ≤ 2, conservative on purpose).
+     * The check runs per anchor before its walk, so one walk may spend
+     * past the budget by at most its own two-sided cost before the pair
+     * stops extending (counted once). Exhaustion is disclosed by one
+     * aggregate note.
+     */
+    public const MAX_EXTENSION_COMPARISONS = 50_000_000;
 
     /** @var list<string> human-readable disclosure rows (caps hit etc.); CLI surfaces them verbose */
     private array $notes = [];
 
     /** @var int<0, max> seed sweeps whose position budget truncated, consumed (and reset) by the harvest-end note (roster-S50) */
     private int $exhaustedSweeps = 0;
+
+    /** @var int<0, max> surviving keys whose file list the df spread cap subsampled, consumed (and reset) by the harvest-end note (roster-S52) */
+    private int $spreadKeys = 0;
+
+    /** @var int<0, max> pairs whose shared-key set the seed spread cap subsampled, consumed (and reset) by the harvest-end note (roster-S52) */
+    private int $spreadPairs = 0;
+
+    /** @var int<0, max> token comparisons the extension leg spent this run (roster-S52 work counter) */
+    private int $extensionComparisons = 0;
+
+    /** @var int<0, max> pairs that stopped extending on the spent work budget, consumed (and reset) by the harvest-end note (roster-S52) */
+    private int $workTrippedPairs = 0;
 
     /**
      * Harvest-wide digest dictionary (roster-S51): the window keys are
@@ -90,9 +154,16 @@ final class TextRunHarvester
      */
     private readonly NgramFingerprint $digests;
 
-    /** @param int<2, max> $n window width — the tier's configured ngram_size, one knob with the AST bags */
-    public function __construct(private readonly int $n = 5)
-    {
+    /**
+     * @param int<2, max>                $n                        window width — the tier's configured ngram_size, one knob with the AST bags
+     * @param int<1, max>                $maxExtensionComparisons   harvest work budget; the constant default is the shipping value, the
+     *                                                             seam exists so a test can watch the budget bite without minting the
+     *                                                             50 M-comparison corpus (roster-S52; single-arg callers are unaffected)
+     */
+    public function __construct(
+        private readonly int $n = 5,
+        private readonly int $maxExtensionComparisons = self::MAX_EXTENSION_COMPARISONS,
+    ) {
         // roster-S47: the declared int<2, max> becomes an entry door, in the
         // CliReporter promoted-validation idiom (Invalid <Class> <field>
         // …). The refusal text is static on purpose: with @param int<2, max>
@@ -104,6 +175,14 @@ final class TextRunHarvester
         // the <2 one only (open upper-bound question rides the report rows).
         if ($n < 2) {
             throw new \InvalidArgumentException('Invalid TextRunHarvester n (expected int<2, max>)');
+        }
+        // roster-S52: the work-budget seam carries the same promoted-
+        // validation door as $n above (static refusal, int<1, max> narrows
+        // the rejected branch to never for the analysers). A zero budget
+        // would silently extend nothing while every guard note stayed
+        // silent — fail fast at the door instead.
+        if ($maxExtensionComparisons < 1) {
+            throw new \InvalidArgumentException('Invalid TextRunHarvester maxExtensionComparisons (expected int<1, max>)');
         }
         $this->digests = new NgramFingerprint($n);
     }
@@ -201,17 +280,49 @@ final class TextRunHarvester
         }
         ksort($byKey);
 
-        // Pair formation: files sharing at least one surviving key become
-        // candidate pairs, carrying their shared-key set for seeding.
-        /** @var array<string, array<string, true>> $pairKeys  "a\x1Fb" → shared keys */
-        $pairKeys = [];
+        // roster-S52 (fixes roster-065), pair formation in TWO passes over
+        // the same ksorted key stream — seeds arrive SPREAD, never as full
+        // memberships. Pass A counts each pair's shared-key total and mints
+        // the pair set; pass B replays the identical stream and appends a
+        // key to a pair only at an evenly-spaced rank of that pair's total,
+        // so the resident surface is pairs × ≤ MAX_SEEDS_PER_PAIR seeds,
+        // not the old Σ over keys of C(df,2) membership slots (measured
+        // before the fix: 20.1M entries / 1.44 GB on the 320-file near-clone
+        // corpus, fatal OOM at 1,600 files). Both passes apply the df spread
+        // cap identically, so their streams — and pass B's eviction break
+        // mirroring pass A's — are the same walk; pass B never sees a pair
+        // pass A did not create. Exhaustive equals spread below both caps
+        // (spreadRankSet emits every rank when total ≤ cap), so corpora
+        // under MAX_SEEDS_PER_PAIR shared keys per pair and
+        // MAX_SEED_FILES_PER_KEY files per key form byte-identical seed
+        // lists to the old exhaustive walk — the DEFAULT goldens never
+        // reach this code at all (one .php file per fixture dir, tier
+        // opt-in), and the unit corpora below MAX_DF prove equality.
+        // roster-S50's rank/role and eviction-prefix laws ride unchanged:
+        // $fl is still rank-ordered (built off $rankOrder above), ids still
+        // mint "ranklow\x1Frankhigh", ksort still fixes the stream.
+        // roster-S48's below-window pre-filter still runs before any of
+        // this, so pad buckets never reach the pair budget either.
+        /** @var array<string, int<1, max>> $pairKeyCount  "a\x1Fb" → shared-key total */
+        $pairKeyCount = [];
+        /** @var array<string, list<string>> $pairSeeds  "a\x1Fb" → spread seed list */
+        $pairSeeds = [];
         $pairCount = 0;
         foreach ($byKey as $key => $fl) {
+            if (count($fl) > self::MAX_SEED_FILES_PER_KEY) {
+                // near-boilerplate crowd: one family must not buy 2,016
+                // slots per key out of MAX_PAIRS — seed from an evenly-
+                // spaced file subsample (S49's endpoint-inclusive map:
+                // first and last rank file always ride, so the family
+                // still forms pairs covering its cross-run anchors).
+                $this->spreadKeys++;
+                $fl = $this->sample($fl, self::MAX_SEED_FILES_PER_KEY);
+            }
             $c = count($fl);
             for ($x = 0; $x < $c; $x++) {
                 for ($y = $x + 1; $y < $c; $y++) {
                     $id = $fl[$x] . "\x1F" . $fl[$y];
-                    if (!isset($pairKeys[$id])) {
+                    if (!isset($pairKeyCount[$id])) {
                         if ($pairCount >= self::MAX_PAIRS) {
                             $this->notes[] = sprintf(
                                 'token tier: candidate-pair cap %d reached; remaining files kept their seed keys but formed no new pairs this run',
@@ -219,21 +330,84 @@ final class TextRunHarvester
                             );
                             break 3;
                         }
-                        $pairKeys[$id] = [];
+                        $pairKeyCount[$id] = 0;
+                        $pairSeeds[$id]    = [];
                         $pairCount++;
                     }
-                    $pairKeys[$id][$key] = true;
+                    $pairKeyCount[$id]++;
                 }
+            }
+        }
+
+        /** @var array<int, array<int, true>> $spreadRanks  shared-key total → sampled rank set */
+        $spreadRanks = [];
+        /** @var array<string, int<0, max>> $pairRank  "a\x1Fb" → keys seen so far in pass B */
+        $pairRank = [];
+        foreach ($byKey as $key => $fl) {
+            if (count($fl) > self::MAX_SEED_FILES_PER_KEY) {
+                $fl = $this->sample($fl, self::MAX_SEED_FILES_PER_KEY); // same deterministic map as pass A
+            }
+            $c = count($fl);
+            for ($x = 0; $x < $c; $x++) {
+                for ($y = $x + 1; $y < $c; $y++) {
+                    $id = $fl[$x] . "\x1F" . $fl[$y];
+                    if (!isset($pairSeeds[$id])) {
+                        break 3; // pass A stopped creating pairs at this exact stream position
+                    }
+                    $total = $pairKeyCount[$id];
+                    if ($total > self::MAX_SEEDS_PER_PAIR && !isset($spreadRanks[$total])) {
+                        $spreadRanks[$total] = self::spreadRankSet($total, self::MAX_SEEDS_PER_PAIR);
+                    }
+                    $r = $pairRank[$id] ?? 0;
+                    // below the cap every rank rides (exhaustive == spread);
+                    // above it, only the S49 floor-map ranks seed the pair.
+                    if ($total <= self::MAX_SEEDS_PER_PAIR || isset($spreadRanks[$total][$r])) {
+                        $pairSeeds[$id][] = $key;
+                    }
+                    $pairRank[$id] = $r + 1;
+                }
+            }
+        }
+        foreach ($pairKeyCount as $total) {
+            if ($total > self::MAX_SEEDS_PER_PAIR) {
+                $this->spreadPairs++;
             }
         }
 
         /** @var array<int, list<array{0:int, 1:int}>> $intervals  file index → [start, end) */
         $intervals = [];
-        foreach ($pairKeys as $id => $keySet) {
+        foreach ($pairSeeds as $id => $seeds) {
             [$a, $b] = explode("\x1F", $id);
             $fa = $files[(int) $a];
             $fb = $files[(int) $b];
-            $this->extendPair($fa->blanked(), $fb->blanked(), $pos[(int) $a], $pos[(int) $b], array_keys($keySet), $intervals, (int) $a, (int) $b);
+            $this->extendPair($fa->blanked(), $fb->blanked(), $pos[(int) $a], $pos[(int) $b], $seeds, $intervals, (int) $a, (int) $b);
+        }
+
+        // roster-S52 (fixes roster-065): the two spread channels disclose
+        // the same way the pair cap does — ONE aggregate line per channel,
+        // pair-cap dialect, riding the existing notes() → scan_notes
+        // carrier (no new payload key, no schema event). The df-spread
+        // line names how many near-boilerplate keys paired from a file
+        // subsample; the seed-spread line, how many pairs subsampled their
+        // shared-key set. Fixed channel order (df before seeds) keeps the
+        // note list byte-stable across repeat harvests.
+        if ($this->spreadKeys > 0) {
+            $this->notes[] = sprintf(
+                'token tier: df spread cap %d applied to %d window key%s; their pairs formed from an evenly-spaced file subsample (a boilerplate family cannot monopolise the pair budget)',
+                self::MAX_SEED_FILES_PER_KEY,
+                $this->spreadKeys,
+                $this->spreadKeys === 1 ? '' : 's',
+            );
+            $this->spreadKeys = 0;
+        }
+        if ($this->spreadPairs > 0) {
+            $this->notes[] = sprintf(
+                'token tier: seed spread cap %d applied to %d candidate pair%s; seeds sampled evenly-spaced from larger shared-key sets',
+                self::MAX_SEEDS_PER_PAIR,
+                $this->spreadPairs,
+                $this->spreadPairs === 1 ? '' : 's',
+            );
+            $this->spreadPairs = 0;
         }
 
         // roster-S50 (fixes roster-055): the position budget's silent
@@ -251,6 +425,21 @@ final class TextRunHarvester
             );
             $this->exhaustedSweeps = 0;
         }
+
+        // roster-S52: the work budget's own exhaustion line, same aggregate
+        // grammar — it is the LAST note channel, after the input-size
+        // guards it bounds. The spend counter resets with the trip count so
+        // a repeat harvest() reports (and degrades on) its own work.
+        if ($this->workTrippedPairs > 0) {
+            $this->notes[] = sprintf(
+                'token tier: extension-comparison budget %d exhausted; %d candidate pair%s stopped extending, agreements past their sampled anchors were not harvested this run',
+                $this->maxExtensionComparisons,
+                $this->workTrippedPairs,
+                $this->workTrippedPairs === 1 ? '' : 's',
+            );
+            $this->workTrippedPairs = 0;
+        }
+        $this->extensionComparisons = 0;
 
         // Merge overlapping/adjacent intervals per file, then floor-check.
         $runs = [];
@@ -280,12 +469,28 @@ final class TextRunHarvester
     }
 
     /**
-     * LCE extension for one candidate pair: every evenly-spaced seed key
-     * extends its shared window positions to a maximal agreement, and
-     * EVERY agreement that clears the token floor is recorded on BOTH
-     * files (r1 M-1: one pair can host several disjoint clone regions —
-     * keeping only the longest silently loses the others; the per-file
-     * interval merge dedupes overlapping and touching runs anyway).
+     * LCE extension for one candidate pair: every spread seed key extends
+     * its shared window positions to a maximal agreement, and EVERY
+     * agreement that clears the token floor is recorded on BOTH files
+     * (r1 M-1: one pair can host several disjoint clone regions — keeping
+     * only the longest silently loses the others; the per-file interval
+     * merge dedupes overlapping and touching runs anyway).
+     *
+     * roster-S52 adds the pair's SEEN-ANCHOR set and the harvest work
+     * budget. Distinct seed keys own disjoint position lists within one
+     * file (a window start carries exactly one digest), so raw (i,j) pairs
+     * never repeat — the repetition that burned 132 s was the SAME run
+     * re-extended from EVERY anchor inside it (40 spread seeds of a long
+     * template all walked the identical ~2,000-token agreement). A walk
+     * stops at the first mismatch per direction, a position-independent
+     * fact: extending any anchor whose window sits inside an already
+     * proven-equal window at the SAME shift i - j re-derives exactly that
+     * maximal interval, so it is seen work, not new work. Those anchors are
+     * skipped for free (no walk, no charge); the per-file merge proves the
+     * re-derivation was redundant all along. Every executed walk then
+     * charges $l + $r + 2 comparisons against the harvest budget; once it
+     * is spent the pair stops extending (counted once, disclosed at the
+     * harvest end — degrade-with-note, never silent).
      *
      * @param list<string> $ta
      * @param list<string> $tb
@@ -300,6 +505,9 @@ final class TextRunHarvester
         $seeds = $this->sample($sharedKeys, self::MAX_SEEDS_PER_PAIR);
         $ca    = count($ta);
         $cb    = count($tb);
+        /** @var array<int, list<array{0:int, 1:int}>> $seenAnchors  shift i-j → A-windows already walked to maximality */
+        $seenAnchors = [];
+        $tripped     = false;
         foreach ($seeds as $key) {
             $budget = self::MAX_POSITION_MATCHES;
             foreach ($pa[$key] as $i) {
@@ -313,6 +521,21 @@ final class TextRunHarvester
                         // both loops compares exactly the same cells (none after
                         // the spent budget) and counts the sweep once.
                         $this->exhaustedSweeps++;
+                        continue 3;
+                    }
+                    $shift = $i - $j;
+                    if (self::anchorSeen($seenAnchors[$shift] ?? [], $i, $this->n)) {
+                        // same run, same alignment, already walked to its
+                        // maximal bounds — re-extending it from this anchor
+                        // would record the interval the merge already holds.
+                        continue;
+                    }
+                    if ($this->extensionComparisons >= $this->maxExtensionComparisons) {
+                        // roster-S52 work budget spent: this pair is done
+                        // (the $tripped guard below keeps the count at one
+                        // per pair; continue 3 alone would re-trip per seed).
+                        $this->workTrippedPairs++;
+                        $tripped = true;
                         continue 3;
                     }
                     // window equality: [i, i+n) of A and [j, j+n) of B share the digest key.
@@ -341,13 +564,45 @@ final class TextRunHarvester
                         $r++;
                     }
                     $len = $l + $this->n + $r;
+                    // proven-equal region recorded for the seen-anchor test
+                    // even when the floors reject the run: the equality was
+                    // spent work either way, and the floor is editorial.
+                    $seenAnchors[$shift][] = [$i - $l, $i - $l + $len];
+                    $this->extensionComparisons += $l + $r + 2;
                     if ($len >= self::MIN_RUN_TOKENS) {
                         $intervals[$ia][] = [$i - $l, $i - $l + $len];
                         $intervals[$ib][] = [$j - $l, $j - $l + $len];
                     }
                 }
             }
+            if ($tripped) {
+                break; // budget spent: no later sweep gets a turn on it
+            }
         }
+    }
+
+    /**
+     * Has an anchor window already been covered by a maximal walk at the
+     * anchor's own shift? $windows are the A-starts/A-ends of agreements
+     * this pair already extended at one shift i - j; an anchor [i, i+n)
+     * that fits inside one of them matches, token for token, the mirror
+     * span of B (the walk PROVED both spans equal and both terminated on
+     * mismatch or boundary, and that mismatch sits at the same distance
+     * from every interior anchor), so its walk would re-derive this very
+     * interval. Same-shift membership is the alignment test: an anchor at
+     * a DIFFERENT shift is a genuinely different diagonal of the (A,B)
+     * grid and earns its own walk.
+     *
+     * @param list<array{0:int, 1:int}> $windows
+     */
+    private static function anchorSeen(array $windows, int $i, int $n): bool
+    {
+        foreach ($windows as [$start, $end]) {
+            if ($start <= $i && $i + $n <= $end) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -375,8 +630,17 @@ final class TextRunHarvester
      * ksort retired with the step: a strictly increasing map emits positions
      * in sorted order already (pinned by the monotonic-index test).
      *
-     * @param list<string> $keys
-     * @return list<string> at most $cap entries, in input order, first and last included
+     * roster-S52 reuses this one map on the FILE dimension — pass A/B of
+     * pair formation subsample a high-df key's rank-ordered file list with
+     * it (list<T> widened from list<string> for that reuse; the keys and
+     * its endpoint laws are value-agnostic) — and the formation stream
+     * selects per-pair seed RANKS through spreadRankSet(), which routes
+     * every position through spreadIndex(): one floor-map definition, two
+     * consumers, no arithmetic to drift apart.
+     *
+     * @template T
+     * @param list<T> $keys
+     * @return list<T> at most $cap entries, in input order, first and last included
      */
     private function sample(array $keys, int $cap): array
     {
@@ -385,14 +649,49 @@ final class TextRunHarvester
             return [];
         }
         if ($c <= $cap) {
-            return $keys;
+            return $keys; // exhaustive below the cap: the equality lemma's door
         }
         $out = [];
         for ($k = 0; $k < $cap; $k++) {
-            $idx       = (int) floor($k * ($c - 1) / ($cap - 1));
+            $idx       = self::spreadIndex($k, $c, $cap);
             $out[$idx] = $keys[$idx];
         }
         return array_values($out);
+    }
+
+    /**
+     * The S49 inclusive-floor position map, defined once (roster-S52):
+     * sample()'s k-th pick lands here, spreadRankSet()'s sampled ranks
+     * are exactly these values.
+     */
+    private static function spreadIndex(int $k, int $c, int $cap): int
+    {
+        return (int) floor($k * ($c - 1) / ($cap - 1));
+    }
+
+    /**
+     * The rank set pass B admits to a pair's seed list: every rank when
+     * the total sits at or below the cap (exhaustive == spread — the
+     * equality lemma, pinned through the reflection seam), and exactly
+     * the spreadIndex() positions above it — the same map sample() walks,
+     * so rank-selecting the ksorted stream reconstitutes the same seed
+     * list sampling the materialised array would have.
+     *
+     * @return array<int, true> sampled ranks, flip-set for O(1) admission
+     */
+    private static function spreadRankSet(int $total, int $cap): array
+    {
+        $set = [];
+        if ($total <= $cap) {
+            for ($r = 0; $r < $total; $r++) {
+                $set[$r] = true;
+            }
+            return $set;
+        }
+        for ($k = 0; $k < $cap; $k++) {
+            $set[self::spreadIndex($k, $total, $cap)] = true;
+        }
+        return $set;
     }
 
     /**
@@ -418,9 +717,15 @@ final class TextRunHarvester
     /**
      * Disclosure rows for this harvest (empty in the common case).
      *
-     * Both cap channels land here in one grammar: the MAX_PAIRS eviction
-     * note, and (roster-S50) the aggregate MAX_POSITION_MATCHES note naming
-     * how many seed sweeps truncated their aligned-position cross-product.
+     * Five guard channels land here in one grammar, in fixed order: the
+     * MAX_PAIRS eviction note; (roster-S52) the df-spread note naming how
+     * many near-boilerplate keys paired from an evenly-spaced file
+     * subsample and the seed-spread note, how many pairs subsampled their
+     * shared-key set to MAX_SEEDS_PER_PAIR; (roster-S50) the aggregate
+     * MAX_POSITION_MATCHES note naming how many seed sweeps truncated
+     * their aligned-position cross-product; and (roster-S52) the work-
+     * budget note, how many pairs stopped extending once
+     * MAX_EXTENSION_COMPARISONS was spent.
      * The carrier is the run's scan_notes surface — summary.scan_notes in
      * the JSON payload, the audit digest and the serve report; the plain
      * CLI run does not print them, so the disclosure claim stops there.

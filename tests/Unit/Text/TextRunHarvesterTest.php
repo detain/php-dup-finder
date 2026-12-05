@@ -239,6 +239,37 @@ final class TextRunHarvesterTest extends TestCase
     private const CAP_NOTE = 'token tier: candidate-pair cap 200000 reached; '
         . 'remaining files kept their seed keys but formed no new pairs this run';
 
+    /** roster-S52 note builders (pair-cap dialect, one aggregate line per channel) */
+    private function dfSpreadNote(int $keys): string
+    {
+        return sprintf(
+            'token tier: df spread cap %d applied to %d window key%s; their pairs formed from an evenly-spaced file subsample (a boilerplate family cannot monopolise the pair budget)',
+            TextRunHarvester::MAX_SEED_FILES_PER_KEY,
+            $keys,
+            $keys === 1 ? '' : 's',
+        );
+    }
+
+    private function seedSpreadNote(int $pairs): string
+    {
+        return sprintf(
+            'token tier: seed spread cap %d applied to %d candidate pair%s; seeds sampled evenly-spaced from larger shared-key sets',
+            TextRunHarvester::MAX_SEEDS_PER_PAIR,
+            $pairs,
+            $pairs === 1 ? '' : 's',
+        );
+    }
+
+    private function workNote(int $budget, int $pairs): string
+    {
+        return sprintf(
+            'token tier: extension-comparison budget %d exhausted; %d candidate pair%s stopped extending, agreements past their sampled anchors were not harvested this run',
+            $budget,
+            $pairs,
+            $pairs === 1 ? '' : 's',
+        );
+    }
+
     public function testBelowWindowStubsNeverSeedCapNoteStaysSilent(): void
     {
         // Pin 1 (roster-059 eviction proof). 6,400 files of 2 blanked tokens
@@ -260,18 +291,28 @@ final class TextRunHarvesterTest extends TestCase
         );
     }
 
-    public function testExactlyWindowFilesStillSeedCapNoteProvesIt(): void
+    public function testExactlyWindowFilesStillSeedSpreadNoteProvesIt(): void
     {
-        // Pin 2 (never over-guard the boundary). 6,400 files of EXACTLY n=5
-        // blanked tokens are one full unpadded window: the strict '<' lets
-        // them seed, and the same 201,600-slot demand that Pin 1 forbids is
-        // precisely what proves it — the cap note MUST fire. A `<=` slip would
-        // skip them (1 pair left, silent notes()) and redden this pin. Whether
-        // the twin then survives the eviction is xxh64 digest-order luck, so
-        // the runs are not asserted here — the note is the pair-slot census.
+        // Pin 2 (never over-guard the boundary), roster-S52 form. 6,400 files
+        // of EXACTLY n=5 blanked tokens are one full unpadded window: the
+        // strict '<' lets them seed, and seeding is precisely what the df
+        // spread note proves — every bucket key survives the df screen at
+        // df=64, lands in the spread band (> 40), and subsamples. A `<=`
+        // slip would skip the files (zero keys, zero notes) and redden this
+        // pin just as the old cap-note version did. What changed with S52:
+        // the 201,600-slot demand Pin 2 used to observe is GONE — 100 x
+        // C(40,2) = 78,000 pairs sit far under MAX_PAIRS, so the cap note
+        // stays silent and the identical twin pair BEHIND the crowd forms
+        // its runs unconditionally: that is acceptance-1's "one boilerplate
+        // family cannot monopolise MAX_PAIRS", observable end to end.
         $harvester = new TextRunHarvester();
-        $harvester->harvest($this->stubBuckets(['!', '#', '%', '&', '(']));
-        $this->assertSame([self::CAP_NOTE], $harvester->notes());
+        $runs      = $harvester->harvest($this->stubBuckets(['!', '#', '%', '&', '(']));
+        $this->assertSame([$this->dfSpreadNote(100)], $harvester->notes());
+        $this->assertSame(
+            ['twin-a.js' => ['0:24'], 'twin-b.js' => ['0:24']],
+            $this->runMap($runs),
+            'the real pair behind a 100-family df=64 crowd is never evicted anymore',
+        );
     }
 
     public function testEmptyFileNeverSeedsAmongExactWindowStubs(): void
@@ -279,10 +320,15 @@ final class TextRunHarvesterTest extends TestCase
         // The empty file's all-EOS pad key sat at df=1 even in the old census —
         // it never paired with anything — but it is below-window, so the guard
         // binds on it. A 64-file EXACT-window bucket (count === n, not skipped)
-        // beside it still seeds its one real key (2016 pairs, under the cap so
-        // no note) and the harvest stays a clean empty run with no eviction:
-        // the strict '<' decision is what keeps the exact crowd seeding while
-        // the empty file contributes nothing.
+        // beside it still seeds its one real key — and SEEDING is now visible
+        // two ways at once: 780 spread-cap pairs (was 2,016 exhaustive) stay
+        // far under MAX_PAIRS so no eviction, and the single key crosses the
+        // df spread cap, so exactly one subsample note rides out (roster-S52:
+        // the note census proves the crowd seeded); the harvest still emits
+        // zero runs (5-token agreements never clear the floors). The strict
+        // '<' decision is what keeps the exact crowd seeding while the empty
+        // file contributes nothing — a `<=` slip silences the note and reddens
+        // this pin exactly as before.
         $profile = LangProfiles::profileFor('x.js');
         $this->assertNotNull($profile);
         $files   = [];
@@ -296,7 +342,7 @@ final class TextRunHarvesterTest extends TestCase
         $files[] = new TextFileTokens('/tmp/empty.js', $profile, []);
         $harvester = new TextRunHarvester();
         $this->assertSame([], $harvester->harvest($files));
-        $this->assertSame([], $harvester->notes(), 'the exact-window bucket seeds without eviction; the empty pad file never does');
+        $this->assertSame([$this->dfSpreadNote(1)], $harvester->notes(), 'the exact-window bucket seeds (its df spread disclosed) without eviction; the empty pad file never does');
     }
 
     public function testConstructorRefusesWindowWidthBelowTwo(): void
@@ -598,24 +644,32 @@ final class TextRunHarvesterTest extends TestCase
 
     public function testDfCountsFilesNotIncidences(): void
     {
-        // roster-S51 (fixes roster-066): the construction-site guard
-        // `if (!isset($pos[$fi][$key])) $df[$key] = ... + 1` replaces the
+        // roster-S51 (fixes roster-066), roster-S52 form: the construction-site
+        // guard `if (!isset($pos[$fi][$key])) $df[$key] = ... + 1` replaces the
         // retired $seen table's per-(file, key) census. A 64-file crowd sits
         // EXACTLY on the MAX_DF ceiling: counted per file every key survives
-        // (df = 64 ≤ MAX_DF) and the full 0:40 agreement harvests on all 64
-        // files. Remove the !isset arm and df inflates to ~448 per key
-        // (64 files × 7 incidences) — the whole crowd screens as boilerplate
-        // and this assert reddens to []. The pair-cap budget never moves
-        // (2016 pairs of 5 keys, far under MAX_PAIRS), so notes() staying
-        // silent is part of the census, not an afterthought.
+        // (df = 64 ≤ MAX_DF) and harvests the full 0:40 agreement. What S52
+        // changed is WHO pairs: df=64 is above the SPREAD cap, so the crowd
+        // pairs from the evenly-spaced 40-file subsample — the mutant test is
+        // untouched (drop the !isset arm, df inflates to ~448 per key, the
+        // whole crowd screens as boilerplate and the count reddens to 0, not
+        // to some smaller spread-shaped number), and the endpoint-rank files
+        // ride every subsample by the S49 map, so d0.js/d9.js pairing is
+        // censused right here. The 24 files outside the subsample pairing
+        // with nobody is the subsample's disclosed cost — the note must say
+        // so, exactly once per channel (5 keys above the cap, no pair needs a
+        // seed subsample at 5 shared keys ≤ 40, the pair-cap budget never
+        // moves at 5 × C(40,2) = 3,900).
         $harvester = new TextRunHarvester();
         $runs      = $harvester->harvest($this->dfCrowd(self::MAX_DF_FILES));
         $map       = $this->runMap($runs);
-        $this->assertCount(self::MAX_DF_FILES, $map, 'df == MAX_DF is inside the ceiling: every file pairs');
+        $this->assertCount(TextRunHarvester::MAX_SEED_FILES_PER_KEY, $map, 'df == MAX_DF survives the ceiling and pairs from the 40-file spread subsample');
         foreach ($map as $name => $list) {
             $this->assertSame(['0:40'], $list, "{$name}: the whole agreement is harvested");
         }
-        $this->assertSame([], $harvester->notes());
+        $this->assertArrayHasKey('d0.js', $map, 'rank-first file rides every spread subsample');
+        $this->assertArrayHasKey('d9.js', $map, 'rank-last file rides every spread subsample (lexicographic d9 is the ceiling rank)');
+        $this->assertSame([$this->dfSpreadNote(5)], $harvester->notes());
 
         // Ceiling boundary beside it: df = MAX_DF + 1 files is boilerplate,
         // screened at construction — zero survivors, zero pairs, zero runs.
@@ -679,5 +733,231 @@ final class TextRunHarvesterTest extends TestCase
 
         $harvester->harvest($crowd);
         $this->assertSame(count($distinct), $dict->dictionarySize(), 'repeat harvest re-interns stable keys, never grows the dictionary');
+    }
+
+    // ------------------------------------------------------------------
+    // roster-S52 (fixes roster-065): spread seeding, the seen-anchor set,
+    // and the harvest work budget.
+    // ------------------------------------------------------------------
+
+    public function testConstructorRefusesWorkBudgetBelowOne(): void
+    {
+        // roster-S52 door: the work-budget seam takes the same promoted-
+        // validation posture as $n (S47 idiom, static refusal). A zero
+        // budget would silence every extension while all input-size guards
+        // stayed green — fail at the door, not in the field.
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid TextRunHarvester maxExtensionComparisons (expected int<1, max>)');
+        new TextRunHarvester(5, 0);
+    }
+
+    public function testSpreadCapsPremiseCensus(): void
+    {
+        // Vacuity guards for the S52 pins: the spread band must exist
+        // (file cap strictly below the boilerplate ceiling), one knob must
+        // carry both dimensions at 40, and the pair-demand arithmetic the
+        // pins quote — 780 subsampled vs 2,016 exhaustive pairs per key,
+        // the crowd sizes on either side of MAX_PAIRS — re-derives from
+        // the live constants here. A MAX_DF/MAX_PAIRS edit moves this pin
+        // first, exactly like testDictionaryCrowdMatchesMaxDfCeiling does
+        // for its geometry.
+        $this->assertLessThan(TextRunHarvester::MAX_DF, TextRunHarvester::MAX_SEED_FILES_PER_KEY, 'spread band below the boilerplate ceiling');
+        $this->assertSame(TextRunHarvester::MAX_SEEDS_PER_PAIR, TextRunHarvester::MAX_SEED_FILES_PER_KEY, 'one spread value, both dimensions');
+        $sub = intdiv(TextRunHarvester::MAX_SEED_FILES_PER_KEY * (TextRunHarvester::MAX_SEED_FILES_PER_KEY - 1), 2);
+        $old = intdiv(TextRunHarvester::MAX_DF * (TextRunHarvester::MAX_DF - 1), 2);
+        $this->assertSame(780, $sub, 'C(40,2): the post-fix per-key pair demand');
+        $this->assertSame(2016, $old, 'C(64,2): the monopolising per-key demand');
+        $this->assertLessThan(TextRunHarvester::MAX_PAIRS, 100 * $sub, 'the 100-family crowd no longer evicts (pin 2 premise)');
+        $this->assertGreaterThan(TextRunHarvester::MAX_PAIRS, 258 * $sub, 'but a 258-family crowd still can (eviction pin premise)');
+    }
+
+    /**
+     * roster-S52 seam: the rank set behind pass B's spread selection —
+     * private static, reflection-driven in the sampleSeeds() idiom above.
+     *
+     * @return array<int, true>
+     */
+    private function rankSet(int $total, int $cap): array
+    {
+        $seam = new \ReflectionMethod(TextRunHarvester::class, 'spreadRankSet');
+        return $seam->invoke(new TextRunHarvester(), $total, $cap);
+    }
+
+    public function testSpreadRankSetIsExhaustiveBelowCapAndMatchesTheSampleMapAboveIt(): void
+    {
+        // The equality lemma at the rank seam: below the cap every rank is
+        // admitted (exhaustive == spread — pass B reconstitutes the FULL
+        // shared-key list, so corpora under MAX_SEEDS_PER_PAIR seed exactly
+        // as the old materialised walk did); above it the admitted ranks
+        // are precisely sample()'s positions, cross-checked against the
+        // materialiser on addressable keys for the S49 boundary cells.
+        $cap = TextRunHarvester::MAX_SEEDS_PER_PAIR;
+        foreach ([1, 2, 39, 40] as $total) {
+            $this->assertSame(range(0, $total - 1), array_keys($this->rankSet($total, $cap)), "c={$total}: exhaustive below the cap");
+        }
+        foreach ([41, 78, 79, 80, 120, 240, 1000] as $total) {
+            $got  = array_keys($this->rankSet($total, $cap));
+            $this->assertCount($cap, $got, "c={$total}: exactly cap ranks above the cap");
+            $keys   = $this->keyedRange($total);
+            $picked = $this->sampleSeeds($keys, $cap);
+            $this->assertSame(
+                array_map(static fn (int $r): string => $keys[$r], $got),
+                $picked,
+                "c={$total}: stream-rank selection and materialised sampling agree",
+            );
+        }
+    }
+
+    /**
+     * roster-S52 recall fixture: a TEMPLATE group — $count files whose
+     * blanked streams are one identical template of $len position-unique
+     * punct tokens ('q' + offset: every window digest lives at exactly one
+     * offset per file, so each pair shares len-n keys, every anchor sits
+     * at shift 0, and each key's df is the group size).
+     *
+     * @return list<TextFileTokens>
+     */
+    private function templateGroup(int $count, int $len, string $tag): array
+    {
+        $profile = LangProfiles::profileFor('x.js');
+        $this->assertNotNull($profile, 'fixture premise: .js has a profile');
+        $tokens = $this->positionedTokens(array_map(static fn (int $p): string => 'q' . $p, range(0, $len - 1)));
+        $files  = [];
+        for ($f = 0; $f < $count; $f++) {
+            $files[] = new TextFileTokens(sprintf('/tmp/%s%02d.js', $tag, $f), $profile, $tokens);
+        }
+        return $files;
+    }
+
+    /**
+     * roster-S52 fixture: $buckets exact-window stub buckets (the
+     * stubBuckets() stream construction, one distinct punct key per
+     * bucket at df=64) without the twin pair, for the caps-interplay pin.
+     *
+     * @return list<TextFileTokens>
+     */
+    private function bucketCrowd(int $buckets): array
+    {
+        $alpha = ['!', '#', '%', '&', '(', ')', '+', ',', '.', ':', ';', '=', '?', '@',
+                  '[', ']', '{', '}', '~', '^', '|', '<', '>', '-'];
+        $profile = LangProfiles::profileFor('x.js');
+        $this->assertNotNull($profile, 'fixture premise: .js has a profile');
+        $files = [];
+        for ($b = 0; $b < $buckets; $b++) {
+            $tokens = array_map(
+                static fn (string $tok): TextToken => new TextToken(TextToken::KIND_PUNCT, $tok, 1, 0, 1, $tok),
+                [$alpha[intdiv($b, 24)], $alpha[$b % 24], '.', '-', '='],
+            );
+            for ($f = 0; $f < 64; $f++) {
+                $files[] = new TextFileTokens(sprintf('/tmp/c%03d_%02d.js', $b, $f), $profile, $tokens);
+            }
+        }
+        return $files;
+    }
+
+    public function testEightMemberTemplateGroupPairsExhaustively(): void
+    {
+        // Acceptance-3 recall spot, small side of the boundary: a group
+        // under BOTH spread caps (df=8 ≤ 40; 40 shared keys ≤ 40) pairs
+        // exactly as the pre-S52 exhaustive walk did — every member
+        // present, the full 0:44 agreement on every file, and a silent
+        // notes(): below the caps no channel may fire, and a spread note
+        // here would be the sampler claiming work it never did.
+        $harvester = new TextRunHarvester();
+        $map       = $this->runMap($harvester->harvest($this->templateGroup(8, 44, 't8')));
+        $this->assertCount(8, $map);
+        foreach ($map as $name => $list) {
+            $this->assertSame(['0:44'], $list, $name);
+        }
+        $this->assertSame([], $harvester->notes());
+    }
+
+    public function testSixtyFourMemberGroupFormsSpreadPairsCoveringCrossRunAnchors(): void
+    {
+        // Acceptance-3 recall spot, big side of the interplay: the group
+        // crosses the df spread cap, so its clique is the sampled 40 ranks
+        // — the finding's point stands as the pin's shape: THE GROUP FORMS
+        // PAIRS, not zero pairs, and the 40 evenly-spaced seeds of its 116
+        // shared keys (gaps ≤ 3 windows on 116) extend the WHOLE 120-token
+        // agreement on every sampled file — spread seeding costs the
+        // crowd's tail files, never the run itself. Both note channels
+        // fire at once in the fixed harvest-end order: 116 keys file-
+        // subsampled (df=64 each), 780 pairs seed-subsampled (116 > 40).
+        // The subsample rides the RANK-ordered file list, so reversing
+        // the input list (roster-S50's probe direction) re-derives the
+        // identical clique and story.
+        $harvester = new TextRunHarvester();
+        $map       = $this->runMap($harvester->harvest($this->templateGroup(64, 120, 't6')));
+        $this->assertCount(40, $map);
+        foreach ($map as $name => $list) {
+            $this->assertSame(['0:120'], $list, $name);
+        }
+        $this->assertSame([$this->dfSpreadNote(116), $this->seedSpreadNote(780)], $harvester->notes());
+
+        $rev = array_reverse($this->templateGroup(64, 120, 't6'));
+        $h2  = new TextRunHarvester();
+        $this->assertSame($map, $this->runMap($h2->harvest($rev)), 'the rank-ordered subsample is swap-invariant (S50 law, S52 dimension)');
+        $this->assertSame([$this->dfSpreadNote(116), $this->seedSpreadNote(780)], $h2->notes());
+    }
+
+    public function testAlignedTemplateSeedsWalkTheRunOncePerPair(): void
+    {
+        // Leg 2, the seen-anchor census the mutation demands: aligned twins
+        // across a 44-token run — 40 exhaustive seeds, one anchor each, ALL
+        // at shift 0 inside the same maximal agreement. With the seen set
+        // the pair spends ONE walk (~41 comparisons) and 39 free skips; the
+        // 1,000-comparison budget seam therefore never fires. Delete the
+        // seen-anchor check and all 40 anchors walk (~1,640 comparisons):
+        // the budget trips mid-sweep and its note reddens this pin — the
+        // finding's re-extension work, made observable. Run output is
+        // identical either way by construction (the merge always proved the
+        // repeats redundant); what is pinned is that the fix stopped
+        // PAYING for them.
+        $h   = new TextRunHarvester(5, 1000);
+        $map = $this->runMap($h->harvest($this->templateGroup(2, 44, 't2')));
+        $this->assertSame(['t200.js' => ['0:44'], 't201.js' => ['0:44']], $map);
+        $this->assertSame([], $h->notes(), '40 aligned seeds, one walk: the run is seen work after the first anchor');
+    }
+
+    public function testWorkBudgetTripsHonestNoteAndKeepsReachedRuns(): void
+    {
+        // The budget half of leg 2 — the shape the seen set CANNOT bound:
+        // one 20,000-token punct mass, a single window key at thousands of
+        // positions, every anchor on a DIFFERENT diagonal (distinct shifts,
+        // genuinely different walks). This is why the finding insists a
+        // WORK cap exists where no input-size guard binds. With the seam
+        // the sweep spends ~20k comparisons per diagonal and stops after
+        // ~26 of them: the pair halts, says so once, and keeps the
+        // agreement already recorded — degrade-with-note, never silent,
+        // never discarding reached runs. (Default 50 M never fires this
+        // note on any shipped fixture: every other pin asserts note
+        // silence beside its runs, which is the no-trip census.)
+        $profile = LangProfiles::profileFor('x.js');
+        $this->assertNotNull($profile, 'fixture premise: .js has a profile');
+        $tokens = $this->positionedTokens(array_fill(0, 20_000, '@'));
+        $files  = [
+            new TextFileTokens('/tmp/wa.js', $profile, $tokens),
+            new TextFileTokens('/tmp/wb.js', $profile, $tokens),
+        ];
+        $h   = new TextRunHarvester(5, 500_000);
+        $map = $this->runMap($h->harvest($files));
+        $this->assertSame(['wa.js' => ['0:20000'], 'wb.js' => ['0:20000']], $map, 'the reached agreement survives the trip');
+        $this->assertSame([$this->workNote(500_000, 1)], $h->notes());
+    }
+
+    public function testPairCapStillEvictsBeyondTheSpreadCaps(): void
+    {
+        // MAX_PAIRS's firing surface stays observable after the spread cap
+        // shrank each key's pair demand from C(64,2)=2,016 to C(40,2)=780:
+        // 258 buckets still demand 258 × 780 = 201,240 — past 200,000 — so
+        // the eviction note keeps its exact pre-fix text (byte-identical:
+        // pair-cap semantics UNCHANGED by this step) and the df-spread
+        // census pins the interplay — pass A had visited 257 keys (256
+        // whole buckets, then the 200,001st new-pair attempt mid-bucket)
+        // when the cap broke the stream, and pass B mirrored the break
+        // without touching a count.
+        $harvester = new TextRunHarvester();
+        $harvester->harvest($this->bucketCrowd(258));
+        $this->assertSame([self::CAP_NOTE, $this->dfSpreadNote(257)], $harvester->notes());
     }
 }
