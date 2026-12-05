@@ -892,19 +892,32 @@ final class PreprocessStage implements CooperativeStageInterface
      */
     private static function assignCanonicalIds(array $blocks): array
     {
-        usort($blocks, static fn (Block $a, Block $b): int => [
-            $a->file, $a->range->start, $a->range->end, $a->kind,
-            $a->namespace ?? '', $a->class ?? '', $a->name ?? '', $a->structuralHash,
-        ] <=> [
-            $b->file, $b->range->start, $b->range->end, $b->kind,
-            $b->namespace ?? '', $b->class ?? '', $b->name ?? '', $b->structuralHash,
-        ]);
+        // shell-S26 (php-dup-finder-shell-027): Schwartzian transform —
+        // decorate each block with its eight-key tuple ONCE, sort the
+        // pairs, then undecorate. The old comparator rebuilt two
+        // 8-element arrays per comparison (O(n log n) pair-mints); the
+        // decorated tuple holds exactly the same values in the same
+        // shape, so `$x[0] <=> $y[0]` returns what the inline pair
+        // comparison returned: byte-identical ordering, and the stable
+        // usort (PHP >= 8.0) still keeps ARRIVAL order for full ties.
+        /** @var list<array{0: array<int|string>, 1: Block}> $decorated */
+        $decorated = [];
+        foreach ($blocks as $b) {
+            $decorated[] = [[
+                $b->file, $b->range->start, $b->range->end, $b->kind,
+                $b->namespace ?? '', $b->class ?? '', $b->name ?? '', $b->structuralHash,
+            ], $b];
+        }
+        usort($decorated, static fn (array $x, array $y): int => $x[0] <=> $y[0]);
+
         /** @var array<string,int> $rankByPrefix next free rank within each hash8 prefix family */
         $rankByPrefix = [];
         /** @var array<string,true> $mintedIds every id minted this call (once-064 emit guard) */
         $mintedIds = [];
         $collisionUid = 0;
-        foreach ($blocks as $b) {
+        /** @var list<Block> $sorted */
+        $sorted = [];
+        foreach ($decorated as [, $b]) {
             $prefix = substr($b->structuralHash, 0, 8);
             $ranked = $prefix . '_' . ($rankByPrefix[$prefix] = ($rankByPrefix[$prefix] ?? -1) + 1);
             // once-064 (DET-03): structural distinctness at the eight-key
@@ -913,8 +926,9 @@ final class PreprocessStage implements CooperativeStageInterface
             // input; see the method docblock.
             $b->id = isset($mintedIds[$ranked]) ? $ranked . '_u' . ++$collisionUid : $ranked;
             $mintedIds[$b->id] = true;
+            $sorted[] = $b;
         }
-        return $blocks;
+        return $sorted;
     }
 
     /**
