@@ -881,7 +881,7 @@ The playground front-end is **not built**, and today's back-end cannot
 serve its paste story: `phpdup serve` accepts only on-disk `paths`
 under a fixed `--serve-root` — there is no paste/upload endpoint, and
 the planned input route (finding once-088) is an open design decision,
-not shipped behaviour. See `docs/PLAYGROUND.md` for the full honest
+not shipped behavior. See `docs/PLAYGROUND.md` for the full honest
 status. What the contract *does* support today: a front-end pointing
 users at files inside a hosted serve-root tree can submit `POST /jobs`
 and render the polled JSON in the browser — and because

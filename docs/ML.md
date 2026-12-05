@@ -26,7 +26,7 @@ Content-Type: application/json
 { "safety": 0.71, "anomaly": 0.12 }
 ```
 
-The `cluster_id` above is real output, not a placeholder: analysing a
+The `cluster_id` above is real output, not a placeholder: analyzing a
 two-file near-clone fixture emits exactly this id at JSON schema 1.6.
 Cluster ids are content-derived — `Phpdup\Reporting\FindingId` builds
 them as `F` + the first 16 hex digits of a sha256 over the cluster's

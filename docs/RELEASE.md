@@ -368,7 +368,7 @@ target policy now matches that truth instead of pretending otherwise:
   swap, no residue.
 - **Unparseable versions never fabricate a verdict.** The gate compares
   `version_compare` cores only when both sides parse (`v` prefix optional,
-  pre-release suffix honoured: `1.0.0-RC1` sorts before `1.0.0`). Plain
+  pre-release suffix honored: `1.0.0-RC1` sorts before `1.0.0`). Plain
   `version_compare('unknown', …)` returns `-1`, so feeding the
   tag-missing placeholder straight in would call every release-less reply
   a phantom downgrade; instead it stays uncomparable and the

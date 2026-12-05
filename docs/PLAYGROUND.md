@@ -1,10 +1,10 @@
 # Web-based playground
 
 **Status: a design intention, not a product.** This file describes what
-a phpdup paste-and-analyse demo *would* look like. No front-end
+a phpdup paste-and-analyze demo *would* look like. No front-end
 exists, and the back-end today cannot serve the paste story — read the
 gap section first, before treating anything below as a description of
-shipped behaviour.
+shipped behavior.
 
 ## The gap today
 
@@ -42,7 +42,7 @@ promising one.
   the right — rendering the same JSON shape that powers
   `HtmlReporter`.
 - **Back-end** (shipped, but path-only): any deployment of
-  `phpdup serve` reachable from the front-end's origin can analyse
+  `phpdup serve` reachable from the front-end's origin can analyze
   files inside its serve-root today (`POST /analyze` synchronously;
   the async `POST /jobs` family needs the background worker, and `POST /jobs`
   answers the honest 503 without one, above); the missing piece is

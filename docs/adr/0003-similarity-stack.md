@@ -94,14 +94,14 @@ Before invoking APTED, two more cheap pre-filters trip:
    directly. Under `semantic` weights node costs span 0.5–2.0
    (scaled to integers ≥ 1 by the ×2 quantiser), so the count gate
    is a cheap conservative screen, not the exactness law for the
-   weighted lane — that role belongs to the banded DP normalising
+   weighted lane — that role belongs to the banded DP normalizing
    against the weighted worst-case cost of the trees themselves.
 2. **Shapelet sketch**: 64-bit (node-type, depth) histogram. Pairs
    with overlap < threshold/2 can't possibly be that similar →
    reject in ~10 ALU ops.
 
 These are gated to `threshold > 0` so exact-match callers
-(`threshold = 0`) see no behaviour change.
+(`threshold = 0`) see no behavior change.
 
 ## Tier-2 weighted costs
 
@@ -115,7 +115,7 @@ These are gated to `threshold > 0` so exact-match callers
 Costs are quantised to small integers (×2 scaler) so the DP stays
 int-only. The admitted model reaches BOTH engines: shell-S14 threaded
 the cost table into `PairScoreWorker`'s constructor, closing the
-window where the serial Clusterer honoured `--ted-weights` while the
+window where the serial Clusterer honored `--ted-weights` while the
 fork zone scored gate survivors on hardcoded defaults (the stale
 "mirrored byte-for-byte" promise in the serial loop's comment was
 corrected with it — once-028).

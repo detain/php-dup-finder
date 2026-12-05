@@ -119,7 +119,7 @@ Recorded here because the letter is silent:
 - Two new server classes (`ReportIndex`, `ToolServer`), one new
   constructor parameter (`$mcpTools`) on `Application`, one new
   flag (`--mcp`) on `serve`, one new route row in docs/SERVER.md and
-  docs/CLI.md. Existing request/response behaviour is untouched when
+  docs/CLI.md. Existing request/response behavior is untouched when
   the flag is off.
 - Bearer-token and origin-trust gates run **before** routing, so
   `/mcp` inherits the full existing security posture; the tool

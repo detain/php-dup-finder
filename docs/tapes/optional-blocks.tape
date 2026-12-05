@@ -12,7 +12,7 @@ Set PlaybackSpeed 1.0
 
 Hide
 Type "clear" Enter
-# VHS doesn't honour \" escapes inside double-quoted Type strings, so wrap the
+# VHS doesn't honor \" escapes inside double-quoted Type strings, so wrap the
 # whole shell command in single quotes and let the shell see the literal
 # double-quoted JSON keys.
 Type 'printf %s "{\"max_df\":0.5,\"min_block_size\":4,\"min_cluster_impact\":1}" > /tmp/phpdup.json'

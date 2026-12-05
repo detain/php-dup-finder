@@ -42,10 +42,10 @@ labelled pair:
   observable from outside the function (same table, same shape,
   same effect), differing only by library/extension/dialect.
 - **`partial`** — the two blocks share a meaningful subset of
-  their behaviour (one extra read, one extra branch) but diverge
+  their behavior (one extra read, one extra branch) but diverge
   in ways a refactor would not paper over.
 - **`unrelated`** — the two blocks share little observable
-  behaviour. Includes near-misses where one block touches the
+  behavior. Includes near-misses where one block touches the
   database and the other does not.
 
 ## Example pairs we want covered
@@ -85,4 +85,4 @@ from public ORMs and committed under `tests/Fixtures/ml-corpus/`
 Until the model is trained, `MlPairClient::score()` is fully
 optional: with no `ml_pair_url` configured (or the service
 unreachable), phpdup falls back to the AST-level scoring tiers
-without changing observable behaviour.
+without changing observable behavior.

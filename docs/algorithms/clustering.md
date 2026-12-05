@@ -220,7 +220,7 @@ splitting tightens that:
   accumulated by `Clusterer::cluster()` during the union-find edge walk,
   in O(edges) with an O(1) lookup at emission (`Clusterer.php:673-675`,
   `:743-765`); the old O(k²) all-member-pair rescan is gone.
-- **Residue handling** (the old-behaviour escape hatch): a ball below
+- **Residue handling** (the old-behavior escape hatch): a ball below
   `minSplitSize` dissolves into a residue pool. ≥ 2 residues form one
   cluster carrying that pre-split running-min similarity (`$legacyMinSim`);
   a lone straggler tethers to the group holding its strongest accepted

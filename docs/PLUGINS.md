@@ -26,7 +26,7 @@ behavior, pinned by `tests/Unit/Normalization/`):
 - **Once per node, in EVERY mode** — `strict`, `default` and `aggressive`
   all call `visit()`, each time AFTER that mode's built-in passes have run
   over the node: `strict` = identifier pass only; `default` = + literal and
-  named-argument canonicalisation; `aggressive` = + name and attribute
+  named-argument canonicalization; `aggressive` = + name and attribute
   passes. `$mode` names the built-in set the node was already put through —
   plugins self-gate on it (the docblock's law).
 - **Match/switch**: the fold replaces nodes in a later `leaveNode` pass, so

@@ -28,7 +28,7 @@
 > programmatic — reflection over `JsonSchemaSpec::summaryShape()` /
 > `configShape()` / `clusterShape()` and the `Config` ctor at this tip,
 > re-verified against a live 1.8 probe's bytes; no remembered key lists.)
-> (once-S168, 2026-12-04: the clusters[] table re-sorted to honour its own
+> (once-S168, 2026-12-04: the clusters[] table re-sorted to honor its own
 > "in emission order" header — the CONDITIONAL `class_shape` and `subsumes`
 > rows moved from their `JsonSchemaSpec` textual positions to their real
 > trailing spots after `placement`, the order `JsonReporter::clusterPayload()`
@@ -161,10 +161,10 @@ item-1.2 extraction posture.
 | `paths` | list&lt;string&gt; | `$paths` | original echo | The run's scan roots. The committed Goldens redact this key (absolute paths would bind the fixtures to a machine — `tests/Golden/GoldenTest.php`); the wire payload always carries it. |
 | `min_block_size` | int | `$minBlockSize` | original echo | Extraction floor (default 8). |
 | `normalization_mode` | string | `$normalizationMode` | original echo | `'strict'` \| `'default'` \| `'aggressive'`. |
-| `similarity_threshold` | float | `$similarityThreshold` | original echo | `Num::json`-normalised. |
-| `tree_threshold` | float | `$treeThreshold` | original echo | `Num::json`-normalised. |
+| `similarity_threshold` | float | `$similarityThreshold` | original echo | `Num::json`-normalized. |
+| `tree_threshold` | float | `$treeThreshold` | original echo | `Num::json`-normalized. |
 | `min_cluster_impact` | int | `$minClusterImpact` | original echo | Reporting impact floor. |
-| `max_hole_coverage` | float | `$maxHoleCoverage` | 1.8 (trailing) | `re_expressed` stance; default `1.0` = the rule never fires. `Num::json`-normalised (whole floats render as ints). |
+| `max_hole_coverage` | float | `$maxHoleCoverage` | 1.8 (trailing) | `re_expressed` stance; default `1.0` = the rule never fires. `Num::json`-normalized (whole floats render as ints). |
 | `score_mode` | string | `$scoreMode` | 1.8 (trailing) | `'global'` \| `'per-repo'` \| `'typed'` (item 5.1). |
 | `scope` | string | `$scope` | 1.8 (trailing) | Reported-cluster scope filter: `'all'` (default), `'single'`, `'multi'`, or any exact repo label. |
 | `window_oversized` | bool | `$windowOversized` | 1.8 (trailing) | Item-1.2 statement-window extraction posture (default `true`). |

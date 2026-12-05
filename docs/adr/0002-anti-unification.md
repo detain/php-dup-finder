@@ -113,7 +113,7 @@ The shipped caveats ride on this section (verified 2026-11):
   LCS promotes every unmatched template statement regardless of run
   length (php-dup-finder-once-078 DA-06; implement-vs-document is an
   open owner ruling). Until that lands, the documented default of 1
-  is also the only value whose behaviour the docs describe honestly.
+  is also the only value whose behavior the docs describe honestly.
 
 That's how phpdup's `optional-segments` pattern tag fires and how
 the suggested abstraction gets `bool $includeFooBar = false`
