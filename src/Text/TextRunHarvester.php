@@ -55,6 +55,18 @@ final class TextRunHarvester
     /** @param int<2, max> $n window width — the tier's configured ngram_size, one knob with the AST bags */
     public function __construct(private readonly int $n = 5)
     {
+        // roster-S47: the declared int<2, max> becomes an entry door, in the
+        // CliReporter promoted-validation idiom (Invalid <Class> <field>
+        // …). The refusal text is static on purpose: with @param int<2, max>
+        // the rejected branch is `never` to the analysers, so the bad value
+        // cannot be interpolated — the exact posture of the sibling mint
+        // NgramFingerprint::windows() (:241-245), whose <2-only guard this
+        // door mirrors at construction, before harvest allocates a window.
+        // Parity law: windows() carries no upper bound either; this leg is
+        // the <2 one only (open upper-bound question rides the report rows).
+        if ($n < 2) {
+            throw new \InvalidArgumentException('Invalid TextRunHarvester n (expected int<2, max>)');
+        }
     }
 
     /**

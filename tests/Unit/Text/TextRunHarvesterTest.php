@@ -191,4 +191,23 @@ final class TextRunHarvesterTest extends TestCase
         $b = $this->ft('b.js', 'one two');
         $this->assertSame([], (new TextRunHarvester())->harvest([$a, $b]));
     }
+
+    public function testConstructorRefusesWindowWidthBelowTwo(): void
+    {
+        // roster-S47: the int<2, max> declaration is enforced at the door —
+        // a 1-token window is the empty-key degeneracy, not a window. The
+        // refusal text is static by the same law as the sibling mint
+        // NgramFingerprint::windows(): @param int<2, max> narrows the
+        // rejected branch to `never`, so no analysable interpolation.
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid TextRunHarvester n (expected int<2, max>)');
+        new TextRunHarvester(1);
+    }
+
+    public function testConstructorAcceptsWindowWidthAtBoundaryTwo(): void
+    {
+        // Boundary exactness: the refusal binds at n === 1 only; the legal
+        // floor n === 2 must construct and run (a `$n <= 2` slip reddens here).
+        $this->assertSame([], (new TextRunHarvester(2))->harvest([]));
+    }
 }
