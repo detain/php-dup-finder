@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Tests\Unit\Ml;
 
 use Phpdup\Ml\LlmClient;
+use Phpdup\Ml\MlPairClient;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -76,17 +77,21 @@ final class LlmClientTest extends TestCase
 
         $this->client($transport)->annotateBatch([['finding_id' => 'F1']]);
         $this->assertSame('https://llm.example/v1/annotate', $seen[0][0], 'the batch rides the /annotate endpoint');
-        $this->assertSame(['Authorization: Bearer sekret'], $seen[0][1]);
+        // once-S82: the seam receives exactly what the real legs send,
+        // and that now starts with the stable transport identity — the
+        // bearer rides AFTER it, only when a token exists.
+        $identity = MlPairClient::transportHeaders('llm-audit');
+        $this->assertSame(array_merge($identity, ['Authorization: Bearer sekret']), $seen[0][1]);
 
         $seen = [];
         $noToken = new LlmClient('https://llm.example/v1', 'm1', null, false, 5, $transport);
         $noToken->annotateBatch([['finding_id' => 'F1']]);
-        $this->assertSame([], $seen[0][1], 'no credential configured => zero Authorization headers');
+        $this->assertSame($identity, $seen[0][1], 'no credential configured => identity header only, zero Authorization lines');
 
         $seen = [];
         $blank = new LlmClient('https://llm.example/v1', 'm1', '', false, 5, $transport);
         $blank->annotateBatch([['finding_id' => 'F1']]);
-        $this->assertSame([], $seen[0][1], 'a blank bearer is never sent (the client normalizes the ctor too, not just the env reader)');
+        $this->assertSame($identity, $seen[0][1], 'a blank bearer is never sent (the client normalizes the ctor too, not just the env reader) — and the identity leg rides regardless');
         $this->assertFalse($blank->hasToken());
     }
 

@@ -21,6 +21,10 @@ use Phpdup\Util\Http;
  *  - the auth token rides ONLY the PHPDUP_LLM_TOKEN env var — it never
  *    enters Config, a report, or any doc, because JsonReporter embeds
  *    the config section into shipped artifacts (secrets-in-artifact law);
+ *  - every outbound leg (curl and stream, and the injected transport
+ *    seam's header set) carries the shared transport identity, {@see
+ *    MlPairClient::transportHeaders()} with tier token 'llm-audit'
+ *    (once-S82) — a sidecar log match for phpdup's audit dials;
  *  - null-on-failure everywhere: a refused address, a dead endpoint, a
  *    torn connection or a non-conforming reply all collapse to null and
  *    the audit run ships UN-ANNOTATED with a note — judgment is an
@@ -267,7 +271,7 @@ final class LlmClient
         }
         $raw = $this->transport === null
             ? $this->post($path, $body)
-            : ($this->transport)(self::endpointUrl($this->baseUrl, $path), $body, $this->headerLines());
+            : ($this->transport)(self::endpointUrl($this->baseUrl, $path), $body, $this->wireHeaders());
         if ($raw === null || $raw === '') {
             return null;
         }
@@ -285,6 +289,24 @@ final class LlmClient
         }
 
         return $headers;
+    }
+
+    /**
+     * once-S82 (php-dup-finder-once-188): the FULL header set every
+     * outbound leg of this client sends — the stable transport
+     * identity first (the shared pair-door policy, {@see
+     * MlPairClient::transportHeaders()}, tier token 'llm-audit' so a
+     * sidecar access log distinguishes audit dials from pair scoring
+     * with one grep), then the optional bearer. One authority for all
+     * three doors: the curl leg, the stream leg, and the injected
+     * transport seam, which now receives exactly what the real legs
+     * would send.
+     *
+     * @return list<string>
+     */
+    private function wireHeaders(): array
+    {
+        return array_merge(MlPairClient::transportHeaders('llm-audit'), $this->headerLines());
     }
 
     private function post(string $path, string $body): ?string
@@ -329,7 +351,7 @@ final class LlmClient
             null,
             $this->timeoutSec,
             self::MAX_RESPONSE_BYTES,
-            $this->headerLines(),
+            $this->wireHeaders(),
         );
     }
 
@@ -347,7 +369,7 @@ final class LlmClient
             $body,
             $this->timeoutSec,
             self::MAX_RESPONSE_BYTES,
-            $this->headerLines(),
+            $this->wireHeaders(),
         );
     }
 

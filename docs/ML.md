@@ -130,6 +130,30 @@ predated the pair tier and contradicted itself; it is retired here.
 - **Response cap** (engine-S19b/engine-015): bodies larger than
   `MlClient::MAX_RESPONSE_BYTES` (1 MiB) are refused mid-transfer on
   both transports (write-callback abort / bounded read).
+- **Transport identity** (once-S82, php-dup-finder-once-188): every
+  outbound leg of the pair client (curl seam AND stream seam) and of
+  the LLM audit transport (both its legs and the header set it hands
+  its injected transport seam) sends a stable, versioned `User-Agent`
+  instead of the per-host transport defaults (`curl/8.x`, `PHP/8.x` —
+  which name the runtime, not the tool, and change with the machine):
+  `MlPairClient::transportHeaders()` yields
+  `User-Agent: phpdup/<Version::STRING> ml-pair`, and `LlmClient`
+  rides the same builder with tier token `llm-audit`. The
+  `<Version::STRING>` half is the one tag-bound identity constant the
+  report payloads, `--version`, and the self:update wire already
+  stamp (the version-parity CI job keeps it from drifting from the
+  release tag). **Sidecar-side log match:** one stable prefix finds
+  every phpdup dial in an access log (`phpdup/`), and the trailing
+  tier token separates the two clients — `ml-pair` dials
+  `/score-pair`/`/score-batch`, `llm-audit` dials `/annotate` and
+  `/themes`. The line REPLACES the transport default on both legs,
+  never duplicates it: a `User-Agent` entry in the curl request-header
+  block supersedes libcurl's own, and the stream wrapper self-inserts
+  its `User-Agent: PHP/x` only when the supplied headers carry none
+  (probe-verified: exactly one User-Agent line arrives). The cluster
+  tier `MlClient`'s `/score` dialer is deliberately outside this
+  policy for now (it is the unwired class of the once-S89 ledger
+  above — when its tier ships, it threads the same builder).
 - **Verdict fence** (engine-S20): every verdict number —
   `similarity`, `confidence`, `safety`, `anomaly`, named or positional
   — must clear `MlClient::coerceUnitFloat()`: numeric, finite, in
@@ -152,6 +176,7 @@ the bytes cannot drift:
 ```
 POST /score-pair
 Content-Type: application/json
+User-Agent: phpdup/<version> ml-pair
 
 {
   "feature_version":       1,

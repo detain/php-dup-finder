@@ -6,6 +6,7 @@ namespace Phpdup\Ml;
 use JsonException;
 use Phpdup\Extraction\Block;
 use Phpdup\Util\Http;
+use Phpdup\Util\Version;
 
 /**
  * HTTP client for an external **pair-similarity** ML scoring
@@ -30,6 +31,7 @@ use Phpdup\Util\Http;
  *
  *   POST /score-pair
  *   Content-Type: application/json
+ *   User-Agent: phpdup/<version> ml-pair
  *
  *   {
  *     "feature_version":       1,
@@ -48,6 +50,11 @@ use Phpdup\Util\Http;
  *
  *   200 OK
  *   { "similarity": 0.91, "confidence": 0.78 }
+ *
+ * Every leg also sends the transport identity header of {@see
+ * self::transportHeaders()} (once-S82) — a stable, versioned User-Agent
+ * in place of the per-host transport default, so sidecar logs can
+ * match phpdup traffic.
  *
  * /score-batch wraps one such vector per requested pair; see
  * {@see self::scoreBatch()} for its exact request/response shape.
@@ -522,6 +529,49 @@ final class MlPairClient implements PairScorer
     {
         return 'set the root config key ml_pair_allow_private to admit private-range '
             . 'sidecar addresses, or point ml_pair_url at a public address';
+    }
+
+    /**
+     * once-S82 (php-dup-finder-once-188): the ONE transport-identity
+     * policy this repo's ML-family clients ride — every outbound dial
+     * leg (this class's curl seam AND stream seam, and LlmClient's
+     * legs, which share the pair door) sends a stable, versioned
+     * User-Agent instead of the transports' per-host defaults
+     * (`curl/8.x` on the cURL leg, `PHP/8.x` on the stream wrapper),
+     * which name the runtime, not the tool, and change with the host.
+     *
+     * The value joins the single-source family UpdateCommand set for
+     * the self:update leg (once-S30, REL-11 half): product token
+     * `phpdup/` + {@see Version::STRING} — the one identity constant
+     * the version-parity CI job binds to the release tag — followed by
+     * the tier token, so a sidecar access log can tell pair scoring
+     * from audit annotation with one grep: match `phpdup/` for all
+     * phpdup traffic, `phpdup/<version> ml-pair` for this client's
+     * endpoints specifically (docs/ML.md, "Transport identity").
+     *
+     * The header rides as a plain request-header line so BOTH
+     * transports thread it unchanged: {@see Http::curlPostDetailed()}
+     * appends it to the CURLOPT_HTTPHEADER block (a User-Agent entry
+     * there replaces libcurl's own default), and {@see
+     * Http::streamPostDetailed()} appends it to the pin's header block
+     * (the wrapper sends its PHP-default UA only when the caller's
+     * headers carry none — probe-verified on 8.3: exactly one
+     * User-Agent line arrives).
+     *
+     * Deliberately a METHOD, not a constant: this class owns no
+     * constants at all (the engine-012/once-112 census in
+     * MlPairClientTest forbids minting one), and identity is policy,
+     * not payload.
+     *
+     * @param string $tier role token naming the dialling tier to the
+     *                     sidecar log ('ml-pair' for this client,
+     *                     'llm-audit' for {@see LlmClient})
+     *
+     * @return list<string> the request-header lines every leg sends
+     */
+    public static function transportHeaders(string $tier = 'ml-pair'): array
+    {
+        return ['User-Agent: phpdup/' . Version::STRING . ' ' . $tier];
     }
 
     /**
@@ -1172,7 +1222,18 @@ final class MlPairClient implements PairScorer
         // once-S45: the detailed leg — the body policy is identical to
         // the old ?string transport, but the 429/Retry-After shape the
         // sidecar actually sent survives the call for the backoff loop.
-        $result = Http::curlPostDetailed($url, $body, $pins, $ch, $this->timeoutSec, MlClient::MAX_RESPONSE_BYTES);
+        // once-S82: the last argument is the transport identity — the
+        // UA line rides CURLOPT_HTTPHEADER and replaces libcurl's
+        // host-default.
+        $result = Http::curlPostDetailed(
+            $url,
+            $body,
+            $pins,
+            $ch,
+            $this->timeoutSec,
+            MlClient::MAX_RESPONSE_BYTES,
+            self::transportHeaders(),
+        );
         $this->lastStatus        = $result['status'];
         $this->lastRetryAfterSec = $result['retryAfterSec'];
         return $result['body'];
@@ -1209,7 +1270,16 @@ final class MlPairClient implements PairScorer
         // once-S45: the detailed leg — a stream-leg 429 now carries its
         // status/hint up to the classifier and the worker instead of
         // collapsing into the old "silence up to now" residual.
-        $result = Http::streamPostDetailed($pin, $body, $this->timeoutSec, MlClient::MAX_RESPONSE_BYTES);
+        // once-S82: the last argument is the transport identity — the
+        // UA line appends to the pin's header block, and the wrapper
+        // sends its PHP-default UA only when none is supplied.
+        $result = Http::streamPostDetailed(
+            $pin,
+            $body,
+            $this->timeoutSec,
+            MlClient::MAX_RESPONSE_BYTES,
+            self::transportHeaders(),
+        );
         $this->lastStatus        = $result['status'];
         $this->lastRetryAfterSec = $result['retryAfterSec'];
         return $result['body'];
