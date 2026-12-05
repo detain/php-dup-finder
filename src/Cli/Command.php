@@ -2863,9 +2863,22 @@ HELP;
             return 2;
         }
 
+        // once-S53 (fixes once-122): ONE validator. The probe runs the SAME
+        // ConfigLoader::admit() pipeline the live load() drives — the S47
+        // admission door table, the flat-key coercion boundary and the Config
+        // construction cross-knob invariants — with the file-tree discovery leg
+        // suppressed (a schema/knob check must not walk scan roots) and the
+        // constructed Config discarded (nothing is executed). The bare-decode
+        // leg it replaces called validate() only, so it stamped "config OK"
+        // (exit 0) on files the live load refuses with exit 2 — e.g.
+        // {"helper_adoption":true} without idiom_mining, which the Config ctor
+        // rejects on every route (CLI, file, library, serve). The catch family
+        // mirrors admitAnalysis()'s load door (RuntimeException |
+        // InvalidArgumentException | TypeError) so a construction refusal
+        // surfaces as the documented friendly exit 2, never a raw trace.
         try {
-            $this->doorConfigLoader()->validate($payload, $configFile);
-        } catch (\RuntimeException $e) {
+            $this->doorConfigLoader()->admit($payload, source: $configFile, discoverPerDirectory: false);
+        } catch (\RuntimeException | \InvalidArgumentException | \TypeError $e) {
             $output->writeln('<error>phpdup: ' . $e->getMessage() . '</error>');
             return 2;
         }

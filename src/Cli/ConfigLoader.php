@@ -127,9 +127,6 @@ final class ConfigLoader
         array $profileOverrides = [],
     ): Config
     {
-        $this->skipNotes = [];
-        $this->loadNotes = [];
-        $base = Config::defaults($paths);
         $data = [];
 
         if ($configFile !== null) {
@@ -146,8 +143,52 @@ final class ConfigLoader
             if (is_string($payload)) {
                 throw new \RuntimeException("Config file {$payload}: $configFile");
             }
-            $this->validate($payload, $configFile);
             $data = $payload;
+        }
+
+        // once-S53 (fixes once-122): the WHOLE admission — door table,
+        // numeric coercion boundary and the Config construction invariants —
+        // lives in ONE entry point, admit(). load() drives it for a real run;
+        // the --validate-config probe drives the SAME method (with file-tree
+        // discovery suppressed) so the validator and the live loader can never
+        // answer differently for the same bytes. The old bare-decode leg ran
+        // only validate() and stamped "config OK" on files whose cross-knob
+        // Config invariants (helper_adoption/idiom_mining/call_sequence and the
+        // numeric-domain backstops) the live load refuses with exit 2.
+        return $this->admit($data, $overrides, $profileExclude, $profileOverrides, $paths, $configFile);
+    }
+
+    /**
+     * once-S53: the single config-assembly implementation. Runs the admission
+     * door table ({@see validate()}), the flat-key coercion boundary and the
+     * {@see Config} construction invariants — the exact pipeline load() uses,
+     * shared verbatim by the --validate-config probe so there is ONE validator.
+     *
+     * $discoverPerDirectory=false is the validation posture: a pure schema /
+     * cross-knob check must not walk the file tree for per-directory override
+     * candidates, yet every refusal the live load would raise (the Config ctor
+     * invariants included) is raised identically. load() always passes true.
+     *
+     * @param array<string,mixed> $data
+     * @param array<string,mixed> $overrides
+     * @param list<string>|null   $profileExclude
+     * @param array<string,mixed> $profileOverrides
+     * @param list<string>        $paths
+     */
+    public function admit(
+        array $data,
+        array $overrides = [],
+        ?array $profileExclude = null,
+        array $profileOverrides = [],
+        array $paths = [],
+        ?string $source = null,
+        bool $discoverPerDirectory = true,
+    ): Config {
+        $this->skipNotes = [];
+        $this->loadNotes = [];
+        $base = Config::defaults($paths);
+        if ($source !== null) {
+            $this->validate($data, $source);
         }
 
         $flatKeys = [
@@ -282,7 +323,7 @@ final class ConfigLoader
         // Append-legs are absent by construction: the exclude lists STACK
         // (item 5.2), nothing shadows there, and 'exclude' never enters
         // $profileOverrides at all (it rides $profileExclude).
-        if ($profileOverrides !== [] && $configFile !== null) {
+        if ($profileOverrides !== [] && $source !== null) {
             $shadowed = [];
             foreach (array_keys($profileOverrides) as $profileKey) {
                 $key = (string)$profileKey;
@@ -308,7 +349,7 @@ final class ConfigLoader
                 sort($shadowed);
                 $this->addLoadNote(sprintf(
                     'config file %s shadows profile value(s) %s — the profile is an intermediate tier below the config file',
-                    $configFile,
+                    $source,
                     implode(', ', $shadowed),
                 ));
             }
@@ -363,7 +404,7 @@ final class ConfigLoader
         if ($base->paths !== [] && $resolvedPaths !== $base->paths) {
             $this->addLoadNote(sprintf(
                 'config file %s replaces the scan roots (%s) with its own paths (%s)',
-                $configFile ?? 'phpdup.json',
+                $source ?? 'phpdup.json',
                 implode(', ', $base->paths),
                 implode(', ', $resolvedPaths)
             ));
@@ -423,7 +464,9 @@ final class ConfigLoader
             sort:                          $flat['sort'],
             tedWeights:                    $flat['ted_weights'],
             normalizationPlugins: $this->extractNormalizationPlugins($data),
-            perDirectoryOverrides: $this->discoverPerDirectoryOverrides($resolvedPaths, $resolvedExclude),
+            perDirectoryOverrides: $discoverPerDirectory
+                ? $this->discoverPerDirectoryOverrides($resolvedPaths, $resolvedExclude)
+                : [],
             dbAware: (bool)($overrides['db_aware'] ?? $data['db_aware'] ?? $base->dbAware),
             trinityCollapse: (bool)($overrides['trinity_collapse'] ?? $data['trinity_collapse'] ?? $base->trinityCollapse),
             dbSymbolsMethods: $this->extractDbSymbols($data, $overrides, $profileOverrides, 'methods'),
