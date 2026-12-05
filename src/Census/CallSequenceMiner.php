@@ -245,7 +245,7 @@ final class CallSequenceMiner
         if ($n instanceof Node\Scalar\String_) {
             $token = self::clip($n->value);
             // The empty-string argument is a REAL data point ('' glue,
-            // '' regex replacement — CRITICAL-1's crash shape is plain
+            // '' regex replacement — the armed-run-aborting shape is plain
             // PHP, universal in real code), so it is spelled "''" —
             // its own source spelling — instead of minting a token the
             // census wire law rejects or dropping it to a hole and

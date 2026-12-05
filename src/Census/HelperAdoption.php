@@ -94,7 +94,7 @@ final class HelperAdoption
         }
         unset($members);
 
-        // Item 3.2 follow-on (MINE-E): the caller half of the doc's
+        // Item 3.2 follow-on: the caller half of the doc's
         // "6 callers, 9 inline re-implementations" rides the 3.5 census
         // when — and only when — the run armed call_sequence too. Null
         // is preserved into the rows (honest absence, never a 0-lie).

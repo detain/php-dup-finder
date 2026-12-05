@@ -251,7 +251,7 @@ final class CallSequenceCensus
             }
             $tokens = [];
             foreach ($argRow as $token) {
-                // Wire-format guard (CRITICAL-1 era): an EMPTY token is
+                // Wire-format guard: an EMPTY token is
                 // a producer bug, never data — the miner spells real
                 // empty-string arguments as "''" so legitimate shapes
                 // flow through and this refusal stays meaningful.

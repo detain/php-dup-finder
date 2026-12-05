@@ -502,7 +502,7 @@ final class SubtreeCensus
      * scalar; the second pairs it into the capped list. One-site hashes
      * never grow a locations array.
      *
-     * Canonicalisation (r1-M1): the pair materialises sorted, and
+     * Canonicalisation: the pair materialises sorted, and
      * later sightings insert sorted with the highest key evicted over
      * the cap — the surviving sample set (and its rendered order)
      * cannot depend on ingest order. The sort is the one canonical

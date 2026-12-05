@@ -13,7 +13,8 @@ namespace Phpdup\Census;
  * locations at all (the per-hash pending slot exists only long enough
  * to pair with a second sighting); hashes seen >= 2 times carry up to
  * `sampleCap` 'file:line' samples in canonical ascending order — the
- * survivor set is invariant under ingest order (r1-M1).
+ * survivor set is invariant under ingest order (SubtreeCensusTest
+ * ingests the same corpus permuted and pins byte-identical rows).
  */
 final class IdiomRow
 {
