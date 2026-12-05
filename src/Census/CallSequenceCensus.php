@@ -102,6 +102,22 @@ final class CallSequenceCensus
 
     private int $sitesTotal = 0;
 
+    // ---- roster-S14 ingest-version memo (verbatim sibling of the
+    // SubtreeCensus shape; the idiom roster-S13 copies for
+    // LiteralCensus::families()) --------------------------------------
+    private int $ingestVersion = 0;
+
+    /** @var list<CallProtocolRow> rows() memo (valid only while $rowsVersion === $ingestVersion) */
+    private array $rowsMemo = [];
+    private int $rowsVersion = -1;
+
+    /** @var list<CallProtocolRow> maximalRows() memo (same guard, own slot) */
+    private array $maximalMemo = [];
+    private int $maximalVersion = -1;
+
+    /** Seam gauge for the roster-S14 pins — see rowsConstructed(). */
+    private int $rowsConstructed = 0;
+
     public function __construct(public readonly int $sampleCap = self::DEFAULT_SAMPLE_CAP)
     {
         if ($sampleCap < 1) {
@@ -127,6 +143,13 @@ final class CallSequenceCensus
      */
     public function recordFile(string $file, array $records): void
     {
+        // roster-S14: bump BEFORE any mutation (a malformed record
+        // deep in the list leaves earlier records already applied —
+        // partial ingest must invalidate the memo on every path).
+        // recordFileJson() delegates here, so the two public ingest
+        // doors share the one bump; noteName/noteLocation/insertSample
+        // are private and run only inside this flow.
+        $this->ingestVersion++;
         foreach ($records as $record) {
             $this->recordList($file, $record);
         }
@@ -301,26 +324,29 @@ final class CallSequenceCensus
      * All protocol rows (suppression NOT applied — the raw census a
      * consumer may filter by its own thresholds), deterministic order.
      *
+     * roster-S14: memoised per instance behind the ingest-version guard
+     * — one CallProtocolRow construction set per version; the
+     * MIN_SITES filter already ran before construction inside the
+     * shared build loop.
+     *
      * @return list<CallProtocolRow>
      */
     public function rows(): array
     {
+        if ($this->rowsVersion === $this->ingestVersion) {
+            return $this->rowsMemo;
+        }
         $rows = [];
         foreach ($this->byKey as $key => $b) {
             if ($b['sites'] < self::MIN_SITES) {
                 continue;
             }
-            $rows[] = new CallProtocolRow(
-                names:     $b['names'],
-                length:    $b['length'],
-                sites:     $b['sites'],
-                files:     count($this->filesByKey[$key]),
-                locations: $this->sampleLocations($key),
-                argDiff:   $this->argDiffFor($key),
-            );
+            $rows[] = $this->buildRow($key, $b);
         }
         usort($rows, static fn(CallProtocolRow $a, CallProtocolRow $b): int =>
             [$b->sites, $b->files, $a->names] <=> [$a->sites, $a->files, $b->names]);
+        $this->rowsMemo    = $rows;
+        $this->rowsVersion = $this->ingestVersion;
         return $rows;
     }
 
@@ -331,10 +357,20 @@ final class CallSequenceCensus
      * frequent; chains fall out with no recursion, no order
      * dependence — shared rule, same as idioms).
      *
+     * roster-S14: both filters (MIN_SITES and the keep-set) run BEFORE
+     * construction, so dropped windows never pay sampleLocations() or
+     * argDiffFor(); the survivor list is memoised in its own slot. The
+     * comparator is a total order (sites desc, files desc, names asc —
+     * keys unique), so sorting the kept subset equals the old
+     * filter-after-rows() list: output byte-identical.
+     *
      * @return list<CallProtocolRow>
      */
     public function maximalRows(): array
     {
+        if ($this->maximalVersion === $this->ingestVersion) {
+            return $this->maximalMemo;
+        }
         $support = [];
         foreach ($this->byKey as $key => $b) {
             $support[$key] = $b['sites'];
@@ -342,12 +378,50 @@ final class CallSequenceCensus
         $keep = array_flip(NestedFamilySuppression::keepMaximal($support, $this->edges));
 
         $rows = [];
-        foreach ($this->rows() as $row) {
-            if (isset($keep[implode("\0", $row->names)])) {
-                $rows[] = $row;
+        foreach ($this->byKey as $key => $b) {
+            if ($b['sites'] < self::MIN_SITES || !isset($keep[$key])) {
+                continue;
             }
+            $rows[] = $this->buildRow($key, $b);
         }
+        usort($rows, static fn(CallProtocolRow $a, CallProtocolRow $b): int =>
+            [$b->sites, $b->files, $a->names] <=> [$a->sites, $a->files, $b->names]);
+        $this->maximalMemo    = $rows;
+        $this->maximalVersion = $this->ingestVersion;
         return $rows;
+    }
+
+    /**
+     * Cumulative CallProtocolRow constructions by rows()/maximalRows()
+     * on THIS instance (roster-S14 seam gauge, per-instance — no
+     * static): the memo pins assert it stays flat across re-calls at
+     * one version, the suppression pin asserts a maximalRows() pass on
+     * a fresh instance constructs exactly count(keep) rows (dropped
+     * windows never reach the arg/location legs).
+     */
+    public function rowsConstructed(): int
+    {
+        return $this->rowsConstructed;
+    }
+
+    /**
+     * One CallProtocolRow from the counters of a window key (shared by
+     * both read lanes so their field arithmetic stays a single
+     * definition).
+     *
+     * @param array{names: list<string>, length: int, sites: int} $b
+     */
+    private function buildRow(string $key, array $b): CallProtocolRow
+    {
+        $this->rowsConstructed++;
+        return new CallProtocolRow(
+            names:     $b['names'],
+            length:    $b['length'],
+            sites:     $b['sites'],
+            files:     count($this->filesByKey[$key]),
+            locations: $this->sampleLocations($key),
+            argDiff:   $this->argDiffFor($key),
+        );
     }
 
     /**

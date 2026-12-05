@@ -42,7 +42,8 @@ use Phpdup\Util\ControlText;
  * FindingId-law tie-break — and with the canonicalised sample lists
  * this means two runs over permuted file order render byte-identical
  * tables: row order, counters AND the per-hash location lists
- * (rows() and, through it, maximalRows()).
+ * (rows() and maximalRows() — each memoised per instance behind the
+ * roster-S14 ingest-version guard, so a full run builds once).
  */
 final class SubtreeCensus
 {
@@ -91,6 +92,27 @@ final class SubtreeCensus
 
     private int $sitesTotal = 0;
 
+    // ---- roster-S14 ingest-version memo ---------------------------------
+    // The one version-guard shape (also adopted verbatim by
+    // CallSequenceCensus, and the idiom roster-S13 copies for
+    // LiteralCensus::families()): a private int bumped FIRST in every
+    // ingest writer, plus one (version, list) memo slot per derived
+    // view. A version EQUALITY hit reuses the list; anything else
+    // rebuilds. No process-wide static — all fields are per instance.
+
+    private int $ingestVersion = 0;
+
+    /** @var list<IdiomRow> rows() memo (valid only while $rowsVersion === $ingestVersion) */
+    private array $rowsMemo = [];
+    private int $rowsVersion = -1;
+
+    /** @var list<IdiomRow> maximalRows() memo (same guard, own slot) */
+    private array $maximalMemo = [];
+    private int $maximalVersion = -1;
+
+    /** Seam gauge for the roster-S14 pins — see rowsConstructed(). */
+    private int $rowsConstructed = 0;
+
     public function __construct(public readonly int $sampleCap = self::DEFAULT_SAMPLE_CAP)
     {
         if ($sampleCap < 1) {
@@ -116,6 +138,12 @@ final class SubtreeCensus
      */
     public function recordFile(string $file, array $payload): void
     {
+        // roster-S14: bump BEFORE any mutation, not after the loops — a
+        // malformed row deep in the payload leaves earlier rows already
+        // applied (partial ingest), so a memo built before this call is
+        // stale on every path, thrown or not. The row-validation throws
+        // below therefore never unseat the guard.
+        $this->ingestVersion++;
         $sites = $payload['sites'] ?? [];
         $edges = $payload['edges'] ?? [];
         if (!is_array($sites) || !is_array($edges)) {
@@ -268,31 +296,27 @@ final class SubtreeCensus
      * All rows, deterministic order, suppression NOT applied (the raw
      * census a consumer may filter by its own thresholds).
      *
+     * roster-S14: memoised per instance behind the ingest-version guard
+     * — a stable census re-answers from the memo (one IdiomRow
+     * construction set per version), and any recordFile() bumps the
+     * version so the next read rebuilds.
+     *
      * @return list<IdiomRow>
      */
     public function rows(): array
     {
+        if ($this->rowsVersion === $this->ingestVersion) {
+            return $this->rowsMemo;
+        }
         $rows = [];
         foreach ($this->byExact as $exact => $b) {
-            $rows[] = new IdiomRow(
-                exactHash:    $exact,
-                abstractHash: $b['abstract'],
-                nodes:        $b['nodes'],
-                rootType:     self::modeType($b['rootTypes']),
-                sites:        $b['sites'],
-                files:        count($this->filesByExact[$exact]),
-                // Materialise the pending pair-or-scalar once the hash
-                // has proven multi-site: >=2 sites with only one sample
-                // line still shows its one honest location.
-                locations:    $this->locations[$exact]
-                    ?? ($b['sites'] >= 2 && $this->pending[$exact] !== null
-                        ? [$this->pending[$exact]]
-                        : []),
-            );
+            $rows[] = $this->buildRow($exact, $b);
         }
         usort($rows, static fn(IdiomRow $a, IdiomRow $b): int =>
             [$b->sites, $b->files, $a->exactHash] <=> [$a->sites, $a->files, $b->exactHash]
             ?: ($a->exactHash <=> $b->exactHash));
+        $this->rowsMemo    = $rows;
+        $this->rowsVersion = $this->ingestVersion;
         return $rows;
     }
 
@@ -301,10 +325,21 @@ final class SubtreeCensus
      * census the reporting lane ranks. (Same shared rule 6.3/7.2c
      * consume; support comparison uses the raw sites counter.)
      *
+     * roster-S14: the keep-set is computed BEFORE any row is built, so
+     * suppressed hashes never construct an IdiomRow (their metadata,
+     * file sets and location lists are read only for surviving keys);
+     * the survivor list is memoised in its own slot. The comparator is
+     * a total order (sites desc, files desc, hash asc — keys unique),
+     * so sorting the kept subset yields the same list the old
+     * filter-after-rows() shape produced: output byte-identical.
+     *
      * @return list<IdiomRow>
      */
     public function maximalRows(): array
     {
+        if ($this->maximalVersion === $this->ingestVersion) {
+            return $this->maximalMemo;
+        }
         $support = [];
         foreach ($this->byExact as $exact => $b) {
             $support[$exact] = $b['sites'];
@@ -313,12 +348,56 @@ final class SubtreeCensus
         $kept = array_flip($keep);
 
         $rows = [];
-        foreach ($this->rows() as $row) {
-            if (isset($kept[$row->exactHash])) {
-                $rows[] = $row;
+        foreach ($this->byExact as $exact => $b) {
+            if (!isset($kept[$exact])) {
+                continue;
             }
+            $rows[] = $this->buildRow($exact, $b);
         }
+        usort($rows, static fn(IdiomRow $a, IdiomRow $b): int =>
+            [$b->sites, $b->files, $a->exactHash] <=> [$a->sites, $a->files, $b->exactHash]
+            ?: ($a->exactHash <=> $b->exactHash));
+        $this->maximalMemo    = $rows;
+        $this->maximalVersion = $this->ingestVersion;
         return $rows;
+    }
+
+    /**
+     * Cumulative IdiomRow constructions by rows()/maximalRows() on THIS
+     * instance (roster-S14 seam gauge, per-instance — no static): the
+     * memo pins assert it stays flat across re-calls at one version,
+     * the suppression pin asserts a maximalRows() pass on a fresh
+     * instance constructs exactly count(keep) rows.
+     */
+    public function rowsConstructed(): int
+    {
+        return $this->rowsConstructed;
+    }
+
+    /**
+     * One IdiomRow from the support fields of a hash (shared by both
+     * read lanes so their field arithmetic stays a single definition).
+     *
+     * @param array{abstract: string, nodes: int, sites: int, rootTypes: array<string,int>} $b
+     */
+    private function buildRow(string $exact, array $b): IdiomRow
+    {
+        $this->rowsConstructed++;
+        return new IdiomRow(
+            exactHash:    $exact,
+            abstractHash: $b['abstract'],
+            nodes:        $b['nodes'],
+            rootType:     self::modeType($b['rootTypes']),
+            sites:        $b['sites'],
+            files:        count($this->filesByExact[$exact]),
+            // Materialise the pending pair-or-scalar once the hash
+            // has proven multi-site: >=2 sites with only one sample
+            // line still shows its one honest location.
+            locations:    $this->locations[$exact]
+                ?? ($b['sites'] >= 2 && $this->pending[$exact] !== null
+                    ? [$this->pending[$exact]]
+                    : []),
+        );
     }
 
     /**
