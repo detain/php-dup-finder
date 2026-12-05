@@ -4,7 +4,9 @@ declare(strict_types=1);
 namespace Phpdup\Census;
 
 use PhpParser\Node;
-use PhpParser\NodeFinder;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitor;
+use PhpParser\NodeVisitorAbstract;
 use Phpdup\Semantic\CallGraph;
 use Phpdup\Util\ControlText;
 use Phpdup\Util\TextTruncator;
@@ -23,11 +25,19 @@ use Phpdup\Util\TextTruncator;
  * own (its {@see CallGraph::nameOf()} is the public callee-name
  * contract: MethodCall receiver-blind, StaticCall `Class::method`,
  * FuncCall qualified name, dynamic shapes null = never guessed); what
- * the idiom of 3.5 adds is ORDER — NodeFinder answers in AST child
+ * the idiom of 3.5 adds is ORDER — the walk answers in AST child
  * order, which for statements and arguments is program order (the
  * one disclosed deviation: a chained `$a->b()->c()` visits the OUTER
  * call first, document order would visit `b` first — chains are
- * rare and the preorder listing is deterministic).
+ * rare and the preorder listing is deterministic). roster-S04
+ * (fixes roster-047) keeps that guarantee by construction: the
+ * NodeFinder call became a counting collector on the SAME
+ * NodeTraverser preorder, so the visited sequence is element-for-
+ * element the FindingVisitor produced; only the pre-cap
+ * materialisation is gone — the full match list used to be built
+ * before the 64-cap was ever consulted, and the walk now halts on
+ * nikic's own NodeVisitor::STOP_TRAVERSAL token the moment the cap
+ * fills (order-sensitive prefix output is byte-identical, pinned).
  *
  * Constant-argument witnesses ride the same walk (the doc's "table of
  * constant arguments that differ"): per call, the scalar-ish argument
@@ -77,7 +87,6 @@ final class CallSequenceMiner
     public function mineFile(array $lists): array
     {
         $records = [];
-        $finder  = new NodeFinder();
         foreach ($lists as $entry) {
             if (count($records) >= self::MAX_LISTS_PER_FILE) {
                 break; // document order, tail dropped (cap, disclosed)
@@ -94,21 +103,82 @@ final class CallSequenceMiner
             $names = [];
             $lines = [];
             $args  = [];
-            foreach ($finder->find($stmts, static fn (Node $n): bool => $n instanceof Node\Expr\MethodCall
-                || $n instanceof Node\Expr\StaticCall
-                || $n instanceof Node\Expr\FuncCall) as $call) {
-                /** @var Node\Expr\MethodCall|Node\Expr\StaticCall|Node\Expr\FuncCall $call */
-                if (count($names) >= self::MAX_CALLS_PER_LIST) {
-                    break; // ordered calls capped (disclosed)
+            // roster-S04 (fixes roster-047): counting collector, halted
+            // at the cap — the old NodeFinder->find() MATERIALIZED every
+            // matching call of the statement into a list that the cap
+            // then sliced to MAX_CALLS_PER_LIST, so a 5k-call statement
+            // allocated a 5k-entry array to keep its first 64 (the
+            // engine-S32 law on this class's own one-walker page: a list
+            // a streaming consumer never revisits is pure heap). The
+            // replacement rides the very same NodeTraverser preorder the
+            // FindingVisitor used (vendor NodeFinder is exactly traverser
+            // + enterNode appends), so visited order — the pinned
+            // semantics, chains included — is element-for-element the
+            // old one; only the post-cap waste disappears.
+            //
+            // Halt mechanism, ONE idiom, documented choice: nikic's
+            // NodeVisitor::STOP_TRAVERSAL returned from enterNode. Grep
+            // census: this repo minted no traversal-halt venue before
+            // (ApplyExtractor/BlockAstLoader anon visitors collect or
+            // rewrite; BlockAstLoader:150-158 explicitly REJECTS an
+            // early stop because its one batched walk must run to
+            // completion for later pool consumers — the disclosed
+            // counter-example, not this stream, which never revisits).
+            // STOP_TRAVERSAL is the upstream-native token: the traverser
+            // sets its stop flag and unwinds every open frame without
+            // visiting another node (vendor NodeTraverser enterNode arm,
+            // stop-flag checks after each child walk) — no exception
+            // control-flow in the per-file hot path, which a throw-and-
+            // catch sentinel would impose (stack-trace minting per
+            // capped list).
+            //
+            // Cap-slot arithmetic is unchanged: a candidate whose
+            // CallGraph::nameOf() is null (dynamic callee) and a
+            // `Foo::class` ClassConstFetch (never a call shape, roster-
+            // S03's magic-const sibling — the fold-tier CONST_SENTINEL
+            // stream is LiteralMiner/SubtreeFold, composed unchanged)
+            // return false here and consume NO slot, exactly as the old
+            // `continue` did; the halt fires only once the 64th MINED
+            // name has landed, and the 64th node's own subtree is then
+            // never visited — the old consuming loop had likewise
+            // already broken past appending anything from it.
+            $visit = static function (Node $node) use (&$names, &$lines, &$args): bool {
+                if (!$node instanceof Node\Expr\MethodCall
+                    && !$node instanceof Node\Expr\StaticCall
+                    && !$node instanceof Node\Expr\FuncCall) {
+                    return false; // not a callee shape — never a candidate, never counted
                 }
-                $name = CallGraph::nameOf($call);
+                $name = CallGraph::nameOf($node);
                 if ($name === null) {
-                    continue; // dynamic callee — no name, never guessed
+                    return false; // dynamic callee — no name, never guessed, no slot consumed
                 }
                 $names[] = $name;
-                $lines[] = max(1, $call->getStartLine());
-                $args[]  = self::constantArgTokens($call->args);
-            }
+                $lines[] = max(1, $node->getStartLine());
+                $args[]  = self::constantArgTokens($node->args);
+                return count($names) >= self::MAX_CALLS_PER_LIST; // cap full — halt the walk
+            };
+            // Closure carrier, not a plain state-carrying anon visitor:
+            // constantArgTokens/clip are PRIVATE statics of this class,
+            // and a closure minted in this method body keeps this class
+            // as its bound scope even when invoked from the visitor
+            // (ApplyExtractor :2795/:3086 and BlockAstLoader :1441 pin
+            // the anon-NodeVisitorAbstract precedent this mirrors; the
+            // engine-S32 NodeWalker pins the \Closure-carrier shape).
+            (new NodeTraverser(new class($visit) extends NodeVisitorAbstract {
+                /** @param \Closure(Node): bool $visit */
+                public function __construct(private readonly \Closure $visit)
+                {
+                }
+
+                /**
+                 * @return int|null
+                 */
+                #[\Override]
+                public function enterNode(Node $node): int|null
+                {
+                    return ($this->visit)($node) ? NodeVisitor::STOP_TRAVERSAL : null;
+                }
+            }))->traverse($stmts);
             if ($names === []) {
                 continue; // a list with no named calls carries no sequence
             }

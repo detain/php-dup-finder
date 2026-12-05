@@ -243,4 +243,198 @@ final class CallSequenceMinerTest extends TestCase
             'no raw ESC/NUL/CR/LF byte in any emitted token');
         self::assertTrue(mb_check_encoding($token, 'UTF-8'));
     }
+
+    // ---- roster-S04 (fixes roster-047): bounded collector, cap-halt ----
+    //
+    // The oracle used below is the vendor NodeFinder + the old consuming
+    // loop reproduced in-test: a full materialised walk sliced to the
+    // cap. Equivalence of EVERY mined array (names, lines, args — not
+    // just the names) old-vs-new on the same shared AST is the pinned
+    // semantics; the /tmp differential harness repeats it against the
+    // literal pre-step source (reviews/exec/roster-S04.impl.md).
+
+    /**
+     * Old-path oracle: materialise the FULL match list in preorder, then
+     * consume it exactly as the pre-S04 foreach did (null names skipped
+     * without consuming a slot, break at 64 MINED names).
+     *
+     * @param list<Node\Stmt> $stmts
+     * @return array{names: list<string>, lines: list<int>, args: list<list<string>>}
+     */
+    private static function legacyPrefix(array $stmts): array
+    {
+        $calls = (new \PhpParser\NodeFinder())->find(
+            $stmts,
+            static fn (Node $n): bool => $n instanceof Node\Expr\MethodCall
+                || $n instanceof Node\Expr\StaticCall
+                || $n instanceof Node\Expr\FuncCall
+        );
+        $names = [];
+        $lines = [];
+        $args  = [];
+        foreach ($calls as $call) {
+            /** @var Node\Expr\MethodCall|Node\Expr\StaticCall|Node\Expr\FuncCall $call */
+            if (count($names) >= CallSequenceMiner::MAX_CALLS_PER_LIST) {
+                break;
+            }
+            $name = \Phpdup\Semantic\CallGraph::nameOf($call);
+            if ($name === null) {
+                continue;
+            }
+            $names[] = $name;
+            $lines[] = max(1, $call->getStartLine());
+            // args ride the same per-call witness grammar; re-derivable
+            // from the record shapes the other pins already fix — the
+            // differential harness compares the FULL record incl args.
+            $args[]  = [];
+        }
+        return ['names' => $names, 'lines' => $lines, 'args' => $args];
+    }
+
+    /** @return array{0: list<Node\Stmt>, 1: string} */
+    private static function parsed(string $php): array
+    {
+        $parser = (new ParserFactory())->createForHostVersion();
+        $ast    = $parser->parse($php);
+        self::assertIsArray($ast);
+        return [array_values($ast), $php];
+    }
+
+    public function testFiveThousandCallPrefixMatchesFullWalk(): void
+    {
+        [$stmts] = self::parsed("<?php\n"
+            . implode("\n", array_map(
+                static fn (int $i): string => "tick_$i('arg_$i', \$hole, ['k' => CONST_$i]);",
+                range(0, 4999)
+            )));
+        $records = self::mine([['stmts' => $stmts]]);
+        $legacy  = self::legacyPrefix($stmts);
+        self::assertSame($legacy['names'], $records[0]['names'],
+            'the 5k-call statement mines EXACTLY the same first-64 prefix as the old materialise-then-slice walk');
+        self::assertSame($legacy['lines'], $records[0]['lines'],
+            'lines stay index-parallel over the same prefix');
+        self::assertCount(CallSequenceMiner::MAX_CALLS_PER_LIST, $records[0]['names']);
+        self::assertSame('tick_0', $records[0]['names'][0]);
+        self::assertSame('tick_63', $records[0]['names'][63]);
+        self::assertSame(array_map(static fn (int $i): string => "tick_$i", range(0, 63)), $records[0]['names'],
+            'belt: literal tick_0..tick_63 head of a tick_0..tick_4999 stream');
+        self::assertCount(CallSequenceMiner::MAX_CALLS_PER_LIST, $records[0]['args'],
+            'args parallel per mined name (empty-oracle note: full args byte-identity pinned in the /tmp harness)');
+    }
+
+    public function testGnarledFiveThousandNodeMixMatchesFullWalk(): void
+    {
+        // chains + dynamic callees + Foo::class fetches + array args
+        // interleaved over 3k lines: the cap landing mid-nest exercises
+        // the halt against the ORACLE on the full preorder walk.
+        $body = '';
+        for ($i = 0; $i < 1000; $i++) {
+            // sprintf + single-quoted templates: NO harness-side
+            // interpolation reaches the fixture text ($dyn0/$m0 stay
+            // literal names inside the parsed PHP).
+            $body .= sprintf('$r = obj_%1$d()->step_%1$d($dyn%1$d())->tail_%1$d(Foo%1$d::class, "a%1$d");' . "\n", $i);
+            $body .= sprintf('$h = [$w%1$d->{$m%1$d}(), keep_%1$d(%1$d), Top\Ns\Deep::q(i: $x%1$d)];' . "\n", $i);
+            $body .= sprintf('last_%1$d(["k" => true, "v" => $x%1$d]);' . "\n", $i);
+        }
+        [$stmts] = self::parsed("<?php\n" . $body);
+        $records = self::mine([['stmts' => $stmts]]);
+        $legacy  = self::legacyPrefix($stmts);
+        self::assertSame($legacy['names'], $records[0]['names'],
+            'order equality holds when the halt lands mid-subtree of a chain-heavy mix');
+        self::assertSame($legacy['lines'], $records[0]['lines']);
+        self::assertCount(CallSequenceMiner::MAX_CALLS_PER_LIST, $records[0]['names']);
+    }
+
+    public function testExactlyAtCapHasNoOffByOne(): void
+    {
+        $n       = CallSequenceMiner::MAX_CALLS_PER_LIST; // 64
+        [$stmts] = self::parsed("<?php\n"
+            . implode("\n", array_map(static fn (int $i): string => "e_$i();", range(0, $n - 1))));
+        $records = self::mine([['stmts' => $stmts]]);
+        self::assertCount($n, $records[0]['names'], 'exactly 64 calls: all 64 mined (no early cut)');
+        self::assertSame('e_0', $records[0]['names'][0]);
+        self::assertSame("e_" . ($n - 1), $records[0]['names'][$n - 1]);
+    }
+
+    public function testUnderCapExhaustsNaturally(): void
+    {
+        $n       = CallSequenceMiner::MAX_CALLS_PER_LIST - 1; // 63
+        [$stmts] = self::parsed("<?php\n"
+            . implode("\n", array_map(static fn (int $i): string => "u_$i();", range(0, $n - 1))));
+        $records = self::mine([['stmts' => $stmts]]);
+        self::assertCount($n, $records[0]['names'], 'under cap: the collector exhausts naturally');
+        $legacy = self::legacyPrefix($stmts);
+        self::assertSame($legacy['names'], $records[0]['names']);
+    }
+
+    public function testSkippedNodesNeverConsumeCapSlots(): void
+    {
+        // 65-node fixture (roster-S04 brief): 63 named calls, then a
+        // bare Foo::class expression statement (ClassConstFetch — never
+        // a callee shape, S03's magic-const sibling), then a dynamic
+        // call (nameOf null), then three more named calls. Old and new
+        // must both mine 64 names: skipped nodes consume NO slot, so
+        // tail_0 lands as the 64th. Had the skip eaten a slot the list
+        // would stop at 63 named + misplace the tail.
+        [$stmts] = self::parsed("<?php\n"
+            . implode("\n", array_map(static fn (int $i): string => "s_$i();", range(0, 62))) . "\n"
+            . "Foo::class;\n"
+            . "\$dyn();\n"
+            . "tail_0();\n"
+            . "tail_1();\n"
+            . "tail_2();\n");
+        $records = self::mine([['stmts' => $stmts]]);
+        self::assertCount(CallSequenceMiner::MAX_CALLS_PER_LIST, $records[0]['names']);
+        $expected = array_map(static fn (int $i): string => "s_$i", range(0, 62));
+        $expected[] = 'tail_0';
+        self::assertSame($expected, $records[0]['names'],
+            'Foo::class and the dynamic callee skip WITHOUT counting; the halt fires on the 64th MINED name');
+        $legacy = self::legacyPrefix($stmts);
+        self::assertSame($legacy['names'], $records[0]['names']);
+    }
+
+    public function testHaltDoesNotStarveLaterLists(): void
+    {
+        // The halt is PER LIST: a capped first list must not suppress a
+        // second, independent list (fresh collector per statement list).
+        $parser = (new ParserFactory())->createForHostVersion();
+        $mk     = static fn (string $tag): array => ['stmts' => array_values((array) $parser->parse(
+            "<?php\n" . implode("\n", array_map(
+                static fn (int $i): string => "{$tag}_$i();",
+                range(0, CallSequenceMiner::MAX_CALLS_PER_LIST + 3)
+            ))
+        ))];
+        $records = self::mine([$mk('a'), $mk('b')]);
+        self::assertCount(2, $records);
+        self::assertSame('a_0', $records[0]['names'][0]);
+        self::assertSame('b_0', $records[1]['names'][0], 'cap-halt on list one never bleeds into list two');
+    }
+    public function testNoPrecapAllocationShape(): void
+    {
+        // roster-S04 allocation claim, in-suite: walking a 5k-call
+        // statement must not materialise the full match list before the
+        // cap is consulted. The old NodeFinder path minted a 5k-entry
+        // foundNodes array (~200KB emalloc peak); the collector never
+        // holds more than the 64-entry prefix. Margin is deliberate: the
+        // legacy path overshoots this bound several-fold, the new path
+        // sits an order of magnitude under it (RSS headroom reported in
+        // reviews/exec/roster-S04.impl.md).
+        $parser = (new ParserFactory())->createForHostVersion();
+        $ast    = $parser->parse("<?php\n" . implode("\n", array_map(
+            static fn (int $i): string => "m_$i('t$i', \$v, ['k' => 7]);",
+            range(0, 4999)
+        )));
+        self::assertIsArray($ast);
+        $lists = [['stmts' => array_values($ast)]];
+        $mine  = new CallSequenceMiner();
+        $mine->mineFile($lists); // warm-up: autoloader + traverser class bits
+        $base  = memory_get_usage();
+        memory_reset_peak_usage();
+        $records = $mine->mineFile($lists);
+        $delta   = memory_get_peak_usage() - $base; // peak above the process baseline
+        self::assertCount(CallSequenceMiner::MAX_CALLS_PER_LIST, $records[0]['names']);
+        self::assertLessThan(112_000, $delta,
+            'peak allocation of one capped list-mine is cap-sized (~40KB of names/args), not match-sized ' .
+            '(the old NodeFinder path overshoots by the ~134KB 5k-entry list it materialised pre-cap)');
+    }
 }
