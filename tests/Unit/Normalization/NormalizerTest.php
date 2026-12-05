@@ -706,6 +706,235 @@ final class NormalizerTest extends TestCase
         );
     }
 
+    // ---------------------------------------------------------------
+    // engine-S25 (engine-028): the user-variable guard set is collected
+    // FUSED into the copyNode clone walk (the standalone full-tree
+    // NodeFinder pass is gone), and the visitor's per-node
+    // property_exists probes ('args', 'attrGroups') are hoisted into
+    // per-class static bool maps. Both arms are behavior-preserving:
+    // the equality harness below pins the fused set against the old
+    // NodeFinder result on every seeded and fixture block.
+    // ---------------------------------------------------------------
+
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function varNameSeedProvider(): array
+    {
+        return [
+            'plain' => ['<?php function f($items) { $sum = 0; foreach ($items as $i) { $sum += $i; } return $sum; }'],
+            'this-and-peers' => ['<?php class A { public function m() { $x = $this->a + $other->b; return $x; } }'],
+            'dynamic-var-names' => ['<?php function f($name, $obj) { $$name = 1; ${$name} = 2; $obj->{$name}(); return $$name; }'],
+            'interpolation' => ['<?php function f($x, $y, $z) { return "a $x b {$y} c ${\'z\'} $x"; }'],
+            'closure-use-and-arrow' => ['<?php function f($x) { $c = function ($w) use ($x, &$y) { return $x + $w + $y; }; $g = fn($v) => $v + $x; return [$c, $g]; }'],
+            'destructuring' => ['<?php function f($arr) { [$a, $b] = $arr; [, $c] = $arr; list("k" => $d, $e) = $arr; $arr2 = [[1, $f], [2, $g]]; return [$a, $b, $c, $d, $e, $f, $g]; }'],
+            'loops-refs-catch' => ['<?php function f($xs, $n) { for ($i = 0; $i < $n; $i++) { $t = $i; } foreach ($xs as $k => &$v) { $v = $k; } try { $r = divide(); } catch (Exception $e) { $h = $e; } finally { $z = $i ?? null; } return [$t, $r, $h, $z]; }'],
+            'global-static' => ['<?php function f() { global $g1, $g2; static $s1; $g1 = $g2 + $s1; return $g1; }'],
+            'sentinel-spelled' => ['<?php function f($__V0, $x, $__V42) { $x = 1; $__V0 = $x + $__V42; $__V1 = (function () use ($__V0) { return $__V0; })(); return [$__V0, $__V1]; }'],
+            'named-args-and-attrs' => ['<?php class C { #[Route("/x", name: "n")] public function f($a, $b) { foo(named: $a, other: $b); C::go(x: $b, y: $a); return new self(p: $a, q: $b); } }'],
+            'match-switch' => ['<?php function f($x, $y) { $m = match ($x) { 1 => $y, default => $x }; switch ($x) { case $y: $z = 1; break; default: $z = 2; } return [$m, $z]; }'],
+            'assign-ref-incdec' => ['<?php function f($b, $c) { $a = &$b; $a += $c; $d = 0; $d++; ++$d; $e = $d-- - --$d; return [$a, $e]; }'],
+            'yield-lane' => ['<?php function g($xs) { foreach ($xs as $k => $v) { yield $k => $v; } yield from $inner; }'],
+            'null-safe-and-statics' => ['<?php function f($o) { $a = $o?->m($o->p); $b = Cls::go($a) ? $a : $o; return [$a, $b]; }'],
+        ];
+    }
+
+    /**
+     * The oracle is the pre-engine-S25 production walk, restated here in
+     * the test: NodeFinder over the same tree root the removed
+     * collectUserVariableNames() received, string names only. The fused
+     * side is deepClone()'s new by-reference sink. Order-insensitive key
+     * comparison — the copy walk enumerates properties, the traverser
+     * sub-nodes; both settle on the same set, and the set is what the
+     * sentinel guard consumes.
+     */
+    private function assertFusedCollectionEqualsOracle(string $code, string $label): void
+    {
+        $parser    = new AstParser();
+        $stmts     = $parser->parseCode($code);
+        $this->assertNotNull($stmts, "seed $label must parse");
+        $extractor = new BlockExtractor(minSize: 1);
+        $blocks    = $extractor->extract($label . '.php', $stmts);
+        $this->assertNotEmpty($blocks, "seed $label must produce at least one block");
+
+        foreach ($blocks as $index => $block) {
+            $fused = [];
+            Normalizer::deepClone($block->ast, $fused);
+
+            $oracle = [];
+            $finder = new \PhpParser\NodeFinder();
+            foreach ($finder->findInstanceOf([$block->ast], \PhpParser\Node\Expr\Variable::class) as $variable) {
+                $this->assertInstanceOf(\PhpParser\Node\Expr\Variable::class, $variable);
+                if (is_string($variable->name)) {
+                    $oracle[$variable->name] = true;
+                }
+            }
+
+            $fusedKeys  = array_keys($fused);
+            $oracleKeys = array_keys($oracle);
+            sort($fusedKeys);
+            sort($oracleKeys);
+            $this->assertSame(
+                $oracleKeys,
+                $fusedKeys,
+                sprintf('fused copyNode collection must equal the NodeFinder oracle (%s block #%d)', $label, $index),
+            );
+        }
+    }
+
+    /**
+     * @dataProvider varNameSeedProvider
+     */
+    public function testEngineS25FusedCloneCollectionEqualsNodeFinderOracle(string $code): void
+    {
+        $this->assertFusedCollectionEqualsOracle($code, 'seed');
+    }
+
+    public function testEngineS25FusedCloneCollectionEqualsOracleAcrossFixtureTree(): void
+    {
+        $root = realpath(__DIR__ . '/../../Fixtures');
+        $this->assertNotFalse($root, 'fixture tree must exist');
+        $files = [];
+        $it = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
+        foreach ($it as $file) {
+            $this->assertInstanceOf(\SplFileInfo::class, $file);
+            if ($file->isFile() && $file->getExtension() === 'php') {
+                $files[] = $file->getPathname();
+            }
+        }
+        sort($files);
+        $this->assertNotEmpty($files, 'fixture tree must carry php files');
+
+        $checkedFiles = 0;
+        foreach ($files as $path) {
+            $code = (string) file_get_contents($path);
+            $parser = new AstParser();
+            $stmts  = $parser->parseCode($code);
+            if ($stmts === null) {
+                continue; // intentionally-broken fixtures have no AST to compare
+            }
+            $this->assertFusedCollectionEqualsOracle($code, basename($path));
+            $checkedFiles++;
+        }
+        $this->assertGreaterThan(50, $checkedFiles, 'the bulk of the fixture tree must parse and be compared');
+    }
+
+    public function testEngineS25RootVariableNodeIsCollectedByTheFusedWalk(): void
+    {
+        // The old pass ran NodeFinder over [$clone] — the ROOT itself was
+        // in scope. deepClone's sink must observe a Variable root too.
+        $names = [];
+        $root  = new \PhpParser\Node\Expr\Variable('w');
+        $clone = Normalizer::deepClone($root, $names);
+        $this->assertNotSame($root, $clone, 'the root is still copied');
+        $this->assertSame(['w' => true], $names, 'root-level Variable must enter the fused set');
+    }
+
+    public function testEngineS25OmittedSinkLeavesCollectingPathDark(): void
+    {
+        // Every other caller (AntiUnifier, apply extractor, ShapeFingerprint,
+        // the census fold) passes one argument and must not pay the record
+        // write — and no reference may leak in either direction.
+        $code  = '<?php function f($x) { $y = $x + 1; return $y; }';
+        $stmts = (new AstParser())->parseCode($code);
+        $this->assertNotNull($stmts);
+        $blocks = (new BlockExtractor(minSize: 1))->extract('seed.php', $stmts);
+        $this->assertNotEmpty($blocks);
+        $clone = Normalizer::deepClone($blocks[0]->ast);
+        $this->assertInstanceOf(\PhpParser\Node::class, $clone, 'one-arg deepClone keeps its exact old contract');
+    }
+
+    public function testEngineS25CodeShapeStandaloneGuardPassAndPerNodeProbesAreGone(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../../../src/Normalization/Normalizer.php');
+        $this->assertFalse(
+            method_exists(Normalizer::class, 'collectUserVariableNames'),
+            'acceptance 2: collectUserVariableNames must no longer exist as a standalone walk',
+        );
+        $this->assertStringNotContainsString(
+            'new NodeFinder(',
+            $source,
+            'acceptance 2: Normalizer.php must not build a NodeFinder at all',
+        );
+        $this->assertStringContainsString('self::$classCarriesArgs[$class]', $source);
+        $this->assertStringContainsString('self::$classCarriesAttrGroups[$class]', $source);
+        // The per-node probe absence is scoped to the two METHOD BODIES: the
+        // memo docblocks legitimately spell the old probes as history.
+        $lines = explode("\n", $source);
+        foreach (['canonicalizeNamedArgs', 'canonicalizeAttributes'] as $method) {
+            $ref = new \ReflectionMethod(\Phpdup\Normalization\CanonicalizingVisitor::class, $method);
+            $body = implode("\n", array_slice(
+                $lines,
+                $ref->getStartLine() - 1,
+                $ref->getEndLine() - $ref->getStartLine() + 1
+            ));
+            $this->assertStringNotContainsString(
+                "property_exists(\$node, 'args')",
+                $body,
+                "the per-node args probe must be replaced by the class memo ($method)",
+            );
+            $this->assertStringNotContainsString(
+                "property_exists(\$node, 'attrGroups')",
+                $body,
+                "the per-node attrGroups probe must be replaced by the class memo ($method)",
+            );
+        }
+    }
+
+    public function testEngineS25PerClassMapsAgreeWithPerInstanceProbes(): void
+    {
+        // Drive canonicalizeNamedArgs/canonicalizeAttributes over
+        // representative nodes of both carrier and non-carrier classes and
+        // pin that every memoised class bool equals what property_exists()
+        // answers for the same node — the hoist is a pure speed change.
+        $nodes = [
+            new \PhpParser\Node\Expr\FuncCall(new \PhpParser\Node\Name('foo'), [new \PhpParser\Node\Arg(new \PhpParser\Node\Scalar\Int_(1), name: new \PhpParser\Node\Identifier('a'))]),
+            new \PhpParser\Node\Expr\MethodCall(new \PhpParser\Node\Expr\Variable('o'), 'm'),
+            new \PhpParser\Node\Expr\NullsafeMethodCall(new \PhpParser\Node\Expr\Variable('o'), 'm'),
+            new \PhpParser\Node\Expr\StaticCall(new \PhpParser\Node\Name('C'), 'm'),
+            new \PhpParser\Node\Expr\New_(new \PhpParser\Node\Name('C')),
+            new \PhpParser\Node\Arg(new \PhpParser\Node\Scalar\Int_(1), name: new \PhpParser\Node\Identifier('x')),
+            new \PhpParser\Node\Attribute(new \PhpParser\Node\Name('Route')),
+            new \PhpParser\Node\Scalar\Int_(7),
+            new \PhpParser\Node\Expr\Variable('v'),
+            new \PhpParser\Node\Expr\Assign(new \PhpParser\Node\Expr\Variable('t'), new \PhpParser\Node\Scalar\Int_(1)),
+            new \PhpParser\Node\Stmt\Expression(new \PhpParser\Node\Expr\Variable('q')),
+            new \PhpParser\Node\Stmt\ClassMethod('m'),
+            new \PhpParser\Node\Param(new \PhpParser\Node\Expr\Variable('p')),
+            new \PhpParser\Node\Stmt\Property(0, [new \PhpParser\Node\Stmt\PropertyProperty('p')]),
+        ];
+
+        $visitor = new \Phpdup\Normalization\CanonicalizingVisitor('aggressive');
+        $namedArgs = new \ReflectionMethod($visitor, 'canonicalizeNamedArgs');
+        $attributes = new \ReflectionMethod($visitor, 'canonicalizeAttributes');
+        $mapArgs  = new \ReflectionProperty(\Phpdup\Normalization\CanonicalizingVisitor::class, 'classCarriesArgs');
+        $mapAttrs = new \ReflectionProperty(\Phpdup\Normalization\CanonicalizingVisitor::class, 'classCarriesAttrGroups');
+
+        foreach ($nodes as $node) {
+            $namedArgs->invoke($visitor, $node);
+            $attributes->invoke($visitor, $node);
+
+            $argsMemo = $mapArgs->getValue()[$node::class] ?? null;
+            $attrsMemo = $mapAttrs->getValue()[$node::class] ?? null;
+            $this->assertNotNull($argsMemo, $node::class . ' must enter the args memo');
+            $this->assertNotNull($attrsMemo, $node::class . ' must enter the attrGroups memo');
+            $this->assertSame(
+                property_exists($node, 'args'),
+                $argsMemo,
+                $node::class . ': memoised args fact must equal the per-instance probe',
+            );
+            $this->assertSame(
+                property_exists($node, 'attrGroups'),
+                $attrsMemo,
+                $node::class . ': memoised attrGroups fact must equal the per-instance probe',
+            );
+        }
+
+        $this->assertArrayHasKey(\PhpParser\Node\Expr\FuncCall::class, $mapArgs->getValue());
+        $this->assertTrue($mapArgs->getValue()[$nodes[0]::class]);
+        $this->assertFalse($mapArgs->getValue()[\PhpParser\Node\Scalar\Int_::class]);
+    }
+
     private function blockOf(string $code, string $file = 'test.php'): \Phpdup\Extraction\Block
     {
         $parser    = new AstParser();

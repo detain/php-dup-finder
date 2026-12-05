@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Phpdup\Normalization;
 
 use PhpParser\Node;
-use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
 use Phpdup\Extraction\Block;
@@ -111,7 +110,20 @@ final class Normalizer
 
     public function normalize(Block $block): void
     {
-        $clone = self::deepClone($block->ast);
+        // engine-S25 (engine-028): the guard set of user-spelled variable
+        // names used to cost its own full-tree NodeFinder pass over the
+        // clone (collectUserVariableNames, gone). The copyNode walk that
+        // BUILDS this clone already visits every node, so it fills the set
+        // inline — normalize()'s preamble is one full-tree pass shorter.
+        // The walk observes the AST as parsed; the pre-passes below run
+        // AFTER collection. They only ever REMOVE subtrees, so on a
+        // dbAware/trinity run the fused set can be a superset of the old
+        // post-pre-pass one — a difference the set's only consumers
+        // (getOrAssignVar's `__V\d+` seams) cannot observe unless a
+        // dropped subtree spelled a variable literally `$__V<n>`, the
+        // pathological case under disclosure in the step report.
+        $userVarNames = [];
+        $clone        = self::deepClone($block->ast, $userVarNames);
 
         // Pre-pass A — trinity-collapse (option 2).
         // Detects read → mutate → save and rewrites the three
@@ -139,7 +151,7 @@ final class Normalizer
         $visitor   = new CanonicalizingVisitor(
             $this->mode,
             $this->plugins,
-            self::collectUserVariableNames($clone),
+            $userVarNames,
         );
         $traverser->addVisitor($visitor);
         $stmts = $traverser->traverse([$clone]);
@@ -174,8 +186,22 @@ final class Normalizer
      * - Arrays of child nodes
      * - Single child nodes
      * - null
+     *
+     * engine-S25 (engine-028): the walk already visits every node, so it can
+     * optionally collect the guard set of user-spelled `Expr\Variable` names
+     * into $userVarNames while copying (normalization's sentinel-aliasing
+     * guard, engine-055 — see {@see CanonicalizingVisitor::getOrAssignVar()}
+     * for the consumers). Collection records a name the moment the walk
+     * reaches its Variable node, string names only; callers that do not need
+     * the set omit the argument and pay nothing but one null check per node.
+     * The visited slot set equals the old NodeFinder traversal because
+     * getSubNodeNames' child set and the public-property copy set coincide
+     * on parsed php-parser trees (pinned in NormalizerTest).
+     *
+     * @param array<string,true>|null $userVarNames by-reference out-param:
+     *        names of every string-named Variable in the copied tree
      */
-    public static function deepClone(Node $node): Node
+    public static function deepClone(Node $node, ?array &$userVarNames = null): Node
     {
         // engine-S15 (engine-017): copyNode() recurses per child slot and
         // every caller (normalize's :110 preamble, AntiUnifier, the apply
@@ -188,7 +214,7 @@ final class Normalizer
         if (CacheBlob::exceedsDepth([$node])) {
             throw new \RuntimeException('Normalizer::deepClone() refuses nodes nesting deeper than CacheBlob::MAX_DEPTH (engine-017 depth pre-flight)');
         }
-        return self::copyNode($node);
+        return self::copyNode($node, $userVarNames);
     }
 
     /**
@@ -238,30 +264,6 @@ final class Normalizer
     }
 
     /**
-     * Pre-scan the block clone for every user-spelled Variable name.
-     *
-     * The variable pass deals sentinels from a shared `__Vn` counter;
-     * without this set, a user identifier that literally spells a
-     * generated name (`$__V0`) could occupy its own slot and alias two
-     * distinct variables onto one token once any pass re-enters a
-     * renamed node (engine-055 guard — see CanonicalizingVisitor).
-     *
-     * @return array<string,true>
-     */
-    private static function collectUserVariableNames(Node $clone): array
-    {
-        $names = [];
-        $finder = new NodeFinder();
-        foreach ($finder->findInstanceOf([$clone], Node\Expr\Variable::class) as $variable) {
-            /** @var Node\Expr\Variable $variable */
-            if (is_string($variable->name)) {
-                $names[$variable->name] = true;
-            }
-        }
-        return $names;
-    }
-
-    /**
      * Property names eligible for the recursive copy pass, per node
      * class. engine-030: the old walk built a fresh ReflectionClass and
      * enumerated getProperties() for EVERY node (~4.6 µs/node measured);
@@ -283,10 +285,22 @@ final class Normalizer
      * for the static/protected delta, which is a self-assignment no-op
      * and the value-copied attributes array respectively).
      *
+     * engine-S25: when $varNames is passed (non-null, pre-seeded by
+     * deepClone's out-param), this same visit records the node's Variable
+     * names — the fused replacement for the removed collectUserVariableNames
+     * NodeFinder pass (engine-028). One `instanceof` plus `is_string` per
+     * node, against a whole extra tree walk saved.
+     *
+     * @param array<string,true>|null $varNames by-reference guard-set sink
+     *
      * @internal
      */
-    private static function copyNode(Node $node): Node
+    private static function copyNode(Node $node, ?array &$varNames = null): Node
     {
+        if ($varNames !== null && $node instanceof Node\Expr\Variable && is_string($node->name)) {
+            $varNames[$node->name] = true;
+        }
+
         $clone = clone $node;
 
         $names = self::$copyableProperties[$node::class]
@@ -300,9 +314,9 @@ final class Normalizer
             }
             $value = $clone->$name;
             if (is_array($value)) {
-                $clone->$name = self::copyArray($value);
+                $clone->$name = self::copyArray($value, $varNames);
             } elseif ($value instanceof Node) {
-                $clone->$name = self::copyNode($value);
+                $clone->$name = self::copyNode($value, $varNames);
             }
         }
 
@@ -341,16 +355,18 @@ final class Normalizer
      * Deep-copy an array, cloning any Node instances encountered.
      *
      * @param array<mixed> $array
+     * @param array<string,true>|null $varNames by-reference guard-set sink,
+     *        threaded unchanged through the nested copy walk (engine-S25)
      * @return array<mixed>
      */
-    private static function copyArray(array $array): array
+    private static function copyArray(array $array, ?array &$varNames = null): array
     {
         $result = [];
         foreach ($array as $key => $value) {
             if ($value instanceof Node) {
-                $result[$key] = self::copyNode($value);
+                $result[$key] = self::copyNode($value, $varNames);
             } elseif (is_array($value)) {
-                $result[$key] = self::copyArray($value);
+                $result[$key] = self::copyArray($value, $varNames);
             } else {
                 $result[$key] = $value;
             }
@@ -379,9 +395,11 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
     private array $pluginSkips = [];
 
     /**
-     * @param array<string,true> $userVarNames names collected by
-     *        {@see Normalizer::collectUserVariableNames()} before the
-     *        traversal, so dealt sentinels can be steered clear of them.
+     * @param array<string,true> $userVarNames names collected during the
+     *        deep-clone walk ({@see Normalizer::deepClone()}'s by-reference
+     *        out-param, fused at engine-S25 from the engine-055
+     *        collectUserVariableNames pass), so dealt sentinels can be
+     *        steered clear of them.
      */
     public function __construct(
         private readonly string $mode,
@@ -390,6 +408,26 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
     ) {
         $this->userVarNames = $userVarNames;
     }
+
+    /**
+     * Per-class memo maps for the two structural property probes the
+     * hot visitor paths used to pay per node (engine-S25 / engine-028):
+     * `property_exists($node, 'args')` on every enterNode in
+     * default/aggressive, and `property_exists($node, 'attrGroups')`
+     * on every enterNode in aggressive. Whether a node class declares
+     * these slots is a class fact and the class set a parsed corpus
+     * produces is fixed, so each distinct class is probed once and
+     * every later node of it reads a bool from a static map. The
+     * follow-up `is_array($node->…)` guards stay per-instance and
+     * unchanged, so uninitialized typed slots and null values keep
+     * bailing exactly as before.
+     *
+     * @var array<class-string<Node>, bool>
+     */
+    private static array $classCarriesArgs = [];
+
+    /** @var array<class-string<Node>, bool> */
+    private static array $classCarriesAttrGroups = [];
 
     /**
      * Return type intentionally bare (engine-039, PHP-8.1-floor
@@ -697,7 +735,14 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
      */
     private function canonicalizeNamedArgs(Node $node): void
     {
-        if (!property_exists($node, 'args') || !is_array($node->args ?? null)) {
+        // engine-S25: the per-node property_exists probe is hoisted to a
+        // per-class memo (engine-028); the is_array gate below keeps the
+        // per-instance exactness the old combined guard had.
+        $class = $node::class;
+        if (!(self::$classCarriesArgs[$class] ??= property_exists($class, 'args'))) {
+            return;
+        }
+        if (!is_array($node->args ?? null)) {
             return;
         }
         $positional = [];
@@ -808,7 +853,13 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
      */
     private function canonicalizeAttributes(Node $node): void
     {
-        if (property_exists($node, 'attrGroups') && is_array($node->attrGroups ?? null)) {
+        // engine-S25: same class-level memo as canonicalizeNamedArgs'
+        // 'args' probe (engine-028); the is_array gate stays per-instance.
+        $class = $node::class;
+        if (!(self::$classCarriesAttrGroups[$class] ??= property_exists($class, 'attrGroups'))) {
+            return;
+        }
+        if (is_array($node->attrGroups ?? null)) {
             /** @phpstan-ignore-next-line — every node carrying attrGroups accepts an array */
             $node->attrGroups = [];
         }
