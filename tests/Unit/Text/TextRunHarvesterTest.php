@@ -573,4 +573,111 @@ final class TextRunHarvesterTest extends TestCase
             $this->assertSame($notes, $r->notes(), 'repeat harvest: identical note story');
         }
     }
+
+    /**
+     * roster-S51 fixture: $n identical files, each a 40-token blanked stream
+     * cycling 8 times through five punct tokens (punct survives the blanked
+     * fold verbatim, so every file's window-digest multiset is the same
+     * 36 incidences over 5 distinct keys, 7–8 occurrences each). True df is
+     * exactly $n — ONE per file per key — while an incidence-counted df (the
+     * mutant this pin reddens) lands near 7·$n.
+     *
+     * @return list<TextFileTokens>
+     */
+    private function dfCrowd(int $n): array
+    {
+        $profile = LangProfiles::profileFor('x.js');
+        $this->assertNotNull($profile, 'fixture premise: .js has a profile');
+        $tokens = $this->positionedTokens(array_merge(...array_fill(0, 8, ['!', '%', '(', ')', '#'])));
+        $files  = [];
+        for ($i = 0; $i < $n; $i++) {
+            $files[] = new TextFileTokens('/tmp/d' . $i . '.js', $profile, $tokens);
+        }
+        return $files;
+    }
+
+    public function testDfCountsFilesNotIncidences(): void
+    {
+        // roster-S51 (fixes roster-066): the construction-site guard
+        // `if (!isset($pos[$fi][$key])) $df[$key] = ... + 1` replaces the
+        // retired $seen table's per-(file, key) census. A 64-file crowd sits
+        // EXACTLY on the MAX_DF ceiling: counted per file every key survives
+        // (df = 64 ≤ MAX_DF) and the full 0:40 agreement harvests on all 64
+        // files. Remove the !isset arm and df inflates to ~448 per key
+        // (64 files × 7 incidences) — the whole crowd screens as boilerplate
+        // and this assert reddens to []. The pair-cap budget never moves
+        // (2016 pairs of 5 keys, far under MAX_PAIRS), so notes() staying
+        // silent is part of the census, not an afterthought.
+        $harvester = new TextRunHarvester();
+        $runs      = $harvester->harvest($this->dfCrowd(self::MAX_DF_FILES));
+        $map       = $this->runMap($runs);
+        $this->assertCount(self::MAX_DF_FILES, $map, 'df == MAX_DF is inside the ceiling: every file pairs');
+        foreach ($map as $name => $list) {
+            $this->assertSame(['0:40'], $list, "{$name}: the whole agreement is harvested");
+        }
+        $this->assertSame([], $harvester->notes());
+
+        // Ceiling boundary beside it: df = MAX_DF + 1 files is boilerplate,
+        // screened at construction — zero survivors, zero pairs, zero runs.
+        // (The mutant screens this crowd too; it is the exactness witness
+        // for the df value the pin above counts, not a second reddener.)
+        $h2 = new TextRunHarvester();
+        $this->assertSame([], $h2->harvest($this->dfCrowd(self::MAX_DF_FILES + 1)), 'one file past the cap is boilerplate by df, not by incidence mass');
+        $this->assertSame([], $h2->notes());
+    }
+
+    private const MAX_DF_FILES = 64; // === TextRunHarvester::MAX_DF, fixture premise below
+
+    public function testDictionaryCrowdMatchesMaxDfCeiling(): void
+    {
+        // Vacuity guard for dfCrowd(): the fixture's per-key occurrence
+        // counts (class '!' at 8, others at 7) sit right under the budget
+        // ceiling — 8×8 = 64 = MAX_POSITION_MATCHES visits per sweep — and
+        // the crowd test depends on the ceiling constant being what the
+        // geometry assumes. A MAX_DF or budget edit moves this pin first.
+        $this->assertSame(self::MAX_DF_FILES, TextRunHarvester::MAX_DF);
+        $this->assertLessThanOrEqual(TextRunHarvester::MAX_POSITION_MATCHES, 8 * 8, 'fixture premise: sweeps stay whole');
+        $incidences = 0;
+        foreach ($this->dfCrowd(1) as $ft) {
+            $incidences += count(\Phpdup\Fingerprint\NgramFingerprint::windows($ft->blanked(), 5));
+        }
+        $this->assertSame(36, $incidences, 'fixture premise: 40 tokens mint 36 width-5 windows');
+    }
+
+    public function testWindowDigestsInternThroughOneDictionary(): void
+    {
+        // roster-S51: harvest-wide digest interning. The private-seam
+        // reflection idiom (cf. sample() above) reads the harvester's
+        // dictionary host. The census: exactly one dictionary slot per
+        // DISTINCT window digest across the whole corpus — incidences reuse
+        // the canonical string, they do not allocate. The expected distinct
+        // set is re-derived through the public windows() door itself (the
+        // one-formula law: same algebra, no fixture dialect), and gramId()
+        // proves the raw digest bytes find the interned slot they were
+        // content-equal to. A repeat harvest re-interns and never grows:
+        // stable keys across harvests on one instance.
+        $harvester = new TextRunHarvester();
+        $crowd     = $this->dfCrowd(16);
+        $harvester->harvest($crowd);
+
+        $dict = (new \ReflectionProperty(TextRunHarvester::class, 'digests'))->getValue($harvester);
+        $this->assertInstanceOf(\Phpdup\Fingerprint\NgramFingerprint::class, $dict);
+
+        $distinct   = [];
+        $incidences = 0;
+        foreach ($crowd as $ft) {
+            foreach (\Phpdup\Fingerprint\NgramFingerprint::windows($ft->blanked(), 5) as $key) {
+                $distinct[$key] = true;
+                $incidences++;
+            }
+        }
+        $this->assertGreaterThan(count($distinct), $incidences, 'fixture premise: incidences outnumber distinct digests (the census can bind)');
+        $this->assertSame(count($distinct), $dict->dictionarySize(), 'the dictionary grew per incidence, not per distinct digest');
+        foreach (array_keys($distinct) as $raw) {
+            $this->assertNotNull($dict->gramId($raw), "raw digest {$raw} does not resolve into the interned dictionary");
+        }
+
+        $harvester->harvest($crowd);
+        $this->assertSame(count($distinct), $dict->dictionarySize(), 'repeat harvest re-interns stable keys, never grows the dictionary');
+    }
 }

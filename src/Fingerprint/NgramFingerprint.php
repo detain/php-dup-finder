@@ -92,9 +92,10 @@ final class NgramFingerprint
 
     /**
      * Master gram dictionary: digest key → the first-inserted canonical
-     * key string. Bag insertion always runs through internGram(), so
-     * every occurrence of a repeated gram shares this one zend_string
-     * (engine-011 residency; see class docblock).
+     * key string. Bag and seed insertion always run through intern(),
+     * so every occurrence of a repeated gram shares this one zend_string
+     * (engine-011 residency; see class docblock, and roster-S51 for the
+     * token-tier harvest riding the same door).
      *
      * @var array<string,string>
      */
@@ -118,8 +119,18 @@ final class NgramFingerprint
      * Intern a gram digest to the dictionary's canonical key string.
      * Content-equal keys collide on the same slot; the object stored
      * first is the one every later incidence reuses.
+     *
+     * roster-S51: the visibility flip makes this the codebase's ONE
+     * interning grammar — the token tier's harvest (TextRunHarvester,
+     * fixes roster-066) routes its window digests through this door
+     * before they key the seed maps. A public `??=` dialect forked at
+     * the text tier would have been the second str_contains case
+     * (roster-S06 law): the digest keyspace belongs to this dictionary,
+     * and the per-instance residency law of engine-011 covers text
+     * grams verbatim. Keys stay byte-identical; first-interned order
+     * (gramId()/gramForKey()) is untouched.
      */
-    private function internGram(string $digest): string
+    public function intern(string $digest): string
     {
         return $this->gramDictionary[$digest] ??= $digest;
     }
@@ -342,7 +353,7 @@ final class NgramFingerprint
             // dictionary's canonical string instead of keeping its own
             // copy (engine-011). Same key content → same bucket, same
             // order, same persisted bytes as the pre-dictionary build.
-            $canonical         = $this->internGram($key);
+            $canonical         = $this->intern($key);
             $bag[$canonical]   = ($bag[$canonical] ?? 0) + 1;
         }
 

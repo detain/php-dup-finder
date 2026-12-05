@@ -219,6 +219,28 @@ final class NgramFingerprintTest extends TestCase
         $this->assertSame(count($bagA), $fpA->dictionarySize());
     }
 
+    public function testInternIsThePublicGramDoor(): void
+    {
+        // roster-S51: the visibility flip made intern() the codebase's ONE
+        // interning grammar — the token-tier harvest (TextRunHarvester,
+        // fixes roster-066) now routes its window digests through this door.
+        // Pin the door directly: bytes never move, content-equal fresh
+        // mints share one slot, distinct digests take distinct slots, and
+        // the dictionary gramId() reads IS the store intern() writes (one
+        // table, no shadow dictionary behind the public shape).
+        $fp  = new NgramFingerprint(5);
+        $raw = hash('xxh64', 'roster-s51');
+        $this->assertSame($raw, $fp->intern($raw), 'intern() must never rewrite the digest bytes');
+        $twin = hash('xxh64', 'roster-s51'); // same content, fresh zend_string
+        $this->assertSame($twin, $fp->intern($twin));
+        $this->assertSame(1, $fp->dictionarySize(), 're-interning equal content must not grow the dictionary');
+        $this->assertSame(hash('xxh64', 'other'), $fp->intern(hash('xxh64', 'other')));
+        $this->assertSame(2, $fp->dictionarySize(), 'a distinct digest must take its own slot');
+        $fp->intern(hash('xxh64', 'third'));
+        $this->assertSame(3, $fp->dictionarySize());
+        $this->assertNotNull($fp->gramId($raw), 'the public door must feed the same dictionary gramId() reads');
+    }
+
     // ------------------------------------------------------------------
     // engine-S34a — prefix-free stream at the gram layer (engine-037)
     // ------------------------------------------------------------------

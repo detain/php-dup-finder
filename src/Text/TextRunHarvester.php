@@ -44,6 +44,13 @@ use Phpdup\Fingerprint\NgramFingerprint;
  * audit digest, and the serve report all surface them. The idiom mirrors
  * the engine's FindingId content-identity law (item 4.4), at the scale
  * of role assignment rather than finding identity.
+ *
+ * Memory (roster-S51, fixing roster-066): the seed census keeps ONE table
+ * — the df count rides construction, not a duplicate per-file key set —
+ * and every window digest is interned through the master gram dictionary
+ * (NgramFingerprint::intern(), the engine-011 residency door the AST bags
+ * already use). Keys stay byte-identical and first-incidence-ordered, so
+ * the rank/ksort/pair determinism laws above are untouched by this leg.
  */
 final class TextRunHarvester
 {
@@ -71,6 +78,18 @@ final class TextRunHarvester
     /** @var int<0, max> seed sweeps whose position budget truncated, consumed (and reset) by the harvest-end note (roster-S50) */
     private int $exhaustedSweeps = 0;
 
+    /**
+     * Harvest-wide digest dictionary (roster-S51): the window keys are
+     * interned through NgramFingerprint::intern() before they key $pos /
+     * $df / $byKey, so a digest living in a thousand files allocates one
+     * zend_string, not a thousand (engine-011 residency at the text
+     * tier). Per-instance by the same law as the AST bags: this object
+     * is constructed at the door from the harvest's own $n — one knob
+     * with the fingerprinter, one dictionary per run, no static bleed
+     * across serve/watch harvests (testDictionaryIsPerFingerprinterInstance).
+     */
+    private readonly NgramFingerprint $digests;
+
     /** @param int<2, max> $n window width — the tier's configured ngram_size, one knob with the AST bags */
     public function __construct(private readonly int $n = 5)
     {
@@ -86,6 +105,7 @@ final class TextRunHarvester
         if ($n < 2) {
             throw new \InvalidArgumentException('Invalid TextRunHarvester n (expected int<2, max>)');
         }
+        $this->digests = new NgramFingerprint($n);
     }
 
     /**
@@ -96,8 +116,16 @@ final class TextRunHarvester
     {
         /** @var array<int, array<string, list<int>>> $pos  file index → window key → start offsets */
         $pos = [];
-        /** @var array<int, array<string, true>> $seen  file index → distinct keys (df census) */
-        $seen = [];
+        // roster-S51 (fixes roster-066): df is counted AT CONSTRUCTION. The
+        // retired $seen[$fi][$key] = true table was a pure duplicate of
+        // array_keys($pos[$fi]) — same key contents, same insertion order
+        // (both open a slot exactly at a key's first incidence in the same
+        // walk), at the price of one extra bucket per distinct key per file
+        // (the finding's 1.3M-slot census). `!isset($pos[$fi][$key])` before
+        // the push fires on precisely that event, so the df walk and the
+        // byKey walk below read $pos's own keys and touch no second table.
+        /** @var array<string, int<1, max>> $df  window key → files containing it (counted at construction) */
+        $df = [];
         foreach ($files as $fi => $ft) {
             // roster-S48 (fixes roster-059): below-window files are pre-filters,
             // never candidates. A stream shorter than one window still mints
@@ -129,18 +157,18 @@ final class TextRunHarvester
                 continue; // shorter than one window: nothing to seed, nothing to say
             }
             foreach ($keys as $offset => $key) {
-                $pos[$fi][$key][] = $offset;
-                if (!isset($seen[$fi][$key])) {
-                    $seen[$fi][$key] = true;
+                // roster-S51: harvest-wide digest interning through the ONE
+                // interning door (NgramFingerprint::intern(), engine-011) —
+                // the fresh hash() output dies after the lookup and every
+                // map below keys off the dictionary's canonical string. The
+                // mint-per-incidence in windows() is untouched (acceptance
+                // 3): interning absorbs its allocations, it does not move
+                // them, and a digest's bytes are identical either way.
+                $canonical = $this->digests->intern($key);
+                if (!isset($pos[$fi][$canonical])) {
+                    $df[$canonical] = ($df[$canonical] ?? 0) + 1;
                 }
-            }
-        }
-
-        /** @var array<string, int> $df */
-        $df = [];
-        foreach ($seen as $perFile) {
-            foreach ($perFile as $key => $_) {
-                $df[$key] = ($df[$key] ?? 0) + 1;
+                $pos[$fi][$canonical][] = $offset;
             }
         }
 
@@ -160,8 +188,12 @@ final class TextRunHarvester
         $rankOrder = array_keys($files);
         usort($rankOrder, static fn (int $x, int $y): int => $files[$x]->file <=> $files[$y]->file ?: $x <=> $y);
         foreach ($rankOrder as $fi) {
-            $perFile = $seen[$fi] ?? [];
-            foreach ($perFile as $key => $_) {
+            // roster-S51: $pos[$fi] enumerates this file's distinct keys in
+            // exactly the order the retired $seen[$fi] table did (shared
+            // first-incidence insertion), so the survivor lists below keep
+            // their rank order, ksort's output, and pair determinism —
+            // byte-identical to the pre-S51 census.
+            foreach ($pos[$fi] ?? [] as $key => $_) {
                 if ($df[$key] >= 2 && $df[$key] <= self::MAX_DF) {
                     $byKey[$key][] = $fi;
                 }
