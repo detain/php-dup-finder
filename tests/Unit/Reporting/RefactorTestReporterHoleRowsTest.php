@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Phpdup\Tests\Unit\Refactor;
+namespace Phpdup\Tests\Unit\Reporting;
 
 use PHPUnit\Framework\TestCase;
 use PhpParser\PrettyPrinter\Standard;
@@ -26,7 +26,7 @@ use Phpdup\Util\LineRange;
  * loop, cee7030) — ADD-never-rewrite governs that file; nothing here
  * restates or edits those pins.
  */
-final class RefactorTestReporterTest extends TestCase
+final class RefactorTestReporterHoleRowsTest extends TestCase
 {
     public function testHoleShortOfMemberCountRendersExplicitGapNotBareFalseOrNull(): void
     {
