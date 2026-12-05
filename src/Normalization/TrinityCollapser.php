@@ -47,7 +47,15 @@ use PhpParser\NodeVisitorAbstract;
  * **Recognised mutate variants**
  *
  *   - Property assignment: `$x->name = 'Bob'`, `$x->name .= 'X'`.
- *   - Setter method:        `$x->setName('Bob')`.
+ *   - Setter method whose name carries a camel/underscore boundary
+ *     after a mutator family verb: `$x->setName('Bob')`,
+ *     `$x->forceFill([...])` (engine-002: the old raw-prefix loop
+ *     erased `withdraw()` under `with` and `setup()` under `set`;
+ *     the `with` family is dropped entirely — PSR-7/Doctrine
+ *     `with*()` returns a clone and Laravel `with*()` is eager-load
+ *     query building, so neither mutates the receiver at all). A
+ *     verb the registry classifies as OP_WRITE (`$x->update([...])`)
+ *     is this trinity's save terminator, never a mutate.
  *
  * **Recognised save variants**
  *
@@ -73,13 +81,18 @@ use PhpParser\NodeVisitorAbstract;
  *     lost update, not an upsert — collapsing it would fabricate a
  *     write the code never performs and report the buggy function as a
  *     1.00 clone of the correct one.
- *   - **An assignment mutate must not drop a side effect.** When the
- *     absorbed statement is `$x->prop = <RHS>`, the RHS has to be a
- *     plain value; if it computes anything observable (a call, a
- *     `new`, a nested write, `include`, …) the fold would erase that
- *     work from the canonical stream, so the trinity is abandoned.
- *     Setter mutates are exempt: there the call *is* the mutation the
- *     token stands for.
+ *   - **No absorbed position may drop a side effect.** The absorb
+ *     deletes the whole mutate statement, so every deleted position
+ *     is probed (engine-006): the assignment RHS (`$x->prop = <RHS>`
+ *     must be a plain value), the absorbed left-hand offsets (a
+ *     dynamic property name `$x->{<expr>}` or array dim `$x[<expr>]`),
+ *     and the setter call's arguments (`$x->setTotal(<expr>)`). The
+ *     setter *call itself* is exempt — it is the mutation the token
+ *     stands for — but an effectful argument
+ *     (`$x->withTotal($this->persistAndCompute())`-shaped work in an
+ *     `Arg->value`) would vanish with it, so the trinity is abandoned
+ *     instead. Non-`Arg` placeholders (first-class-callable holes)
+ *     fail closed the same way.
  *
  * **Risk profile**
  *
@@ -125,6 +138,23 @@ final class TrinityCollapser extends NodeVisitorAbstract
         Node\Expr\ShellExec::class,
         Node\Expr\Print_::class,
     ];
+
+    /**
+     * Camel-boundary mutator verb vocabulary (engine-002). The old
+     * `str_starts_with` loop over a raw verb list classified
+     * `withdraw()` under `with`, `setup()` under `set`, `address()`
+     * under `add` — and a classified mutate is REMOVED from the
+     * canonical stream, erasing real business logic from the side
+     * that sees only the fold. A setter verb now absorbs only when it
+     * begins with a mutator family and the next character is a word
+     * boundary (upper-camel or `_`); `with` is dropped from the
+     * families altogether (PSR-7/Doctrine withers clone, Laravel
+     * `with*()` eager-loads — neither writes the receiver). Registry
+     * OP_WRITE verbs are separately refused as mutators in
+     * {@see self::isMutateOf()} so they stay save terminators.
+     */
+    private const MUTATOR_VERB_PATTERN =
+        '/^(?:set|add|remove|append|replace|force|update|change|modify)[A-Z_]/';
 
     /**
      * Receiver-evidence set consulted through the lifted registry
@@ -384,51 +414,101 @@ final class TrinityCollapser extends NodeVisitorAbstract
             }
         }
 
-        // $x->setName(…), $x->withFoo(…), $x->forceFill(…) — accept
-        // any method call on $x that looks like a mutator (common ORM
-        // prefixes: set, with, add, remove, append, replace, force,
-        // update, change, modify).
+        // $x->setName(…), $x->forceFill(…), $x->updateQuietly(…) —
+        // accept a method call on $x whose verb matches the boundary
+        // vocabulary (engine-002: whole-word families, no raw prefix
+        // hits; a registry WRITE verb is this trinity's save
+        // terminator — isSaveOf() below — not a property mutate).
         if ($expr instanceof Node\Expr\MethodCall
             && $expr->var instanceof Node\Expr\Variable
             && $expr->var->name === $varName
             && $expr->name instanceof Node\Identifier
         ) {
-            $name = strtolower($expr->name->name);
-            foreach ([
-                'set', 'with', 'add', 'remove', 'append', 'replace',
-                'force', 'update', 'change', 'modify',
-            ] as $prefix) {
-                if (str_starts_with($name, $prefix)) {
-                    return true;
-                }
+            if (preg_match(self::MUTATOR_VERB_PATTERN, $expr->name->name) !== 1) {
+                return false;
             }
+            return $this->registry->lookupMethod($expr->name->name) !== DbOpRegistry::OP_WRITE;
         }
         return false;
     }
 
     /**
      * Whether absorbing a mutate statement into the synthetic upsert
-     * would silently drop a side effect. Only *assignment* mutates carry
-     * a droppable right-hand side: `$x->prop = <RHS>` / `$x['k'] = <RHS>`
-     * / their compound variants. Setter mutates (`$x->setName(…)`) are
-     * exempt — the call there is the mutation the token represents.
+     * would silently drop a side effect. The absorb deletes the whole
+     * statement, so every position the deletion reaches is probed
+     * against {@see self::EFFECTFUL_NODES} (engine-006):
+     *
+     *   - assignment RHS: `$x->prop = <RHS>` / `$x['k'] = <RHS>` and
+     *     their compound variants;
+     *   - absorbed left-hand offsets: a dynamic property name
+     *     `$x->{<expr>}` or an array-dim expression `$x[<expr>] = …`
+     *     vanishes with the statement;
+     *   - setter arguments: the call itself is the mutation the token
+     *     represents, but its arguments are deleted too, so
+     *     `$x->setTotal($this->persistAndCompute())` abandons the
+     *     fold; a non-`Arg` placeholder (first-class-callable hole
+     *     `$x->setTotal(...)`) fails closed.
      *
      * Boundary: magic `__get`/`__call` receivers are invisible to the
-     * AST, so a plain property fetch counts as pure. Effects in *left-hand*
-     * positions — array-dim expressions, dynamic property names, and setter
-     * arguments — are likewise folded away today and are treated as pure;
-     * only the assignment right-hand side is drop-checked.
+     * AST, so a plain property fetch counts as pure; callee signatures
+     * that take a parameter by reference are equally invisible, so a
+     * variable-named argument is treated as pure (same disclosure the
+     * class always made about effects the AST cannot see).
      */
     private static function mutateDropsSideEffects(Node\Stmt $stmt): bool
     {
         if (!$stmt instanceof Node\Stmt\Expression) {
             return false;
         }
-        $assign = $stmt->expr;
-        if (!$assign instanceof Node\Expr\Assign && !$assign instanceof Node\Expr\AssignOp) {
-            return false;
+        $expr = $stmt->expr;
+        if ($expr instanceof Node\Expr\Assign || $expr instanceof Node\Expr\AssignOp) {
+            return self::rhsIsEffectful($expr->expr)
+                || self::assignOffsetIsEffectful($expr->var);
         }
-        return self::rhsIsEffectful($assign->expr);
+        if ($expr instanceof Node\Expr\MethodCall) {
+            return self::callArgsAreEffectful($expr->args);
+        }
+        return false;
+    }
+
+    /**
+     * Whether the deleted left-hand offset of an absorbed assignment
+     * computes anything observable: `$a->{<expr>} = …` (non-Identifier
+     * property name) or `$a[<expr>] = …` (ArrayDimFetch dim). Plain
+     * reads (`$a->{$key}`, `$a[$i]`) carry no effect and stay foldable.
+     */
+    private static function assignOffsetIsEffectful(Node\Expr $target): bool
+    {
+        if ($target instanceof Node\Expr\PropertyFetch && !$target->name instanceof Node\Identifier) {
+            return self::rhsIsEffectful($target->name);
+        }
+        if ($target instanceof Node\Expr\ArrayDimFetch && $target->dim !== null) {
+            return self::rhsIsEffectful($target->dim);
+        }
+        return false;
+    }
+
+    /**
+     * Whether any deleted argument position of an absorbed setter call
+     * computes anything observable. `Arg->value` runs through the same
+     * {@see self::rhsIsEffectful()} probe as an assignment RHS; spread
+     * `…$plain` is judged on its value (reading a variable is pure);
+     * anything that is not an `Arg` at all (VariadicPlaceholder and
+     * friends) cannot be certified and refuses the fold.
+     *
+     * @param array<array-key,Node\Arg|Node\VariadicPlaceholder|Node\ArgPlaceholder> $args
+     */
+    private static function callArgsAreEffectful(array $args): bool
+    {
+        foreach ($args as $arg) {
+            if (!$arg instanceof Node\Arg) {
+                return true;
+            }
+            if (self::rhsIsEffectful($arg->value)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

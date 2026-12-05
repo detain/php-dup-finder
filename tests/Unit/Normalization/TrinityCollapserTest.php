@@ -678,6 +678,329 @@ PHP . "\n";
         );
     }
 
+    // ------------------------------------------------------------------
+    // engine-002 + engine-006 — Trinity mutate absorb gate: word-boundary
+    // verb match + effectful-argument probe. The fixtures below mirror
+    // /tmp/pddetect/t3 verbatim and are pinned by CONTENT HASH, not by
+    // the temp path existing at exec.
+    // ------------------------------------------------------------------
+
+    /** PDDETECT fixture t3/A.php — `withdraw` erased under the `with` prefix, byte-exact. */
+    private const PDDETECT_T3_A = <<<'PHP'
+<?php
+declare(strict_types=1);
+class Getter
+{
+    public function run(int $id): string
+    {
+        $a = Account::find($id);
+        $a->withdraw(50);
+        $a->save();
+        return $a->label;
+    }
+}
+PHP . "\n";
+    private const PDDETECT_T3_A_SHA256 = '5e6035e247474509e16ee4ad6cc6f9ee55b993999e26c1cfad27acb8a83da273';
+
+    /** PDDETECT fixture t3/B.php — `withNote` (wither/eager-load shape), byte-exact. */
+    private const PDDETECT_T3_B = <<<'PHP'
+<?php
+declare(strict_types=1);
+class Setter
+{
+    public function run(int $id): string
+    {
+        $a = Account::find($id);
+        $a->withNote('x');
+        $a->save();
+        return $a->label;
+    }
+}
+PHP . "\n";
+    private const PDDETECT_T3_B_SHA256 = '421a90ad6810efb736187e359acf72309ff291cd86f75da3da6b334db727e0c4';
+
+    /** PDDETECT fixture t3/C.php — effectful argument under `withTotal`, byte-exact. */
+    private const PDDETECT_T3_C = <<<'PHP'
+<?php
+declare(strict_types=1);
+class Pure
+{
+    public function run(int $id): string
+    {
+        $a = Account::find($id);
+        $a->withTotal($this->persistAndCompute());
+        $a->save();
+        return $a->label;
+    }
+}
+PHP . "\n";
+    private const PDDETECT_T3_C_SHA256 = 'fecc7da8d05f778f392a2511a8ff48031b5df97825916e9abac01cfc8f66cde8';
+
+    /**
+     * Fixture fidelity (acceptance 1 preamble): the embedded mirrors are
+     * byte-identical to the reviewed PDDETECT sources, so the hash pins
+     * below prove the very streams the finding was minted on.
+     */
+    public function testPddetectT3MirrorsAreContentPinned(): void
+    {
+        $this->assertSame(self::PDDETECT_T3_A_SHA256, hash('sha256', self::PDDETECT_T3_A));
+        $this->assertSame(self::PDDETECT_T3_B_SHA256, hash('sha256', self::PDDETECT_T3_B));
+        $this->assertSame(self::PDDETECT_T3_C_SHA256, hash('sha256', self::PDDETECT_T3_C));
+    }
+
+    /**
+     * engine-002/006 regression pin (acceptance 1): the t3 trio used to
+     * collapse to one hash `b6e8741a23e7` → all-pairs EXACT cluster
+     * (business methods, a wither, and a persisting argument all read as
+     * property setters). Under `--mode default --trinity-collapse` each
+     * shape must now hash exactly its no-flag control
+     * (`571b4aea0083`/`eaba16f41b9b`/`147624e516ee`): the fold abandons,
+     * the verbs stay visible, and no EXACT pair survives.
+     */
+    public function testPddetectTrinityVerbAbsorbIsNoLongerExact(): void
+    {
+        $cases = [
+            'withdraw' => [self::PDDETECT_T3_A, '571b4aea0083', 'Identifier|id:withdraw'],
+            'withNote' => [self::PDDETECT_T3_B, 'eaba16f41b9b', 'Identifier|id:withNote'],
+            'withTotal' => [self::PDDETECT_T3_C, '147624e516ee', 'Identifier|id:persistAndCompute'],
+        ];
+        $hashes = [];
+        foreach ($cases as $verb => [$source, $control, $survivor]) {
+            $folded = $this->pddetectMethod($source, 'default', true);
+            $plain = $this->pddetectMethod($source, 'default', false);
+            $this->assertSame($control, substr($folded['hash'], 0, 12),
+                "$verb: post-cure trinity run must match the finding's no-flag control hash");
+            $this->assertSame($plain['hash'], $folded['hash'],
+                "$verb: the armed flag must no longer perturb this stream at all");
+            $this->assertNotContains('Name|n:__DB_UPSERT__', $folded['tokens'],
+                "$verb must not be absorbed as a property setter");
+            $this->assertContains($survivor, $folded['tokens'],
+                "$verb must remain visible in the canonical stream");
+            $this->assertContains('Identifier|id:save', $folded['tokens'],
+                'the save terminator must remain visible next to the unfolded verb');
+            $hashes[$verb] = $folded['hash'];
+        }
+        // The all-pairs EXACT cluster that minted the finding is gone.
+        $this->assertNotSame($hashes['withdraw'], $hashes['withNote']);
+        $this->assertNotSame($hashes['withdraw'], $hashes['withTotal']);
+        $this->assertNotSame($hashes['withNote'], $hashes['withTotal']);
+    }
+
+    /**
+     * Contract-declared recall (acceptance 1 tail): the t3 neighbour with
+     * the boundary verb `setName('Bob')` and a literal argument still
+     * folds — the cure must not abandon the class's stated job.
+     */
+    public function testPddetectSetterRecallControlStillFolds(): void
+    {
+        $source = str_replace(
+            ["class Getter", '$a->withdraw(50);'],
+            ['class Recall', "\$a->setName('Bob');"],
+            self::PDDETECT_T3_A,
+        );
+        $folded = $this->pddetectMethod($source, 'default', true);
+        $plain = $this->pddetectMethod($source, 'default', false);
+        $this->assertContains('Name|n:__DB_UPSERT__', $folded['tokens'],
+            'setName with a literal argument must still collapse');
+        $this->assertNotSame($plain['hash'], $folded['hash'],
+            'the recall fold must still change the stream');
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function nonMutatorVerbProvider(): iterable
+    {
+        yield 'withdraw prefix-hits with' => ['withdraw', '$u->withdraw(50);'];
+        yield 'withNote family dropped' => ['withNote', '$u->withNote("x");'];
+        yield 'withTotal literal' => ['withTotal', '$u->withTotal("x");'];
+        yield 'setup prefix-hits set' => ['setup', '$u->setup("x");'];
+        yield 'address prefix-hits add' => ['address', '$u->address("x");'];
+        yield 'bare set no boundary' => ['set', '$u->set("x");'];
+    }
+
+    /**
+     * engine-002 (acceptance 3): a verb only matches when the family is
+     * followed by a word boundary in the written name — a bare-prefix hit
+     * is a business method, and the chain must break instead of deleting
+     * the statement.
+     *
+     * @dataProvider nonMutatorVerbProvider
+     */
+    public function testPrefixOnlyVerbIsNotAbsorbed(string $verb, string $call): void
+    {
+        $code = '<?php function f($id) {
+            $u = User::find($id);
+            $u->name = "Bob";
+            ' . $call . '
+            $u->save();
+        }';
+        $tokens = $this->canonicalTokens($code, trinity: true);
+        $this->assertNotContains('Name|n:__DB_UPSERT__', $tokens,
+            "$verb must not open an absorb");
+        $this->assertContains('Identifier|id:__CALL_' . $verb, $tokens,
+            "$verb must survive in the canonical stream");
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function boundaryVerbProvider(): iterable
+    {
+        yield 'setName' => ['setName("Bob")'];
+        yield 'set_name underscore boundary' => ['set_name("Bob")'];
+        yield 'forceFill' => ['forceFill(["name" => "Bob"])'];
+        yield 'addItem' => ['addItem("x")'];
+        yield 'removeItem' => ['removeItem("x")'];
+        yield 'appendNote' => ['appendNote("x")'];
+        yield 'replaceWidget' => ['replaceWidget("x")'];
+        yield 'updateQuietly' => ['updateQuietly(["x" => 1])'];
+        yield 'changeEmail' => ['changeEmail("x")'];
+        yield 'modifyName' => ['modifyName("x")'];
+    }
+
+    /**
+     * Recall face of the same gate (acceptance 1): every camel/underscore
+     * boundary verb with pure arguments folds as before the cure.
+     *
+     * @dataProvider boundaryVerbProvider
+     */
+    public function testBoundaryVerbWithPureArgsStillFolds(string $call): void
+    {
+        $code = '<?php function f($id) {
+            $u = User::find($id);
+            $u->' . $call . ';
+            $u->save();
+        }';
+        $this->assertContains('Name|n:__DB_UPSERT__', $this->canonicalTokens($code, trinity: true),
+            "boundary call '$call' must still fold");
+    }
+
+    /**
+     * engine-002 (acceptance 3, WRITE arm): a verb the registry classifies
+     * as OP_WRITE is refused as a mutate and routed to the save-terminator
+     * arm — `$x->update([...])` IS the persistence; absorbing it as a
+     * property set would swallow the very write the token stands for.
+     */
+    public function testRegistryWriteVerbTerminatesInsteadOfAbsorbing(): void
+    {
+        $code = '<?php function f($id) {
+            $u = User::find($id);
+            $u->name = "Bob";
+            $u->update(["email" => "bob@example.com"]);
+        }';
+        $tokens = $this->canonicalTokens($code, trinity: true);
+        $this->assertContains('Name|n:__DB_UPSERT__', $tokens,
+            'the mutate run plus a WRITE verb must fold through the terminator arm');
+        $this->assertNotContains('Identifier|id:__CALL_update', $tokens,
+            'the terminator is consumed by the fold');
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function effectfulSetterPositionProvider(): iterable
+    {
+        yield 'method call argument' => ['$u->setTotal($other->persist());', 'Identifier|id:__CALL_persist'];
+        yield 'function call argument' => ['$u->setName(fetchName());', 'Name|n:__CALL_fetchName'];
+        yield 'new in argument' => ['$u->setName(new Ledger($id));', 'Expr_New_('];
+        yield 'effectful spread' => ['$u->setName(...$other->spread());', 'Identifier|id:__CALL_spread'];
+        yield 'first-class callable hole' => ['$u->setName(...);', 'Identifier|id:__CALL_setName'];
+        yield 'dynamic property name expression' => ['$u->{fetchKey()} = "Bob";', 'Name|n:__CALL_fetchKey'];
+        yield 'array dim expression' => ['$u[$this->colMap()] = "Bob";', 'Identifier|id:__CALL_colMap'];
+    }
+
+    /**
+     * engine-006 (acceptance 2): the absorb deletes the whole mutate
+     * statement, so every deleted position — setter Arg->value,
+     * non-Arg placeholder, dynamic property name, array-dim expression —
+     * runs through the effect probe; a hit abandons the trinity instead
+     * of silently forgetting the work.
+     *
+     * @dataProvider effectfulSetterPositionProvider
+     */
+    public function testEffectfulDeletedPositionAbandonsTrinity(string $call, string $survivor): void
+    {
+        $code = '<?php function f($id, $other) {
+            $u = User::find($id);
+            ' . $call . '
+            $u->save();
+        }';
+        $tokens = $this->canonicalTokens($code, trinity: true);
+        $this->assertNotContains('Name|n:__DB_UPSERT__', $tokens,
+            "'$call' hides an effect — the fold must abandon");
+        $this->assertContains($survivor, $tokens,
+            "the effect inside '$call' must remain in the canonical stream");
+        $this->assertContains('Identifier|id:__CALL_save', $tokens,
+            'the save terminator must remain in the canonical stream');
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function pureSetterPositionProvider(): iterable
+    {
+        yield 'literal argument' => ['$u->setName("Bob");'];
+        yield 'variable argument' => ['$u->setName($label);'];
+        yield 'property-read argument' => ['$u->setName($other->title);'];
+        yield 'pure spread argument' => ['$u->setName(...$args);'];
+        yield 'named argument' => ['$u->setName(name: "Bob");'];
+        yield 'pure dynamic property name' => ['$u->{$key} = "Bob";'];
+        yield 'array dim variable' => ['$u[$i] = "Bob";'];
+    }
+
+    /**
+     * Boundary of the same arm: positions that compute nothing observable
+     * (reads only) stay foldable — the probe points at effects, not at
+     * every expression the deletion touches.
+     *
+     * @dataProvider pureSetterPositionProvider
+     */
+    public function testPureSetterPositionStillFolds(string $call): void
+    {
+        $code = '<?php function f($id, $other, $label, $args, $key, $i) {
+            $u = User::find($id);
+            ' . $call . '
+            $u->save();
+        }';
+        $this->assertContains('Name|n:__DB_UPSERT__', $this->canonicalTokens($code, trinity: true),
+            "'$call' is effect-free and must still fold");
+    }
+
+    /**
+     * `$x->$m()` is never a recognised verb (non-Identifier name), so the
+     * statement breaks the chain — the trinity is abandoned rather than
+     * deleting a dynamic dispatch (engine-006 acceptance 2, first shape).
+     */
+    public function testDynamicMethodNameStatementAbandonsTrinity(): void
+    {
+        $code = '<?php function f($id, $m) {
+            $u = User::find($id);
+            $u->name = "Bob";
+            $u->$m("x");
+            $u->save();
+        }';
+        $tokens = $this->canonicalTokens($code, trinity: true);
+        $this->assertNotContains('Name|n:__DB_UPSERT__', $tokens,
+            'a dynamic-name call must break the chain, never be absorbed');
+        $this->assertContains('Identifier|id:__CALL_save', $tokens,
+            'the unfolded run must stay visible');
+    }
+
+    /**
+     * Acceptance 3 source pin: the raw-prefix classifier that erased
+     * `withdraw`/`setup`/`address` must not return; the boundary pattern
+     * is the one verb gate.
+     */
+    public function testRawPrefixVerbLoopIsGone(): void
+    {
+        $source = (string) file_get_contents(
+            dirname(__DIR__, 3) . '/src/Normalization/TrinityCollapser.php',
+        );
+        $this->assertStringNotContainsString(
+            'str_starts_with(',
+            $source,
+            'engine-002: isMutateOf() must not classify verbs with a raw prefix loop',
+        );
+        $this->assertStringContainsString(
+            'MUTATOR_VERB_PATTERN',
+            $source,
+            'engine-002: the word-boundary pattern must be the verb gate',
+        );
+    }
+
     /**
      * PDDETECT mirror harness: replays the reviewer's prove.php pipeline
      * (whole-file source, method blocks only via minSize 2, explicit

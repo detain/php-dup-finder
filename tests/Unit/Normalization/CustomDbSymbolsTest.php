@@ -439,6 +439,48 @@ final class CustomDbSymbolsTest extends TestCase
         }
     }
 
+    public function testTrinityRefusesCustomWriteVerbAsMutatorAndTakesItAsTerminator(): void
+    {
+        // engine-S03 acceptance 3 seam: the mutate-side WRITE refusal in
+        // TrinityCollapser::isMutateOf() reads the SAME registry the
+        // user extended — a custom OP_WRITE mapping routes `updateAll`
+        // out of the absorb and onto the save-terminator arm, exactly
+        // like the stock `update`.
+        $code = '<?php function f($id) {
+            $u = User::find($id);
+            $u->name = "Bob";
+            $u->updateAll(["x" => 1]);
+        }';
+        $custom = $this->trinityTokens($code, new DbOpRegistry(
+            customMethodOps: ['updateAll' => DbOpRegistry::OP_WRITE],
+        ));
+        $this->assertContains('Name|n:__DB_UPSERT__', $custom,
+            'a user-declared WRITE verb must terminate the trinity, not feed the absorb');
+        $stock = $this->trinityTokens($code, new DbOpRegistry());
+        $this->assertNotContains('Name|n:__DB_UPSERT__', $stock,
+            'without the WRITE mapping updateAll is a setter-shaped mutate and the save-less run must not fold');
+        $this->assertContains('Identifier|id:__CALL_updateAll', $stock,
+            'the unfolded statement must stay visible with the stock registry');
+    }
+
+    /** @return list<string> */
+    private function trinityTokens(string $code, DbOpRegistry $registry): array
+    {
+        $parser = new AstParser();
+        $stmts = $parser->parseCode($code);
+        $extractor = new BlockExtractor(minSize: 1);
+        $blocks = $extractor->extract('test.php', $stmts);
+        $this->assertNotEmpty($blocks);
+        $normalizer = new Normalizer(
+            mode: 'aggressive',
+            dbAware: false,
+            dbOpRegistry: $registry,
+            trinityCollapse: true,
+        );
+        $normalizer->normalize($blocks[0]);
+        return AstSerializer::tokens($blocks[0]->canonical);
+    }
+
     /** @return list<string> */
     private function canonicalTokens(string $code, DbOpRegistry $registry): array
     {
