@@ -6,6 +6,7 @@ namespace Phpdup\Refactor;
 use Phpdup\Census\HelperCopy;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
+use Phpdup\Util\Location;
 
 /**
  * Item 5.3 — placement advisor: WHERE the extraction should live.
@@ -315,15 +316,13 @@ final class PlacementAdvisor
     private function hasCopyInside(Block $member, HelperCopy $row): bool
     {
         foreach ($row->copyLocations as $location) {
-            $sep = strrpos($location, ':');
-            if ($sep === false) {
+            // Single decode venue (output-023): Util\Location owns the
+            // 'file:line' grammar that this and EvidencePackBuilder forked.
+            $parsed = Location::parse($location);
+            if ($parsed === null || $parsed[0] !== $member->file) {
                 continue;
             }
-            if (substr($location, 0, $sep) !== $member->file) {
-                continue;
-            }
-            $line = (int) substr($location, $sep + 1);
-            if ($line >= $member->range->start && $line <= $member->range->end) {
+            if ($parsed[1] >= $member->range->start && $parsed[1] <= $member->range->end) {
                 return true;
             }
         }

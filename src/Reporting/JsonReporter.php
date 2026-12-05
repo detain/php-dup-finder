@@ -14,6 +14,7 @@ use Phpdup\Util\ControlText;
 use Phpdup\Util\Json;
 use Phpdup\Util\Num;
 use Phpdup\Util\PathCanonical;
+use Phpdup\Util\TextTruncator;
 use Phpdup\Util\Version;
 use PhpParser\Node;
 use PhpParser\PrettyPrinter\Standard as PrettyPrinter;
@@ -738,7 +739,7 @@ final class JsonReporter
         if ($source === null) {
             return ['text' => null, 'truncated' => false];
         }
-        [$text, $truncated] = self::cap($source, self::SOURCE_MAX_LINES, self::SOURCE_MAX_BYTES);
+        [$text, $truncated] = TextTruncator::capWithMarker($source, self::SOURCE_MAX_LINES, self::SOURCE_MAX_BYTES);
         return ['text' => $text, 'truncated' => $truncated];
     }
 
@@ -759,7 +760,7 @@ final class JsonReporter
      * are equal answers the header + marker WITHOUT a Differ run (an
      * empty-hunk diff is predictable without paying LCS for it). Sources
      * at or under the window take the untouched pre-S41 path: identical
-     * bytes, truncation as computed by cap() alone.
+     * bytes, truncation as computed by Util\TextTruncator alone.
      *
      * @return null|array{member:string,file:string,start:int,end:int,diff:string,truncated:bool}
      */
@@ -835,7 +836,7 @@ final class JsonReporter
         $differ = new \SebastianBergmann\Diff\Differ(
             new \SebastianBergmann\Diff\Output\UnifiedDiffOutputBuilder($header, false),
         );
-        [$diff, $truncated] = self::cap($differ->diff($srcT, $srcR), self::DIFF_MAX_LINES, self::DIFF_MAX_BYTES);
+        [$diff, $truncated] = TextTruncator::capWithMarker($differ->diff($srcT, $srcR), self::DIFF_MAX_LINES, self::DIFF_MAX_BYTES);
         if ($windowed) {
             // The cap marker (when present) counts the WINDOW diff's bytes;
             // the note below is what tells the truth about the comparison
@@ -868,7 +869,7 @@ final class JsonReporter
     }
 
     /**
-     * One side's lines in cap()'s grammar (rtrim the terminator, then split).
+     * One side's lines in TextTruncator::cap()'s grammar (rtrim the terminator, then split).
      *
      * @return list<string>
      */
@@ -942,37 +943,12 @@ final class JsonReporter
         $printer = $this->printer ?? new PrettyPrinter();
         $this->printer = $printer;
         $code = $printer->prettyPrint(array_values(array_filter($slice, static fn($s) => $s instanceof Node)));
-        [$code, $truncated] = self::cap($code, self::FRAGMENT_MAX_LINES, self::FRAGMENT_MAX_BYTES);
+        [$code, $truncated] = TextTruncator::capWithMarker($code, self::FRAGMENT_MAX_LINES, self::FRAGMENT_MAX_BYTES);
         return [
             'stmt_start'  => $span['start'],
             'stmt_length' => $span['length'],
             'code'        => $code,
             'truncated'   => $truncated,
         ];
-    }
-
-    /**
-     * Cap text to $maxLines lines AND $maxBytes bytes, appending an honest
-     * marker line when anything was cut. Returns [cappedText, truncated].
-     *
-     * @return array{string,bool}
-     */
-    private static function cap(string $text, int $maxLines, int $maxBytes): array
-    {
-        $lines = explode("\n", rtrim($text, "\n"));
-        $total = count($lines);
-        $bytes = strlen($text);
-        if ($total <= $maxLines && $bytes <= $maxBytes) {
-            return [$text, false];
-        }
-        $kept   = array_slice($lines, 0, $maxLines);
-        $joined = implode("\n", $kept);
-        if (strlen($joined) > $maxBytes) {
-            $joined = substr($joined, 0, $maxBytes);
-        }
-        $shownBytes = strlen($joined);
-        $shownLines = count(explode("\n", $joined));
-        $joined .= "\n# … truncated: showing {$shownLines} of {$total} lines, {$shownBytes} of {$bytes} bytes …";
-        return [$joined, true];
     }
 }

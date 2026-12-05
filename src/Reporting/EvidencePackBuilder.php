@@ -9,7 +9,9 @@ use Phpdup\Extraction\Block;
 use Phpdup\Refactor\HoleCoverage;
 use Phpdup\Util\ControlText;
 use Phpdup\Util\Json;
+use Phpdup\Util\Location;
 use Phpdup\Util\PathCanonical;
+use Phpdup\Util\TextTruncator;
 use PhpParser\Node;
 use PhpParser\PrettyPrinter\Standard as PrettyPrinter;
 use SebastianBergmann\Diff\Differ;
@@ -223,7 +225,13 @@ final class EvidencePackBuilder
         }
         $printer = $this->printer ??= new PrettyPrinter();
         $text    = $template instanceof Node\Expr ? $printer->prettyPrintExpr($template) : $printer->prettyPrint([$template]);
-        [$text, $truncated] = self::cap($text, self::TEMPLATE_MAX_LINES, self::TEMPLATE_MAX_BYTES);
+        [$text, $truncated] = TextTruncator::capWithMarker($text, self::TEMPLATE_MAX_LINES, self::TEMPLATE_MAX_BYTES);
+        if ($truncated) {
+            // Venue suffix policy (output-023): body and honest marker live in
+            // Util\TextTruncator; this fork's intentional addition is ONLY the
+            // terminated marker line.
+            $text .= "\n";
+        }
 
         $holes = [];
         foreach (array_slice($cluster->holes, 0, self::HOLE_MAX_ROWS) as $hole) {
@@ -274,7 +282,10 @@ final class EvidencePackBuilder
             $row['truncated']     = false;
             return $row;
         }
-        [$capped, $truncated] = self::cap($source, self::SOURCE_MAX_LINES, self::SOURCE_MAX_BYTES);
+        [$capped, $truncated] = TextTruncator::capWithMarker($source, self::SOURCE_MAX_LINES, self::SOURCE_MAX_BYTES);
+        if ($truncated) {
+            $capped .= "\n"; // terminated-marker policy, as the old class-local fork did
+        }
         $row['source']        = $capped;
         $row['truncated']     = $truncated;
         return $row;
@@ -313,7 +324,10 @@ final class EvidencePackBuilder
             }
             $header = "--- a/{$aOperand}\n+++ b/" . PathCanonical::diffOperand($m->file) . "\n";
             $differ = new Differ(new UnifiedDiffOutputBuilder($header, false));
-            [$diff, $truncated] = self::cap($differ->diff($templateText, $source), self::DIFF_MAX_LINES, self::DIFF_MAX_BYTES);
+            [$diff, $truncated] = TextTruncator::capWithMarker($differ->diff($templateText, $source), self::DIFF_MAX_LINES, self::DIFF_MAX_BYTES);
+            if ($truncated) {
+                $diff .= "\n"; // terminated-marker policy, as the old class-local fork did
+            }
             $diffs[] = ['member' => $m->id, 'diff' => $diff, 'truncated' => $truncated];
         }
         return $diffs;
@@ -445,15 +459,13 @@ final class EvidencePackBuilder
     private static function hasCopyInside(Block $member, HelperCopy $row): bool
     {
         foreach ($row->copyLocations as $location) {
-            $sep = strrpos($location, ':');
-            if ($sep === false) {
+            // Single decode venue (output-023): Util\Location owns the
+            // 'file:line' grammar that this and PlacementAdvisor forked.
+            $parsed = Location::parse($location);
+            if ($parsed === null || $parsed[0] !== $member->file) {
                 continue;
             }
-            if (substr($location, 0, $sep) !== $member->file) {
-                continue;
-            }
-            $line = (int) substr($location, $sep + 1);
-            if ($line >= $member->range->start && $line <= $member->range->end) {
+            if ($parsed[1] >= $member->range->start && $parsed[1] <= $member->range->end) {
                 return true;
             }
         }
@@ -474,31 +486,5 @@ final class EvidencePackBuilder
                 ControlText::reject($member->file, 'EvidencePackBuilder', 'member file path');
             }
         }
-    }
-
-    /**
-     * Cap text to $maxLines lines AND $maxBytes bytes with an honest
-     * marker (the JsonReporter cap idiom, kept class-local so the
-     * private-constant coupling never crosses reporters).
-     *
-     * @return array{string,bool}
-     */
-    private static function cap(string $text, int $maxLines, int $maxBytes): array
-    {
-        $lines = explode("\n", rtrim($text, "\n"));
-        $total = count($lines);
-        $bytes = strlen($text);
-        if ($total <= $maxLines && $bytes <= $maxBytes) {
-            return [$text, false];
-        }
-        $kept   = array_slice($lines, 0, $maxLines);
-        $joined = implode("\n", $kept);
-        if (strlen($joined) > $maxBytes) {
-            $joined = substr($joined, 0, $maxBytes);
-        }
-        $shownBytes = strlen($joined);
-        $shownLines = count(explode("\n", $joined));
-        $joined .= "\n# … truncated: showing {$shownLines} of {$total} lines, {$shownBytes} of {$bytes} bytes …";
-        return [$joined . "\n", true];
     }
 }

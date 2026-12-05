@@ -13,6 +13,7 @@ use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Refactor\PlacementAdvisor;
 use Phpdup\Util\ControlText;
+use Phpdup\Util\TextTruncator;
 use Phpdup\Util\Version;
 
 /**
@@ -433,7 +434,13 @@ final class AuditMdReporter
             $text = $cl->generalizedAst instanceof \PhpParser\Node\Expr
                 ? $printer->prettyPrintExpr($cl->generalizedAst)
                 : $printer->prettyPrint([$cl->generalizedAst]);
-            [$capped, $trunc] = $this->cap($text, self::TEMPLATE_MAX_LINES, self::TEMPLATE_MAX_BYTES);
+            [$capped, $trunc] = TextTruncator::cap($text, self::TEMPLATE_MAX_LINES, self::TEMPLATE_MAX_BYTES);
+            if ($trunc) {
+                // Venue suffix policy (output-023): bare body + newline. This fork
+                // never carried the JSON marker — the lead line's ", truncated" is
+                // the visible flag here, and Util\TextTruncator owns the body.
+                $capped .= "\n";
+            }
             $lead = sprintf(
                 'shared body as a generalized template (%d hole(s), printer-normalized AST text, %s)%s:',
                 count($cl->holes),
@@ -485,7 +492,10 @@ final class AuditMdReporter
         }
         $total = count($lines);
         $slice = array_slice($lines, $anchor->range->start - 1, self::EXCERPT_MAX_LINES);
-        [$kept, $trunc] = $this->cap(implode("\n", $slice), self::EXCERPT_MAX_LINES, self::EXCERPT_MAX_BYTES);
+        [$kept, $trunc] = TextTruncator::cap(implode("\n", $slice), self::EXCERPT_MAX_LINES, self::EXCERPT_MAX_BYTES);
+        if ($trunc) {
+            $kept .= "\n"; // bare-body + newline policy, as the old class-local fork had it
+        }
 
         return [$kept, $trunc || $anchor->range->start - 1 + count($slice) < $total];
     }
@@ -1185,26 +1195,6 @@ final class AuditMdReporter
         $lines[] = '  ' . $fence;
 
         return implode("\n", $lines);
-    }
-
-    /**
-     * Line/byte cap with an honest truncation note (EvidencePackBuilder
-     * idiom). Returns [capped-text, truncated?].
-     *
-     * @return array{0:string,1:bool}
-     */
-    private function cap(string $text, int $maxLines, int $maxBytes): array
-    {
-        $lines = explode("\n", rtrim($text, "\n"));
-        if (count($lines) <= $maxLines && strlen($text) <= $maxBytes) {
-            return [$text, false];
-        }
-        $kept = implode("\n", array_slice($lines, 0, $maxLines));
-        if (strlen($kept) > $maxBytes) {
-            $kept = substr($kept, 0, $maxBytes);
-        }
-
-        return [$kept . "\n", true];
     }
 
     /**
