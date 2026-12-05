@@ -33,6 +33,7 @@ final class GitCliEnvScrubTest extends TestCase
     {
         putenv('GIT_DIR');
         putenv('GIT_WORK_TREE');
+        putenv('GIT_CONFIG_NOSYSTEM');
         $this->removeDir($this->tmp);
     }
 
@@ -75,6 +76,72 @@ final class GitCliEnvScrubTest extends TestCase
         [$out2, , $code2] = GitCli::run(['git', '--version']);
         self::assertSame(0, $code2, 'git resolves — non-GIT env (PATH) is not scrubbed');
         self::assertStringContainsString('git version', $out2);
+    }
+
+    /**
+     * shell-S01 hardening census 1 — the exact global argv layer: every
+     * child runs under --no-optional-locks + the fsmonitor/hooksPath/pager
+     * neutralisers, inserted between 'git' and the caller's tokens, which
+     * ride through byte-for-byte in order (core.quotePath and friends stay
+     * CALLER-owned; the transport prepends, never rewrites).
+     */
+    public function testHardeningArgvRidesEveryChildAheadOfCallerTokens(): void
+    {
+        $out = $this->echoChild('echo "$*"');
+        self::assertSame(
+            '--no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null '
+            . '-c core.pager=cat -C /probe-dir status --porcelain',
+            trim($out),
+            'the shell-S01 layer is exactly this, on EVERY run, ahead of the caller argv',
+        );
+    }
+
+    /**
+     * shell-S01 hardening census 2 — the env admission: GIT_CONFIG_NOSYSTEM=1
+     * is delivered to every child even through the GIT_* scrub, an inherited
+     * (possibly poisoned) value is overruled by ours, and the scrub still
+     * strips every other GIT_* the parent carries.
+     */
+    public function testNosystemAdmissionFollowsTheScrubAndOverrulesInheritance(): void
+    {
+        putenv('GIT_CONFIG_NOSYSTEM=absolutely-not');
+        putenv('GIT_DIR=/poison/dir');
+
+        $out = $this->echoChild(
+            'echo "NOSYSTEM[$GIT_CONFIG_NOSYSTEM] GITDIR[${GIT_DIR-unset}] PAGERENV[${GIT_PAGER-unset}]"',
+        );
+        self::assertStringContainsString('NOSYSTEM[1]', $out,
+            'the system-config refusal is admitted AFTER the scrub (never inherited)');
+        self::assertStringContainsString('GITDIR[unset]', $out,
+            'the GIT_* scrub still runs ahead of the admission — poison is gone');
+        self::assertStringContainsString('PAGERENV[unset]', $out,
+            'GIT_PAGER rides no part of the admission either');
+    }
+
+    /**
+     * Run a /bin/sh fake git on a test-scoped PATH that prints the given
+     * $ % -expansion and return its stdout (the transport's answer).
+     */
+    private function echoChild(string $expansion): string
+    {
+        $dir = '/dev/shm/phpdup_s01_scrub_' . uniqid('ec', true);
+        mkdir($dir, 0o777, true);
+        $git = $dir . '/git';
+        file_put_contents($git, "#!/bin/sh\n" . $expansion . "\n");
+        chmod($git, 0755);
+
+        $oldPath = getenv('PATH');
+        putenv('PATH=' . $dir);
+        try {
+            [$stdout, , $code] = GitCli::run(['git', '-C', '/probe-dir', 'status', '--porcelain']);
+        } finally {
+            putenv('PATH=' . $oldPath);
+            @unlink($git);
+            @rmdir($dir);
+        }
+        self::assertSame(0, $code, 'the echo child must answer cleanly through the hardened transport');
+
+        return $stdout;
     }
 
     private function makeRepo(string $name): string

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Cli;
 
 use Phpdup\Clustering\CandidateBudgetException;
+use Phpdup\Git\GitCli;
 use Phpdup\Refactor\ClassKindApplyRefusal;
 use Phpdup\Refactor\FragmentApplyRefusal;
 use Phpdup\Refactor\FunctionNameRegistry;
@@ -1357,7 +1358,7 @@ HELP;
         $consulted = [];
         foreach ($scanPaths as $path) {
             $probe = is_dir($path) ? $path : dirname($path);
-            $rev = self::runGit(['git', '-C', $probe, 'rev-parse', '--show-toplevel'], $probe);
+            $rev = self::runGit(['git', '-C', $probe, 'rev-parse', '--show-toplevel']);
             if ($rev === null || $rev['exit'] > 0) {
                 // git itself absent, or this path sits outside every work
                 // tree — the gate is inapplicable here (matrix row above).
@@ -1371,7 +1372,7 @@ HELP;
             if ($root === '' || isset($consulted[$root])) {
                 continue; // already consulted by an earlier sibling path
             }
-            $status = self::runGit(['git', '-C', $root, 'status', '--porcelain', '--untracked-files=no'], $root);
+            $status = self::runGit(['git', '-C', $root, 'status', '--porcelain', '--untracked-files=no']);
             if ($status === null || $status['exit'] !== 0) {
                 // rev-parse says this IS a work tree but status could not
                 // answer cleanly — fail CLOSED: an armed apply onto a
@@ -1404,91 +1405,38 @@ HELP;
     }
 
     /**
-     * Run one argv child (git) to EOF under a wall deadline: closed
-     * stdin, non-blocking drained stdout (stderr rides along drained to
-     * keep the pipes from filling), proc_close as the authoritative
-     * exit code. Returns null when the child could not be spawned at all
-     * — the caller's "git is simply absent" signal — else
-     * ['exit' => code, 'out' => stdout], with exit -1 marking a kill at
-     * the deadline (distinct from git's own positive codes).
+     * Run one argv child (git) on the ONE shared transport (shell-S01):
+     * GitCli::run with this gate's own APPLY_GIT_TIMEOUT_S deadline as a
+     * per-call timeout argument — the 20s semantics of the old bespoke
+     * pipe leg are kept, not retimed. Transport-code failure classes map
+     * onto the gate's original truth-table markers: CODE_NO_LAUNCH =>
+     * null (the caller's "git is simply absent" signal), CODE_TIMEOUT and
+     * CODE_OUTPUT_LIMIT => exit -1 (the child was killed before answering
+     * — undecidable either way; the cap is a new honest addition, a
+     * runaway stream can no longer grow the parent without bound). Git's
+     * own positive codes ride through unchanged. 'out' keeps the old
+     * carriage order (stdout first, then the stderr text; the old pump
+     * interleaved them, and only refusal grammar ever reads these bytes —
+     * the porcelain rows are stdout-only). The spawn-time cwd the old leg
+     * passed is dropped as redundant: every argv here carries an absolute
+     * -C, so git resolves the repository identically.
      *
      * @param list<string> $args
      * @return array{exit: int, out: string}|null
      */
-    private static function runGit(array $args, string $cwd): ?array
+    private static function runGit(array $args): ?array
     {
-        $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-        $proc = @proc_open($args, $descriptors, $pipes, $cwd);
-        if (!is_resource($proc)) {
+        [$out, $err, $code] = GitCli::run($args, self::APPLY_GIT_TIMEOUT_S);
+        if ($code === GitCli::CODE_NO_LAUNCH) {
             return null;
         }
-        fclose($pipes[0]);
-        stream_set_blocking($pipes[1], false);
-        stream_set_blocking($pipes[2], false);
+        $exit = match ($code) {
+            GitCli::CODE_TIMEOUT,
+            GitCli::CODE_OUTPUT_LIMIT => -1,
+            default => $code,
+        };
 
-        $out = '';
-        $err = '';
-        $outEof = false;
-        $errEof = false;
-        $timedOut = false;
-        $deadline = microtime(true) + self::APPLY_GIT_TIMEOUT_S;
-        while (!$outEof || !$errEof) {
-            $read = [];
-            if (!$outEof) {
-                $read[1] = $pipes[1];
-            }
-            if (!$errEof) {
-                $read[2] = $pipes[2];
-            }
-            $remaining = $deadline - microtime(true);
-            if ($remaining <= 0) {
-                proc_terminate($proc, 9);
-                $timedOut = true;
-                break;
-            }
-            $write = $except = null;
-            $secs = (int) floor($remaining);
-            $usecs = (int) (($remaining - $secs) * 1e6);
-            if (@stream_select($read, $write, $except, $secs, $usecs) === false) {
-                continue; // signal-interrupted: retry inside the deadline
-            }
-            foreach ($read as $pipe) {
-                $chunk = fread($pipe, 65536);
-                if ($chunk === false || $chunk === '') {
-                    if ($pipe === $pipes[1]) {
-                        $outEof = true;
-                    } else {
-                        $errEof = true;
-                    }
-                    continue;
-                }
-                if ($pipe === $pipes[1]) {
-                    $out .= $chunk;
-                } else {
-                    $err .= $chunk;
-                }
-            }
-        }
-        // one last non-blocking drain after EOF/kill so buffered bytes
-        // are not lost (an exited writer's tail can sit in the pipe).
-        foreach ([1 => true, 2 => false] as $fd => $isOut) {
-            while (true) {
-                $chunk = fread($pipes[$fd], 65536);
-                if ($chunk === false || $chunk === '') {
-                    break;
-                }
-                if ($isOut) {
-                    $out .= $chunk;
-                } else {
-                    $err .= $chunk;
-                }
-            }
-        }
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        $exit = proc_close($proc);
-
-        return ['exit' => $timedOut ? -1 : $exit, 'out' => $out];
+        return ['exit' => $exit, 'out' => $out . $err];
     }
 
     /**

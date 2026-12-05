@@ -51,6 +51,18 @@ namespace Phpdup\Git;
  * streams past the cap is killed, and the truncated bytes are NOT
  * handed back (the answer is refused — CODE_OUTPUT_LIMIT — because a
  * stream we had to cut for size carries no trustworthy prefix).
+ *
+ * shell-S01 (fixes shell-004/006/043): the transport converges and grows
+ * the repo-trust hardening layer. The last bespoke spawn venue — the
+ * apply-path gate's Command::runGit pipe transport (which carried its own
+ * deadline/capture leg but no env scrub and no output cap) — now routes
+ * through here with its 20s deadline as a per-call timeout argument, so
+ * every git child in the codebase (history sidecar, diff cohort, apply
+ * gate) rides argv[0]='git' + HARDENING_ARGV + caller argv into the ONE
+ * proc_open below: no shell, scrubbed GIT_*, GIT_CONFIG_NOSYSTEM=1, and
+ * the HARDENING_ARGV posture on every run, with the caller's per-command
+ * tokens (core.quotePath, --end-of-options, pathspecs) staying at their
+ * call sites.
  */
 final class GitCli
 {
@@ -82,6 +94,34 @@ final class GitCli
      * too much' — three honest, distinguishable failure shapes.
      */
     public const CODE_OUTPUT_LIMIT = 141;
+
+    /**
+     * Global git options every child rides (shell-S01 repo-trust
+     * hardening), inserted by run() between argv[0] and the caller's
+     * tokens:
+     *
+     * - --no-optional-locks: read-only probes never create or wait on
+     *   lock files, so a wedged index in a scanned repo cannot wedge
+     *   the scan side.
+     * - core.fsmonitor=false: a repository-configured fsmonitor daemon
+     *   is never spawned or queried from under us.
+     * - core.hooksPath=/dev/null: no repository hook runs as a child of
+     *   a duplicate scan (untrusted repos ship hooks).
+     * - core.pager=cat: an interactive core.pager can never capture
+     *   the child's stdout waiting on a TTY we will not answer.
+     *
+     * core.quotePath deliberately stays a CALLER token: only the diff
+     * cohort leg wants its dialect change, and folding it here would
+     * silently move bytes for blame/log consumers (once-S68 law).
+     *
+     * @var list<string>
+     */
+    private const HARDENING_ARGV = [
+        '--no-optional-locks',
+        '-c', 'core.fsmonitor=false',
+        '-c', 'core.hooksPath=/dev/null',
+        '-c', 'core.pager=cat',
+    ];
 
     /** readWithDeadline outcome: the stream reached EOF within both bounds. */
     private const READ_COMPLETED = 'completed';
@@ -129,6 +169,13 @@ final class GitCli
      * Nothing in a correct phpdup run needs a GIT_* in the environment
      * (we always pass -C explicitly); if the environment itself cannot be
      * enumerated, we fail open to plain inheritance — the legacy posture.
+     * The scrub admits exactly one key back (shell-S01): GIT_CONFIG_NOSYSTEM=1,
+     * never an inherited value of it — set after the strip, so a poisoned
+     * GIT_CONFIG_NOSYSTEM from the parent is replaced by ours.
+     *
+     * Callers that need a different deadline pass $timeoutSeconds (the
+     * apply-path gate rides its own 20s APPLY_GIT_TIMEOUT_S through this
+     * seam, shell-S01); every other posture is identical for every run.
      *
      * @param list<string> $argv
      * @return array{0: string, 1: string, 2: int} [stdout, stderr, exit code]
@@ -139,6 +186,12 @@ final class GitCli
         if (($argv[0] ?? '') !== 'git') {
             return ['', 'GitCli only runs git', self::CODE_NO_LAUNCH];
         }
+
+        // shell-S01: the hardening layer rides EVERY run — global options
+        // sit between argv[0] and the caller's tokens (git parses them
+        // ahead of the subcommand; verified against the real client, so
+        // even the 'git --version' probe takes the same shape).
+        $spawnArgv = array_merge([$argv[0]], self::HARDENING_ARGV, array_slice($argv, 1));
 
         $errPath = tempnam(sys_get_temp_dir(), 'phpdup-git-stderr-');
         if ($errPath === false) {
@@ -154,10 +207,17 @@ final class GitCli
                     unset($env[$key]);
                 }
             }
+            // shell-S01: after the scrub, one deliberate GIT_* admission —
+            // the system gitconfig (often root-owned machine policy) never
+            // silently retargets a scan. The scrub stays the law: this key
+            // is set here and nowhere else; any inherited GIT_* is already
+            // gone. When the environment cannot be enumerated the transport
+            // keeps its legacy fail-open inheritance (no synthetic env).
+            $env['GIT_CONFIG_NOSYSTEM'] = '1';
         }
 
         $pipes = [];
-        $proc  = proc_open($argv, [
+        $proc  = proc_open($spawnArgv, [
             // once-S16 (once-231): stdin rides a CLOSED PIPE, not a hard
             // -wired /dev/null path — Windows has no /dev/null to open,
             // so the old leg made every git child die as CODE_NO_LAUNCH
