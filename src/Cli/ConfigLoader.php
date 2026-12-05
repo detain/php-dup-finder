@@ -956,6 +956,18 @@ final class ConfigLoader
      *    diff_base/debug_log (shell-026), likewise refused here and absent
      *    from the per-dir admit list in shapeOverrides().
      *
+     * shell-S31 (php-dup-finder-shell-044) extends the degrade-not-abort
+     * family with the containment model the scan walk has kept since
+     * shell-006: a discovered `.phpdup.json` that is itself a symlink is
+     * REFUSED before decodeConfigFile reads it — any link candidate skips
+     * with a note (the shared FileScanner::symlinkEscapeReason predicate
+     * words the escaping/dangling cases; an in-tree link is refused by the
+     * strict rule that configs must be regular files). Without the gate a
+     * planted link either admitted a foreign payload under the inner
+     * directory's key, or — a valid-but-refused object — threw out of the
+     * inner try (which only catches UnexpectedValueException) and aborted
+     * the whole scan with exit 2.
+     *
      * Found files override only the subtree rooted at their directory;
      * the actual layered merge happens in {@see Config::effectiveFor()}.
      * once-S28 (php-dup-finder-once-032): a found file's `exclude` and
@@ -990,6 +1002,16 @@ final class ConfigLoader
             $root = \Phpdup\Scanning\FileScanner::normalizeRoot($root);
             if (!is_dir($root)) {
                 continue;
+            }
+            // shell-S31 (php-dup-finder-shell-044): canonical yard-stick for
+            // the link-containment gate below, bound per root exactly as
+            // FileScanner::scan() binds it (shell-006 posture): is_dir()
+            // above proved the path resolves, so realpath() only fails on
+            // exotic races — the literal root is then the best available
+            // yard-stick, same fallback the scan walk takes.
+            $rootReal = realpath($root);
+            if ($rootReal === false) {
+                $rootReal = $root;
             }
             try {
                 $dirIt = new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS);
@@ -1029,6 +1051,36 @@ final class ConfigLoader
                     if (!$file instanceof \SplFileInfo) continue;
                     if ($file->getBasename() !== '.phpdup.json') continue;
                     if (!$file->isFile()) continue;
+
+                    // shell-S31 (php-dup-finder-shell-044): symlink refusal,
+                    // BEFORE decodeConfigFile opens anything. The plan-body
+                    // stance is the strict union of the finding's two arms:
+                    // any is_link() candidate is refused, and FileScanner's
+                    // shared containment predicate (the same walk that let
+                    // the scan itself name a planted link's escape) decides
+                    // what the note says about it — no re-implemented realpath
+                    // walk. A link resolving INSIDE the tree is refused too:
+                    // unlike scanned PHP, a config STEERS the run, and the
+                    // tree the user pointed at — not a link's target — owns
+                    // what its directories say. Skipping here (not throwing)
+                    // is the whole point: the link's payload used to reach
+                    // validate() un-gated, so one planted symlink to a valid-
+                    // but-refused object escaped the inner try (which catches
+                    // only UnexpectedValueException) as a propagating
+                    // RuntimeException and aborted the ENTIRE scan with
+                    // exit 2 — or worse, a well-formed foreign payload was
+                    // ADMITTED under the inner directory's key.
+                    if ($file->isLink()) {
+                        $containment = \Phpdup\Scanning\FileScanner::symlinkEscapeReason($file, $rootReal);
+                        $this->addSkipNote(
+                            'skipped unusable per-directory config ' . $file->getPathname() . ' ('
+                            . ($containment !== null
+                                ? 'symlink: ' . $containment
+                                : 'symlink: per-directory configs must be regular files')
+                            . ')'
+                        );
+                        continue;
+                    }
 
                     // shell-010 + shell-029: an unusable discovered config —
                     // oversized, unreadable (the n-R2-2 race case; the reason

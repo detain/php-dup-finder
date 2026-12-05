@@ -576,6 +576,141 @@ final class PerDirectoryConfigTest extends TestCase
         }
     }
 
+    // ------------------------------------------------------------------
+    // shell-S31 — php-dup-finder-shell-044: discovery gates symlinked
+    // `.phpdup.json` candidates through the scan tree's containment model
+    // BEFORE decodeConfigFile reads them. A planted symlink used to either
+    // ADMIT a foreign payload (worst case) or let validate()'s refusal
+    // escape the inner try and abort the WHOLE scan with exit 2.
+
+    public function testPlantedSymlinkOutsideTreeIsSkippedNotAdmitted(): void
+    {
+        $tmp = self::tmpRoot('s31-outside');
+        $outside = self::tmpRoot('s31-outside-target');
+        try {
+            mkdir($tmp . '/pkg', 0777, true);
+            // A WELL-FORMED foreign config: pre-fix this was the "worse"
+            // arm — it sailed through validate() and was admitted under
+            // the inner directory's key.
+            file_put_contents($outside . '/payload.json', (string) json_encode(['min_block_size' => 4]));
+            symlink($outside . '/payload.json', $tmp . '/pkg/.phpdup.json');
+            clearstatcache();
+
+            $loader = new ConfigLoader(warnOnSkip: false);
+            $cfg = $loader->load(paths: [$tmp], configFile: null);
+
+            $this->assertCount(0, $cfg->perDirectoryOverrides, 'the escaping link contributes nothing');
+            $notes = $loader->skipNotes();
+            $this->assertCount(1, $notes);
+            $this->assertStringContainsString('skipped unusable per-directory config', $notes[0]);
+            $this->assertStringContainsString('/pkg/.phpdup.json', $notes[0]);
+            $this->assertStringContainsString('symlink: target escapes the scan root', $notes[0]);
+        } finally {
+            self::rmTree($tmp);
+            self::rmTree($outside);
+        }
+    }
+
+    public function testPlantedSymlinkNoLongerAbortsSiblingDiscovery(): void
+    {
+        // The exit-2 abort arm: a link to a VALID-BUT-REFUSED object used
+        // to reach validate(), throw a propagating RuntimeException (the
+        // inner try catches only UnexpectedValueException), and take the
+        // whole scan down. Now it is skipped with a note and the sibling
+        // regular config is still discovered.
+        $tmp = self::tmpRoot('s31-siblings');
+        $outside = self::tmpRoot('s31-siblings-target');
+        try {
+            mkdir($tmp . '/evil', 0777, true);
+            mkdir($tmp . '/good', 0777, true);
+            file_put_contents($outside . '/payload.json', '{"unknown_key": true}');
+            symlink($outside . '/payload.json', $tmp . '/evil/.phpdup.json');
+            self::writeConfig($tmp . '/good', ['min_block_size' => 5]);
+            clearstatcache();
+
+            $loader = new ConfigLoader(warnOnSkip: false);
+            $cfg = $loader->load(paths: [$tmp], configFile: null);
+
+            $good = realpath($tmp . '/good');
+            $this->assertIsString($good);
+            $this->assertArrayHasKey($good, $cfg->perDirectoryOverrides, 'one planted link must not hide the others');
+            $this->assertSame(5, $cfg->perDirectoryOverrides[$good]['min_block_size']);
+            $evil = realpath($tmp . '/evil');
+            $this->assertIsString($evil);
+            $this->assertArrayNotHasKey($evil, $cfg->perDirectoryOverrides);
+            $notes = $loader->skipNotes();
+            $this->assertCount(1, $notes);
+            $this->assertStringContainsString('/evil/.phpdup.json', $notes[0]);
+        } finally {
+            self::rmTree($tmp);
+            self::rmTree($outside);
+        }
+    }
+
+    public function testInsideTreeSymlinkIsRefusedByTheStrictRule(): void
+    {
+        // Plan-body adjudication (not implementer taste): the gate refuses
+        // ANY is_link() candidate, so even a link resolving inside the
+        // scan root is skipped — a config steers the run, and only the
+        // tree's own regular files get to say what its directories mean.
+        // The regular in-tree config beside it still ADMITS (the refusal
+        // is about links, not about legitimate discovery).
+        $tmp = self::tmpRoot('s31-inside');
+        try {
+            mkdir($tmp . '/linker', 0777, true);
+            mkdir($tmp . '/real', 0777, true);
+            self::writeConfig($tmp . '/real', ['min_block_size' => 6]);
+            symlink($tmp . '/real/.phpdup.json', $tmp . '/linker/.phpdup.json');
+            clearstatcache();
+
+            $loader = new ConfigLoader(warnOnSkip: false);
+            $cfg = $loader->load(paths: [$tmp], configFile: null);
+
+            $real = realpath($tmp . '/real');
+            $this->assertIsString($real);
+            $this->assertArrayHasKey($real, $cfg->perDirectoryOverrides, 'the regular file it points at is its own honest config');
+            $linker = realpath($tmp . '/linker');
+            $this->assertIsString($linker);
+            $this->assertArrayNotHasKey($linker, $cfg->perDirectoryOverrides);
+            $notes = $loader->skipNotes();
+            $this->assertCount(1, $notes);
+            $this->assertStringContainsString('/linker/.phpdup.json', $notes[0]);
+            $this->assertStringContainsString('per-directory configs must be regular files', $notes[0]);
+        } finally {
+            self::rmTree($tmp);
+        }
+    }
+
+    public function testRegularConfigsUnderASymlinkedRootStillAdmit(): void
+    {
+        // Over-refusal guard (mutation-reading the other direction): the
+        // containment yard-stick is bound to the root's REALPATH (scan()-
+        // identical posture), so naming a tree THROUGH a symlink root
+        // changes nothing for regular candidates — only link candidates
+        // are ever refused.
+        $real = self::tmpRoot('s31-linkroot-real');
+        $parent = self::tmpRoot('s31-linkroot-parent');
+        $link = $parent . '/tree';
+        try {
+            mkdir($real . '/sub', 0777, true);
+            self::writeConfig($real . '/sub', ['min_block_size' => 7]);
+            symlink($real, $link);
+            clearstatcache();
+
+            $loader = new ConfigLoader(warnOnSkip: false);
+            $cfg = $loader->load(paths: [$link], configFile: null);
+
+            $sub = realpath($real . '/sub');
+            $this->assertIsString($sub);
+            $this->assertArrayHasKey($sub, $cfg->perDirectoryOverrides, 'a symlinked ROOT must not refuse its regular configs');
+            $this->assertSame(7, $cfg->perDirectoryOverrides[$sub]['min_block_size']);
+            $this->assertSame([], $loader->skipNotes(), 'nothing under a link-root is a link CANDIDATE here');
+        } finally {
+            self::rmTree($parent);
+            self::rmTree($real);
+        }
+    }
+
     public function testSkipNoteReachesStderrByDefault(): void
     {
         // The default (warnOnSkip: true) user-visible channel, proven in a

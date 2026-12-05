@@ -1249,8 +1249,13 @@ final class FileScanner
     }
 
     /**
-     * Why a symlinked entry must be dropped from the walk (shell-006), or
-     * null when it may be traversed/yielded. Only links are canonicalized:
+     * Why a symlinked entry must be dropped from a tree walk (shell-006),
+     * or null when it may be traversed/yielded. The containment model is a
+     * SHARED predicate: FileScanner::scan() consults it through
+     * {@see self::escapeReason()}, and ConfigLoader's per-directory config
+     * discovery consults it directly (shell-S31 / php-dup-finder-shell-044)
+     * so the two walks measure escapes with the same yard-stick instead of
+     * re-implementing the realpath walk. Only links are canonicalized:
      * a non-link entry's literal path cannot leave $root, and every link on
      * the ancestor chain already passed this exact gate on the way down
      * (a link that resolves outside the root is pruned as a directory BEFORE
@@ -1258,7 +1263,7 @@ final class FileScanner
      * walked; loops through the root are pruned here, and other in-root
      * cycles terminate at the OS path limit).
      */
-    private function escapeReason(\SplFileInfo $entry, string $rootReal): ?string
+    public static function symlinkEscapeReason(\SplFileInfo $entry, string $rootReal): ?string
     {
         if (!$entry->isLink()) {
             return null;
@@ -1278,6 +1283,16 @@ final class FileScanner
             return 'target escapes the scan root';
         }
         return null;
+    }
+
+    /**
+     * scan()'s walk-side view of the shared predicate (shell-S31 extraction
+     * kept this name so the shell-S20 yard-stick pins reach the gate that
+     * actually decides the walk — same verdict, same method).
+     */
+    private function escapeReason(\SplFileInfo $entry, string $rootReal): ?string
+    {
+        return self::symlinkEscapeReason($entry, $rootReal);
     }
 
     private function looksLikePhp(string $path): bool
