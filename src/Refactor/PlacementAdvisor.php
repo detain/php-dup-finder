@@ -6,6 +6,7 @@ namespace Phpdup\Refactor;
 use Phpdup\Census\HelperCopy;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
+use Phpdup\Util\CountPhrase;
 use Phpdup\Util\Location;
 
 /**
@@ -146,6 +147,10 @@ final class PlacementAdvisor
         if ($canonical !== null) {
             $rationale .= $canonical['is_member']
                 ? " Canonical target: {$canonical['label']} ({$canonical['file']}:{$canonical['line']}) is itself one of the members — keep it, replace the clones with calls to it."
+                // once-S21c HELD site: 'inline copies' needs y->ies
+                // inflection, outside the seam's regular -s vocabulary
+                // (src/Util/CountPhrase::noun appends 's' verbatim and the
+                // seam is read-only here) — rides the once-S77 chain.
                 : " Canonical target: {$canonical['label']} ({$canonical['file']}:{$canonical['line']}) already implements this body ({$canonical['inline_copies']} inline copies in the 3.2 ledger) — call it instead of extracting a new one.";
         }
         if ($sameHost && $shape !== 'move' && $shape !== 'trait') {
@@ -224,22 +229,29 @@ final class PlacementAdvisor
         if (isset($kinds['subtree'])) {
             $sub    = $this->countKind($cluster, 'subtree');
             $carrier = $form === 'trait' ? 'trait' : ($form === 'base_class' ? 'base class' : 'function');
-            return [$form !== '' ? $form : 'expression_function', "{$sub} of {$holeCount} holes replace whole subtrees — extract as a {$carrier} taking the differing regions as expression-typed parameters."];
+            return [$form !== '' ? $form : 'expression_function', "{$sub} of " . CountPhrase::phrase($holeCount, 'hole')
+                . " replace whole subtrees — extract as a {$carrier} taking the differing regions as expression-typed parameters."];
         }
         if (count($kinds) === 1 && isset($kinds['literal'])) {
             // The doc's all-literal rule outranks any member-lift form:
             // "emit the observed values as a data table and say table-driven".
-            return ['data_table', "Every hole is a literal ({$distinctCells} distinct observed values) — the pair differs by data, not control flow; a lookup table plus one driver function replaces the cluster."];
+            return ['data_table', 'Every hole is a literal (' . CountPhrase::phrase($distinctCells, 'distinct observed value')
+                . ') — the pair differs by data, not control flow; a lookup table plus one driver function replaces the cluster.'];
         }
         if (isset($kinds['optional_block'])) {
             $opt     = $this->countKind($cluster, 'optional_block');
             $carrier = $form === 'trait' ? 'trait' : ($form === 'base_class' ? 'base class' : 'function');
+            // once-S21c HELD site: 'optional segment(s)' is byte-locked into
+            // tests/Golden/optional-near-dups.json — the arm retires with the
+            // golden re-pin window (once-S77 chain), not silently here.
             return [$form !== '' ? $form : 'defaulted_function', "{$opt} optional segment(s) differ in presence, not content — one {$carrier} with defaulted parameters covers the family."];
         }
         $carrier = $form === 'trait' ? 'trait' : ($form === 'base_class' ? 'base class' : 'function');
+        // once-S21c: the count rides the seam (once-043); plural side moves
+        // 'hole(s)' -> 'holes', singular side fixes '1 hole(s)' -> '1 hole'.
         $why = $form === ''
-            ? "{$holeCount} hole(s) over identifiers/names — an ordinary parameterized extraction."
-            : "{$holeCount} hole(s) over identifiers/names — an ordinary parameterized {$carrier} lift.";
+            ? CountPhrase::phrase($holeCount, 'hole') . ' over identifiers/names — an ordinary parameterized extraction.'
+            : CountPhrase::phrase($holeCount, 'hole') . " over identifiers/names — an ordinary parameterized {$carrier} lift.";
         return [$form !== '' ? $form : 'parameterized_function', $why];
     }
 
