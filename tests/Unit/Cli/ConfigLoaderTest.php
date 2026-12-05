@@ -11,6 +11,7 @@ use Symfony\Component\Console\Tester\CommandTester;
 use Phpdup\Cli\Command;
 use Phpdup\Cli\ConfigLoader;
 use Phpdup\Parsing\AstCache;
+use Phpdup\Pipeline\CacheTrustGate;
 use PhpParser\ParserFactory;
 
 final class ConfigLoaderTest extends TestCase
@@ -682,10 +683,11 @@ final class ConfigLoaderTest extends TestCase
         $project = $root . '/project';
         mkdir($project, 0o777, true);
         try {
-            $probe = new Command();
-            $detect = new \ReflectionMethod($probe, 'cacheResidesInScanRoot');
-            // No setAccessible(): a no-op since PHP 8.1, deprecated in 8.5.
-            $in = static fn (string $cache, array $paths): bool => (bool)$detect->invoke($probe, $cache, $paths);
+            // shell-S47: the predicate moved VERBATIM to the one shared
+            // venue every dispatcher arms through (once-061); the geometry
+            // rows below are unchanged — they now admit it directly,
+            // reflection on a Command-internal delegator is gone with it.
+            $in = static fn (string $cache, array $paths): bool => CacheTrustGate::residesInScanRoot($cache, $paths);
 
             // The PoC, verbatim: relative default cache + a `.` root.
             $this->assertTrue($in('.phpdup-cache', ['.']),

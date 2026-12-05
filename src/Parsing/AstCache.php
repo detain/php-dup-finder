@@ -227,7 +227,10 @@ final class AstCache
      * The gate is deliberately coarse — it refuses ALL reads, not just
      * ones the caller can prove are inside the root — because the
      * in-root decision is made once, upstream, where the scan roots are
-     * known. AstCache instances are constructed in three non-lockable
+     * known (since shell-S47 that upstream is the shared
+     * {@see \Phpdup\Pipeline\CacheTrustGate::refuseInRootCacheReads()}
+     * venue, armed identically by analyze/TUI/watch/audit and both serve
+     * legs). AstCache instances are constructed in three non-lockable
      * sites (PreprocessWorker, RefactorStage, DeclaredTwinAnalyzer), so a
      * process-wide flag set before dispatch is the only seam that reaches
      * them — and the true-fork worker pool inherits it for free. Writes

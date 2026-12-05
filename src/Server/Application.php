@@ -5,6 +5,7 @@ namespace Phpdup\Server;
 
 use JsonException;
 use Phpdup\Cli\Config;
+use Phpdup\Pipeline\CacheTrustGate;
 use Phpdup\Pipeline\PipelineFactory;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Reporting\JsonReporter;
@@ -1009,6 +1010,26 @@ final class Application
         $paths = $payload['paths'];
         try {
             $config = $this->buildAnalyzeConfig($paths);
+            // shell-S47 (SEC-RT-05): engine-006 arming parity — analyze has
+            // refused poisoned in-root cache reads at its one door since
+            // shell-S25; `serve` never armed the gate, so an HTTP-driven
+            // scan of a cloned tree could have a committed decoy blob
+            // fabricate a duplicate. Same shared decision venue as the CLI
+            // (CacheTrustGate::refuseInRootCacheReads — once-061, no second
+            // derivation of the predicate anywhere): the buildAnalyzeConfig
+            // cacheDir rides Config::defaults, so the request-derived scan
+            // root is tested against the daemon's resolve-base — child
+            // resolution included, the flag is process-wide and fork
+            // children inherit it. The arm is REWRITTEN PER REQUEST (both
+            // directions) so no earlier request's posture survives as
+            // ambient state. The refusal is silent by design on this
+            // channel: the operator's cold-vs-poisoned audit is the report
+            // itself, and the wire never learns filesystem layout.
+            CacheTrustGate::refuseInRootCacheReads(
+                $config,
+                useCache: $this->useCache && $config->cacheDir !== '',
+                trusted: false,
+            );
             $state = new PipelineState($config);
             $out   = new NullOutput();
             // once-S84 (once-191): one shared driver with AnalysisWorker —

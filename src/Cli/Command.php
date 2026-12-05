@@ -11,6 +11,7 @@ use Phpdup\Refactor\HtmlFragmentApplyRefusal;
 use Phpdup\Refactor\ScriptKindApplyRefusal;
 use Phpdup\Refactor\TextKindApplyRefusal;
 use Phpdup\Refactor\WindowApplyRefusal;
+use Phpdup\Pipeline\CacheTrustGate;
 use Phpdup\Pipeline\DebugLogger;
 use Phpdup\Pipeline\Pipeline;
 use Phpdup\Pipeline\ProgressListener;
@@ -26,7 +27,6 @@ use Phpdup\Pipeline\Stages\RefactorStage;
 use Phpdup\Pipeline\Stages\ReportStage;
 use Phpdup\Pipeline\Stages\ScanningStage;
 use Phpdup\Normalization\PluginRegistry;
-use Phpdup\Parsing\AstCache;
 use Phpdup\Reporting\BaselineDisposition;
 use Phpdup\Reporting\BaselineFilter;
 use Phpdup\Reporting\BaselineStore;
@@ -1228,12 +1228,17 @@ HELP;
         // dispatch so the pcntl_fork workers inherit the flag (true fork);
         // the serial fallback reads the same process-wide state. Writes stay
         // untouched — a cold read repopulates the correct blob for next time.
-        $trustInRootCache = (bool)$input->getOption('trust-in-root-cache');
-        $cacheInUse = $runtimeOptions['useCache'] && $pipelineConfig->cacheDir !== '';
-        $refuseInRootCacheReads = $cacheInUse
-            && !$trustInRootCache
-            && $this->cacheResidesInScanRoot($pipelineConfig->cacheDir, $pipelineConfig->paths);
-        AstCache::refuseInRootCacheReads($refuseInRootCacheReads);
+        // shell-S47 (SEC-RT-05): the decision itself is the shared venue
+        // CacheTrustGate::refuseInRootCacheReads(), which serve's two
+        // dispatchers arm identically — this door folds its own run's
+        // cache posture and hands the rest over. The notice below stays
+        // the CLI's own voice (the other channels speak through error_log,
+        // not a console the remote caller can read).
+        $refuseInRootCacheReads = CacheTrustGate::refuseInRootCacheReads(
+            $pipelineConfig,
+            useCache: $runtimeOptions['useCache'] && $pipelineConfig->cacheDir !== '',
+            trusted: (bool)$input->getOption('trust-in-root-cache'),
+        );
         if ($refuseInRootCacheReads) {
             $output->writeln(sprintf(
                 '<comment>phpdup: ignoring the AST cache in %s because it lives inside the scanned tree (a committed cache there could be a planted decoy). This run is cold; pass --trust-in-root-cache only for repositories you trust.</comment>',
@@ -1264,50 +1269,13 @@ HELP;
     }
 
     /**
-     * True when $cacheDir resolves to a location inside (or equal to) any of
-     * the scan roots in $paths. Both sides are reduced to a lexical absolute
-     * path — realpath() when the target exists so symlinks collapse, and a
-     * segment walk when it does not (a cold cache dir is created later, by
-     * the AstCache constructor inside the workers) — before the prefix test.
+     * shell-S47 (once-061 single-venue law): the in-root predicate that
+     * used to live here moved VERBATIM to
+     * {@see CacheTrustGate::residesInScanRoot()} — serve's dispatchers arm
+     * through that venue too, so Command keeps no private copy. The
+     * shell-S25 geometry pin rides the move (ConfigLoaderTest now admits
+     * the venue directly — reflection on a delegator is dead weight).
      *
-     * @param list<string> $paths
-     */
-    private function cacheResidesInScanRoot(string $cacheDir, array $paths): bool
-    {
-        $cwd = getcwd();
-        if ($cwd === false) {
-            return false; // cannot resolve the relative default; fail open (no refusal)
-        }
-        $cacheAbs = self::toAbsolutePath($cacheDir, $cwd);
-        foreach ($paths as $root) {
-            if ($root === '') {
-                continue;
-            }
-            $rootAbs = self::toAbsolutePath($root, $cwd);
-            $prefix = $rootAbs === '/' ? '/' : $rootAbs . '/';
-            if ($cacheAbs === $rootAbs || str_starts_with($cacheAbs, $prefix)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Resolve $path against $cwd to a trailing-slash-free absolute path,
-     * preferring realpath (existing paths, symlinks collapsed) and falling
-     * back to a pure lexical walk that only strips `.` / `..` / empty
-     * segments — never touching the filesystem for a not-yet-created dir.
-     */
-    private static function toAbsolutePath(string $path, string $cwd): string
-    {
-        $real = @realpath($path);
-        if ($real !== false) {
-            return $real;
-        }
-        return self::lexicalJoin($path, $cwd);
-    }
-
-    /**
      * shell-S28 (once-S31-r1 F-2 / shell-S27-r1 §(b)): absolutize every argv
      * scan root at the Command boundary so a relative root resolves against
      * the invocation CWD — never the phar archive root. Inside an executed
@@ -1332,7 +1300,7 @@ HELP;
      * cwd by lexical join — an archive path is useless to FileScanner.
      * An empty-string element passes through untouched: it is falsy at the
      * admission door above only in list position, and every existing
-     * consumer treats '' as a no-op root (cacheResidesInScanRoot skips it).
+     * consumer treats '' as a no-op root (CacheTrustGate::residesInScanRoot skips it).
      *
      * @param list<string> $paths argv path spellings as typed
      * @return list<string> absolute real-filesystem roots
@@ -1350,9 +1318,9 @@ HELP;
                 $roots[] = $root;
                 continue;
             }
-            $abs = self::toAbsolutePath($root, $cwd);
+            $abs = CacheTrustGate::toAbsolutePath($root, $cwd);
             if (str_starts_with($abs, 'phar://')) {
-                $abs = self::lexicalJoin($root, $cwd);
+                $abs = CacheTrustGate::lexicalJoin($root, $cwd);
             }
             $roots[] = $abs;
         }
@@ -1521,27 +1489,6 @@ HELP;
         $exit = proc_close($proc);
 
         return ['exit' => $timedOut ? -1 : $exit, 'out' => $out];
-    }
-
-    /**
-     * Lexical half of {@see self::toAbsolutePath()}: join $path on $cwd and
-     * strip `.` / `..` / empty segments without touching the filesystem.
-     */
-    private static function lexicalJoin(string $path, string $cwd): string
-    {
-        $absolute = $path !== '' && $path[0] === '/' ? $path : $cwd . '/' . $path;
-        $segments = [];
-        foreach (explode('/', $absolute) as $segment) {
-            if ($segment === '' || $segment === '.') {
-                continue;
-            }
-            if ($segment === '..') {
-                array_pop($segments);
-                continue;
-            }
-            $segments[] = $segment;
-        }
-        return '/' . implode('/', $segments);
     }
 
     /**
@@ -2379,6 +2326,12 @@ HELP;
         }
 
         if ($opts['watchMode']) {
+            // shell-S47 (SEC-RT-05): watch rides the SAME door as analyze —
+            // admitAnalysis() armed CacheTrustGate::refuseInRootCacheReads()
+            // before dispatch and nothing between here re-writes the flag
+            // (watch never chdirs and reuses $config's cacheDir/paths), so
+            // every rebuild tick of a long watch runs with the admission-time
+            // arm. Pin: tests/Unit/Server/CacheTrustGateTest source-order leg.
             $pipeline = $buildPipeline(null);
             $rebuild  = static function () use ($config, $diffCohort): PipelineState {
                 $state = new PipelineState($config);

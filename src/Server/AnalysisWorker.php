@@ -5,6 +5,7 @@ namespace Phpdup\Server;
 
 use JsonException;
 use Phpdup\Cli\Config;
+use Phpdup\Pipeline\CacheTrustGate;
 use Phpdup\Pipeline\PipelineFactory;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Reporting\JsonReporter;
@@ -1054,6 +1055,20 @@ final class AnalysisWorker
             /** @var list<string> $paths */
             $paths = $configData['paths'];
             $config = Config::defaults($paths);
+            // shell-S47 (SEC-RT-05): arming parity for the async worker leg.
+            // The worker's cache posture is false-by-contract (--serve-cache
+            // has no channel here), so the folded bit below is false and the
+            // gate disarms — but it is written UNCONDITIONALLY every job, so
+            // a previous frame can never leave the process-wide flag armed
+            // as ambient state (the same no-ambient discipline the sync leg
+            // gets per request). If this leg ever gains a disk cache, flip
+            // the useCache bit and the poisoned-in-root case is refused by
+            // the shared venue for free, exactly as analyze/sync-serve do.
+            CacheTrustGate::refuseInRootCacheReads(
+                $config,
+                useCache: false,
+                trusted: false,
+            );
             $state = new PipelineState($config);
             $out = new NullOutput();
 
