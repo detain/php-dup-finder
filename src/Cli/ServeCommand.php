@@ -325,6 +325,17 @@ final class ServeCommand extends SymfonyCommand
     private string $workerSocket = '';
 
     /**
+     * The pid of the process that OWNS this instance's cleanup contract
+     * (once-S01, php-dup-finder-once-003): stamped at shutdown-handler
+     * registration — the latest point that is unconditionally the daemon,
+     * before any fork or spawn — and consulted by the {@see cleanupWorker()}
+     * chokepoint. null means "never registered" (a unit test invoking the
+     * cleanup legs directly, a startup that refused before the handler
+     * existed): the classic same-process posture, allowed through.
+     */
+    private ?int $daemonPid = null;
+
+    /**
      * Open handle for this daemon's {@see SERVE_PID_FILE} claim, held for
      * the process lifetime so the flock stays armed (null = no claim —
      * either none taken or this instance inherited the path's authority
@@ -664,6 +675,17 @@ final class ServeCommand extends SymfonyCommand
         // Register shutdown handler to clean up worker process, socket and
         // results directory. Registered before the spawn so every early
         // return path (bind failure, …) still sweeps what we created.
+        //
+        // once-S01 (php-dup-finder-once-003): the stamping line is part of
+        // this registration, not decoration. fork() copies the registered
+        // shutdown-handler list into the child exactly like it copies the
+        // signal dispositions once-S45 sheds — and WorkerPool's child branch
+        // ends on exit(0)/exit(1), which RUNS every inherited handler inside
+        // the child. The daemon pid captured here (the last point that is
+        // unconditionally this process) is what the cleanupWorker()
+        // chokepoint compares against so a transient pool child's exit is
+        // inert against daemon-owned state.
+        $this->daemonPid = getmypid();
         register_shutdown_function(function (): void {
             $this->cleanupWorker();
         });
@@ -1669,9 +1691,34 @@ final class ServeCommand extends SymfonyCommand
      * SIGINT the wrapper, wait one grace, escalate to SIGKILL, wait
      * again. Worst case the whole leg costs the two graces, never
      * forever.
+     *
+     * The method is the ONE cleanup chokepoint and guards its own door
+     * (once-S01, php-dup-finder-once-003): only the pid stamped at
+     * shutdown registration — the daemon — executes the legs; any other
+     * process returns untouched.
      */
     private function cleanupWorker(): void
     {
+        // once-S01 (php-dup-finder-once-003): every leg below is DAEMON-
+        // scoped destructive work — releasing the pid-file claim, killing
+        // the async worker tree, unlinking the worker socket, sweeping the
+        // results directory. A WorkerPool fork child inherits this whole
+        // method through the daemon's registered shutdown function (fork
+        // copies the handler list; the child's exit(0)/exit(1) runs it), so
+        // before this guard the FIRST completed `--serve-workers>=2`
+        // request had its transient children destroy a live daemon: socket
+        // unlinked, worker reaped, results swept — while the accept loop
+        // kept serving from memory over the dead paths. The stamped owner
+        // pid answers the only question that matters here: am I the process
+        // that registered this contract? Every foreign pid (pool children
+        // today, any forked descendant tomorrow) returns having touched
+        // nothing. null is the unstamped classic posture: the daemon's own
+        // direct calls (startup fallbacks, the signal handler, unit pins)
+        // always match, so all parent legs below run byte-identical.
+        if ($this->daemonPid !== null && getmypid() !== $this->daemonPid) {
+            return;
+        }
+
         // once-S44: drop the liveness claim first — the sweep below
         // removes the directory the pid file lives in, and an inherited
         // (un-flock-able) handle would linger otherwise. On a signal

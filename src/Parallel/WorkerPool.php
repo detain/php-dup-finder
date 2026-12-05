@@ -625,6 +625,20 @@ final class WorkerPool
                     // TUI/CLI/watch handlers caught under async dispatch
                     // made this worker's SIGTERM a no-op return, so the
                     // teardown kill below would wait out the whole chunk.
+                    //
+                    // once-S01 (php-dup-finder-once-003) names the twin
+                    // hazard the disarm CANNOT cover: fork() also copies the
+                    // parent's register_shutdown_function() list, and this
+                    // branch's exit(0)/exit(1) runs every inherited handler
+                    // INSIDE the child. Userland PHP offers no way to drop
+                    // those entries, so the obligation is on every handler
+                    // that touches parent-owned state: identify the forked
+                    // child (pid-vs-stamp, the one fact fork cannot fake) and
+                    // return inert. `serve`'s shutdown cleanup does exactly
+                    // that at its ServeCommand::cleanupWorker() chokepoint —
+                    // without it, the first finished --serve-workers>=2
+                    // request unlinked the live daemon's socket and reaped
+                    // its worker on the way out.
                     self::disarmInheritedSignals();
                     @fclose($parentEnd);
                     try {
