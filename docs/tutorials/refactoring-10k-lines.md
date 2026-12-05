@@ -1,6 +1,8 @@
 # Refactoring 10K lines of duplicated code
 
-A walkthrough on a 10-kilo-line legacy PHP codebase. Goal: shrink
+A walkthrough on a legacy PHP codebase. The lab extract quoted
+throughout this tutorial is 140 files carrying ≈9.4K duplicated
+lines across 56 clusters. Goal: shrink
 the project by ≈15% via mechanical refactor of the highest-impact
 clusters phpdup finds.
 
@@ -10,14 +12,26 @@ clusters phpdup finds.
 phpdup analyze src/ --auto-tune --plain --summary-only
 ```
 
-`--auto-tune` probes the file count, picks `min-block-size` /
-`max-df` / `min-impact` for you, and prints the profile it picked.
-The `--summary-only` line at the end gives the headline numbers:
+`--auto-tune` probes the corpus file count first, then picks the
+three size knobs — `min_block_size`, `max_df`, and
+`min_cluster_impact` (the CLI flag is `--min-impact`). Suggestions
+fill gaps only: a knob you set explicitly is never overwritten, and
+the printed rationale claims only what was actually applied. On the
+140-file lab extract the tuner relaxes all three (under 200 files is
+the `tiny` band); the `--summary-only` line at the end gives the
+headline numbers:
 
 ```
-phpdup auto-tune: medium corpus (3127 files): tightening max_df=0.005 and min_block_size=8.
-✓ summary  84 clusters · 12018 duplicated lines · 38240 total impact
+phpdup auto-tune: tiny corpus (140 files): relaxing min_block_size=4, min_cluster_impact=0 (--min-impact), max_df=0.5 so small/fixture trees report findings instead of empty output.
+✓ summary  56 clusters · 9354 duplicated lines · 9018 total impact
 ```
+
+(With a bigger tree the same line switches band, e.g. `small corpus
+(1500 files): keeping defaults — they target the small/medium
+real-world band already.` The `duplicated lines` total sums per
+cluster, so members shared across clusters are counted once per
+cluster — on copy-heavy trees it can exceed the corpus's own line
+count, as it does here (9354 over 6959).)
 
 ## 2. Generate the actionable artifacts
 
@@ -56,7 +70,8 @@ phpdup analyze src/ --auto-tune --sort confidence:desc --limit 20 --plain
 Look at the trailer line on each cluster:
 
 ```
-  ✓ confidence 1.00 · safety 0.92
+  ✓ confidence 1.00 · safety 1.00
+  ⚠ confidence 0.82 · safety 1.00
 ```
 
 Anything ≥ 0.85 is mechanically refactor-able. Anything < 0.6 needs
@@ -67,7 +82,7 @@ number.
 ## 4. Apply patches
 
 ```bash
-git apply refactor-patches/X53edd72b.patch
+git apply refactor-patches/F46d4a27a470b5c28.patch
 ```
 
 If the patch's header says **MANUAL REVIEW REQUIRED**, skip it and
@@ -77,8 +92,8 @@ phpdup conservatively refuses to mechanically rewrite.
 ## 5. Verify with the auto-generated tests
 
 ```bash
-cp refactor-tests/ClusterX53edd72bTest.php tests/Refactored/
-vendor/bin/phpunit tests/Refactored/ClusterX53edd72bTest.php
+cp refactor-tests/ClusterF46d4a27a470b5c28Test.php tests/Refactored/
+vendor/bin/phpunit tests/Refactored/ClusterF46d4a27a470b5c28Test.php
 ```
 
 The tests start as `markTestIncomplete` placeholders. Fill in the
