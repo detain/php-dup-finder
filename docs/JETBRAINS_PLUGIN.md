@@ -28,6 +28,15 @@
 > programmatic — reflection over `JsonSchemaSpec::summaryShape()` /
 > `configShape()` / `clusterShape()` and the `Config` ctor at this tip,
 > re-verified against a live 1.8 probe's bytes; no remembered key lists.)
+> (once-S168, 2026-12-04: the clusters[] table re-sorted to honour its own
+> "in emission order" header — the CONDITIONAL `class_shape` and `subsumes`
+> rows moved from their `JsonSchemaSpec` textual positions to their real
+> trailing spots after `placement`, the order `JsonReporter::clusterPayload()`
+> appends them in (verified live: `…hole_fragment, placement, class_shape`);
+> `class_shape`'s arm restated to the emit guard's truth; the `kind` row's
+> `string|null` re-verified against the emit path — null ⇔ the empty member
+> list, the once-150 title's "placement-armed" parenthetical is not the
+> condition; API-09/API-10.)
 
 ## How the plugin invokes phpdup
 
@@ -185,6 +194,12 @@ the other.
 
 ### `clusters[]` — every key, in emission order
 
+The three CONDITIONAL keys (`class_shape`, `subsumes`, `scope_ladder`) ride
+at the table's tail: `JsonReporter::clusterPayload()` appends them, in that
+order, after `placement` (the `JsonSchemaSpec::clusterShape()` array prints
+the first two mid-shape as a declaration-site reading position; its comments
+disclaim any emit-order claim there — once-S168).
+
 | Field | Type | Notes |
 |-------|------|-------|
 | `id` | string | Content-derived cluster id (canonical FindingId stream since 1.3); usable as a stable UI key. |
@@ -195,8 +210,6 @@ the other.
 | `safety` | float | Refactor-safety score (`0..1`). |
 | `impact` | int | Removable source LINES if the abstraction is applied: union-line coverage of the members (per-file interval dedupe — nested/overlapping members count shared lines once, never twice) × `(members − 1) / members`, rounded to whole lines — all but one copy can disappear, expressed as mean per-copy coverage so an over-split cluster cannot outscore an equal-size exact clone set. A line count, not a node count: the old node-scaled leg `(members − 1) × mean member AST-node size − per-hole parameterization penalty` is retired (it had no meaning on a lines quantity; discounting shaky generalisations rides on `confidence`). |
 | `pattern_tags` | list&lt;string&gt; | e.g. `sql-builder`, `controller-action`, `loop-map`, `config-driven`. |
-| `class_shape` | object \| ABSENT | **CONDITIONAL** — present ONLY on opt-in class-kind clusters (`--kinds class`, item 2.3); an ordinary payload never grows this key (conditional-key carve-out — no version event). Value: `{shape_exact: bool, class_names: list<string>, shared_methods: map<method, {members_with_method: int, distinct_strict_hashes: int, distinct_fold_hashes: int, verdict: identical-in-all\|parameterizable\|divergent}>}`. |
-| `subsumes` | list&lt;string&gt; \| ABSENT | **CONDITIONAL** — present ONLY on idiom-mining-armed runs whose subsumption fold attributed clone families to this maximal cluster (item 6.3, the "annotate, do not multiply" surface): ids of the folded families. Unarmed payloads never grow this key. |
 | `outlier_members` | list&lt;int&gt; | Indices of members flagged by coherence analysis. |
 | `architectural_findings` | list&lt;object&gt; | `{analyzer, code, severity, message, suggestion}`. |
 | `signature` | string\|null | Suggested abstraction signature — always ONE line (see below). |
@@ -211,7 +224,9 @@ the other.
 | `re_expressed` | bool | The operator's `max_hole_coverage` stance is exceeded (default `1.0`: never) — trailing since 1.5. |
 | `hole_fragment` | object\|null | `{stmt_start, stmt_length, code, truncated}` longest hole-free statement run; non-null only when `re_expressed` — trailing since 1.5. |
 | `placement` | object | `{shape, rationale, same_host, lca_namespace, host_packages}` extraction-site advice — trailing since 1.6 (`JsonSchemaSpec::placementShape()`). UNARMED runs keep exactly these five keys: `shape` is one of `'move'` \| `'expression_function'` \| `'data_table'` \| `'defaulted_function'` \| `'parameterized_function'`; `host_packages` is a sorted package list only when members span ≥2 scan roots with readable composer manifests, else null with the reason folded into `rationale` (conservative mode). An idiom-mining-ARMED run (ReportStage arms every run carrying helper-adoption census rows) grows two armed-only host forms — `'trait'` (same-host trait pull-up) and `'base_class'` (sibling same-named method pull-up) — and two CONDITIONAL keys: `canonical` (`{label, file, line, inline_copies, is_member}`, when the item-3.2 canonical-copy probe hits) and `lca_directory` (when armed and the ladder needs the LCA fallback). Unarmed payloads never carry any of them. |
-| `scope_ladder` | string \| ABSENT | **CONDITIONAL** — present ONLY on scope_labels-armed runs (item 5.1 ladder leg): `'intra-file'` \| `'intra-package'` \| `'cross-package'` \| `'cross-repo'`, the coarsest true rung from the members' file/package/repo labels. Unarmed payloads never grow this key (demand-armed posture — no version event). |
+| `class_shape` | object \| ABSENT | **CONDITIONAL** — emitted when the cluster's FIRST member is a class block (`JsonReporter::clusterPayload()`'s guard); `--kinds class` is the deliberate arm (item 2.3). EMITTED TRAILING, directly after `placement` (first of the three conditional keys — see the note above the table). No committed golden carries the key, so byte-frozen default payloads keep their historical key set (conditional-key carve-out — no version event). Value: `{shape_exact: bool, class_names: list<string>, shared_methods: map<method, {members_with_method: int, distinct_strict_hashes: int, distinct_fold_hashes: int, verdict: identical-in-all\|parameterizable\|divergent}>}`. |
+| `subsumes` | list&lt;string&gt; \| ABSENT | **CONDITIONAL** — present ONLY on idiom-mining-armed runs whose subsumption fold attributed clone families to this maximal cluster (item 6.3, the "annotate, do not multiply" surface): ids of the folded families. Unarmed payloads never grow this key. EMITTED TRAILING, after `class_shape` (second of the three conditional keys). |
+| `scope_ladder` | string \| ABSENT | **CONDITIONAL** — present ONLY on scope_labels-armed runs (item 5.1 ladder leg): `'intra-file'` \| `'intra-package'` \| `'cross-package'` \| `'cross-repo'`, the coarsest true rung from the members' file/package/repo labels. Unarmed payloads never grow this key (demand-armed posture — no version event). EMITTED LAST (after `placement` and after `class_shape`/`subsumes` when those arms are on too). |
 
 ### `signature` — one line, always
 

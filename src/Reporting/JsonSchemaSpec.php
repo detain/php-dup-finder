@@ -607,20 +607,33 @@ final class JsonSchemaSpec
             'safety'                 => 'float',
             'impact'                 => 'int',
             'pattern_tags'           => 'list<string>',
-            // Item 2.3: CONDITIONAL key (the only one in this shape) —
-            // present only on '--kinds class' clusters, so every
-            // default-run payload (the byte-frozen goldens) keeps its
-            // historical key set. Value:
+            // Item 2.3: FIRST of the three CONDITIONAL keys in this
+            // shape — class_shape / subsumes / scope_ladder (the members
+            // row's armed 'package' and placement's armed 'canonical'/
+            // 'lca_directory' are conditional keys of their SUB-object
+            // shapes, declared there). EMISSION ORDER: JsonReporter::
+            // clusterPayload() appends all three TRAILING, after
+            // 'placement' — this entry's textual spot (between
+            // pattern_tags and outlier_members) is a declaration-site
+            // reading position, not an emit claim (once-S168). The guard
+            // is structural: emitted when the cluster's FIRST member is
+            // a class block — '--kinds class' is the deliberate arm —
+            // and no byte-frozen golden carries the key, so every
+            // default-run payload measured today keeps its historical
+            // key set. Value:
             // {shape_exact: bool, class_names: list<string>,
             //  shared_methods: map<method, {members_with_method: int,
             //  distinct_strict_hashes: int, distinct_fold_hashes: int,
             //  verdict: identical-in-all|parameterizable|divergent}>}
             'class_shape'            => '?object  // present ONLY on opt-in class-kind clusters (item 2.3)',
-            // Item 6.3: second CONDITIONAL cluster key, same posture —
-            // present ONLY on idiom_mining-armed runs whose subsumption
-            // fold attributed families to this maximal cluster (the
-            // "annotate, do not multiply" surface of the fold; unarmed
-            // payloads never grow this key, frozen goldens unchanged).
+            // Item 6.3: SECOND CONDITIONAL cluster key (the class_shape
+            // comment states the real set and the trailing emission
+            // order) — present ONLY on idiom_mining-armed runs whose
+            // subsumption fold attributed families to this maximal
+            // cluster (the "annotate, do not multiply" surface of the
+            // fold; unarmed payloads never grow this key, frozen goldens
+            // unchanged). Emits TRAILING, after 'placement', between
+            // class_shape and scope_ladder.
             'subsumes'               => '?list<string>  // ids of clone families folded under this maximal cluster (item 6.3, conditional)',
             'outlier_members'        => 'list<int>',
             'architectural_findings' => 'list<object>',
@@ -636,6 +649,13 @@ final class JsonSchemaSpec
             're_expressed'           => 'bool  // hole_coverage > config max_hole_coverage (default 1.0: never) — trailing (1.5)',
             'hole_fragment'          => "?object  // {stmt_start,stmt_length,code,truncated} longest hole-free stmt run, set only when re_expressed — trailing (1.5)",
             'placement'              => 'object  // {shape,rationale,same_host,lca_namespace,host_packages} — item 5.3, trailing (1.6); see placementShape()',
+            // Item 5.1 (ladder leg): THIRD CONDITIONAL cluster key — and
+            // the one entry already printed in its true emission spot:
+            // clusterPayload() appends it LAST, after 'placement' (and
+            // after class_shape/subsumes when those arms are on too).
+            // Once-S168: this array's text keeps class_shape/subsumes at
+            // their historical reading positions; the comments above are
+            // the emission-order authority, matching clusterPayload().
             'scope_ladder'           => "?string  // CONDITIONAL (scope_labels-armed runs only): 'intra-file'|'intra-package'|'cross-package'|'cross-repo' — the coarsest true rung from the members' file/package/repo labels (item 5.1 ladder leg; demand-armed posture, no version event, MINE-D §4)",
         ];
     }
