@@ -201,4 +201,143 @@ final class TextTokenizerTest extends TestCase
         $this->assertNull(LangProfiles::profileFor('noext'));
         $this->assertContains('js', LangProfiles::extensions());
     }
+
+    // roster-058: the JS-family regex lex + prose-apostrophe string gate ----
+
+    public function testRegexOpensOnlyWhereDivisionCannot(): void
+    {
+        $js = LangProfiles::profileFor('a.js');
+        $this->assertNotNull($js);
+
+        // The admission contexts (previous-token table): BOL, after a
+        // value-demanding keyword, after an operator/opener.
+        $this->assertSame('re . id ( id )', self::kindsOf($js, '/re/.test(s)'), 'BOL admits a regex');
+        $this->assertSame('ke re . id ( id )', self::kindsOf($js, 'return /re/.test(s)'), 'return admits a regex');
+        $this->assertSame('id = re . id ( id )', self::kindsOf($js, 'x = /re/.test(s)'), 'assignment admits a regex');
+        $this->assertSame('ke ( re . id ( id ) ) { }', self::kindsOf($js, 'if (/re/.test(s)) {}'), 'open paren admits a regex');
+        $this->assertSame('id & & re | | re', self::kindsOf($js, 'a && /re/ || /re/'), 'logical operators admit a regex');
+        $this->assertSame('{ re : nu }', self::kindsOf($js, '{ /a/: 1 }'), 'object-literal key position admits a regex');
+
+        // ts carries the same law (flag rides every JS-family profile).
+        $ts = LangProfiles::profileFor('a.ts');
+        $this->assertNotNull($ts);
+        $this->assertSame('ke re . id ( id )', self::kindsOf($ts, 'return /re/.test(s)'), 'ts admits regexes too');
+    }
+
+    public function testDivisionWinsEveryAmbiguousContext(): void
+    {
+        $js = LangProfiles::profileFor('a.js');
+        $this->assertNotNull($js);
+
+        // The ambiguity rule in its purest form: one side divides after a
+        // value, the other opens after '=' — same file, different verdicts.
+        $this->assertSame(
+            'id = id / id ; id = re . id ( id )',
+            self::kindsOf($js, 'x = a / b; y = /re/.test(z)'),
+            'the division leg lexes as operator, the regex leg as literal',
+        );
+
+        // Negative cases: a '/' after a completed value NEVER opens a regex.
+        $this->assertSame('id / id / id', self::kindsOf($js, 'a/b/c'), 'quotient chain stays division');
+        $this->assertSame('nu / nu', self::kindsOf($js, '1/2'), 'number slash number is division');
+        $this->assertSame('id . id ( id * nu ) / nu', self::kindsOf($js, 'Math.round(x * 10) / 10'), 'method-call/quotient chain never opens');
+        $this->assertSame('id + + / nu', self::kindsOf($js, 'i++ / 2'), 'post-increment then divide, not a regex door');
+        $this->assertSame('id . id / nu', self::kindsOf($js, 's.length / 2'), 'property value then divide');
+        $this->assertSame('id = st / nu', self::kindsOf($js, 'x = "a" / 2'), 'a string is an operand too');
+        $this->assertSame('id [ nu ] / nu', self::kindsOf($js, 'arr[0] / 2'), 'a closer is an operand end');
+    }
+
+    public function testQuoteInsideRegexDoesNotFlipStringMode(): void
+    {
+        $js = LangProfiles::profileFor('a.js');
+        $this->assertNotNull($js);
+
+        $tokens = \Phpdup\Text\TextTokenizer::tokenize('if (/"a"/.test(s)) {}', $js);
+        $kinds = array_map(static fn (TextToken $t): string => $t->kind, $tokens);
+        $this->assertNotContains(TextToken::KIND_STRING, $kinds, 'the quote inside the literal is regex data, not a string opener');
+        $this->assertContains(TextToken::KIND_REGEX, $kinds);
+
+        $regex = array_values(array_filter($tokens, static fn (TextToken $t): bool => $t->kind === TextToken::KIND_REGEX));
+        $this->assertCount(1, $regex);
+        $this->assertSame('/"a"/', $regex[0]->text, 'flags attach to the literal');
+        $this->assertSame('S', $regex[0]->blanked, 'a regex is a literal — it rides S');
+
+        // A class holding both quote families (the validation-bundle shape)
+        // lexes as ONE token with no string flip.
+        $both = \Phpdup\Text\TextTokenizer::tokenize("v = /^[a-z]+(['\"][^'\"]*['\"])?$/.test(s)", $js);
+        $this->assertNotContains(TextToken::KIND_STRING, array_map(static fn (TextToken $t): string => $t->kind, $both), 'quotes inside [...] are class members');
+    }
+
+    public function testCharacterClassTerminatesExactly(): void
+    {
+        $js = LangProfiles::profileFor('a.js');
+        $this->assertNotNull($js);
+
+        $tokens = \Phpdup\Text\TextTokenizer::tokenize('x = /[/]/.test(s)', $js);
+        $regex = array_values(array_filter($tokens, static fn (TextToken $t): bool => $t->kind === TextToken::KIND_REGEX));
+        $this->assertCount(1, $regex, 'the slash inside [ ] does not close the literal');
+        $this->assertSame('/[/]/', $regex[0]->text, 'class-aware termination is exact');
+
+        // An escaped slash inside the body must NOT close it either.
+        $escaped = \Phpdup\Text\TextTokenizer::tokenize('x = /a\\/b/.test(s)', $js);
+        $escapedRegex = array_values(array_filter($escaped, static fn (TextToken $t): bool => $t->kind === TextToken::KIND_REGEX));
+        $this->assertCount(1, $escapedRegex);
+        $this->assertSame('/a\\/b/', $escapedRegex[0]->text);
+    }
+
+    public function testProseApostropheKeepsTheLineTail(): void
+    {
+        $js = LangProfiles::profileFor('a.js');
+        $this->assertNotNull($js);
+
+        // The finding's repro: ' used to open an unterminated string that
+        // erased the rest of the line. Post-fix the apostrophe is data and
+        // every word survives in the stream.
+        $this->assertSame("id : id ' id id", self::kindsOf($js, "title: it's fine"), 'the tail is not erased');
+        // Idents blank to 'I' — tail survival is observed as token COUNT:
+        // pre-fix this whole line was one string token (or a handful of
+        // erased ones), post-fix every word still lexes, and the next line
+        // is untouched.
+        $this->assertCount(6, \Phpdup\Text\TextTokenizer::tokenize("title: it's fine", $js), 'every word survives the apostrophe (pre-fix: 4 tokens, the tail erased)');
+        $tail = \Phpdup\Text\TextTokenizer::tokenize("title: it's fine\nsecond = 1;", $js);
+        $this->assertContains('=', array_map(static fn (TextToken $t): string => $t->blanked, $tail));
+        $this->assertContains('N', array_map(static fn (TextToken $t): string => $t->blanked, $tail), 'the next line lexes as normal');
+
+        // The gate is position, not the character: a real string at an
+        // operand start still opens (the quote-pair scan is untouched).
+        $this->assertContains('st', explode(' ', self::kindsOf($js, "s = 'hi';")), 'value position still opens a string');
+        $this->assertContains('st', explode(' ', self::kindsOf($js, "case 'x': break;")), 'case leg still opens a string');
+        $this->assertContains('st', explode(' ', self::kindsOf($js, "arr[0]['key']")), 'indexed key still opens a string');
+        $this->assertSame('ke ke \' id', self::kindsOf($js, "return this's"), 'after a value keyword the quote is prose');
+    }
+
+    public function testUnterminatedRegexAttemptStaysPunctuation(): void
+    {
+        $js = LangProfiles::profileFor('a.js');
+        $this->assertNotNull($js);
+
+        // A slash admitted by the table that never closes is NOT a regex:
+        // it lexes as division-shaped punctuation and the tail survives —
+        // the lexer never erases a line for a failed guess.
+        $this->assertSame(
+            'id = / id id = nu ;',
+            self::kindsOf($js, "z = /oops\nn = 1;"),
+            'no closer, no literal, no erasure',
+        );
+    }
+
+    public function testRegexLiteralsBlankAsReValuedLiterals(): void
+    {
+        $js = LangProfiles::profileFor('a.js');
+        $this->assertNotNull($js);
+
+        // The tier doctrine applied to regexes: two twins whose literals
+        // differ in body and flags still match, because the whole literal
+        // is one S — and the surrounding skeleton is what survives.
+        $this->assertSame(
+            self::kindsOf($js, 's = /^[a-z]+$/.test(x)'),
+            self::kindsOf($js, 's = /^[A-Z0-9 \\\\._-]{2,10}$/gi.test(y)'),
+            'regex bodies are invisible to the stream',
+        );
+    }
 }

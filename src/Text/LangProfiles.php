@@ -54,12 +54,12 @@ final class LangProfiles
         ];
 
         $profiles = [
-            'js'   => new LangProfile('javascript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, keywords: $jsKeywords),
-            'mjs'  => new LangProfile('javascript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, keywords: $jsKeywords),
-            'cjs'  => new LangProfile('javascript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, keywords: $jsKeywords),
-            'jsx'  => new LangProfile('javascript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, keywords: $jsKeywords),
-            'ts'   => new LangProfile('typescript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, keywords: $jsKeywords),
-            'tsx'  => new LangProfile('typescript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, keywords: $jsKeywords),
+            'js'   => new LangProfile('javascript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, regexLiteral: true, keywords: $jsKeywords),
+            'mjs'  => new LangProfile('javascript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, regexLiteral: true, keywords: $jsKeywords),
+            'cjs'  => new LangProfile('javascript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, regexLiteral: true, keywords: $jsKeywords),
+            'jsx'  => new LangProfile('javascript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, regexLiteral: true, keywords: $jsKeywords),
+            'ts'   => new LangProfile('typescript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, regexLiteral: true, keywords: $jsKeywords),
+            'tsx'  => new LangProfile('typescript', lineComments: ['//'], blockComments: [['/*', '*/']], backtick: true, regexLiteral: true, keywords: $jsKeywords),
             'json' => new LangProfile('json'),
             'tpl'  => new LangProfile('template', blockComments: [['<!--', '-->']], keywords: $twigKeywords),
             'twig' => new LangProfile('template', blockComments: [['{#', '#}'], ['<!--', '-->']], keywords: $twigKeywords),

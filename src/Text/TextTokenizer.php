@@ -33,6 +33,21 @@ namespace Phpdup\Text;
  * unaffected because its comment door is a block pair whose sequence
  * starts with a slash — never a line '#' (hex colours like #fff sit in the
  * stream as data); twig's {# ... #} pair rides the block-comment arm.
+ *
+ * Regex doctrine (roster-058, profiles carrying regexLiteral — the JS
+ * family): a '/' that lands where division CANNOT occur opens a regex
+ * literal, lexed whole (escape-aware, `[...]` classes swallowing both
+ * '/' and quotes) and blanked to 'S' like any other literal. The door is
+ * the previous token: operators, openers, value-position keywords (return,
+ * typeof, …) and start-of-input admit a regex; identifiers, numbers,
+ * strings, regexes, closers and value-ending keywords admit only division
+ * — and where a context could be read BOTH ways (`a / b`), DIVISION WINS:
+ * the lexer never guesses regex against an operand-shaped predecessor.
+ * The same previous-token law gates string ENTRY for ' and ": a quote that
+ * sits after a completed value (`it's fine`) is prose, not an opener, so it
+ * lexes as punctuation and the line tail survives instead of being erased
+ * by an unterminated string. The string scan itself is untouched, and
+ * every profile without the flag lexes byte-for-byte as before.
  */
 final class TextTokenizer
 {
@@ -128,7 +143,18 @@ final class TextTokenizer
             }
 
             // string literal (quote-pair scan with backslash escapes) -----
-            if ($c === "'" || $c === '"' || ($c === '`' && $profile->backtick)) {
+            // roster-058: under a regexLiteral profile a ' or " that follows a
+            // completed value cannot open a string (`it's fine` is prose), so
+            // it falls through to punctuation and the line tail survives.
+            // The scan body is untouched; backticks never gate (a tagged
+            // template after an identifier is legitimate); and every profile
+            // without the flag takes the door exactly as before.
+            $opensString = match ($c) {
+                "'", '"' => ! $profile->regexLiteral || self::atOperandStart($tokens),
+                '`'      => $profile->backtick,
+                default  => false,
+            };
+            if ($opensString) {
                 $start     = $i;
                 $startLine = $line;
                 $i++;
@@ -159,6 +185,21 @@ final class TextTokenizer
                 continue;
             }
 
+            // regex literal (roster-058, JS-family profiles only) ---------
+            // '//' and '/*' were already consumed by the comment arms above,
+            // so a '/' reaching here is a bare slash. It opens a literal only
+            // where division cannot occur (previous-token law, see class
+            // docblock); an attempt that never closes on its line is NOT a
+            // regex — it stays punctuation, so no tail is ever erased.
+            if ($c === '/' && $profile->regexLiteral && self::atRegexPosition($tokens)) {
+                $regexEnd = self::scanRegexLiteral($src, $i, $len);
+                if ($regexEnd !== null) {
+                    $tokens[] = new TextToken(TextToken::KIND_REGEX, substr($src, $i, $regexEnd - $i), $line, $i, $regexEnd, 'S');
+                    $i = $regexEnd;
+                    continue;
+                }
+            }
+
             // punctuation / operators ---------------------------------------
             $tokens[] = new TextToken(TextToken::KIND_PUNCT, $c, $line, $i, $i + 1, $c);
             $i++;
@@ -172,5 +213,172 @@ final class TextTokenizer
     {
         return $byte === "\n" || $byte === ' ' || $byte === "\t"
             || $byte === "\r" || $byte === "\x0B" || $byte === "\x0C";
+    }
+
+    /**
+     * Punctuations after which a '/' may open a regex (roster-058): the byte
+     * is an operator or opener that cannot END an operand, so a following
+     * '/' has nothing to divide. Everything absent here — ')' ']' '.', the
+     * comma-less closers — defaults to division (the ambiguity rule).
+     *
+     * @var array<string, true>
+     */
+    private const REGEX_AFTER_PUNCT = [
+        '(' => true, '[' => true, '{' => true, '}' => true, ',' => true, ':' => true,
+        ';' => true, '=' => true, '!' => true, '?' => true, '&' => true, '|' => true,
+        '^' => true, '~' => true, '+' => true, '-' => true, '*' => true, '%' => true,
+        '<' => true, '>' => true,
+    ];
+
+    /**
+     * Keywords after which a '/' may open a regex (roster-058): words that
+     * demand an operand next. Value-ending keywords (this/true/…) are NOT
+     * here — after them a '/' is division (or noise), never a literal.
+     *
+     * @var array<string, true>
+     */
+    private const REGEX_AFTER_KEYWORD = [
+        'return' => true, 'typeof' => true, 'instanceof' => true, 'in' => true,
+        'of' => true, 'new' => true, 'delete' => true, 'void' => true,
+        'throw' => true, 'case' => true, 'do' => true, 'else' => true,
+        'yield' => true, 'await' => true,
+    ];
+
+    /**
+     * Keywords that ARE completed values (roster-058): after one of these a
+     * ' or " is prose (an apostrophe in `it's`), never a string opener.
+     *
+     * @var array<string, true>
+     */
+    private const OPERAND_END_KEYWORD = [
+        'this' => true, 'true' => true, 'false' => true, 'null' => true,
+        'undefined' => true, 'super' => true,
+    ];
+
+    /**
+     * Previous-token law for regex entry (roster-058): start of input, or an
+     * operator/opener/value-demanding predecessor admits a literal; anything
+     * operand-shaped before the slash is division. Ambiguous contexts
+     * default to division — the lexer never guesses a regex against a value.
+     *
+     * @param list<TextToken> $tokens
+     */
+    private static function atRegexPosition(array $tokens): bool
+    {
+        $count = count($tokens);
+        if ($count === 0) {
+            return true;
+        }
+        $prev = $tokens[$count - 1];
+
+        return match ($prev->kind) {
+            TextToken::KIND_IDENT, TextToken::KIND_NUMBER, TextToken::KIND_STRING, TextToken::KIND_REGEX => false,
+            TextToken::KIND_KEYWORD => isset(self::REGEX_AFTER_KEYWORD[$prev->blanked]),
+            default => self::punctOpensRegex($prev, $count >= 2 ? $tokens[$count - 2] : null),
+        };
+    }
+
+    /**
+     * Punctuation leg of {@see atRegexPosition}, with the ++/-- carve-out:
+     * `i++ / 2` divides an increment, it does not start a regex — a '+'/'-'
+     * preceded by its own doubled self is a postfix op, not a plus door.
+     */
+    private static function punctOpensRegex(TextToken $last, ?TextToken $before): bool
+    {
+        if (($last->text === '+' || $last->text === '-')
+            && $before !== null && $before->kind === TextToken::KIND_PUNCT && $before->text === $last->text
+        ) {
+            return false;
+        }
+        return isset(self::REGEX_AFTER_PUNCT[$last->text]);
+    }
+
+    /**
+     * Previous-token law for string entry (roster-058): a quote opens a
+     * string only at the start of an operand. Completed values — identifier,
+     * number, string, regex, value-ending keyword — make the quote prose;
+     * every punctuation position keeps the old door open (closers like ')'
+     * can be followed by a legitimate indexed string `a[0]['k']`, and the
+     * apostrophe-after-closer form those cases would cost is not real code).
+     *
+     * @param list<TextToken> $tokens
+     */
+    private static function atOperandStart(array $tokens): bool
+    {
+        if ($tokens === []) {
+            return true;
+        }
+        $prev = $tokens[count($tokens) - 1];
+
+        return match ($prev->kind) {
+            TextToken::KIND_IDENT, TextToken::KIND_NUMBER, TextToken::KIND_STRING, TextToken::KIND_REGEX => false,
+            TextToken::KIND_KEYWORD => ! isset(self::OPERAND_END_KEYWORD[$prev->blanked]),
+            default => true,
+        };
+    }
+
+    /**
+     * Scan a regex literal starting at the '/' at $start (roster-058).
+     * Escape-aware: a backslash swallows the next byte, so `/\/[/]` and the
+     * class door `/[/]/` terminate exactly where ECMA says they must. Inside
+     * `[...]` both '/' and quotes lose their power until the unescaped ']'
+     * closes the class. The closing '/' takes its flag letters with it.
+     * A literal that never closes — newline or EOF before the final '/' —
+     * returns null so the caller keeps '/' as plain punctuation: this lexer
+     * never erases a line tail for a failed guess.
+     *
+     * @return int|null byte offset one past the literal (flags consumed), or
+     *                  null when the span is not a closed regex literal
+     */
+    private static function scanRegexLiteral(string $src, int $start, int $len): ?int
+    {
+        $i = $start + 1;
+        while ($i < $len) {
+            $c = $src[$i];
+            if ($c === "\n") {
+                return null;
+            }
+            if ($c === '\\') {
+                if ($i + 1 >= $len || $src[$i + 1] === "\n") {
+                    return null;
+                }
+                $i += 2;
+                continue;
+            }
+            if ($c === '[') {
+                $i++;
+                if ($i < $len && $src[$i] === '^') {
+                    $i++;
+                }
+                while ($i < $len) {
+                    $d = $src[$i];
+                    if ($d === "\n") {
+                        return null;
+                    }
+                    if ($d === '\\') {
+                        if ($i + 1 >= $len || $src[$i + 1] === "\n") {
+                            return null;
+                        }
+                        $i += 2;
+                        continue;
+                    }
+                    if ($d === ']') {
+                        $i++;
+                        break;
+                    }
+                    $i++;
+                }
+                continue; // class closed (or ran to EOL/EOF — outer loop rejects)
+            }
+            if ($c === '/') {
+                $i++;
+                while ($i < $len && preg_match('/[A-Za-z]/A', $src, $m, 0, $i) === 1) {
+                    $i++;
+                }
+                return $i;
+            }
+            $i++;
+        }
+        return null;
     }
 }

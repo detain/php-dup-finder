@@ -9,7 +9,8 @@ namespace Phpdup\Text;
  * Value object over the raw source: {@see $text} is the verbatim slice,
  * {@see blanked()} is the comparison alphabet — identifiers, numbers and
  * string literals collapse to single letters ('I'/'N'/'S') so a renamed or
- * re-literalled twin (type-2 by definition) still matches; keywords,
+ * re-literalled twin (type-2 by definition) still matches; a regex literal
+ * (roster-058, JS-family lexing) rides 'S' too — it is a literal; keywords,
  * punctuation and operators ride through unchanged (they are the skeleton).
  * Offsets are 0-based byte offsets into the file; {@see $line} is the
  * 1-based line the token starts on, which is what mints report ranges.
@@ -19,6 +20,7 @@ final class TextToken
     public const KIND_IDENT   = 'ident';
     public const KIND_NUMBER  = 'number';
     public const KIND_STRING  = 'string';
+    public const KIND_REGEX   = 'regex';
     public const KIND_PUNCT   = 'punct';
     public const KIND_KEYWORD = 'keyword';
 

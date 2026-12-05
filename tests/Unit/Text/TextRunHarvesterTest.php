@@ -1155,4 +1155,62 @@ final class TextRunHarvesterTest extends TestCase
         $this->assertSame($rows, $this->runRows($h2->harvest(array_reverse($files))), 'swap-invariant at the spread seam');
         $this->assertSame($h->notes(), $h2->notes());
     }
+
+    public function testMinifiedValidationBundlePairWithQuoteClassesHarvests(): void
+    {
+        // roster-058 acceptance: the plausible real-world shape — two
+        // vendor-bundle files whose regex classes carry BOTH quote
+        // families in different order (`(['"][^'"]...)` vs `(["'][^"']...)`).
+        // Pre-fix the first quote opened a string and each file's whole
+        // tail corrupted at DIFFERENT positions, so the twins did not even
+        // blank alike. Post-fix every literal is one S token and the pair
+        // harvests its full agreement. The file is spelled in minified
+        // multi-line form only because the run floors (MIN_RUN_LINES)
+        // reject single-line corpora by design.
+        $srcA = <<<'JS'
+        function check1(s){return /^[a-z]+(['"][^'"]*['"])?[a-z]+$/.test(s)&&s.length>0}
+        function check2(s){return /^[a-z0-9]+$/.test(s)||/^[-_.0-9]+$/.test(s)}
+        function check3(s){return String(s).replace(/[A-Z]+/g,function(c){return c.toLowerCase()})}
+        function check4(s){return s.split(/[\s,;]+/).filter(function(p){return p.length>0})}
+        function check5(s){return /[0-9]/.test(s)?Number(s):0}
+        JS;
+        $srcB = <<<'JS'
+        function valid1(t){return /^[a-z]+(["'][^"']*["'])?[a-z]+$/.test(t)&&t.length>0}
+        function valid2(t){return /^[a-z0-9]+$/.test(t)||/^[-0-9_.]+$/.test(t)}
+        function valid3(t){return String(t).replace(/[A-Z]+/g,function(d){return d.toLowerCase()})}
+        function valid4(t){return t.split(/[;,.\s]+/).filter(function(q){return q.length>0})}
+        function valid5(t){return /[0-9]/.test(t)?Number(t):0}
+        JS;
+        $a = $this->ft('vendor_a.js', $srcA);
+        $b = $this->ft('vendor_b.js', $srcB);
+
+        // The lex census that makes the equality non-vacuous: six literals
+        // per side, ZERO string tokens — the class quotes never flip mode.
+        $profile = LangProfiles::profileFor('vendor_a.js');
+        $this->assertNotNull($profile, 'fixture premise: .js has a profile');
+        foreach (['vendor_a.js' => $srcA, 'vendor_b.js' => $srcB] as $name => $src) {
+            $regex = 0;
+            $strings = 0;
+            foreach (TextTokenizer::tokenize($src, $profile) as $t) {
+                if ($t->kind === TextToken::KIND_REGEX) {
+                    $regex++;
+                }
+                if ($t->kind === TextToken::KIND_STRING) {
+                    $strings++;
+                }
+            }
+            $this->assertSame(6, $regex, "{$name}: six regex literals, flags consumed with the body");
+            $this->assertSame(0, $strings, "{$name}: no string token was minted from a class quote");
+        }
+
+        $this->assertSame($a->blanked(), $b->blanked(), 'quote-order/class-permutation inside literals is invisible to the stream');
+
+        $runs = (new TextRunHarvester())->harvest([$a, $b]);
+        $map  = $this->runMap($runs);
+        $this->assertSame(
+            ['vendor_a.js' => ['0:' . count($a->blanked())], 'vendor_b.js' => ['0:' . count($b->blanked())]],
+            $map,
+            'the pair is detected correctly with regex-aware lex',
+        );
+    }
 }
