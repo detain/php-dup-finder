@@ -39,5 +39,18 @@ final class CallProtocolRow
         public readonly array $locations,
         public readonly array $argDiff,
     ) {
+        // roster-S08 fence (fixes roster-042): `length` is derived redundancy
+        // beside `$names`, so the door cross-checks it — the CLAUDE.md promoted-
+        // validation rule, in the sibling tree's refusal idiom (HelperCopy's ctor
+        // guards) with the roster-S47 static message grammar (Invalid <Class>
+        // <field> (expected …), no interpoland: the sentence states the law).
+        // ONLY length is name-parallel: `locations` is the capped sample (a
+        // shorter list is the norm, never equal by law) and `argDiff` the sparse
+        // slot-major table; the names/lines/args index-parallel law is the
+        // INGEST door's (CallSequenceCensus::recordList, roster-S06), not this
+        // row's — guarding those counts would refuse rows the producer mints.
+        if ($length !== count($names)) {
+            throw new \InvalidArgumentException('Invalid CallProtocolRow length (expected count of names)');
+        }
     }
 }
