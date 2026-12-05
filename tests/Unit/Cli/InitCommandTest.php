@@ -86,6 +86,178 @@ final class InitCommandTest extends TestCase
     }
 
     /**
+     * shell-S40 (php-dup-finder-shell-041): the exact bytes the pre-S40
+     * direct-write path emitted for a fresh generic init (od-captured at the
+     * tip before this change). The atomic temp+rename leg must publish these
+     * same bytes — no formatting drift is allowed to ride the hygiene fix.
+     */
+    private const GENERIC_INIT_BYTES = <<<'JSON'
+{
+    "exclude": [
+        "vendor/**",
+        "node_modules/**",
+        "build/**",
+        "dist/**",
+        "cache/**",
+        "logs/**",
+        "**/.phpdup-cache/**"
+    ]
+}
+
+JSON;
+
+    public function testSymlinkedConfigPathIsRefusedWithLinkAndTargetIntact(): void
+    {
+        $dir = $this->makeScratchDir();
+        $target = $dir . '/precious.json';
+        $seed = '{"precious": "bytes"}';
+        file_put_contents($target, $seed);
+        self::assertTrue(symlink($target, $dir . '/phpdup.json'));
+
+        // --force skips the "already exists" no-op so the drive reaches the
+        // write leg — which is exactly where the old code wrote THROUGH the
+        // link onto the user's other file.
+        [$exit, $display] = $this->runInit($dir, ['--force' => true]);
+
+        self::assertSame(1, $exit, 'a symlinked config path is a refusal, not a write-through');
+        self::assertStringContainsString('refusing to write through symlinked config path', $display);
+        self::assertStringNotContainsString('config written', $display);
+        self::assertTrue(is_link($dir . '/phpdup.json'), 'the refusal leaves the link itself in place');
+        self::assertSame($seed, file_get_contents($target), 'the link target survives byte-intact');
+    }
+
+    public function testDanglingSymlinkIsRefusedBeforeAnyWrite(): void
+    {
+        $dir = $this->makeScratchDir();
+        $ghost = $dir . '/no-such-target.json';
+        self::assertTrue(symlink($ghost, $dir . '/phpdup.json'));
+
+        // No --force needed: is_file() is false on a dangling link, so the
+        // old shape reached file_put_contents and CREATED the ghost target.
+        [$exit, $display] = $this->runInit($dir);
+
+        self::assertSame(1, $exit, 'the dangling link is refused at the door');
+        self::assertStringContainsString('refusing to write through symlinked config path', $display);
+        self::assertFalse(file_exists($ghost), 'the refusal never materialises the link target');
+        self::assertTrue(is_link($dir . '/phpdup.json'), 'the link itself is left as found');
+    }
+
+    public function testAtomicPublishEmitsByteIdenticalJsonAndPreservesCreationMode(): void
+    {
+        $dir = $this->makeScratchDir();
+        [$exit] = $this->runInit($dir);
+        self::assertSame(0, $exit);
+
+        $configPath = $dir . '/phpdup.json';
+        self::assertSame(
+            self::GENERIC_INIT_BYTES,
+            file_get_contents($configPath),
+            'temp+rename publishes the same bytes the old direct write produced'
+        );
+        // Fresh creation: rename carries the temp's mode, created in the same
+        // directory by the same file_put_contents call — identical to the old
+        // direct write (0666 & ~umask).
+        self::assertSame(0o666 & ~umask(), fileperms($configPath) & 0o777, 'creation mode preserved');
+        self::assertSame(['.', '..', 'phpdup.json'], scandir($dir), 'the success leg leaves zero temp residue');
+    }
+
+    public function testForceReplacementPreservesExistingFileMode(): void
+    {
+        $dir = $this->makeScratchDir();
+        $configPath = $dir . '/phpdup.json';
+        file_put_contents($configPath, '{"stale": true}');
+        chmod($configPath, 0o600);
+
+        [$exit, $display] = $this->runInit($dir, ['--force' => true]);
+
+        self::assertSame(0, $exit, '--force replacement must succeed: ' . $display);
+        self::assertSame(self::GENERIC_INIT_BYTES, file_get_contents($configPath), 'content is the fresh scaffold');
+        // A direct write onto an existing file never re-modded it; the rename
+        // publishes the temp's mode, so the leg must carry the target's over.
+        self::assertSame(0o600, fileperms($configPath) & 0o777, 'replacement must not silently widen the user mode');
+        self::assertSame(['.', '..', 'phpdup.json'], scandir($dir), 'no temp residue after replacement');
+    }
+
+    public function testUnwritableDirectoryLeavesNothingAtFinalPathOrTempResidue(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            self::markTestSkipped('root ignores directory mode; the read-only seam needs an unprivileged user');
+        }
+        $dir = $this->makeScratchDir();
+        chmod($dir, 0o555);
+        try {
+            [$exit, $display] = $this->runInit($dir);
+        } finally {
+            chmod($dir, 0o777); // restore for teardown's removeTree
+        }
+
+        self::assertSame(1, $exit, 'a failed publish is a loud failure');
+        self::assertStringContainsString('failed to write', $display);
+        self::assertStringNotContainsString('config written', $display);
+        self::assertFalse(file_exists($dir . '/phpdup.json'), 'no half-written config lands at the final path');
+        self::assertSame(['.', '..'], scandir($dir), 'the failed leg leaves zero temp residue');
+    }
+
+    public function testRefusedRenameCleansUpItsTempAndLeavesTheFinalPathAlone(): void
+    {
+        // An empty DIRECTORY at the final path makes the temp write succeed
+        // and the publish rename fail (rename(2) answers EISDIR), so this is
+        // the window where a leaked @unlink would strand a .tmp.<hex> file.
+        $dir = $this->makeScratchDir();
+        mkdir($dir . '/phpdup.json');
+
+        [$exit, $display] = $this->runInit($dir);
+
+        self::assertSame(1, $exit, 'a refused rename is a loud failure');
+        self::assertStringContainsString('failed to write', $display);
+        self::assertStringNotContainsString('config written', $display);
+        self::assertSame(['.', '..'], scandir($dir . '/phpdup.json'), 'the directory target is not filled in');
+        self::assertSame(
+            ['.', '..', 'phpdup.json'],
+            scandir($dir),
+            'the failed publish unlinks its temp — zero residue beside the target'
+        );
+    }
+
+    public function testWriteLegIsTempThenRenameOnly(): void
+    {
+        // Source belt (shell-S38/S35 read idiom): the tmp-as-final mutation
+        // stays green to a behavioral eye on a small single write with no
+        // concurrent reader, so the one-sink-to-the-final-path law is pinned
+        // at source level — the clobber shape cannot return under a future fold.
+        $source = file_get_contents(dirname(__DIR__, 3) . '/src/Cli/InitCommand.php');
+        self::assertIsString($source);
+
+        // (a) No write sink may name the final path; rename is the one dial.
+        self::assertStringNotContainsString('file_put_contents($path', $source);
+        self::assertStringNotContainsString('fopen($path', $source);
+
+        // (b) The temp shape: same directory as the target, unique hex suffix
+        // (the shell-S38 precedent), and the write lands on the temp.
+        self::assertStringContainsString(
+            "\$tmpPath = \$path . '.tmp.' . bin2hex(random_bytes(8));",
+            $source,
+            'the temp rides beside its target with a unique name'
+        );
+        self::assertStringContainsString('file_put_contents($tmpPath', $source);
+
+        // (c) Ordering: the symlink refusal precedes the write leg, and the
+        // full-length verification precedes the single publish rename.
+        $guardPos = strpos($source, 'if (is_link($path))');
+        $verifyPos = strpos($source, '=== strlen($bytes)');
+        $renamePos = strpos($source, '@rename($tmpPath, $path)');
+        self::assertIsInt($guardPos);
+        self::assertIsInt($verifyPos);
+        self::assertIsInt($renamePos);
+        self::assertLessThan($verifyPos, $guardPos, 'the refusal gates the path before anything opens or writes');
+        self::assertLessThan($renamePos, $verifyPos, 'the temp is verified in full before the target is touched');
+        self::assertSame(1, substr_count($source, '@rename($tmpPath, $path)'), 'one publish dial onto the final path, exactly');
+
+        // (d) Failure posture: a refused publish cleans its temp up.
+        self::assertStringContainsString('@unlink($tmpPath)', $source);
+    }
+
+    /**
      * @param array<string, mixed> $options
      * @return array{0: int, 1: string}
      */

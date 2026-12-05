@@ -115,6 +115,16 @@ HELP
      */
     private function writeConfig(string $path, array $profileData, OutputInterface $output): bool
     {
+        // shell-S40 (php-dup-finder-shell-041): the target must not be a
+        // symlink. The old direct file_put_contents() wrote THROUGH the link,
+        // so a planted phpdup.json -> any writable file let `init --force`
+        // silently replace bytes the user never pointed the command at.
+        // Refuse on the link itself, before anything opens or writes the path.
+        if (is_link($path)) {
+            $output->writeln("<error>phpdup init: refusing to write through symlinked config path {$path}</error>");
+            return false;
+        }
+
         $exclude = $profileData['exclude'] ?? null;
         $kinds = $profileData['kinds'] ?? null;
         $minBlockSize = $profileData['min_block_size'] ?? null;
@@ -140,8 +150,42 @@ HELP
             return false;
         }
 
-        $result = file_put_contents($path, $json . "\n");
-        if ($result === false) {
+        return $this->atomicWrite($path, $json . "\n", $output);
+    }
+
+    /**
+     * Publish $bytes at $path atomically: write a unique same-directory temp,
+     * verify it in full, rename onto the target. A reader on the final path
+     * never observes a half-written config, and a failed publish leaves the
+     * target (if any) untouched with zero temp residue.
+     *
+     * shell-S40 shape decision (shell-S38 precedent, db15c50): the inline
+     * `.tmp.<bin2hex(random_bytes(8))>` + rename-after-verify form, with NO
+     * dependency on once-S108's src/Util seam (that seat is live; this write
+     * leg is a re-home candidate when it lands — rider in the impl report).
+     * EXDEV note: init writes into the project directory (cwd) and the temp
+     * is created beside its target, so the rename cannot cross a mount; no
+     * copy fallback — that would reintroduce the non-atomic clobber.
+     */
+    private function atomicWrite(string $path, string $bytes, OutputInterface $output): bool
+    {
+        // Mode preservation: a direct write onto an existing file never
+        // re-modded it, and rename() publishes the temp's creation mode —
+        // carry the current target mode onto the temp before the rename.
+        // A fresh target keeps the mode file_put_contents always gave it
+        // (0666 & ~umask, same directory, same creation call).
+        $targetMode = @fileperms($path);
+
+        $tmpPath = $path . '.tmp.' . bin2hex(random_bytes(8));
+        $published = @file_put_contents($tmpPath, $bytes) === strlen($bytes);
+        if ($published && is_int($targetMode)) {
+            $published = @chmod($tmpPath, $targetMode & 0o777);
+        }
+        if ($published) {
+            $published = @rename($tmpPath, $path);
+        }
+        if (!$published) {
+            @unlink($tmpPath); // failed publish leaves nothing at the final path and no residue
             $output->writeln("<error>phpdup init: failed to write {$path}</error>");
             return false;
         }
