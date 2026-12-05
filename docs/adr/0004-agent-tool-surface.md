@@ -5,14 +5,14 @@
 
 ## Context
 
-Item 8.3 of `improve_logic.md` asks for "MCP tools for agents": give
+Item 8.3 of `docs/old/improve_logic.md` asks for "MCP tools for agents": give
 an agent phpdup **as tools on top of the existing `phpdup serve`** —
 *find clones of this function, list twins of this directory, census
 this idiom, list re-implementations of this helper* — so the agent
 starts "from complete recall instead of grep samples". The research
-filing for this item ([f14]) additionally proposed a standalone stdio
-`phpdup mcp` command and a parameter allow-list for the `analyze`
-tool; both are adjudicated below.
+filing for this item ([f14] in `docs/old/improve_logic_info.md`)
+additionally proposed a standalone stdio `phpdup mcp` command and a
+parameter allow-list for the `analyze` tool; both are adjudicated below.
 
 The server substrate predates the tool surface: `ServeCommand` opens
 a serial accept loop over `Application::handle()`, whose allow-list

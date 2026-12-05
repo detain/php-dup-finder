@@ -241,8 +241,8 @@ S; `C = S / min(|A|,|B|)` rises with S). A bound on S is therefore a
 bound on every downstream verdict: if no reachable S can clear the
 thresholds, the pair cannot become an edge and is skipped before any
 scorer sees it. This is the lossless memory lever of the "80 GB story"
-in `improve_logic_info.md` §3 (lines 672–726): the candidate stream,
-not the scorer, is what storms exhaust.
+in `docs/old/improve_logic_info.md` §3 (lines 672–726): the candidate
+stream, not the scorer, is what storms exhaust.
 
 Implementation (`Clusterer::generateCandidatePairs()`, armed by
 default): the postings walk already skips grams above `max_df`, so the
