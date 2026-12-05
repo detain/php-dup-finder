@@ -18,7 +18,9 @@ use Phpdup\Util\AstSerializer;
  * subtree, subtree-local variable renumbering, and the deliberate
  * leaf-blanking policy that closes the [f09] gap (Normalizer's
  * canonicalizeLiterals never touched bareword constants; the ABSTRACT
- * key here does).
+ * key here does). The magic `X::class` is a class-string literal rather
+ * than a constant read, so it stays distinct from blanked members
+ * (roster-S05, fixes roster-016).
  */
 final class SubtreeFoldTest extends TestCase
 {
@@ -181,5 +183,97 @@ final class SubtreeFoldTest extends TestCase
         $before = AstSerializer::tokens($sub);
         SubtreeFold::hashPair($sub);
         self::assertSame($before, AstSerializer::tokens($sub), 'hashPair() folds clones, never the input tree');
+    }
+
+    /**
+     * roster-S05 (fixes roster-016): the abstract key must keep the magic
+     * class-string literal `X::class` DISTINCT from a blanked real-constant
+     * read — the treatment the sibling census renderers already give it
+     * (CallSequenceMiner::scalarToken and LiteralMiner::scalarText both
+     * emit `X::class` verbatim).
+     */
+    public function testMagicClassFetchDistinctFromRealConstantFetch(): void
+    {
+        $class = SubtreeFold::hashPair($this->first(<<<'PHP'
+            <?php
+            function a() { return foo(Foo::class); }
+            PHP, Expr\FuncCall::class));
+        $const = SubtreeFold::hashPair($this->first(<<<'PHP'
+            <?php
+            function a() { return foo(Foo::C1); }
+            PHP, Expr\FuncCall::class));
+
+        self::assertNotSame($class['exact'], $const['exact'], 'exact never collapsed them (control)');
+        self::assertNotSame($class['abstract'], $const['abstract'], '::class is a string literal, never the member sentinel');
+    }
+
+    /**
+     * Regression guard that the roster-S05 skip did NOT widen: real
+     * members still share the `__CONST` sentinel inside one class, and
+     * class identity still splits across classes (the value-blanking law
+     * the pre-fix file already pinned in testClassConstFetchKeepsClassBlanksMember).
+     */
+    public function testRealClassMembersStillBlankAndClassesStillSplit(): void
+    {
+        $c1 = SubtreeFold::hashPair($this->first(<<<'PHP'
+            <?php
+            function a() { return foo(Foo::C1); }
+            PHP, Expr\FuncCall::class));
+        $c2 = SubtreeFold::hashPair($this->first(<<<'PHP'
+            <?php
+            function a() { return foo(Foo::C2); }
+            PHP, Expr\FuncCall::class));
+        $d1 = SubtreeFold::hashPair($this->first(<<<'PHP'
+            <?php
+            function a() { return foo(Bar::C1); }
+            PHP, Expr\FuncCall::class));
+
+        self::assertSame($c1['abstract'], $c2['abstract'], 'member blanking is preserved for real constants');
+        self::assertNotSame($c1['abstract'], $d1['abstract'], 'class identity survives blanking');
+    }
+
+    /**
+     * The verbatim survival is deterministic: identical constructs hash
+     * identically across independent folds (and across local naming,
+     * since no variables are involved).
+     */
+    public function testMagicClassFetchAbstractKeyIsStable(): void
+    {
+        $k1 = SubtreeFold::hashPair($this->first(<<<'PHP'
+            <?php
+            function a() { return foo(Foo::class); }
+            PHP, Expr\FuncCall::class));
+        $k2 = SubtreeFold::hashPair($this->first(<<<'PHP'
+            <?php
+            function z() { return foo(Foo::class); }
+            PHP, Expr\FuncCall::class));
+
+        self::assertSame($k1['exact'], $k2['exact']);
+        self::assertSame($k1['abstract'], $k2['abstract'], 'same construct -> same key');
+    }
+
+    /**
+     * PHP admits no declared class constant named `class` in ANY casing
+     * (reserved word), and self/static/parent::class are equally
+     * compile-time literals — so the lower-cased name check skips them
+     * all. Spelling survives verbatim (cross-casing keys therefore
+     * DIFFER, mirroring the sibling renderers); what is pinned here is
+     * the DISTINCTNESS from blanked real members in every shape.
+     */
+    public function testMagicClassSkipCoversCasingAndSelfStaticReceivers(): void
+    {
+        $shapes = [
+            ['Foo::CLASS', 'Foo::K1'],
+            ['self::class', 'self::K1'],
+            ['static::class', 'static::K1'],
+        ];
+        foreach ($shapes as [$magic, $real]) {
+            $m = SubtreeFold::hashPair($this->first(
+                "<?php\nfunction a() { return foo({$magic}); }", Expr\FuncCall::class));
+            $r = SubtreeFold::hashPair($this->first(
+                "<?php\nfunction a() { return foo({$real}); }", Expr\FuncCall::class));
+
+            self::assertNotSame($m['abstract'], $r['abstract'], "{$magic} must not blank to the {$real} sentinel");
+        }
     }
 }

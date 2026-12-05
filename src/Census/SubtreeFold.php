@@ -45,10 +45,20 @@ use Phpdup\Util\Delimiters;
  *               without symbol resolution) folds to `__CONST`, scalars
  *               fold to the same sentinels the Normalizer uses
  *               (`__STR`, int 0, float 0.0, interpolated parts
- *               `__STR`), and `self/static/parent::CONST` member slots
- *               fold to `__CONST` while the CLASS name is kept: a
- *               class-qualified member carries type identity, not a
- *               literal value.
+ *               `__STR`), and ANY class-qualified fetch `X::MEMBER`
+ *               folds its member slot to `__CONST` while the CLASS name
+ *               is kept: a class-qualified member carries type identity,
+ *               not a literal value. The one exception is the magic
+ *               `X::class` fetch (roster-S05, fixes roster-016): it is a
+ *               compile-time class-string LITERAL, not a constant read —
+ *               `class` is a reserved word, so PHP admits no declared
+ *               class constant with that name in ANY casing and the
+ *               lower-cased name check alone is sound — hence it passes
+ *               through verbatim, the same reading the sibling census
+ *               renderers {@see CallSequenceMiner::scalarToken()} and
+ *               {@see LiteralMiner::scalarText()} give it (each emits
+ *               `X::class` literally, never conflating it with a real
+ *               member).
  *
  * $this is preserved verbatim (semantically distinct receiver — the
  * identical convention canonicalizeVariables() applies), and
@@ -174,6 +184,16 @@ final class SubtreeFold
             return;
         }
         if ($node instanceof Expr\ClassConstFetch && $node->name instanceof Node\Identifier) {
+            // roster-S05 (fixes roster-016): `X::class` is a compile-time
+            // class-string literal, not a constant read — no declared class
+            // constant can be named `class` in any casing (reserved word),
+            // so the lower-cased name check alone is sound. Blanking it
+            // collapsed foo(Foo::class) onto foo(Foo::C1); the sibling
+            // renderers keep it verbatim, so here too it survives. Real
+            // members (any casing of the constant name) still blank.
+            if ($node->name->toLowerString() === 'class') {
+                return;
+            }
             $node->name = new Node\Identifier(self::CONST_SENTINEL);
         }
     }
