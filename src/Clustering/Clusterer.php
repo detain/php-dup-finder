@@ -848,13 +848,16 @@ final class Clusterer
                 similarity: 1.0,
                 exact: true,
             );
-            // engine-024 honesty: the old buildExactPairs() stub always
-            // returned [] — inlining it removes the dead indirection without
-            // moving a byte of output (Golden stays byte-identical). Exact
-            // hash buckets never run the scoring pass, so their pair evidence
-            // stays empty by design; the output-side under-count that creates
-            // is PD-DETECT-09, routed to the output group — NOT this step.
-            $cluster->pairs = [];
+            // output-S30 (owner ruling 2026-12-03, PDD-PD-DETECT-09 CLOSED):
+            // the old buildExactPairs() stub kept exact buckets pair-less
+            // because no scoring pass ever ran for them — but that made the
+            // HIGHEST-confidence class under-count adjacency for every
+            // machine consumer. The bucket now mints its own C(n,2) all-pairs
+            // ladder, MatchTier::ExactHash at 1.0 (the tier string the score
+            // lane already stamps on intra-component exact pairs). Membership
+            // legs are untouched by the mint (only $cluster->pairs rides);
+            // --exact-only and the full path both emit the ladder.
+            $cluster->pairs = $this->mintExactPairs($blocks);
             $clusters[] = $cluster;
         }
 
@@ -1096,6 +1099,44 @@ final class Clusterer
     // (Item 1.4's contentClusterId() stopgap was minted here; item 4.4
     // replaced it wholesale with Reporting\FindingId — the sorted-content
     // element shape survived, the md5/C… stream did not.)
+
+    /**
+     * output-S30 (PD-DETECT-09): the C(n,2) all-pairs ladder of one
+     * ExactHash/1.0 bucket, minted without the scoring pass — structural
+     * identity IS the evidence, so every member pair is accepted at the
+     * exact-hash tier with score 1.0. Rows carry the SAME shape the scoring
+     * lane emits ({blockA, blockB, matchTier, matchScore}), in canonical
+     * (low, high) id order (strcmp-ascending endpoints), so consumers can
+     * join pair adjacency for the highest-confidence class exactly as they
+     * already do for type-2/3. Bounded by the member count; exact buckets
+     * are small per the finding, and the ladder is pure adjacency — it
+     * cannot move cluster membership, ids, or similarity.
+     *
+     * @param list<Block> $blocks
+     * @return list<array{blockA:string,blockB:string,matchTier:string,matchScore:float}>
+     */
+    private function mintExactPairs(array $blocks): array
+    {
+        $ids = [];
+        foreach ($blocks as $b) {
+            $ids[] = $b->id;
+        }
+        sort($ids, SORT_STRING);
+
+        $pairs = [];
+        $n = count($ids);
+        for ($i = 0; $i < $n; $i++) {
+            for ($j = $i + 1; $j < $n; $j++) {
+                $pairs[] = [
+                    'blockA'     => $ids[$i],
+                    'blockB'     => $ids[$j],
+                    'matchTier'  => MatchTier::ExactHash->value,
+                    'matchScore' => 1.0,
+                ];
+            }
+        }
+        return $pairs;
+    }
 
     /**
      * Greedy medoid-ball split of one union-find component (item 1.4,

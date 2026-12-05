@@ -1,6 +1,6 @@
 {
     "phpdup_version": "1.0.0",
-    "schema_version": "1.8",
+    "schema_version": "1.9",
     "summary": {
         "files": 1,
         "blocks": 8,
@@ -16,7 +16,8 @@
         "scan_notes": [],
         "parse_failures": [],
         "clusters_replayed": false,
-        "ml_status": null
+        "ml_status": null,
+        "type_1_pairs_minted": 6
     },
     "config": {
         "min_block_size": 8,
@@ -82,7 +83,26 @@
                     "scope": "single"
                 }
             ],
-            "pairs": [],
+            "pairs": [
+                {
+                    "blockA": "1b2cbde2_0",
+                    "blockB": "1b2cbde2_1",
+                    "matchTier": "exact-hash",
+                    "matchScore": 1
+                },
+                {
+                    "blockA": "1b2cbde2_0",
+                    "blockB": "1b2cbde2_2",
+                    "matchTier": "exact-hash",
+                    "matchScore": 1
+                },
+                {
+                    "blockA": "1b2cbde2_1",
+                    "blockB": "1b2cbde2_2",
+                    "matchTier": "exact-hash",
+                    "matchScore": 1
+                }
+            ],
             "holes": [
                 {
                     "placeholder": "__P0",
@@ -123,11 +143,11 @@
                 "truncated": false
             },
             "evidence_diff": {
-                "member": "1b2cbde2_1",
+                "member": "1b2cbde2_2",
                 "file": "tests/Fixtures/notify/Notify.php",
-                "start": 29,
-                "end": 46,
-                "diff": "--- atests/Fixtures/notify/Notify.php\n+++ btests/Fixtures/notify/Notify.php\n@@ @@\n-    public function notifyHigh($user, int $score): void\n+    public function notifyMid($user, int $score): void\n     {\n         // E3 6.2 span pad 01 - comments never enter the canonical AST\n         // E3 6.2 span pad 02 - comments never enter the canonical AST\n@@ @@\n         // E3 6.2 span pad 10 - comments never enter the canonical AST\n         // E3 6.2 span pad 11 - comments never enter the canonical AST\n         // E3 6.2 span pad 12 - comments never enter the canonical AST\n-        if ($score > 10) {\n-            $this->mailer->send('admin', $user);\n+        if ($score > 20) {\n+            $this->mailer->send('moderator', $user);\n         }\n     }\n",
+                "start": 48,
+                "end": 65,
+                "diff": "--- atests/Fixtures/notify/Notify.php\n+++ btests/Fixtures/notify/Notify.php\n@@ @@\n-    public function notifyHigh($user, int $score): void\n+    public function notifyLow($user, int $score): void\n     {\n         // E3 6.2 span pad 01 - comments never enter the canonical AST\n         // E3 6.2 span pad 02 - comments never enter the canonical AST\n@@ @@\n         // E3 6.2 span pad 10 - comments never enter the canonical AST\n         // E3 6.2 span pad 11 - comments never enter the canonical AST\n         // E3 6.2 span pad 12 - comments never enter the canonical AST\n-        if ($score > 10) {\n-            $this->mailer->send('admin', $user);\n+        if ($score > 30) {\n+            $this->mailer->send('editor', $user);\n         }\n     }\n",
                 "truncated": false
             },
             "hole_coverage": 0.087,
@@ -193,7 +213,26 @@
                     "scope": "single"
                 }
             ],
-            "pairs": [],
+            "pairs": [
+                {
+                    "blockA": "8d50a6f2_0",
+                    "blockB": "8d50a6f2_1",
+                    "matchTier": "exact-hash",
+                    "matchScore": 1
+                },
+                {
+                    "blockA": "8d50a6f2_0",
+                    "blockB": "8d50a6f2_2",
+                    "matchTier": "exact-hash",
+                    "matchScore": 1
+                },
+                {
+                    "blockA": "8d50a6f2_1",
+                    "blockB": "8d50a6f2_2",
+                    "matchTier": "exact-hash",
+                    "matchScore": 1
+                }
+            ],
             "holes": [
                 {
                     "placeholder": "__P0",
@@ -234,11 +273,11 @@
                 "truncated": false
             },
             "evidence_diff": {
-                "member": "8d50a6f2_1",
+                "member": "8d50a6f2_2",
                 "file": "tests/Fixtures/notify/Notify.php",
-                "start": 43,
-                "end": 45,
-                "diff": "--- atests/Fixtures/notify/Notify.php\n+++ btests/Fixtures/notify/Notify.php\n@@ @@\n-        if ($score > 10) {\n-            $this->mailer->send('admin', $user);\n+        if ($score > 20) {\n+            $this->mailer->send('moderator', $user);\n         }\n",
+                "start": 62,
+                "end": 64,
+                "diff": "--- atests/Fixtures/notify/Notify.php\n+++ btests/Fixtures/notify/Notify.php\n@@ @@\n-        if ($score > 10) {\n-            $this->mailer->send('admin', $user);\n+        if ($score > 30) {\n+            $this->mailer->send('editor', $user);\n         }\n",
                 "truncated": false
             },
             "hole_coverage": 0.16,

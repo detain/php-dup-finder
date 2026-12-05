@@ -560,7 +560,8 @@ final class RollupAnalyzerTest extends TestCase
         // default bytes are untouched and no version event rides it.
         $this->assertArrayNotHasKey('rollups', $payload['summary']);
         $keys = array_keys($payload['summary']);
-        $this->assertSame('ml_status', end($keys));
+        // 1.9 (output-S30): the mint counter joins the unconditional tail.
+        $this->assertSame('type_1_pairs_minted', end($keys));
     }
 
     public function testCliTrailerGatesOnRollupsPresence(): void

@@ -5,6 +5,7 @@ namespace Phpdup\Reporting;
 
 use Phpdup\Cli\Config;
 use Phpdup\Clustering\Cluster;
+use Phpdup\Clustering\MatchTier;
 use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Refactor\Hole;
@@ -158,6 +159,21 @@ final class JsonReporter
     {
         $advisor = new PlacementAdvisor($report->config->paths);
         $store   = $this->sourceText ?? new SourceTextStore($report->config->paths);
+        // 1.9 trailing summary key (output-S30, PDD-PD-DETECT-09): the mint
+        // counter. One pass over the very rows the cluster payloads emit —
+        // rows at matchTier 'exact-hash' are TOTAL adjacency for the
+        // highest-confidence class (the C(n,2) ladders minted by
+        // Clusterer::mintExactPairs(), plus the score lane's intra-
+        // component exact stamps). Unconditional key: 0 when no exact pair
+        // exists, so consumers never parse a presence-dependent summary.
+        $type1Pairs = 0;
+        foreach ($report->clusters as $cluster) {
+            foreach ($cluster->pairs as $pair) {
+                if ($pair['matchTier'] === MatchTier::ExactHash->value) {
+                    ++$type1Pairs;
+                }
+            }
+        }
         $payload = [
             'phpdup_version' => Version::STRING,
             'schema_version' => JsonSchemaSpec::SCHEMA_VERSION,
@@ -202,6 +218,10 @@ final class JsonReporter
                 'parse_failures'       => $report->parseFailures,
                 'clusters_replayed'    => $report->clustersReplayed,
                 'ml_status'            => $report->mlStatus,
+                // 1.9 trailing (output-S30, PDD-PD-DETECT-09): the mint
+                // counter — pair rows this payload carries at matchTier
+                // 'exact-hash' (JsonSchemaSpec::summaryShape()).
+                'type_1_pairs_minted'  => $type1Pairs,
             ],
             // Echo of the run config — key set governed by
             // JsonSchemaSpec::configShape() (once-S55); the three knobs

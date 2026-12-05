@@ -103,7 +103,7 @@ final class JsonReporterVendoredTest extends TestCase
     {
         // The emit-window law: demand-armed keys ride 1.8; this lane
         // may NEVER bump the version. Pin the current truth.
-        self::assertSame('1.8', JsonSchemaSpec::SCHEMA_VERSION);
+        self::assertSame('1.9', JsonSchemaSpec::SCHEMA_VERSION);
     }
 
     /** @return array<string, mixed> */

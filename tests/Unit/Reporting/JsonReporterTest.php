@@ -39,7 +39,7 @@ final class JsonReporterTest extends TestCase
         );
         $payload = (new JsonReporter())->build($report);
 
-        $this->assertSame('1.8', $payload['schema_version']);
+        $this->assertSame('1.9', $payload['schema_version']);
         $summary = $payload['summary'];
         $this->assertSame(array_keys(JsonSchemaSpec::summaryShape()), array_keys($summary));
         // Item 4.3: trailing key, present even for producers that never
@@ -336,7 +336,7 @@ final class JsonReporterTest extends TestCase
             parseFailures: [['file' => '/tmp/x/broken.php', 'message' => 'Syntax error, unexpected ";" on line 2']],
             clustersReplayed: true,
         ));
-        $this->assertSame('1.8', $payload['schema_version']);
+        $this->assertSame('1.9', $payload['schema_version']);
         $this->assertSame(array_keys(JsonSchemaSpec::summaryShape()), array_keys($payload['summary']));
         $this->assertSame(
             ['skipped unreadable path /tmp/x (directory is not readable)'],

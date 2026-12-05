@@ -81,6 +81,21 @@ namespace Phpdup\Reporting;
 final class JsonSchemaSpec
 {
     /**
+     * 1.9 (minor, additive — owner ruling 2026-12-03 row 4b, output-S30,
+     * PDD-PD-DETECT-09): `summary.type_1_pairs_minted` joins as a TRAILING
+     * unconditional int (count of pair rows across `clusters[]` carrying
+     * matchTier 'exact-hash'). The exact tier no longer ships empty
+     * pairs: every ExactHash/1.0 bucket mints its complete C(n,2)
+     * adjacency ladder at score 1.0, block ids in strcmp order
+     * (Clusterer::mintExactPairs()); no per-row key is added — matchTier
+     * already discriminates the mint from the scored edges. The near-dup
+     * emit is byte-identical: type-2/3 clusters keep exactly their scored
+     * rows, so machine consumers can no longer under-count the highest-
+     * confidence class. RollupAnalyzer::pairsOf() recomputes the same
+     * C(n,2) law over its seed groups — the mint agrees with that shape.
+     * No key removed, retyped or moved:
+     * 1.9 consumers parse 1.8 payloads untouched.
+     *
      * 1.8 (minor, additive — the owner-opened 1.7→1.8 emit window,
      * improve_logic items 0.6/1.2 + rulings row 3): five TRAILING keys
      * in `summary` and four in the `config` echo. Every 1.7 field keeps
@@ -180,7 +195,7 @@ final class JsonSchemaSpec
      * files_without_blocks). Every 1.1 field keeps its name and type, so
      * 1.1 consumers parse 1.2 payloads untouched.
      */
-    public const SCHEMA_VERSION = '1.8';
+    public const SCHEMA_VERSION = '1.9';
 
     /**
      * Top-level shape of {@see JsonReporter::build()} output. This is
@@ -320,6 +335,12 @@ final class JsonSchemaSpec
             'parse_failures'       => 'list<object{file:string,message:string}>  // per-file parse errors (once-S37 carrier, emitted since 1.8)',
             'clusters_replayed'    => 'bool|null  // cluster-cache replay happened (once-S37 carrier); null = untracked',
             'ml_status'            => "string|null  // master-side ML pair client: 'off'|'idle'|'reachable'|'unreachable'; null = no client wired (fork-zone dials invisible — E2 disclose)",
+            // 1.9 trailing (output-S30, PDD-PD-DETECT-09): the mint counter
+            // — type-1 pair rows the exact-hash bucket ladder contributed
+            // to this payload. Unconditional: every run states the number
+            // (0 when no exact bucket exists), so consumers never parse a
+            // presence-dependent shape.
+            'type_1_pairs_minted'  => 'int  // pair rows at matchTier exact-hash across all clusters (output-S30 mint)',
         ];
         if ($armed) {
             $shape['idiom_census'] = 'object  // item 3.1 ingestion: the census block (see censusBlockShape()); present ONLY on idiom_mining-armed runs — an unarmed payload never grows this key (frozen goldens, 2.3 class_shape posture)';
@@ -581,6 +602,25 @@ final class JsonSchemaSpec
     }
 
     /**
+     * Shape of one `clusters[].pairs` row: the four originals
+     * (blockA/blockB/matchTier/matchScore) predate versioning and 1.9
+     * adds NO per-row key — matchTier already discriminates, and a
+     * uniform declaration would have moved every type-2/3 golden row.
+     *
+     * WHAT THE ROWS HOLD (since 1.9, output-S30, PDD-PD-DETECT-09):
+     * every type-1 ExactHash/1.0 cluster (structural-hash buckets)
+     * carries its COMPLETE C(n,2) all-pairs ladder — minted by
+     * Clusterer::mintExactPairs(), each row matchTier='exact-hash',
+     * matchScore=1.0, blockA/blockB in strcmp-ascending id order.
+     * Near-dup tiers keep exactly their scored edges: matchTier = the
+     * accepting tier (jaccard | jaccard-unverified | containment | ir |
+     * ml). Clusters grouped without per-pair scoring and without an
+     * exact hash bucket carry [] (single-member defensive clusters,
+     * legacy empty payloads). Machine consumers can therefore count
+     * clone adjacency for the highest-confidence class from the payload
+     * alone — rows at matchTier 'exact-hash' are total, and the summary
+     * counter type_1_pairs_minted states the same number pre-aggregated.
+     *
      * @return array<string, string>
      */
     public static function pairShape(): array
