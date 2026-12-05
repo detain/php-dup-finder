@@ -342,6 +342,7 @@ final class ClusterHistoryAnalyzer
         $counts = [
             'no_repository'        => 0,
             'untracked_files'      => 0,
+            'uncommitted_member'   => 0,
             'git_timeout'          => 0,
             'history_unparseable'  => 0,
             'cross_repository_cluster' => 0,
@@ -362,6 +363,9 @@ final class ClusterHistoryAnalyzer
         }
         if ($counts['untracked_files'] > 0) {
             $notes[] = sprintf('history: %d clusters have untracked members — those clusters report unmeasurable', $counts['untracked_files']);
+        }
+        if ($counts['uncommitted_member'] > 0) {
+            $notes[] = sprintf('history: %d clusters have members with uncommitted changes — those clusters report unmeasurable', $counts['uncommitted_member']);
         }
         if ($counts['git_timeout'] > 0) {
             $notes[] = sprintf('history: %d clusters hit a git deadline (%ss) — those clusters report unmeasurable', $counts['git_timeout'], number_format(GitCli::TIMEOUT_SECONDS));
