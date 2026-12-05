@@ -114,6 +114,25 @@ final class LiteralCensus
 
     private int $sitesTotal = 0;
 
+    // ---- roster-S13 ingest-version memo ---------------------------------
+    // The one version-guard shape, copied verbatim from roster-S14's
+    // '## reuse' idiom (SubtreeCensus/CallSequenceCensus carry the same
+    // fields): a private int bumped FIRST in the one ingest door, plus
+    // one (version, list) memo slot for the single derived view. Every
+    // writer of ingest state is recordFile() itself or a private leg it
+    // calls (noteLocation/insertSample); recordFileJson() invalidates by
+    // delegation. A version EQUALITY hit reuses the list; anything else
+    // rebuilds. No process-wide static — all fields are per instance.
+
+    private int $ingestVersion = 0;
+
+    /** @var list<array{members:list<string>,sites:int,files:int}> families() memo (valid only while $familiesVersion === $ingestVersion) */
+    private array $familiesMemo = [];
+    private int $familiesVersion = -1;
+
+    /** Seam gauge for the roster-S13 pins — see familiesConstructed(). */
+    private int $familiesConstructed = 0;
+
     public function __construct(public readonly int $sampleCap = self::DEFAULT_SAMPLE_CAP)
     {
         if ($sampleCap < 1) {
@@ -139,6 +158,12 @@ final class LiteralCensus
      */
     public function recordFile(string $file, array $rows): void
     {
+        // roster-S14 idiom VERBATIM: bump BEFORE any mutation, not after
+        // the loops — a malformed row deep in the payload leaves earlier
+        // rows already applied (partial ingest), so a memo built before
+        // this call is stale on every path, thrown or not. The row-
+        // validation throws below therefore never unseat the guard.
+        $this->ingestVersion++;
         foreach ($rows as $entry) {
             // roster-S12 (fixes roster-037): the wire grew a seventh
             // positional, the RAW literal length. Row arity is the wire
@@ -322,13 +347,30 @@ final class LiteralCensus
      * never rides the wire (disclosed approximation — the clip is the
      * only shared bytes available).
      *
+     * roster-S13 (fixes roster-018): the quadratic pass runs at most
+     * once per ingest version behind the S14 version guard — re-calls
+     * at a stable version return the memo, so JsonReporter's family
+     * key and AuditMdReporter's literal section together pay one
+     * triangle set per census, not one per read.
+     *
      * @return list<array{members:list<string>,sites:int,files:int}>
      */
     public function families(): array
     {
+        if ($this->familiesVersion === $this->ingestVersion) {
+            return $this->familiesMemo;
+        }
         if (!$this->familiesComputed()) {
+            // The skipped answer is THIS version's memo too: re-calls
+            // must not re-scan the cap, and the next ingest bumps the
+            // version and re-asks the affordability question. The
+            // quadratic pass never RAN here, so the seam gauge stays
+            // flat — this branch pays no triangle.
+            $this->familiesMemo    = [];
+            $this->familiesVersion = $this->ingestVersion;
             return [];
         }
+        $this->familiesConstructed++;
         /** @var list<string> $keys string-bucket keys in census order */
         $keys = [];
         foreach ($this->byKey as $key => $b) {
@@ -417,7 +459,19 @@ final class LiteralCensus
         usort($families, static fn(array $a, array $b): int =>
             [-$a['sites'], $a['members'][0]] <=> [-$b['sites'], $b['members'][0]]
             ?: ($a['members'][0] <=> $b['members'][0]));
+        $this->familiesMemo    = $families;
+        $this->familiesVersion = $this->ingestVersion;
         return $families;
+    }
+
+    /**
+     * roster-S13 seam gauge: how many times the quadratic family pass
+     * RAN on this instance (memo hits, and cap-skipped reads, run
+     * nothing). Per instance — never a static.
+     */
+    public function familiesConstructed(): int
+    {
+        return $this->familiesConstructed;
     }
 
     /** Whether the family pass is affordable this run (cap breach = false). */
