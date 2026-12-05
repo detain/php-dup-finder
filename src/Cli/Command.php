@@ -1707,9 +1707,13 @@ HELP;
      *
      * @param list<string> $paths
      * @param array<string, mixed> $profileOverrides out: the profile tier
-     *        (override-dict shaped — Command::profileToOverrides()'s roster)
+     *        (override-dict shaped — Command::admitProfileDocument()'s carry
+     *        roster is the table of record; since once-S54 every key the
+     *        door does NOT carry refuses or warns, never drops in silence)
      * @return list<string>|null $profileExclude null only when the flag is absent
-     * @throws \RuntimeException when the profile name is unknown or its file cannot be loaded
+     * @throws \RuntimeException when the profile name is unknown, its file
+     *         cannot be loaded, or its document carries a typo'd key
+     *         (once-S54 — the config refusal voice)
      */
     private function resolveProfile(InputInterface $input, OutputInterface $output, array $paths, array &$profileOverrides): ?array
     {
@@ -1735,14 +1739,29 @@ HELP;
         // straight through — the exit-2 door in execute() renders it.
         $profileData = $registry->load($profileName);
 
-        // Fill the intermediate tier directly with every profile value, as
-        // is. No gate against the CLI dict: precedence (CLI > config file >
-        // profile > defaults) is resolved once, centrally, in
+        // Fill the intermediate tier directly with every profile value the
+        // door carries, as is. once-S54 (fixes php-dup-finder-once-123 /
+        // once-169): the raw document is admitted IN the config grammar
+        // first. A typo'd key (neither profile-carried nor a KNOWN_KEYS
+        // member) throws the loader's own "Unknown config key" refusal out
+        // of this door — shell-S25 made profile admission fatal, so it
+        // surfaces as the conventional exit 2. A legitimate config key with
+        // no profile leg (the once-S41 inert-producer class) earns one
+        // `phpdup: warning:` line per dropped key, naming key and profile
+        // file on the existing render voice: loud, never silent.
+        // No gate against the CLI dict either way: precedence (CLI > config
+        // file > profile > defaults) is resolved once, centrally, in
         // ConfigLoader::load() — the old `if (!array_key_exists($k,
         // $overrides))` gap-fill that dumped these into the CLI tier is the
         // once-031 defect itself and is gone.
-        $profileOverrides = $this->profileToOverrides($profileData);
+        $venue = sprintf("profile '%s' (%s)", $profileName, $registry->pathFor($profileName));
+        [$profileOverrides, $dropWarnings] = self::admitProfileDocument($profileData, $venue);
+        foreach ($dropWarnings as $warning) {
+            $output->writeln('<comment>phpdup: warning: ' . self::escapeMarkup($warning) . '</comment>');
+        }
 
+        // 'exclude' is handled separately (it goes through ConfigLoader's
+        // profileExclude param and APPENDS to the stock defaults).
         $profileExclude = isset($profileData['exclude']) && is_array($profileData['exclude'])
             ? array_values(array_filter($profileData['exclude'], 'is_string'))
             : null;
@@ -2786,20 +2805,90 @@ HELP;
     }
 
     /**
-     * Map a profile JSON document onto the override-dict shape that
-     * ConfigLoader::load() / Config::withOverrides() understand.
-     * 'exclude' is handled separately (it goes through ConfigLoader's
-     * profileExclude param and APPENDS to the stock defaults).
-     *
-     * @param array<string,mixed> $data
-     * @return array<string,mixed>
+     * The nine flat profile keys the tier deposits 1:1 into the
+     * override-dict shape. once-S54: this roster + {@see
+     * self::PROFILE_CARRIED_SPECIALS} is the COMPLETE profile carry set —
+     * every other key a profile document may hold is answered by the
+     * admission door below, never dropped in silence.
      */
-    private function profileToOverrides(array $data): array
+    private const PROFILE_FLAT_KEYS = [
+        'min_block_size', 'max_block_size', 'normalization_mode',
+        'similarity_threshold', 'tree_threshold', 'min_cluster_impact',
+        'max_df', 'ngram_size', 'sort',
+    ];
+
+    /**
+     * once-S54: the carried keys outside the flat 1:1 legs — each has its
+     * own mapping lane in {@see self::admitProfileDocument()} (kinds
+     * renames, db_symbols fans out, drift_flags deposits AS-IS, exclude
+     * rides the profileExclude append lane in resolveProfile) — plus
+     * `_description`, the profile-document metadata slot ProfileRegistry
+     * has always shed before the tier sees the payload.
+     */
+    private const PROFILE_CARRIED_SPECIALS = [
+        'kinds', 'db_symbols', 'drift_flags', 'exclude', '_description',
+    ];
+
+    /**
+     * Map a profile JSON document onto the override-dict shape that
+     * ConfigLoader::load() / Config::withOverrides() understand — and
+     * since once-S54 (fixes php-dup-finder-once-123 / once-169), ADMIT it
+     * first, in the config grammar.
+     *
+     * THE SILENT DROP, ENDED. The old whitelist foreach kept only the keys
+     * it mapped and ate everything else without a word, so a mistyped key
+     * in a custom/user profile (`min_blocksize`, `similarity_treshold`, a
+     * planted nonsense term) silently ran the stock value — the exact
+     * middle state the per-directory admission-totality doctrine
+     * (once-S70 / REFUSED_PER_DIRECTORY, belt
+     * tests/Unit/Cli/PerDirOverrideBeltTest.php) forbids for subtree
+     * documents. Profiles are config FRAGMENT documents; they now speak
+     * the config grammar's TWO existing rosters — no third grammar is
+     * forked:
+     *
+     *  - REFUSED (typo class): a key that is neither profile-carried nor a
+     *    member of ConfigLoader::KNOWN_KEYS throws with the folded
+     *    loader's own unknown-key voice — the same sentence validate()
+     *    speaks for a root config (Unknown config key, then the document
+     *    venue), and shell-S25's exit-2 door (execute()'s profile admission arm)
+     *    renders it. The --validate-config probe already refused these
+     *    bytes for the same key class (once-S138): both doors now answer
+     *    one typo identically.
+     *  - WARNED (legitimate-extra class): a REAL config key the profile
+     *    tier has no leg for (`candidate_budget`, `window_oversized`, the
+     *    whole root-only family) earns one collected warning naming key
+     *    and profile file — resolveProfile echoes each on the existing
+     *    `phpdup: warning:` voice (the plugin-exclusion render) — and the
+     *    run proceeds without the value. Same posture as the once-S41
+     *    inert-producer-key warnings: admitted-but-inert-here is loud,
+     *    never silent.
+     *  - CARRIED: PROFILE_FLAT_KEYS + PROFILE_CARRIED_SPECIALS, mapped
+     *    exactly as the old whitelist mapped them (byte-identical tier
+     *    output, order included); each carried key has a consuming leg
+     *    below the tier (the once-S68 never-admitted-inert law, liveness
+     *    census in ProfilePrecedenceTest).
+     *
+     * `_description` is document metadata, never a setting: the registry
+     * sheds it before this door (and admit() sheds it for the file leg,
+     * once-S138); the door tolerating it keeps the law total for direct
+     * payload callers. The asymmetry against per-directory documents
+     * (which still REFUSE the key — config documents, not profile
+     * documents) is documented in docs/CLI.md, profile-admission box.
+     *
+     * @param array<string,mixed> $data the profile payload (post metadata strip)
+     * @param string $venue "profile 'name' (/path/to/name.json)" — key name
+     *                      AND profile-file venue ride every message, both
+     *                      directions loud.
+     * @return array{0: array<string,mixed>, 1: list<string>} the
+     *         override-dict-shaped profile tier, plus the finished warning
+     *         texts — one per dropped legitimate extra, in document key
+     *         order — for resolveProfile to echo on the shared voice
+     * @throws \RuntimeException on the first typo'd key (config refusal voice)
+     */
+    public static function admitProfileDocument(array $data, string $venue): array
     {
         $out = [];
-        foreach (['min_block_size', 'max_block_size', 'normalization_mode',
-                  'similarity_threshold', 'tree_threshold', 'min_cluster_impact',
-                  'max_df', 'ngram_size', 'sort'] as $k) {
+        foreach (self::PROFILE_FLAT_KEYS as $k) {
             if (array_key_exists($k, $data)) {
                 $out[$k] = $data[$k];
             }
@@ -2829,7 +2918,32 @@ HELP;
         if (isset($data['drift_flags']) && is_array($data['drift_flags'])) {
             $out['drift_flags'] = $data['drift_flags'];
         }
-        return $out;
+
+        // once-S54: admission totality over the keys the mapping left
+        // untouched. Carried keys continued above; every remaining key is
+        // a legitimate extra (KNOWN_KEYS member with no profile leg -> one
+        // loud drop) or a typo (not in KNOWN_KEYS -> the config refusal).
+        // A json-decoded document's keys are strings in document order; the
+        // lookups below tolerate the int-key edge of a hand-built payload by
+        // the same arithmetic (it names no known key — it refuses).
+        $carried = array_flip([...self::PROFILE_FLAT_KEYS, ...self::PROFILE_CARRIED_SPECIALS]);
+        $known = array_flip(ConfigLoader::KNOWN_KEYS);
+        $dropWarnings = [];
+        foreach (array_keys($data) as $k) {
+            if (isset($carried[$k])) {
+                continue;
+            }
+            if (!isset($known[$k])) {
+                throw new \RuntimeException("Unknown config key '$k' in $venue");
+            }
+            $dropWarnings[] = sprintf(
+                "%s carries '%s' — a config key the profile tier has no leg for; the value is dropped "
+                . '(arm it in the root phpdup.json or the CLI override dict)',
+                $venue,
+                $k,
+            );
+        }
+        return [$out, $dropWarnings];
     }
 
     private function validateConfigOnly(InputInterface $input, OutputInterface $output): int

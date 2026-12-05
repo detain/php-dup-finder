@@ -113,8 +113,11 @@ final class ConfigLoader
      *        file < CLI flags. Before this step the CLI layer injected
      *        them into $overrides, so an explicit --config key silently
      *        lost to profile auto-injection. Keys are override-dict
-     *        shaped (Command::profileToOverrides()'s roster is the table
-     *        of record); 'exclude' never appears here — it rides
+     *        shaped (Command::admitProfileDocument()'s carry roster is the
+     *        table of record; since once-S54 that door also ADMITS in the
+     *        config grammar — a key outside the carry set refuses as a
+     *        typo or warns as a legitimate extra, never drops in silence);
+     *        'exclude' never appears here — it rides
      *        $profileExclude — and every key this param may carry has a
      *        consuming leg below (the once-S68 never-admitted-inert
      *        doctrine; ProfilePrecedenceTest's liveness census pins it).

@@ -5,6 +5,7 @@ namespace Phpdup\Tests\Unit\Cli;
 
 use Phpdup\Cli\Command;
 use Phpdup\Cli\ConfigLoader;
+use Phpdup\Cli\ProfileRegistry;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Input\ArgvInput;
@@ -26,6 +27,19 @@ use Symfony\Component\Console\Output\BufferedOutput;
  * belts never learn its name. Per-directory .phpdup.json documents are
  * config documents, not profile documents: the strict screen in the
  * discovery leg still refuses the key there (pinned below).
+ *
+ * once-S54 (fixes php-dup-finder-once-123 / once-169) extends this file by
+ * design: the TIER door — Command::admitProfileDocument() — is the same
+ * admission grammar's other half. The profile payload that sails through
+ * the old whitelist foreach now answers per key class: typo refuses (the
+ * loader's own "Unknown config key" voice, key + profile-file venue),
+ * a legitimate config key with no profile leg warns once per dropped key
+ * (the once-S41 inert-producer posture), carried legs map byte-identically,
+ * `_description` stays silent metadata, and the whole 35-file bundled
+ * corpus answers with zero refusals and zero warnings. Venue disclosure:
+ * these arms live HERE, not in PerDirOverrideBeltTest, because the S138
+ * file is the profile-admission belt — the per-directory belt keeps owning
+ * its own subtree equation, untouched.
  */
 final class ProfileShapeAdmissionParityTest extends TestCase
 {
@@ -161,6 +175,193 @@ final class ProfileShapeAdmissionParityTest extends TestCase
 
         self::assertTrue($refused, 'the per-directory screen must still refuse _description');
         self::assertStringContainsString("Unknown config key '_description'", (string) $message);
+    }
+
+    // ── once-S54: the TIER door — Command::admitProfileDocument() ────────
+
+    /**
+     * The complete carry roster — the nine flat 1:1 legs plus the specials
+     * (kinds renames, db_symbols fans out, drift_flags deposits AS-IS,
+     * exclude rides the profileExclude leg, _description is shed metadata).
+     * Hand-maintained by contract (the belt mirrors the source constant
+     * the way the S158 table mirrors the doors): an assertion below proves
+     * every name here is a real KNOWN_KEYS member (or the disclosed
+     * metadata slot), so a carried ghost fails the suite.
+     */
+    private const CARRY_ROSTER = [
+        'min_block_size', 'max_block_size', 'normalization_mode',
+        'similarity_threshold', 'tree_threshold', 'min_cluster_impact',
+        'max_df', 'ngram_size', 'sort',
+        'kinds', 'db_symbols', 'drift_flags', 'exclude', '_description',
+    ];
+
+    public function testCarryRosterSpeaksOnlyRealConfigKeysPlusTheMetadataSlot(): void
+    {
+        $known = array_flip(ConfigLoader::KNOWN_KEYS);
+        foreach (self::CARRY_ROSTER as $key) {
+            if ($key === '_description') {
+                // The documented metadata asymmetry: profile (and root)
+                // documents may carry it and shed it silently; per-directory
+                // documents refuse it (pinned by the arm above). It must
+                // never join KNOWN_KEYS — it is never a setting.
+                self::assertArrayNotHasKey($key, $known, '_description is metadata, not a setting');
+                continue;
+            }
+            self::assertArrayHasKey($key, $known, "the profile carry roster speaks '$key', which the config grammar does not know");
+        }
+    }
+
+    public function testTypoInProfileDocumentRefusesAtTheTierDoor(): void
+    {
+        try {
+            Command::admitProfileDocument(
+                ['min_block_size' => 8, 'min_blocksize' => 6],
+                $this->venue('mycorp'),
+            );
+            self::fail('a typo\'d profile key must refuse, not drop in silence');
+        } catch (\RuntimeException $e) {
+            // The loader's own refusal voice, verbatim, with key name AND
+            // profile-file venue — the same sentence --validate-config
+            // speaks for the same key class (once-S138 parity above).
+            self::assertSame(
+                "Unknown config key 'min_blocksize' in profile 'mycorp' (/x/profiles/mycorp.json)",
+                $e->getMessage(),
+            );
+        }
+    }
+
+    public function testLegitimateExtraWarnsPerDroppedKeyAndContinues(): void
+    {
+        // Known config keys with NO profile leg — the once-S41 inert-
+        // producer class, placed in the WARN roster, not a third grammar.
+        [$tier, $warnings] = Command::admitProfileDocument(
+            ['_description' => 'meta', 'min_block_size' => 8, 'candidate_budget' => 100, 'window_oversized' => true],
+            $this->venue('mycorp'),
+        );
+        self::assertSame(['min_block_size' => 8], $tier, 'the value must be dropped — the warning replaces its old silent vanishing');
+        self::assertCount(2, $warnings, 'one loud note per dropped key');
+        self::assertStringContainsString("profile 'mycorp' (/x/profiles/mycorp.json) carries 'candidate_budget'", $warnings[0]);
+        self::assertStringContainsString("profile 'mycorp' (/x/profiles/mycorp.json) carries 'window_oversized'", $warnings[1]);
+        foreach ($warnings as $note) {
+            self::assertStringContainsString('is dropped', $note);
+        }
+    }
+
+    public function testDescriptionIsSilentMetadataAtTheTierDoor(): void
+    {
+        // The chosen posture for the metadata slot (docs/CLI.md, profile
+        // admission box): 35/35 bundled profiles carry `_description`; a
+        // warn per load would be noise and break the bundled zero-warn
+        // census below — so it is SILENT-but-DOCUMENTED, while a typo of
+        // the same document class refuses. The asymmetry is deliberate.
+        [$tier, $warnings] = Command::admitProfileDocument(['_description' => 'hello'], $this->venue('mycorp'));
+        self::assertSame([], $tier);
+        self::assertSame([], $warnings, '_description must never earn a drop warning');
+    }
+
+    public function testCarriedLegsMapExactlyAsTheWhitelistMappedThem(): void
+    {
+        // Byte-identity for every carried class the old foreach mapped —
+        // rename leg, fan-out legs, AS-IS deposit — and exclude stays OUT
+        // of the tier (it rides profileExclude).
+        [$tier, $warnings] = Command::admitProfileDocument([
+            '_description' => 'meta',
+            'exclude' => ['vendor/**'],
+            'kinds' => ['method', 'function'],
+            'min_block_size' => 6,
+            'max_block_size' => 40,
+            'normalization_mode' => 'aggressive',
+            'similarity_threshold' => 0.7,
+            'tree_threshold' => 0.6,
+            'min_cluster_impact' => 18,
+            'max_df' => 0.05,
+            'ngram_size' => 4,
+            'sort' => 'impact',
+            'db_symbols' => ['methods' => ['save' => 'db.write'], 'functions' => ['q' => 'db.read']],
+            'drift_flags' => ['predicates' => ['guard-drift']],
+        ], $this->venue('laravel'));
+
+        self::assertSame([], $warnings);
+        self::assertSame([
+            'min_block_size' => 6,
+            'max_block_size' => 40,
+            'normalization_mode' => 'aggressive',
+            'similarity_threshold' => 0.7,
+            'tree_threshold' => 0.6,
+            'min_cluster_impact' => 18,
+            'max_df' => 0.05,
+            'ngram_size' => 4,
+            'sort' => 'impact',
+            'allowed_kinds' => ['method', 'function'],
+            'db_symbols_methods' => ['save' => 'db.write'],
+            'db_symbols_functions' => ['q' => 'db.read'],
+            'drift_flags' => ['predicates' => ['guard-drift']],
+        ], $tier);
+    }
+
+    public function testEveryBundledProfilePassesTheTierDoorSilently(): void
+    {
+        // The plan's census law: the latent silent-drop bug only ever bit
+        // custom/user profiles — the shipped corpus must answer with ZERO
+        // refusals and ZERO warnings through the new door. A bundled key
+        // that trips the door is either a wrong door or a real latent typo;
+        // either way the suite says it LOUD.
+        $registry = ProfileRegistry::bundled();
+        $names = $registry->listAvailable();
+        self::assertCount(35, $names, 'the bundled corpus is 6 framework profiles + 29 db-aware packs');
+        foreach ($names as $name) {
+            [$tier, $warnings] = Command::admitProfileDocument(
+                $registry->load($name),
+                "profile '$name' (" . $registry->pathFor($name) . ')',
+            );
+            self::assertSame([], $warnings, "bundled profile $name must not trip the drop-warning door");
+            self::assertIsArray($tier);
+        }
+    }
+
+    public function testProfileTypoRefusesIdenticallyOnBothDoors(): void
+    {
+        // One key class, one answer, both doors: the same typo'd bytes
+        // refuse via --validate-config (the file leg, once-S138's shared
+        // admit()) and via the tier door (once-S54) with the SAME sentence.
+        $bytes = json_encode(['min_blocksize' => 6], JSON_THROW_ON_ERROR);
+        self::assertIsString($bytes);
+        $file = $this->write($bytes);
+
+        [$exit, $output] = $this->runDoor($file);
+        self::assertSame(2, $exit);
+        self::assertStringContainsString("Unknown config key 'min_blocksize'", $output);
+
+        $refused = null;
+        try {
+            Command::admitProfileDocument(['min_blocksize' => 6], $this->venue('mycorp'));
+        } catch (\RuntimeException $e) {
+            $refused = $e->getMessage();
+        }
+        self::assertNotNull($refused, 'the tier door must refuse what the file door refuses');
+        self::assertStringContainsString("Unknown config key 'min_blocksize'", $refused);
+    }
+
+    public function testLegitimateExtraPassesTheFileDoorAndWarnsAtTheTierDoor(): void
+    {
+        // The OTHER half of the placement, pinned as behavior: a real
+        // config key is legal in a root config (file door: exit 0) and
+        // merely inert for the profile tier (tier door: warn, keep going).
+        // The tiers differ by CARRY, never by silence.
+        $bytes = json_encode(['_description' => 'meta', 'candidate_budget' => 100], JSON_THROW_ON_ERROR);
+        self::assertIsString($bytes);
+        $file = $this->write($bytes);
+        [$exit, $output] = $this->runDoor($file);
+        self::assertSame(0, $exit, 'candidate_budget is a real config key: ' . $output);
+
+        [$tier, $warnings] = Command::admitProfileDocument(['candidate_budget' => 100], $this->venue('mycorp'));
+        self::assertSame([], $tier);
+        self::assertCount(1, $warnings);
+    }
+
+    private function venue(string $name): string
+    {
+        return sprintf("profile '%s' (/x/profiles/%s.json)", $name, $name);
     }
 
     // ── drivers (the shell-S06 family seam, mirrored from the S53 matrix) ─

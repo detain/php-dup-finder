@@ -954,20 +954,32 @@ reference; this box states only how the surviving layers combine.
 profile values were merged into the CLI override dict and rode the TOP
 tier — `--profile` beat `--config` for every key the profile carried, the
 exact defect php-dup-finder-once-031 names. The tier carries exactly the
-keys `Command::profileToOverrides()` maps — `min_block_size`,
+keys `Command::admitProfileDocument()` maps — `min_block_size`,
 `max_block_size`, `normalization_mode`, `similarity_threshold`,
 `tree_threshold`, `min_cluster_impact`, `max_df`, `ngram_size`, `sort`,
 plus `kinds` (the `allowed_kinds` leg), `db_symbols` (the symbol-pack
 legs) and `drift_flags` (the item 4.1 vocabulary leg, deposited AS-IS) —
 and every one of them is consumed at that tier (never admitted-inert).
-When a root config file shadows one or more profile-carried keys, the run
-prints a single `phpdup: warning:` load note naming each shadowed key —
-the demotion is loud, never a silent drop.
+Since once-S54 the tier no longer eats what it cannot map: a profile
+document speaks the config grammar through that door's TWO existing
+rosters, forking no third one. A key that is neither profile-carried nor
+a real config key (a typo like `min_blocksize`) REFUSES the load with the
+same `Unknown config key` sentence the root `phpdup.json` refusal speaks —
+same message, same exit-2 door, identically on `--profile` runs and the
+`--validate-config --profile` probe (the once-S138 both-doors parity). A
+legitimate config key that the profile tier simply has no leg for
+(`candidate_budget`, `window_oversized`, the root-only families) earns one
+`phpdup: warning:` line naming the key and the profile file before the run
+proceeds without the value — the once-S41 inert-producer-key posture:
+admitted-but-dropped here is loud, never silent. When a root config file
+shadows one or more profile-carried keys, the run prints a single
+`phpdup: warning:` load note naming each shadowed key — the demotion is
+loud, never a silent drop.
 
 Two profiles (`generic`, `db-aware-myadmin`) additionally ship a
 `drift_flags` block — the guard/sanitizer/auth/options vocabulary for the
 item 4.1 `DriftAnalyzer`. It is a real admitted stance, end to end:
-`profileToOverrides` deposits the block AS-IS on the tier above, the root
+`admitProfileDocument` deposits the block AS-IS on the tier above, the root
 `phpdup.json` may carry the same key, and `ConfigLoader::extractDrift-
 Vocabulary()` validates and canonicalizes whichever layer speaks (CLI
 dict > config file > profile — the db-symbol-pack precedence shape; a
@@ -1324,6 +1336,27 @@ And `parallelism` / `optional_blocks.min_segment_length`
 remain documented-inert at the ROOT layer (once-078 wire-or-retire
 families) — inert-at-root is a wiring question for the owner ruling;
 inert-BUT-ADMITTED per-directory is the lie this table forbids. The **Disposition** column of the Field reference above renders the same posture per row; this paragraph stays that doctrine's single home.
+
+**What a profile document may carry** (once-S54): a profile JSON (bundled
+or user-supplied under `profiles/`) is a config FRAGMENT document, and the
+door admits it with the two classes above already at home in the config
+grammar — carried, or known-but-droppable, or refused. Carried means the
+roster quoted in [Configuration precedence](#configuration-precedence)
+above: the nine flat tuning keys plus `kinds`, `db_symbols` and
+`drift_flags`. Known-but-droppable means a real `ConfigLoader::KNOWN_KEYS`
+member with no profile-tier leg; it warns once per key (naming the key and
+the profile file) and the run continues. Refused means everything else —
+every typo'd or invented key — and the refusal names the offending key and
+the exact profile file, on both doors, at exit 2. The bundled corpus
+(35/35 profiles) passes the door with zero refusals and zero warnings: the
+strictness only ever bites custom and user profiles, which is where the
+silent drop used to hide settings nobody ran. One deliberate asymmetry:
+`_description` is document METADATA, not a setting — profile and root
+config documents shed it silently (every bundled profile carries it, and
+its load already notes what the document tunes), while per-directory
+documents REFUSE it (they admit `ConfigLoader::KNOWN_KEYS` and the reset
+flag only — a subtree doc is not the place for human prose). The silence
+is pinned, not implied, by `tests/Unit/Cli/ProfileShapeAdmissionParityTest.php`.
 
 
 ### Placement advice (`clusters[].placement`)

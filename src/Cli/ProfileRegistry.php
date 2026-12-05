@@ -25,12 +25,24 @@ final class ProfileRegistry
     }
 
     /**
+     * once-S54 (php-dup-finder-once-123 / once-169): the document path a
+     * profile name resolves to — the single venue authority every
+     * profile-admission message names, so a refusal or a drop warning can
+     * point at the FILE, not just the name. load() reads this same path;
+     * there is no second spelling.
+     */
+    public function pathFor(string $name): string
+    {
+        return $this->rootDir . DIRECTORY_SEPARATOR . $name . '.json';
+    }
+
+    /**
      * @return array<string, mixed>
      * @throws \RuntimeException when the profile JSON is missing or invalid
      */
     public function load(string $name): array
     {
-        $file = $this->rootDir . DIRECTORY_SEPARATOR . $name . '.json';
+        $file = $this->pathFor($name);
         if (!is_file($file)) {
             throw new \RuntimeException("Unknown profile '$name' (looked at $file)");
         }
@@ -39,7 +51,14 @@ final class ProfileRegistry
             throw new \RuntimeException("Profile '$name' is not valid JSON: $file");
         }
         // Drop the human-readable description so it doesn't leak into
-        // the validator (which rejects unknown keys).
+        // the validator (which rejects unknown keys). once-S54: this
+        // metadata tier is DOCUMENTED, not lost — a profile document may
+        // ship `_description` and it is silently shed here (and by the
+        // shared admit() door for the file leg, once-S138), while a
+        // per-directory .phpdup.json carrying the same key still refuses:
+        // the strip follows the document CLASS, never the key name.
+        // The asymmetry's docs home is the profile-admission box in
+        // docs/CLI.md ("What a profile document may carry").
         unset($data['_description']);
         return $data;
     }
