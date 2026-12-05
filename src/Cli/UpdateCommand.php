@@ -30,26 +30,36 @@ use Phar;
  *      php-dup-finder-once-186): a tag_name/published_at that is present
  *      but not a string is a malformed-metadata refusal, never a string
  *      operation downstream.
- *   2. Download `phpdup.phar`, then the signed release manifest
+ *   2. Every `browser_download_url` on the release must pass the asset
+ *      trust door BEFORE anything is fetched or written (once-S44,
+ *      php-dup-finder-once-112): scheme https and host exactly one of
+ *      {@see self::TRUSTED_ASSET_HOSTS} — a file:// read, an internal
+ *      http endpoint, or a lookalike suffix host is a refusal, not a
+ *      download target.
+ *   3. Download `phpdup.phar`, then the signed release manifest
  *      (`phpdup.release.json`) and its HMAC-SHA256 signature
  *      (`phpdup.release.json.sig`). A download counts as complete only
  *      when the byte count agrees with the declared Content-Length, and
  *      a partial-content (206/Content-Range) reply is refused outright
- *      (once-S91, php-dup-finder-shell-017).
- *   3. Verify the HMAC over the MANIFEST bytes against the pinned
+ *      (once-S91, php-dup-finder-shell-017). Since once-S44
+ *      (php-dup-finder-once-109) the Content-Length and the
+ *      Content-Range scan read the FINAL hop of a followed redirect
+ *      chain only: a header block from an intermediate hop never binds
+ *      the transfer — the final reply is the one that describes bytes.
+ *   4. Verify the HMAC over the MANIFEST bytes against the pinned
  *      verification key (raw-string form — identical on both sides).
- *   4. Validate the manifest: schema 1, artifact name, tag binding
+ *   5. Validate the manifest: schema 1, artifact name, tag binding
  *      against the API response, and a well-formed sha256.
- *   5. The downloaded artifact must hash to the sha256 pinned by the
+ *   6. The downloaded artifact must hash to the sha256 pinned by the
  *      verified manifest. The plain `phpdup.phar.sha256` asset is NOT
  *      consulted — a checksum fetched from the same response as the
  *      artifact proves nothing about authenticity. It ships in GNU
  *      coreutils checksum format (`<hash>  phpdup.phar`, two spaces)
  *      so manual installs can verify it with `sha256sum --check`
  *      verbatim (once-S12); this command still ignores it.
- *   6. Replace the running phar atomically (temp rename), keeping the
+ *   7. Replace the running phar atomically (temp rename), keeping the
  *      previous phar as a backup.
- *   7. Run the post-install check over the file at its FINAL path and
+ *   8. Run the post-install check over the file at its FINAL path and
  *      only then discard the backup (once-S91). A failed check restores
  *      the previous phar automatically — rollback is honest because it
  *      is sequenced: the good binary outlives the check, not the other
@@ -69,6 +79,11 @@ use Phar;
  * explicit error on every non-dry path. Unsigned installs are possible
  * only through `--dev-allow-unsigned`, which prints a loud banner on
  * both the output and stderr, and is meant for development rigs only.
+ * Since once-S44 (php-dup-finder-once-112) the flag is scoped to what
+ * its name promises: when the release DOES carry the signed manifest
+ * pair, verification is mandatory anyway — the flag cannot install
+ * unsigned bytes over a verifiable release (it says so, and verifies);
+ * a manifest without its signature pair is likewise refused.
  *
  * An offline mode (`--verify-artifact` + `--verify-manifest` +
  * `--verify-signature`) runs the same code path against local files —
@@ -91,6 +106,19 @@ class UpdateCommand extends SymfonyCommand
 
     /** HMAC-SHA256 (hex) over the manifest file bytes. */
     private const MANIFEST_SIG_ASSET_NAME = 'phpdup.release.json.sig';
+
+    /**
+     * The only hosts a release asset may be downloaded from (once-S44,
+     * php-dup-finder-once-112). GitHub hands out `browser_download_url`
+     * values that redirect off `api.github.com` onto the CDN that stores
+     * the bytes, so both ends are named; anything else — file://, an
+     * internal http endpoint, a lookalike suffix host — is refused by
+     * {@see self::assetUrlRefusal()} before a single byte is fetched.
+     */
+    private const TRUSTED_ASSET_HOSTS = [
+        'objects.githubusercontent.com',
+        'api.github.com',
+    ];
 
     /** Manifest schema this client accepts. */
     private const MANIFEST_SCHEMA = 1;
@@ -538,6 +566,34 @@ HELP
             );
         }
 
+        // -----------------------------------------------------------------
+        // 2a'. Asset trust door (once-S44, php-dup-finder-once-112): every
+        //      browser_download_url the release advertises must pass
+        //      https + trusted-host admission BEFORE anything dials it —
+        //      including before the dry-run table, so a hostile payload is
+        //      refused loudly rather than previewed. The manifest/signature
+        //      pair would still be caught at verification; the phar-only
+        //      `--dev-allow-unsigned` leg has no downstream check to fail,
+        //      so admission cannot ride on fetched bytes. Zero fetches and
+        //      zero writes happen before a refusal.
+        // -----------------------------------------------------------------
+        foreach ([
+            self::PHAR_ASSET_NAME         => $pharUrl,
+            self::MANIFEST_ASSET_NAME     => $manifestUrl,
+            self::MANIFEST_SIG_ASSET_NAME => $signatureUrl,
+        ] as $assetName => $assetUrl) {
+            if ($assetUrl === null) {
+                continue;
+            }
+            $doorRefusal = $this->assetUrlRefusal($assetUrl);
+            if ($doorRefusal !== null) {
+                return $this->failed(
+                    $io,
+                    "Asset <fg=yellow>{$assetName}</> {$doorRefusal} Nothing was fetched or written.",
+                );
+            }
+        }
+
         if ($dryRun) {
             $io->section('Dry-run — release assets');
             $io->text([
@@ -561,8 +617,14 @@ HELP
         // 2b. Fail closed BEFORE transferring anything: a verified install
         //     needs the signed manifest pair and a real (non-placeholder)
         //     key. --dev-allow-unsigned is the only way past either check,
-        //     and it says so loudly.
+        //     and it says so loudly — but since once-S44
+        //     (php-dup-finder-once-112) only PAST THE ABSENCE of integrity
+        //     data: when the release carries a verifiable manifest the flag
+        //     does not exempt bytes from verification, it has nothing to
+        //     say about them.
         // -----------------------------------------------------------------
+        $manifestPairPresent = $manifestUrl !== null && $signatureUrl !== null;
+
         if (!$devAllowUnsigned) {
             if ($manifestUrl === null || $signatureUrl === null) {
                 return $this->failed(
@@ -575,6 +637,40 @@ HELP
             if ($this->verificationKeyIsPlaceholder()) {
                 return $this->failed($io, $this->placeholderKeyMessage());
             }
+        } elseif ($manifestPairPresent) {
+            // Dev flag + full pair: verification still runs (step 4 binds
+            // on the pair, not on the flag), so a placeholder key would be
+            // a silent HMAC-leg rubber-stamp. Refuse exactly like the
+            // non-dev arm — with the honest note that the flag cannot
+            // carry them past it.
+            if ($this->verificationKeyIsPlaceholder()) {
+                return $this->failed(
+                    $io,
+                    'The release carries its signed manifest (' . self::MANIFEST_ASSET_NAME . ' + '
+                    . self::MANIFEST_SIG_ASSET_NAME . '), so verification is mandatory — '
+                    . '--dev-allow-unsigned does not bypass signature verification while a '
+                    . 'manifest is present, and the pinned verification key is a placeholder. '
+                    . 'Refusing to install. Export ' . self::VERIFICATION_KEY_ENV
+                    . ' or delete the manifest assets from the release for a development-only unsigned install.',
+                );
+            }
+        } elseif ($manifestUrl !== null || $signatureUrl !== null) {
+            // Half a pair: the release advertises integrity data it cannot
+            // honour. An unverifiable manifest is a corrupt/contested
+            // release shape, not an unsigned one — the flag's name does
+            // not cover it, so refuse rather than quietly skip checks.
+            return $this->failed(
+                $io,
+                'The release carries '
+                . ($manifestUrl !== null ? self::MANIFEST_ASSET_NAME : self::MANIFEST_SIG_ASSET_NAME)
+                . ' without its '
+                . ($manifestUrl !== null
+                    ? 'signature (' . self::MANIFEST_SIG_ASSET_NAME . ')'
+                    : 'manifest (' . self::MANIFEST_ASSET_NAME . ')')
+                . '. An incomplete signed-manifest pair cannot be verified, and '
+                . '--dev-allow-unsigned does not install bytes past an integrity claim '
+                . 'this client cannot check. Refusing to install.',
+            );
         }
 
         // -----------------------------------------------------------------
@@ -607,12 +703,21 @@ HELP
         //    the artifact hash pinned by that manifest (once-S05).
         // -----------------------------------------------------------------
         // The pin the post-install check (step 5, once-S91) re-verifies at
-        // the FINAL path. It stays null on the --dev-allow-unsigned leg,
-        // where there is no signed pin to check — the weaker smoke there is
+        // the FINAL path. It stays null only on the TRUE unsigned leg —
+        // --dev-allow-unsigned over a release that carries no manifest pair
+        // at all (once-S44: with a pair present this branch verifies and
+        // pins regardless of the flag). The weaker smoke on that leg is
         // disclosed in the help text and docs/RELEASE.md.
         $pinnedSha256 = null;
 
-        if (!$devAllowUnsigned) {
+        if (!$devAllowUnsigned || $manifestPairPresent) {
+            if ($devAllowUnsigned) {
+                // once-S44 honesty: the flag is inert while a verifiable
+                // pair exists — say so instead of letting the banner-less
+                // flow imply it was honoured.
+                $io->text('  <fg=yellow>--dev-allow-unsigned IGNORED:</> the release carries '
+                    . self::MANIFEST_ASSET_NAME . ' — verification is mandatory and runs.');
+            }
             $io->section('Verifying signed release manifest…');
 
             $tmpManifest = $tmpFile . '.manifest.json';
@@ -1294,6 +1399,11 @@ HELP
      * ceiling ({@see self::MAX_DOWNLOAD_BYTES}), both enforced inside
      * {@see self::pipeStream()} — the context 'timeout' is only the
      * per-operation window they subdivide.
+     *
+     * Since php-dup-finder-once-109 (once-S44) the declared Content-Length
+     * and the range-header scan are read from the FINAL hop of a followed
+     * redirect chain ({@see self::finalHopHeaders()}): only the reply that
+     * carries the bytes may describe them.
      */
     protected function downloadFile(string $url, string $dest, SymfonyStyle $io): bool
     {
@@ -1344,12 +1454,21 @@ HELP
             $respHeaders = $isHttp ? $raw : [];
         }
 
-        // Content-Length is parsed once (was re-parsed every loop tick)
-        // and kept as a hard completion bound, not just progress input.
-        $expectedBytes = null;
-        if (preg_match('/Content-Length:\s*(\d+)/i', implode("\n", $respHeaders), $m)) {
-            $expectedBytes = (int)$m[1];
-        }
+        // Content-Length is parsed once (was re-parsed every loop tick) and
+        // kept as a hard completion bound, not just progress input. Since
+        // once-S44 (php-dup-finder-once-109) it is read from the FINAL hop's
+        // header block only: a followed redirect chain accumulates every
+        // hop's block, and the old first-match scan let an intermediate
+        // reply — whose Content-Length describes ITS error/redirect body,
+        // never the artifact — bind (or unbind) the transfer. Both hostile
+        // directions were live: an understating hop completed a download
+        // short of the final reply's honest length, an overstating one
+        // demanded bytes the final hop never promised. Routing through the
+        // shared {@see self::declaredBodyLength()} venue additionally arms
+        // the download leg with its duplicate-label "trust none" screen
+        // (the framing-lie class shell-S24 named on the metadata leg).
+        $finalHeaders = self::finalHopHeaders($respHeaders);
+        $expectedBytes = self::declaredBodyLength($finalHeaders);
 
         // once-S91 (php-dup-finder-once-114): a 206/Content-Range reply is a
         // lie about completeness — this client never sends a Range request,
@@ -1358,10 +1477,14 @@ HELP
         // a torn download. Refuse the partial reply on sight. (A non-2xx
         // reply needs no arm here: without ignore_errors the wrapper fails
         // the open itself — the transport cannot launder it either way.)
+        // once-S44: the range scan reads the same final-hop block as the
+        // declared length — a partial-content marker on a discarded
+        // intermediate hop is not a property of the bytes on this stream
+        // (and a real 206 final status was already the last status line).
         $finalStatus = self::parseFinalStatusCode($respHeaders);
         if (
             $finalStatus === 206
-            || preg_match('/^Content-Range:/im', implode("\n", $respHeaders)) === 1
+            || preg_match('/^Content-Range:/im', implode("\n", $finalHeaders)) === 1
         ) {
             fclose($handle);
             $io->error(sprintf(
@@ -1406,6 +1529,73 @@ HELP
             }
         }
         return $status;
+    }
+
+    /**
+     * The header block of the FINAL hop of a followed reply chain
+     * (once-S44, php-dup-finder-once-109). The wrapper keeps one status
+     * line per hop in dial order and the block after the LAST status line
+     * is the one that describes the bytes on the stream. An input with no
+     * status line — a trimmed final-only reply (the 8.4+
+     * http_get_last_response_headers() arm), a local file:// open, an
+     * empty list — is returned unchanged, so every single-hop verdict is
+     * byte-identical to the old whole-list read.
+     *
+     * @param array<array-key, mixed> $headers
+     * @return array<array-key, mixed>
+     */
+    private static function finalHopHeaders(array $headers): array
+    {
+        $lastStatusLine = null;
+        foreach ($headers as $index => $header) {
+            if (is_string($header) && preg_match('#^HTTP/[\d.]+\s+\d{3}#', $header) === 1) {
+                $lastStatusLine = $index;
+            }
+        }
+
+        return $lastStatusLine === null ? $headers : array_slice($headers, $lastStatusLine);
+    }
+
+    /**
+     * The asset trust door (once-S44, php-dup-finder-once-112). A release
+     * `browser_download_url` is an instruction to fetch bytes from wherever
+     * the payload says, and payloads are attacker-adjacent: before this
+     * door a forged/MITM'd release JSON could aim the client at file://
+     * paths or internal http endpoints, and the phar-only
+     * `--dev-allow-unsigned` leg installed whatever came back with no
+     * check downstream to fail. Admission normalizes scheme + host the same
+     * way the {@see \Phpdup\Ml\MlClient} gate does (parse_url, lowercase,
+     * bracket-trim) and admits ONLY https on
+     * {@see self::TRUSTED_ASSET_HOSTS}, compared as exact parsed
+     * authorities — userinfo and path games never move the dial target,
+     * and a lookalike suffix host fails exact equality. Only the
+     * NORMALIZED scheme://host is ever echoed (never the raw URL: it is
+     * untrusted payload text and gets no closer to the terminal than a
+     * parse), and unparseable input admits only the bare fact that it did
+     * not parse. Returns the refusal sentence, or null when trusted.
+     */
+    protected function assetUrlRefusal(string $url): ?string
+    {
+        $parts  = parse_url($url);
+        $scheme = is_array($parts) ? strtolower((string)($parts['scheme'] ?? '')) : '';
+        $host   = is_array($parts) ? strtolower(trim((string)($parts['host'] ?? ''), '[]')) : '';
+
+        if (
+            !is_array($parts)
+            || $scheme !== 'https'
+            || !in_array($host, self::TRUSTED_ASSET_HOSTS, true)
+        ) {
+            return sprintf(
+                'is not a trusted release-asset target: this client downloads only https URLs '
+                . 'whose host is exactly %s — this asset points at %s.',
+                implode(' or ', self::TRUSTED_ASSET_HOSTS),
+                !is_array($parts)
+                    ? 'an unparseable URL'
+                    : ($scheme === '' ? 'no-scheme' : $scheme) . '://' . ($host === '' ? 'no-host' : $host),
+            );
+        }
+
+        return null;
     }
 
     /**

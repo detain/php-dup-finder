@@ -1918,6 +1918,315 @@ final class UpdateCommandTest extends TestCase
         self::assertSame(1, substr_count($source, '@rename($tmpFile, $outPath)'), 'one install dial onto the visible path, exactly');
     }
 
+    // ------------------------------------------------------------------
+    // once-S44 — final-hop Content-Length, asset trust door, dev-leg binding
+    // (php-dup-finder-once-109 + php-dup-finder-once-112)
+    // ------------------------------------------------------------------
+
+    public function testUnderstatedIntermediateHopCannotRefuseACompleteArtifact(): void
+    {
+        // once-109 hostile direction #1: a redirect whose 3xx block carries
+        // a SMALLER Content-Length than the final reply. The old first-match
+        // scan took the intermediate lie as the completion bound, so an
+        // honest 3000-byte artifact could never "complete" — a hostile hop
+        // weaponises the client's own honesty check into a truncation
+        // refusal (or, flipped, an admission). Final-hop binding admits the
+        // whole transfer and checks it against the FINAL reply's 3000.
+        $finalBody = str_repeat('w', 3000);
+        $responder = static function (string $request) use ($finalBody): string {
+            if (str_contains($request, 'GET /final')) {
+                return "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                    . 'Content-Length: 3000' . "\r\n\r\n" . $finalBody;
+            }
+            return "HTTP/1.1 301 Moved Permanently\r\nLocation: /final\r\n"
+                . "Content-Length: 40\r\n\r\n" . str_repeat('R', 40);
+        };
+
+        [$pid, $port, $server] = $this->forkHttpServer($responder, 5, 2);
+        $command = $this->s91Command('http://127.0.0.1:' . $port . '/phpdup.phar');
+        $dest = $this->scratchFile('understated-intermediate.bin');
+        $io = $this->style($buffer);
+        try {
+            $ok = $command->download('http://127.0.0.1:' . $port . '/start', $dest, $io);
+            $messages = self::flatten($buffer->fetch());
+        } finally {
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+
+        $this->assertTrue($ok, 'an intermediate hop that understates the length cannot complete-refuse the final reply');
+        $this->assertSame($finalBody, (string)file_get_contents($dest), 'the bytes carried are exactly the final hop\'s body');
+        $this->assertStringNotContainsString('Download incomplete', $messages);
+        $this->assertStringNotContainsString('40', $messages, 'the intermediate declaration never surfaces');
+    }
+
+    public function testOverstatedIntermediateHopNeverAdmitsGarbagePastTheFinalCap(): void
+    {
+        // once-109 hostile direction #2: the intermediate hop OVERSTATES,
+        // the final reply honestly declares 100, and 130 bytes ride the
+        // stream before close. Under the old scan the 130 bound looked
+        // "complete" — trailing attacker bytes got installed with a green
+        // check. Final-hop binding makes the 100-byte declaration govern:
+        // the excess is caught as the incomplete/disagreeing transfer.
+        $finalBody = str_repeat('v', 100) . str_repeat('X', 30);
+        $responder = static function (string $request) use ($finalBody): string {
+            if (str_contains($request, 'GET /final')) {
+                return "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                    . "Content-Length: 100\r\n\r\n" . $finalBody;
+            }
+            return "HTTP/1.1 301 Moved Permanently\r\nLocation: /final\r\n"
+                . "Content-Length: 130\r\n\r\n" . str_repeat('R', 130);
+        };
+
+        [$pid, $port, $server] = $this->forkHttpServer($responder, 5, 2);
+        $command = $this->s91Command('http://127.0.0.1:' . $port . '/phpdup.phar');
+        $dest = $this->scratchFile('overstated-intermediate.bin');
+        $io = $this->style($buffer);
+        try {
+            $ok = $command->download('http://127.0.0.1:' . $port . '/start', $dest, $io);
+            $messages = self::flatten($buffer->fetch());
+        } finally {
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+
+        $this->assertFalse($ok, 'bytes beyond the final reply\'s declared length never complete a download');
+        $this->assertStringContainsString('Download incomplete', $messages);
+        $this->assertStringContainsString('expected 100 bytes, received 130', $messages,
+            'the FINAL hop\'s declaration is the bound — the intermediate 130 never governs');
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function untrustedAssetUrlCases(): array
+    {
+        return [
+            'file:// path read'            => ['file:///etc/shadow'],
+            'plain http on a trusted host' => ['http://objects.githubusercontent.com/x/phpdup.phar'],
+            'https on an attacker host'    => ['https://evil.example/phpdup.phar'],
+            'lookalike suffix host'        => ['https://objects.githubusercontent.com.evil.example/phpdup.phar'],
+            'trusted-name prefix with port' => ['https://api.github.com.evil.example:8443/x'],
+            'no scheme at all'             => ['phpdup.phar'],
+            'unparseable'                  => ["https://exa\nmple/x"],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('untrustedAssetUrlCases')]
+    public function testAssetDoorRefusesEveryUntrustedShape(string $url): void
+    {
+        $verdict = (new S44DoorProbeCommand())->doorVerdict($url);
+        $this->assertIsString($verdict, 'the door admits nothing outside https on the exact trusted hosts');
+        $this->assertStringContainsString('not a trusted release-asset target', self::flatten($verdict));
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function trustedAssetUrlCases(): array
+    {
+        return [
+            'CDN signed url'   => ['https://objects.githubusercontent.com/github-production-release-asset/x/phpdup.phar?SHA256=abc&token=def'],
+            'api host'         => ['https://api.github.com/repos/detain/php-dup-finder/releases/assets/1'],
+            'uppercase shape'  => ['HTTPS://Objects.GitHubUserContent.COM/x'],
+            'default port'     => ['https://api.github.com:443/x'],
+            // parse_url keeps the dial host exact — userinfo never moves it
+            // (the connection goes to the allowlisted authority regardless).
+            'userinfo decoration' => ['https://evil@objects.githubusercontent.com/x'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('trustedAssetUrlCases')]
+    public function testAssetDoorAdmitsTheRealReleaseShapes(string $url): void
+    {
+        $this->assertNull((new S44DoorProbeCommand())->doorVerdict($url));
+    }
+
+    public function testUntrustedPharAssetIsRefusedBeforeAnyFetch(): void
+    {
+        // once-112 end-to-end: the door binds inside execute() ahead of
+        // every download dial — the counting seam proves zero fetches, the
+        // untouched phar + zero temps prove zero writes.
+        $command = $this->s99Command('v9.9.9', '0.0.0');
+        $command->releasePayload = [
+            'tag_name'     => 'v9.9.9',
+            'prerelease'   => false,
+            'draft'        => false,
+            'published_at' => '2026-01-01T00:00:00Z',
+            'assets'       => [
+                ['name' => 'phpdup.phar', 'browser_download_url' => 'https://evil.example/phpdup.phar'],
+            ],
+        ];
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput([]), $output);
+        $messages = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('phpdup.phar', $messages);
+        $this->assertStringContainsString('not a trusted release-asset target', $messages);
+        $this->assertStringContainsString('Nothing was fetched or written', $messages);
+        $this->assertStringNotContainsString('https://evil.example/phpdup.phar', $messages,
+            'only the normalized scheme://host is echoed — the raw payload URL never reaches the terminal');
+        $this->assertSame(0, $command->downloadCalls, 'refusal happens before any download dial');
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+        $this->assertSame([], $this->scratchGlob('*.tmp.*'), 'a door refusal leaves no temp residue');
+    }
+
+    public function testUntrustedManifestAssetIsRefusedBeforeAnyFetch(): void
+    {
+        // The phar URL alone is never enough: the pair rides the same door.
+        // Phar here is a trusted file:// fixture seam — the manifest is the
+        // hostile one, and the whole run (including the honest phar) stays
+        // undialed because admission covers every advertised asset.
+        $command = $this->s99Command('v9.9.9', '0.0.0');
+        $command->releasePayload = [
+            'tag_name'     => 'v9.9.9',
+            'prerelease'   => false,
+            'draft'        => false,
+            'published_at' => '2026-01-01T00:00:00Z',
+            'assets'       => [
+                ['name' => 'phpdup.phar', 'browser_download_url' => 'file://' . $this->makeArtifact('door-phar.phar')],
+                ['name' => 'phpdup.release.json', 'browser_download_url' => 'http://objects.githubusercontent.com/m'],
+            ],
+        ];
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput([]), $output);
+        $messages = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('phpdup.release.json', $messages);
+        $this->assertStringContainsString('not a trusted release-asset target', $messages);
+        $this->assertSame(0, $command->downloadCalls, 'no asset of a refused release is fetched at all');
+    }
+
+    public function testDevFlagOverSignedPairStillVerifies(): void
+    {
+        // once-112 second half: --dev-allow-unsigned means "this release has
+        // nothing to verify", NOT "skip what is there to verify". With the
+        // full signed pair present, verification runs, the pin is minted,
+        // and the flag's inertness is disclosed — never silently honoured.
+        $artifact = $this->makeArtifact();
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        $command = $this->s05Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--dev-allow-unsigned' => true]), $output);
+        $messages = self::flatten($output->fetch());
+
+        $this->assertSame(0, $exit);
+        $this->assertSame(1, $command->realVerifyCalls, 'the signed pair is verified despite the dev flag');
+        $this->assertStringContainsString('--dev-allow-unsigned IGNORED', $messages);
+        $this->assertStringNotContainsString('INSTALLING WITHOUT INTEGRITY VERIFICATION', $messages,
+            'the unsigned banner is reserved for genuinely unsigned releases');
+        $this->assertStringEqualsFile($this->fakePharPath(), (string)file_get_contents($artifact));
+    }
+
+    public function testDevFlagCannotPushATamperedArtifactPastAPresentManifest(): void
+    {
+        $artifact = $this->makeArtifact();
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        file_put_contents($artifact, 'ATTACKER-EXCESS', FILE_APPEND);
+
+        $command = $this->s05Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--dev-allow-unsigned' => true]), $output);
+        $messages = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit, 'a manifest-pinned hash mismatch refuses even under the dev flag');
+        $this->assertStringContainsString('does not match the signed manifest', $messages);
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+        $this->assertSame([], $this->scratchGlob('*.tmp.*'));
+    }
+
+    public function testDevFlagWithPlaceholderKeyOverSignedPairRefuses(): void
+    {
+        $artifact = $this->makeArtifact();
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        $command = $this->s05Command($artifact, $manifest, $sig);
+        $command->keyOverride = UpdateCommand::VERIFICATION_KEY_PLACEHOLDER;
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--dev-allow-unsigned' => true]), $output);
+        $messages = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('does not bypass signature verification', $messages);
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+    }
+
+    public function testPartialManifestPairRefusedEvenWithDevFlag(): void
+    {
+        // Half an integrity claim is a corrupt release shape, not an
+        // unsigned one: the flag's contract covers releases with NO
+        // manifest, and this leg is the manifest-without-signature arm.
+        $artifact = $this->makeArtifact();
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        unset($sig);
+        $command = $this->s05Command($artifact, $manifest, null);
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--dev-allow-unsigned' => true]), $output);
+        $messages = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('without its signature', $messages);
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+        $this->assertSame([], $this->scratchGlob('*.tmp.*'));
+    }
+
+    public function testUntrustedAssetRefusalLeavesNoOutputResidue(): void
+    {
+        // Acceptance leg 3's refusal half: with --output the door fires
+        // before ANY write — the visible target never exists, the out dir
+        // stays empty (S38 tmp discipline plus once-S44 admission).
+        $outDir = $this->outMirror('s44-door-out');
+        $out    = $outDir . '/phpdup.phar';
+
+        $command = $this->s99Command('v9.9.9', '0.0.0');
+        $command->releasePayload = [
+            'tag_name'     => 'v9.9.9',
+            'prerelease'   => false,
+            'draft'        => false,
+            'published_at' => '2026-01-01T00:00:00Z',
+            'assets'       => [
+                ['name' => 'phpdup.phar', 'browser_download_url' => 'https://evil.example/phpdup.phar'],
+            ],
+        ];
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--output' => $out]), $output);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('not a trusted release-asset target', self::flatten($output->fetch()));
+        $this->assertFileDoesNotExist($out);
+        $this->assertSame([], glob($outDir . '/*'), 'zero residue of any kind before the target dir');
+        $this->assertSame(0, $command->downloadCalls);
+    }
+
+    public function testDevOverSignedPairCompletesOutputInstallThroughRealRename(): void
+    {
+        // The once-109 evidence note "--output leg also never
+        // smoke-tested" extended to its once-S44 shape: the dev-flag-over-
+        // pair leg must complete the FULL round trip — verify, same-dir
+        // temp, real rename onto the visible path — with zero residue.
+        $outDir   = $this->outMirror('s44-verified-out');
+        $out      = $outDir . '/phpdup.phar';
+        $artifact = $this->makeArtifact();
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        $command = $this->s05Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--dev-allow-unsigned' => true, '--output' => $out]), $output);
+
+        $this->assertSame(0, $exit);
+        $this->assertSame(1, $command->realVerifyCalls);
+        $this->assertStringContainsString('written to:', self::flatten($output->fetch()));
+        $this->assertStringEqualsFile($out, (string)file_get_contents($artifact));
+        $this->assertSame([], glob($outDir . '/*.phar.*'), 'the completed install leaves no temp behind');
+    }
+
     // -- helpers ---------------------------------------------------------
 
     private function scratchDir(): string
@@ -2366,6 +2675,17 @@ class S91UpdateCommand extends UpdateCommand
         return $this->tokenValue;
     }
 
+    /**
+     * once-S44 test seam: file:// is the mock-transport fixture idiom (the
+     * same perimeter seam as releasesApiUrl()); every other URL is judged
+     * by the REAL door grammar.
+     */
+    #[\Override]
+    protected function assetUrlRefusal(string $url): ?string
+    {
+        return str_starts_with($url, 'file://') ? null : parent::assetUrlRefusal($url);
+    }
+
     #[\Override]
     protected function resolveVerificationKey(): string
     {
@@ -2453,6 +2773,16 @@ class S05UpdateCommand extends UpdateCommand
     {
         $this->realVerifyCalls++;
         return parent::verifySignature($payloadFile, $expectedSig);
+    }
+
+    /**
+     * once-S44 test seam (see S91UpdateCommand): the file:// fixture idiom
+     * passes, everything else faces the REAL door grammar.
+     */
+    #[\Override]
+    protected function assetUrlRefusal(string $url): ?string
+    {
+        return str_starts_with($url, 'file://') ? null : parent::assetUrlRefusal($url);
     }
 
     #[\Override]
@@ -2572,6 +2902,15 @@ class TestUpdateCommand extends UpdateCommand
         return parent::fetchJson($url, $headers);
     }
 
+    /**
+     * once-S44 test seam (see S91UpdateCommand): the file:// fixture idiom
+     * passes, everything else faces the REAL door grammar.
+     */
+    protected function assetUrlRefusal(string $url): ?string
+    {
+        return str_starts_with($url, 'file://') ? null : parent::assetUrlRefusal($url);
+    }
+
     protected function downloadFile(string $url, string $dest, SymfonyStyle $io): bool
     {
         if ($this->mode === self::MODE_S36) {
@@ -2653,11 +2992,35 @@ class S99UpdateCommand extends UpdateCommand
         return parent::fetchJson($url, $headers);
     }
 
+    /**
+     * once-S44 test seam (see S91UpdateCommand): the file:// fixture idiom
+     * passes, everything else faces the REAL door grammar.
+     */
+    #[\Override]
+    protected function assetUrlRefusal(string $url): ?string
+    {
+        return str_starts_with($url, 'file://') ? null : parent::assetUrlRefusal($url);
+    }
+
     #[\Override]
     protected function downloadFile(string $url, string $dest, SymfonyStyle $io): bool
     {
         $this->downloadCalls++;
         return parent::downloadFile($url, $dest, $io);
+    }
+}
+
+/**
+ * once-S44 harness: exposes the REAL door grammar with NO file:// seam —
+ * the widened doubles would swallow exactly the refusal shapes this pin
+ * exercises, and the admission verdict itself must be observable apart
+ * from the transport.
+ */
+class S44DoorProbeCommand extends UpdateCommand
+{
+    public function doorVerdict(string $url): ?string
+    {
+        return $this->assetUrlRefusal($url);
     }
 }
 
