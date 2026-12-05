@@ -642,6 +642,20 @@ final class FileScanner
     private int $walkedSubjects = 0;
 
     /**
+     * shell-S29 bench seam: opt-in count of the matcher verdicts issued
+     * by {@see matchesPattern()}. {@see $countMatcherCalls} is false for
+     * every production run, so the one bool check per verdict is the only
+     * cost an ordinary scan pays. The exclude-census bench (and its pin
+     * in FileScannerTest) arms it to PROVE the one-pass fold: a walk that
+     * grew a second per-entry pass over the watched set would show up as
+     * the count climbing, not as prose claiming it did not.
+     */
+    public static int $matcherCalls = 0;
+
+    /** Bench seam switch for {@see $matcherCalls} (shell-S29). */
+    public static bool $countMatcherCalls = false;
+
+    /**
      * Entries the .gitignore verdict excluded during every scan() this
      * instance has run (W2a). Directories count once — their pruned
      * descendants were never visited, exactly like the walk itself.
@@ -1281,6 +1295,9 @@ final class FileScanner
      */
     private function matchesPattern(array $pattern, string $relPath): bool
     {
+        if (self::$countMatcherCalls) {
+            self::$matcherCalls++;
+        }
         if ($pattern['pcre']) {
             $result = preg_match($pattern['regex'], $relPath);
             if ($result === 1) {
