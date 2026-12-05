@@ -490,20 +490,33 @@ members. "On re-run over unchanged corpus, skip Cluster + Refactor
 stages entirely" is what this section used to promise; the second
 half was never true of the shipped pipeline (dated erratum below).
 
-Cache key components (`sha1(serialize(...))` over the full bound list,
-any change invalidates wholesale): `similarityThreshold`,
+Cache key components (`sha1(serialize(...))` over the full bound
+list, any change invalidates wholesale). The ClusterCache config key
+(`ClusterStage::cacheConfigKey()`) binds `similarityThreshold`,
 `treeThreshold`, `maxDocumentFrequency`, every `optional_blocks.*`
 knob (enabled, containment, min_overlap, max_per_cluster, and the
 min_segment_length field — bound even though it is unread, see the
 anti-unification doc), `exactOnly`, `lazyAst`, `ngramSize`,
 `fingerprintIdMode`, `maxTedSize`, `tedWeights`, `scorer`,
 `irThreshold`, `mlPairUrl`, `mlPairThreshold`, `lowMemory`, the
-medoid-split constants, `allowedKinds` (the five-knob pair-tier
+medoid-split constants, `allowedKinds`, `windowOversized`,
+`honorGitignore`, `symbolsForced`, `lshTier` (the five-knob pair-tier
 binding completed by shell-004/shell-019, plus the once-026 lowMemory
-and M-1 kind-set additions). Each addition was a
+and M-1 kind-set additions; the `windowOversized`/`honorGitignore`
+legs joined at item-1.2/5.2, `symbolsForced` at item-3.4, `lshTier`
+at once-S163). The per-file IndexStore config key
+(`PreprocessStage::indexStoreConfigKey()`) binds the extraction-shape
+fields `minBlockSize`, `maxBlockSize`, `normalizationMode`,
+`dbAware`, `trinityCollapse`, `dbSymbolsMethods`, `dbSymbolsFunctions`,
+`idiomMining`, `callSequence`, `literalCensus`, `normalizationPlugins`,
+`perDirectoryOverrides`, and shares `ngramSize`, `scorer`,
+`fingerprintIdMode`, `allowedKinds`, `windowOversized`,
+`honorGitignore`, `lowMemory` with the cluster list above — the last
+two of the four late additions are cluster-leg only (`symbolsForced`,
+`lshTier` ride no IndexStore key). Each addition was a
 key-namespace change only — no parser-version bump; new headers
 self-invalidate old snapshots cleanly (the ClusterCache header sits at
-`cluster-cache-v4`; the per-file IndexStore header roster:
+`cluster-cache-v5-framing-nul`; the per-file IndexStore header roster:
 `parser-v6-namesentinel`).
 
 The corpus half of the key is the sorted `file|structuralHash` token
@@ -517,7 +530,11 @@ when `incremental` is off, or for `--diff-base` runs (the snapshot is
 keyed on the pre-cohort block set, so a diff-scoped replay would serve
 clusters from files outside the changed cohort — shell-018 posture).
 The per-file IndexStore caching upstream is unaffected by `--diff-base`
-(scope-free by construction). `--no-cache` disables both stores.
+(scope-free by construction). `--no-cache` disables both stores. The
+once-S36 gc sweep prunes dormant entries at load time
+(`CacheGc::HORIZON_DAYS` — a constant, not a config key), so it moves
+which files a store still holds, never what a key binds: no roster
+entry.
 
 ## Parallelism
 
