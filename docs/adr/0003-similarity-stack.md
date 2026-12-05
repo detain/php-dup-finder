@@ -58,8 +58,9 @@ BOTH scoring engines (verified 2026-11-22 against
   pinned by
   `TedSizeGateTest::testTierVocabularyMintsNoPhantomTier`).
 - Pairs tier 2 REFUTES do NOT fall through to `ContainmentSimilarity`
-  — that was the old prose, and it was wrong twice over (it named the
-  containment lane's customer incorrectly). The containment lens
+  — that was the old prose, and it was wrong twice over: it asserted
+  a tier-2 fall-through that does not exist, and it gave
+  `ContainmentSimilarity` the wrong consumer. The containment lens
   weighs pairs tier 1's Jaccard gate REJECTED, when
   `optional_blocks.enabled`. The refuted lane stays closed to it by
   design: containment ≥ jaccard for every pair, so bag evidence
@@ -83,10 +84,9 @@ extend the cascade rather than the three tiers of this decision.)
 
 Before invoking APTED, two more cheap pre-filters trip:
 
-1. **Size-delta**: if the trees differ in node count by more than
-   `|size(a) − size(b)| > ceil((1 − threshold) × max(size(a),
-   size(b)))`, no number of matches could close the gap → skip
-   linearisation. The absolute value is load-bearing (the old prose
+1. **Size-delta**: if `|size(a) − size(b)| > ceil((1 − threshold) ×
+   max(size(a), size(b)))`, no number of matches could close the gap
+   → skip linearisation. The absolute value is load-bearing (the old prose
    stated the bound without it, which reads as never tripping when
    b is the larger tree). The "no number of matches" law is a
    UNIT-cost identity: under `default` weights every unmatched node
@@ -254,9 +254,13 @@ policy, as `Normalizer` implements it today:
   `src/Validation/` now states its wired/unwired status per the
   engine-S31a catalog ledger.
 - Path forward for the planned tier: wiring `BehaviouralSimilarity`
-  into the Clusterer is an explicit product call and must sit
-  behind its own opt-in flag (engine-S31a ledger row 3). Until a
-  flag ships, this ADR — and no other tracked doc — may name one.
+  into the Clusterer was an explicit product call, and engine-S31a
+  ledger row 3 required an opt-in gate for it. The call was made:
+  the tier shipped on 2026-12-05 behind the `--scorer=behavioural`
+  value of the existing scorer knob (root config key `scorer`) —
+  not its own long option, as the dated amendment below records.
+  In the interim, this ADR was the only tracked doc permitted to
+  name the planned flag; no other tracked doc could name it.
 
 ## Amendment 2026-12-04 — LSH candidate tier wired (once-S163, owner ruling 2b)
 
