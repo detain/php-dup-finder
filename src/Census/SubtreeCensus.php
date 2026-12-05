@@ -25,7 +25,8 @@ use Phpdup\Util\ControlText;
  *    pairs them into the sample list; a hash seen at exactly one site
  *    stores ZERO location strings;
  *  - each hash's sample list is capped at `sampleCap` AND
- *    canonicalised: it is kept in ascending 'file:line' order and an
+ *    canonicalised: it is kept in ascending {@see LocationOrder}
+ *    order (file, then the line NUMERICALLY — roster-S15) and an
  *    insert that overflows the cap evicts the HIGHEST key, so the
  *    survivors are always the lowest `sampleCap` keys seen —
  *    invariant under the record/interleave order (forked worker-pool
@@ -319,9 +320,12 @@ final class SubtreeCensus
         foreach ($this->byExact as $exact => $b) {
             $rows[] = $this->buildRow($exact, $b);
         }
+        // roster-S15: rows() emits one row per distinct byExact key, so
+        // exactHash is unique inside the tuple — the comparator is a
+        // total order by itself and the old trailing
+        // `?: ($a->exactHash <=> $b->exactHash)` could never fire (dead).
         usort($rows, static fn(IdiomRow $a, IdiomRow $b): int =>
-            [$b->sites, $b->files, $a->exactHash] <=> [$a->sites, $a->files, $b->exactHash]
-            ?: ($a->exactHash <=> $b->exactHash));
+            [$b->sites, $b->files, $a->exactHash] <=> [$a->sites, $a->files, $b->exactHash]);
         $this->rowsMemo    = $rows;
         $this->rowsVersion = $this->ingestVersion;
         return $rows;
@@ -361,9 +365,12 @@ final class SubtreeCensus
             }
             $rows[] = $this->buildRow($exact, $b);
         }
+        // roster-S15: same total-order law as rows() — the kept subset
+        // still holds at most one row per exact hash, hash asc inside
+        // the tuple already resolves every pair; the old trailing
+        // tie-tail was dead and is gone.
         usort($rows, static fn(IdiomRow $a, IdiomRow $b): int =>
-            [$b->sites, $b->files, $a->exactHash] <=> [$a->sites, $a->files, $b->exactHash]
-            ?: ($a->exactHash <=> $b->exactHash));
+            [$b->sites, $b->files, $a->exactHash] <=> [$a->sites, $a->files, $b->exactHash]);
         $this->maximalMemo    = $rows;
         $this->maximalVersion = $this->ingestVersion;
         return $rows;
@@ -415,7 +422,10 @@ final class SubtreeCensus
      * Canonicalisation (r1-M1): the pair materialises sorted, and
      * later sightings insert sorted with the highest key evicted over
      * the cap — the surviving sample set (and its rendered order)
-     * cannot depend on ingest order.
+     * cannot depend on ingest order. The sort is the one canonical
+     * LocationOrder law (roster-S15): file, then the line NUMERICALLY,
+     * never the raw 'file:line' string (a string compare diverges at
+     * digit boundaries — 'a.php:10' ahead of 'a.php:2').
      */
     private function noteLocation(string $exact, string $location): void
     {
@@ -428,7 +438,7 @@ final class SubtreeCensus
             return;
         }
         $pair = [$this->pending[$exact], $location];
-        sort($pair);
+        usort($pair, [LocationOrder::class, 'compareLocations']);
         // sampleCap may be 1: the fresh pair must trim to the cap too.
         $this->locations[$exact] = array_slice($pair, 0, $this->sampleCap);
         $this->pending[$exact]   = null; // release the scalar
@@ -437,15 +447,18 @@ final class SubtreeCensus
     /**
      * Ascending insert into the capped list, evicting the highest key
      * on overflow (list stays at most sampleCap + 1 transiently — the
-     * same bounded posture an append-until-cap list has). Ties on the
-     * key are fine: equal locations render equally either way.
+     * same bounded posture an append-until-cap list has). "Highest" is
+     * LocationOrder's numeric-line order (roster-S15). Equal-comparing
+     * locations are the same string — the is_int() ingest door admits
+     * no alternate spellings of a line — so survivors are identical by
+     * value however ties are broken; no third key exists to add.
      */
     private function insertSample(string $exact, string $location): void
     {
         /** @var list<string> $list */
         $list = $this->locations[$exact];
         $pos  = count($list);
-        while ($pos > 0 && $list[$pos - 1] > $location) {
+        while ($pos > 0 && LocationOrder::compareLocations($list[$pos - 1], $location) > 0) {
             $pos--;
         }
         array_splice($list, $pos, 0, [$location]);

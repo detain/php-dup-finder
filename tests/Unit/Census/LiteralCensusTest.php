@@ -82,12 +82,12 @@ final class LiteralCensusTest extends TestCase
         self::assertSame(['decl' => 2, 'use' => 2], $rows[0]->roles, 'role counters aggregate per key');
         self::assertSame(4, $rows[0]->sites);
         self::assertSame(2, $rows[0]->files);
-        // Two-pass materialisation is SubtreeCensus law VERBATIM — the
-        // list is ascending in the string key 'file:line', which orders
-        // 'b.php:10' before 'b.php:3' lexicographically. The substrate's
-        // bounded-sample law governs; readers must not assume numeric
-        // line order within one file (disclosed in the lane report).
-        self::assertSame(['a.php:3', 'b.php:10', 'b.php:3', 'b.php:9'], $rows[0]->locations);
+        // roster-S15 restates this pin: the list is ascending in the
+        // ONE canonical LocationOrder — file, then the line NUMERICALLY
+        // — so within one file 'b.php:3' < 'b.php:9' < 'b.php:10'.
+        // (The old string-lex law ordered 'b.php:10' before 'b.php:3':
+        // the digit-boundary divergence roster-036/roster-039 named.)
+        self::assertSame(['a.php:3', 'b.php:3', 'b.php:9', 'b.php:10'], $rows[0]->locations);
     }
 
     public function testSampleConflictUnderSameKeyRefusesLoudly(): void

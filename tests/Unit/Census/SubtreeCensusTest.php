@@ -101,7 +101,12 @@ final class SubtreeCensusTest extends TestCase
             );
         };
 
-        // As strings: 'p.php:40' < 'p.php:5' < 'q.php:1' < 'r.php:9'.
+        // roster-S15 restates this pin: locations are ascending in the
+        // ONE canonical LocationOrder — file, then the line NUMERICALLY.
+        // (The old string-lex law ordered 'p.php:40' before 'p.php:5'
+        // — the digit-boundary divergence roster-036/roster-039 named;
+        // it is gone.) Under both laws r.php:9 is the evicted highest
+        // key at this cap; only the survivor ORDER moved.
         $forward  = $rowsFor([['q.php', [1]], ['p.php', [40, 5]], ['r.php', [9]]]);
         $reverse  = $rowsFor([['r.php', [9]], ['p.php', [40, 5]], ['q.php', [1]]]);
         $shuffled = $rowsFor([['p.php', [5, 40]], ['r.php', [9]], ['q.php', [1]]]);
@@ -109,7 +114,7 @@ final class SubtreeCensusTest extends TestCase
         self::assertSame($forward, $reverse, 'permuted file order renders byte-identical rows');
         self::assertSame($forward, $shuffled, 'permuted in-row line order renders byte-identical rows');
         self::assertSame(
-            ['p.php:40', 'p.php:5', 'q.php:1'],
+            ['p.php:5', 'p.php:40', 'q.php:1'],
             $forward[0][6],
             'survivors are exactly the lowest sampleCap keys, canonically ordered',
         );

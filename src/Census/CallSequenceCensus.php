@@ -21,7 +21,8 @@ use Phpdup\Util\ControlText;
  *  - location samples materialise only once a window reaches two
  *    sites (first sighting parks one pending occurrence, the second
  *    pairs them), capped at `sampleCap` with the canonical ascending
- *    'file:line' insert evicting the HIGHEST key on overflow — the
+ *    location insert ({@see LocationOrder}: file, then the line
+ *    NUMERICALLY — roster-S15) evicting the HIGHEST key on overflow — the
  *    surviving sample is invariant under record/interleave order
  *    (forked worker-pool ingest included);
  *  - the per-slot constant-argument table is corpus-COMPLETE: the
@@ -480,7 +481,11 @@ final class CallSequenceCensus
                 $callers  += $external;
             }
         }
-        sort($locations);
+        // roster-S15: numeric-line order via the one canonical
+        // comparator (a plain sort() is string-lexicographic: at digit
+        // boundaries 'a.php:10' would outrank 'a.php:2' and the capped
+        // first-`sampleCap` slice could visibly change as a file grew).
+        usort($locations, [LocationOrder::class, 'compareLocations']);
         return [
             'callers'   => $callers,
             'locations' => array_slice($locations, 0, $this->sampleCap),
@@ -557,7 +562,7 @@ final class CallSequenceCensus
             return;
         }
         $pair = [$this->pending[$key], $occurrence];
-        usort($pair, self::compareOccurrence(...));
+        usort($pair, [LocationOrder::class, 'compare']);
         // sampleCap may be 1: the fresh pair must trim to the cap too.
         $this->locations[$key] = array_slice($pair, 0, $this->sampleCap);
         $this->pending[$key]   = null; // release the scalar
@@ -565,8 +570,11 @@ final class CallSequenceCensus
 
     /**
      * Ascending insert into the capped list, evicting the highest key
-     * on overflow (ties on 'file:line' are fine: equal locations
-     * render equally either way).
+     * on overflow. The order is the one canonical LocationOrder law
+     * (roster-S15); equal-comparing occurrences serialise to the same
+     * 'file:line' string (the ingest door admits only is_int() lines,
+     * the canonical spelling of a number) so survivors are identical
+     * by value — a third key is impossible to justify and absent.
      *
      * @param array{file: string, line: int} $occurrence
      */
@@ -574,7 +582,7 @@ final class CallSequenceCensus
     {
         $list = $this->locations[$key];
         $pos  = count($list);
-        while ($pos > 0 && self::compareOccurrence($list[$pos - 1], $occurrence) > 0) {
+        while ($pos > 0 && LocationOrder::compare($list[$pos - 1], $occurrence) > 0) {
             $pos--;
         }
         array_splice($list, $pos, 0, [$occurrence]);
@@ -582,15 +590,6 @@ final class CallSequenceCensus
             array_pop($list);
         }
         $this->locations[$key] = $list;
-    }
-
-    /**
-     * @param array{file: string, line: int} $a
-     * @param array{file: string, line: int} $b
-     */
-    private static function compareOccurrence(array $a, array $b): int
-    {
-        return [$a['file'], $a['line']] <=> [$b['file'], $b['line']];
     }
 
     /**

@@ -23,7 +23,9 @@ use Phpdup\Util\ControlText;
  * namespace: counters (sites/files/roles) exist for EVERY distinct
  * (kind, hash); location samples materialise only at two sites, cap at
  * `sampleCap` with canonical ascending eviction of the HIGHEST key —
- * rows render byte-identical under permuted ingest. Location lines
+ * ascending means the one canonical LocationOrder law (roster-S15):
+ * file, then the line NUMERICALLY — rows render byte-identical under
+ * permuted ingest. Location lines
  * ride the wire's ≤ROW_CAP per-file samples, so the per-(file,entry)
  * line set is a sufficient witness, not an exhaustive list (same
  * caveat the idiom census documents).
@@ -463,9 +465,15 @@ final class LiteralCensus
             sort($listed);
             $families[] = ['members' => $listed, 'sites' => $sites, 'files' => count($files)];
         }
+        // roster-S15: families() emits one entry per union-find group
+        // and groups are disjoint in member hashes, so two families can
+        // never carry the same lowest sampled literal — a member's
+        // sample fixes its hash, hence its group. members[0] already
+        // closes the tuple as the final discriminator, so the old
+        // trailing `?: ($a['members'][0] <=> $b['members'][0])` could
+        // never fire and is gone.
         usort($families, static fn(array $a, array $b): int =>
-            [-$a['sites'], $a['members'][0]] <=> [-$b['sites'], $b['members'][0]]
-            ?: ($a['members'][0] <=> $b['members'][0]));
+            [-$a['sites'], $a['members'][0]] <=> [-$b['sites'], $b['members'][0]]);
         $this->familiesMemo    = $families;
         $this->familiesVersion = $this->ingestVersion;
         return $families;
@@ -496,7 +504,9 @@ final class LiteralCensus
     /**
      * Two-pass materialisation (SubtreeCensus law): first sighting
      * parks one pending scalar, the second pairs them sorted; later
-     * sightings insert ascending, evicting the highest key over cap.
+     * sightings insert ascending, evicting the highest key over cap —
+     * ascending is LocationOrder's numeric-line order, not the raw
+     * 'file:line' string compare (roster-S15).
      */
     private function noteLocation(string $key, string $location): void
     {
@@ -509,20 +519,23 @@ final class LiteralCensus
             return;
         }
         $pair = [$this->pending[$key], $location];
-        sort($pair);
+        usort($pair, [LocationOrder::class, 'compareLocations']);
         $this->locations[$key] = array_slice($pair, 0, $this->sampleCap);
         $this->pending[$key]   = null;
     }
 
     /**
-     * Ascending insert, evicting the highest key on overflow (ties are
-     * fine: equal locations render equally either way).
+     * Ascending insert, evicting the highest key on overflow.
+     * "Highest" is LocationOrder's numeric-line order (roster-S15);
+     * equal-comparing locations are the same string — the is_int()
+     * ingest door admits no alternate spellings of a line — so ties
+     * are interchangeable by value and no third key exists to add.
      */
     private function insertSample(string $key, string $location): void
     {
         $list = $this->locations[$key];
         $pos  = count($list);
-        while ($pos > 0 && $list[$pos - 1] > $location) {
+        while ($pos > 0 && LocationOrder::compareLocations($list[$pos - 1], $location) > 0) {
             $pos--;
         }
         array_splice($list, $pos, 0, [$location]);
