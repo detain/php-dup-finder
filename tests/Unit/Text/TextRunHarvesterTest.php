@@ -7,6 +7,7 @@ use PHPUnit\Framework\TestCase;
 use Phpdup\Text\LangProfile;
 use Phpdup\Text\LangProfiles;
 use Phpdup\Text\TextFileTokens;
+use Phpdup\Text\TextRun;
 use Phpdup\Text\TextRunHarvester;
 use Phpdup\Text\TextToken;
 use Phpdup\Text\TextTokenizer;
@@ -451,5 +452,125 @@ final class TextRunHarvesterTest extends TestCase
         $first = $this->sampleSeeds($keys, 4);
         $this->assertSame($first, $this->sampleSeeds($keys, 4), 'same input twice, identical sequence');
         $this->assertSame(['p9', 'p10', 'p11', 'p13'], $first, 'positional map, input order preserved');
+    }
+
+    /**
+     * roster-S50 (fixes roster-055). @param list<string> $blanks
+     * One token per line-8 column, the probe's geometry: lines() floors stay
+     * honest without a re-tokenizer.
+     *
+     * @return list<TextToken>
+     */
+    private function positionedTokens(array $blanks): array
+    {
+        $out = [];
+        foreach ($blanks as $i => $b) {
+            $out[] = new TextToken(TextToken::KIND_PUNCT, $b, intdiv($i, 8) + 1, 0, 0, $b);
+        }
+        return $out;
+    }
+
+    /**
+     * The budget-bite fixture. The '!!!!!' window rides 90 positions of
+     * /tmp/a.js (26 in its head clone + 64 junk-blob heads) and 89 positions
+     * of /tmp/b.js (63 blob heads + 26 in the tail clone); every other window
+     * carries a globally-unique filler, so it is the pair's single seed key.
+     * The cross-product is 90x89 = 8,010 aligned visits against
+     * MAX_POSITION_MATCHES = 64: head-to-head clone alignment is the 64th
+     * visit with a.js sweeping outer and the 5,671st with b.js outer.
+     * Measured pre-fix at tip 0dff592: harvest([a,b]) found 'a.js:0-30
+     * b.js:1513-1543' with notes(), harvest([b,a]) returned runs=[] AND
+     * notes=[] — the swap silently dropped the run through the budget.
+     *
+     * @return array{0: TextFileTokens, 1: TextFileTokens} a.js first (path rank order)
+     */
+    private function budgetBiteFixtures(): array
+    {
+        $fx       = 0;
+        $filler   = static function () use (&$fx): string { return 'f' . (++$fx); };
+        $blob     = static function () use ($filler): array {
+            $b = array_fill(0, 5, '!');
+            for ($t = 0; $t < 19; $t++) { $b[] = $filler(); }
+            return $b;
+        };
+        $a = array_fill(0, 30, '!');
+        $a[] = 'ga';
+        for ($k = 0; $k < 64; $k++) { $a = array_merge($a, $blob()); }
+        $b = [];
+        for ($k = 0; $k < 63; $k++) { $b = array_merge($b, $blob()); }
+        $b[] = 'gb';
+        $b = array_merge($b, array_fill(0, 30, '!'));
+
+        $profile = LangProfiles::profileFor('x.js');
+        $this->assertNotNull($profile, 'fixture premise: .js has a profile');
+        return [
+            new TextFileTokens('/tmp/a.js', $profile, $this->positionedTokens($a)),
+            new TextFileTokens('/tmp/b.js', $profile, $this->positionedTokens($b)),
+        ];
+    }
+
+    /**
+     * Order-bearing run rows (basename:start-end) — unlike runMap() these
+     * keep emission order, which is half of what the content-stable rank
+     * fixes.
+     *
+     * @param list<TextRun> $runs
+     * @return list<string>
+     */
+    private function runRows(array $runs): array
+    {
+        return array_map(
+            static fn (TextRun $r): string => basename($r->file()) . ':' . $r->start . '-' . $r->end,
+            $runs,
+        );
+    }
+
+    private const BUDGET_NOTE = 'token tier: position budget 64 exhausted on 1 seed sweep; '
+        . 'aligned positions past the budget were not compared this run';
+
+    public function testPositionBudgetSweepIsContentRankedAndDisclosed(): void
+    {
+        [$a, $b] = $this->budgetBiteFixtures();
+
+        $h1  = new TextRunHarvester();
+        $fwd = $h1->harvest([$a, $b]);
+        $h2  = new TextRunHarvester();
+        $rev = $h2->harvest([$b, $a]);
+
+        $this->assertNotSame([], $fwd, 'fixture premise: the clone clears the floors and is found');
+        $this->assertSame(['a.js' => ['0:30'], 'b.js' => ['1513:1543']], $this->runMap($fwd));
+        // Acceptance-2, content-stable leg: the swap reproduces the FULL
+        // ordered row list — the file rank fixes which side sweeps the
+        // position cross-product, so even run EMISSION order is by content.
+        // Reverting the rank loop to input-index insertion reddens this
+        // assert exactly as the finding's pre-fix probe measured (rev lost
+        // the run at 0dff592).
+        $this->assertSame(
+            $this->runRows($fwd),
+            $this->runRows($rev),
+            'swapped input changes nothing — not the pair set, not the runs, not their order',
+        );
+        // The truncation is disclosed (acceptance-1): one aggregate line,
+        // identical in both orders. Dropping the emit reddens these two;
+        // a continue-2 slip in the trip counts 90 dead re-trips and reddens
+        // the exact-string compare (the sweep, not the visit, is the unit).
+        $this->assertSame([self::BUDGET_NOTE], $h1->notes());
+        $this->assertSame([self::BUDGET_NOTE], $h2->notes());
+    }
+
+    public function testPositionBudgetHarvestRepeatsIdentically(): void
+    {
+        // Acceptance-2 second half: for a FIXED list the harvest is a
+        // repeatable function — pair sets, rows and notes byte-stable.
+        [$a, $b] = $this->budgetBiteFixtures();
+        $h       = new TextRunHarvester();
+        $rows    = $this->runRows($h->harvest([$a, $b]));
+        $notes   = $h->notes();
+        $this->assertNotSame([], $rows);
+        for ($i = 0; $i < 2; $i++) {
+            $r = new TextRunHarvester();
+            $this->assertSame($rows, $this->runRows($r->harvest([$a, $b])), 'repeat harvest: identical rows');
+            $this->assertSame($notes, $r->notes(), 'repeat harvest: identical note story');
+        }
     }
 }

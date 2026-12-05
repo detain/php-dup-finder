@@ -22,12 +22,28 @@ use Phpdup\Fingerprint\NgramFingerprint;
  *  - {@see MAX_SEEDS_PER_PAIR}/{@see MAX_POSITION_MATCHES}: each disjoint
  *    region of a clone family needs ONE seed to extend to its maximal
  *    run, so pair work is evenly-sampled and bounded, never exhaustive;
+ *    a sweep that exhausts its position budget stops early and is
+ *    disclosed by a note, exactly like the pair cap (roster-S50);
  *  - {@see MIN_RUN_TOKENS}/{@see MIN_RUN_LINES}: floors below which a run
  *    is punctuation noise, not a clone.
  *
- * Determinism: survivors and pair seeds are sorted before iteration, so
- * harvest output depends on file CONTENT only, never on map insertion
- * order. The pair-formation scan order (file-index order) is itself fixed.
+ * Determinism (roster-S50, fixing roster-055): the harvest is invariant
+ * under reordering the input list. Survivors and pair seeds are sorted
+ * before iteration, and every pairing takes its A/B role — and its share
+ * of the MAX_PAIRS eviction prefix — from a CONTENT-STABLE file rank
+ * (paths compared, ties by input position), never from the index the
+ * caller passed. Ranking closes all three order-sensitive channels at
+ * once: which pairs survive the cap, which file sweeps as A in the
+ * position cross-product, and therefore which prefix of the
+ * MAX_POSITION_MATCHES budget the sweep visits (the finding's probe:
+ * a 90x89-position key whose aligned head is the 64th visit in one file
+ * role and the 5671st in the other — swapped input silently dropped the
+ * run with zero note). Where a sweep does truncate, notes() discloses it
+ * as the pair cap already does; both note channels ride notes() onto the
+ * run's scan_notes carrier — summary.scan_notes in the JSON payload, the
+ * audit digest, and the serve report all surface them. The idiom mirrors
+ * the engine's FindingId content-identity law (item 4.4), at the scale
+ * of role assignment rather than finding identity.
  */
 final class TextRunHarvester
 {
@@ -51,6 +67,9 @@ final class TextRunHarvester
 
     /** @var list<string> human-readable disclosure rows (caps hit etc.); CLI surfaces them verbose */
     private array $notes = [];
+
+    /** @var int<0, max> seed sweeps whose position budget truncated, consumed (and reset) by the harvest-end note (roster-S50) */
+    private int $exhaustedSweeps = 0;
 
     /** @param int<2, max> $n window width — the tier's configured ngram_size, one knob with the AST bags */
     public function __construct(private readonly int $n = 5)
@@ -127,7 +146,21 @@ final class TextRunHarvester
 
         /** @var array<string, list<int>> $byKey  survivors only, key → files containing it */
         $byKey = [];
-        foreach ($seen as $fi => $perFile) {
+        // roster-S50: membership is inserted in CONTENT-STABLE file rank
+        // (paths compared, ties broken by input position), never in input
+        // index order. $byKey's file lists feed pair formation twice over:
+        // the minted "a\x1Fb" id orders its endpoints by rank, so the pair's
+        // A/B role — which file sweeps the position cross-product outer,
+        // and which prefix of MAX_POSITION_MATCHES budget the sweep visits —
+        // is fixed by content, and the MAX_PAIRS eviction prefix keeps only
+        // the rank-lowest pairs, again by content. Swapping the input list
+        // re-derives the same roles, the same budget prefix and the same
+        // runs (mirrors the engine's FindingId content-identity law).
+        /** @var list<int> $rankOrder */
+        $rankOrder = array_keys($files);
+        usort($rankOrder, static fn (int $x, int $y): int => $files[$x]->file <=> $files[$y]->file ?: $x <=> $y);
+        foreach ($rankOrder as $fi) {
+            $perFile = $seen[$fi] ?? [];
             foreach ($perFile as $key => $_) {
                 if ($df[$key] >= 2 && $df[$key] <= self::MAX_DF) {
                     $byKey[$key][] = $fi;
@@ -169,6 +202,22 @@ final class TextRunHarvester
             $fa = $files[(int) $a];
             $fb = $files[(int) $b];
             $this->extendPair($fa->blanked(), $fb->blanked(), $pos[(int) $a], $pos[(int) $b], array_keys($keySet), $intervals, (int) $a, (int) $b);
+        }
+
+        // roster-S50 (fixes roster-055): the position budget's silent
+        // decrement gets the pair cap's disclosure shape — ONE aggregate
+        // line counting the seed sweeps that truncated (the pair-cap note
+        // above is the grammar venue; no second dialect, no shared
+        // formatter exists to reuse). The count is per (pair, seed-key)
+        // sweep, reset here so a repeat harvest() reports its own spend.
+        if ($this->exhaustedSweeps > 0) {
+            $this->notes[] = sprintf(
+                'token tier: position budget %d exhausted on %d seed sweep%s; aligned positions past the budget were not compared this run',
+                self::MAX_POSITION_MATCHES,
+                $this->exhaustedSweeps,
+                $this->exhaustedSweeps === 1 ? '' : 's',
+            );
+            $this->exhaustedSweeps = 0;
         }
 
         // Merge overlapping/adjacent intervals per file, then floor-check.
@@ -224,7 +273,15 @@ final class TextRunHarvester
             foreach ($pa[$key] as $i) {
                 foreach ($pb[$key] as $j) {
                     if (--$budget < 0) {
-                        continue 2;
+                        // roster-S50: this seed sweep stops early — count it so
+                        // harvest() discloses the truncation like the pair cap
+                        // does. continue 3, was continue 2: the budget check is
+                        // monotone within a key, so every surviving i-iteration
+                        // re-tripped on its first j-visit as a dead trip; exiting
+                        // both loops compares exactly the same cells (none after
+                        // the spent budget) and counts the sweep once.
+                        $this->exhaustedSweeps++;
+                        continue 3;
                     }
                     // window equality: [i, i+n) of A and [j, j+n) of B share the digest key.
                     $l = 0;
@@ -328,6 +385,13 @@ final class TextRunHarvester
 
     /**
      * Disclosure rows for this harvest (empty in the common case).
+     *
+     * Both cap channels land here in one grammar: the MAX_PAIRS eviction
+     * note, and (roster-S50) the aggregate MAX_POSITION_MATCHES note naming
+     * how many seed sweeps truncated their aligned-position cross-product.
+     * The carrier is the run's scan_notes surface — summary.scan_notes in
+     * the JSON payload, the audit digest and the serve report; the plain
+     * CLI run does not print them, so the disclosure claim stops there.
      *
      * @return list<string>
      */
