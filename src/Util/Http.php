@@ -41,6 +41,18 @@ use Phpdup\Ml\LegacyStreamPost;
  * keep-alive); `MlClient` passes null and gets a fresh handle per call,
  * which is the right economics for one dial per cluster.
  *
+ * Detailed variants (once-S45, php-dup-finder-once-111): the plain
+ * `curlPost`/`streamPost` return collapsed EVERYTHING into `?string`,
+ * so a rate-limiting sidecar (429 + Retry-After) was indistinguishable
+ * from a dead one — the pair tier could not back off because the
+ * transport had already thrown the answer away. `curlPostDetailed` and
+ * `streamPostDetailed` keep the exact same body policy (null on every
+ * refusal shape above) but additionally surface the response status
+ * (0 = no headers ever arrived) and the parsed Retry-After on any
+ * response, non-2xx included. The plain methods are now thin delegates
+ * onto the detailed ones, so the null-body doctrine stays single-
+ * sourced; policy (what a 429 is worth) remains one layer up.
+ *
  * The response ceiling is a parameter, not a constant here, so the cap
  * policy stays single-sourced with the callers' shared MAX_RESPONSE_
  * BYTES (engine-015) and a later lane can move the constant without
@@ -99,21 +111,45 @@ final class Http
      */
     public static function curlPost(string $url, string $body, ?array $pins, ?\CurlHandle $curlHandle, int $timeoutSec, int $maxResponseBytes, array $headers = []): ?string
     {
+        return self::curlPostDetailed($url, $body, $pins, $curlHandle, $timeoutSec, $maxResponseBytes, $headers)['body'];
+    }
+
+    /**
+     * curl leg with the answer's SHAPE surfaced (once-S45,
+     * php-dup-finder-once-111): identical mechanics and identical
+     * null-body policy to {@see self::curlPost()}, plus the HTTP status
+     * (0 = the dial never saw a status line) and the parsed
+     * Retry-After of the response — a 429 that only ever came back to
+     * its caller as `null` is the exact hole the pair tier's retry
+     * storm fell through. The response headers are collected through a
+     * per-call HEADERFUNCTION bound to this call's own local, so a
+     * reused keep-alive handle carries no header state forward (the
+     * engine-S21 state-bleed posture extends to them for free).
+     *
+     * @param list<string>|null   $pins      CURLOPT_RESOLVE entries from curlPinEntries(); null = pinning refusal (engine-012 hole c)
+     * @param \CurlHandle|null    $curlHandle reused keep-alive handle (pair tier, engine-S21); null = fresh handle for this call
+     * @param int                 $timeoutSec total-transfer deadline, enforced in-call by CURLOPT_TIMEOUT on this leg; <= 0 keeps libcurl's own no-total-bound behavior
+     *
+     * @return array{body: string|null, status: int, retryAfterSec: int|null}
+     */
+    public static function curlPostDetailed(string $url, string $body, ?array $pins, ?\CurlHandle $curlHandle, int $timeoutSec, int $maxResponseBytes, array $headers = []): array
+    {
         if ($pins === null) {
-            return null;
+            return ['body' => null, 'status' => 0, 'retryAfterSec' => null];
         }
         $ch = $curlHandle ?? curl_init();
         if ($ch === false) {
-            return null;
+            return ['body' => null, 'status' => 0, 'retryAfterSec' => null];
         }
         // engine-015 (write-callback cap): the callback owns response
         // collection and aborts the transfer (CURLE_WRITE_ERROR) the
         // moment the body would cross the bound — no RETURNTRANSFER
         // buffering, so a hostile sidecar cannot balloon this worker's
         // RSS.
-        $buffer     = '';
-        $overflowed = false;
-        $opts       = [
+        $buffer          = '';
+        $overflowed      = false;
+        $responseHeaders = [];
+        $opts            = [
             CURLOPT_URL            => $url,
             CURLOPT_POST           => true,
             CURLOPT_POSTFIELDS     => $body,
@@ -134,6 +170,14 @@ final class Http
                 $buffer .= $chunk;
                 return strlen($chunk);
             },
+            // once-S45: response headers ride a per-call callback bound
+            // to this call's own local — the status line and a 429's
+            // Retry-After survive the transfer without the body ever
+            // being polluted (RETURNTRANSFER posture unchanged).
+            CURLOPT_HEADERFUNCTION => function (\CurlHandle $handle, string $line) use (&$responseHeaders): int {
+                $responseHeaders[] = $line;
+                return strlen($line);
+            },
         ];
         // engine-012(c) (pin): preload the DNS cache with the gate-
         // checked records so connect resolves nothing on its own.
@@ -153,14 +197,17 @@ final class Http
         // its owning client is dropped.
         curl_setopt_array($ch, $opts);
         $ok       = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        // once-S45: the answer's SHAPE rides out even when the body is
+        // refused — status 0 only ever means "no status line arrived".
+        $retryAfterSec = self::parseRetryAfter($responseHeaders);
         if ($ok !== true || $overflowed) {
-            return null;
+            return ['body' => null, 'status' => $httpCode, 'retryAfterSec' => $retryAfterSec];
         }
         if ($httpCode < 200 || $httpCode >= 300) {
-            return null;
+            return ['body' => null, 'status' => $httpCode, 'retryAfterSec' => $retryAfterSec];
         }
-        return $buffer;
+        return ['body' => $buffer, 'status' => $httpCode, 'retryAfterSec' => $retryAfterSec];
     }
 
     /**
@@ -209,8 +256,32 @@ final class Http
      */
     public static function streamPost(?array $pin, string $body, int $timeoutSec, int $maxResponseBytes, array $headers = []): ?string
     {
+        return self::streamPostDetailed($pin, $body, $timeoutSec, $maxResponseBytes, $headers)['body'];
+    }
+
+    /**
+     * Stream leg with the answer's SHAPE surfaced (once-S45,
+     * php-dup-finder-once-111): mechanics and null-body policy identical
+     * to {@see self::streamPost()} — the whole total-deadline ladder
+     * untouched — plus the HTTP status (0 = no status line ever arrived)
+     * and the parsed Retry-After of the response, surfaced on non-2xx
+     * too, so a rate-limiting sidecar is distinguishable from a dead
+     * one at this layer. On the >= 8.4 arm the header list is read via
+     * `http_get_last_response_headers()` exactly where the plain leg
+     * read it; on the pre-8.4 arm it is the helper's own list. A read
+     * that died before any header surfaced yields status 0 — the same
+     * "silence" the once-S70 classifier already reasons about.
+     *
+     * @param null|array{url: string, header: string, peer_name: string|null} $pin pinnedStreamRequest() shape; null = refusal, dial nothing
+     * @param list<string>        $headers   extra request headers (see streamPost)
+     * @param int $timeoutSec total-transfer deadline per streamPost's docblock; <= 0 disables the total bound
+     *
+     * @return array{body: string|null, status: int, retryAfterSec: int|null}
+     */
+    public static function streamPostDetailed(?array $pin, string $body, int $timeoutSec, int $maxResponseBytes, array $headers = []): array
+    {
         if ($pin === null) {
-            return null;
+            return ['body' => null, 'status' => 0, 'retryAfterSec' => null];
         }
         // once-S92: the deadline starts at dial time, before the
         // fopen/header phase, so a sidecar that dribbles response
@@ -243,7 +314,7 @@ final class Http
             $ctx = stream_context_create($ctxOpts);
             $fh  = @fopen($pin['url'], 'r', false, $ctx);
             if ($fh === false) {
-                return null;
+                return ['body' => null, 'status' => 0, 'retryAfterSec' => null];
             }
             // engine-015 (bounded read) + once-S92/once-S43 (total
             // deadline): pull at most $maxResponseBytes + 1 bytes through
@@ -254,9 +325,9 @@ final class Http
             $resp = self::readStreamUntil($fh, $maxResponseBytes, $deadlineNs);
             fclose($fh);
             if ($resp === null) {
-                return null;
+                return ['body' => null, 'status' => 0, 'retryAfterSec' => null];
             }
-            $headers = (array) http_get_last_response_headers();
+            $responseHeaders = (array) http_get_last_response_headers();
         } else {
             // PHP < 8.5 path via LegacyStreamPost. The magic variable MUST
             // NOT be mentioned anywhere in this file: PHP 8.5 deprecates
@@ -275,34 +346,37 @@ final class Http
             // the helper reads through Http::readStreamUntil() with this
             // method's dial-anchored deadline, so a drip is refused
             // in-call on both arms.
-            [$resp, $headers] = LegacyStreamPost::request(
+            [$resp, $responseHeaders] = LegacyStreamPost::request(
                 $pin['url'],
                 $ctxOpts,
                 $maxResponseBytes,
                 $deadlineNs
             );
             if ($resp === null) {
-                return null;
+                return ['body' => null, 'status' => 0, 'retryAfterSec' => null];
             }
         }
+        $httpCode      = self::parseStatusCode($responseHeaders);
+        $retryAfterSec = self::parseRetryAfter($responseHeaders);
         if ($deadlineNs !== null && (int) hrtime(true) >= $deadlineNs) {
             // The transfer finished after the total deadline. Both arms
             // now refuse in-call through the shared read loop; this is
             // the refusal-granularity net for a transfer that completed
-            // at the EOF boundary just as the deadline passed.
-            return null;
+            // at the EOF boundary just as the deadline passed. The
+            // headers it did send still describe the endpoint (once-S45:
+            // status/refused-shape honesty), the body never surfaces.
+            return ['body' => null, 'status' => $httpCode, 'retryAfterSec' => $retryAfterSec];
         }
-        $httpCode = self::parseStatusCode($headers);
         if ($httpCode < 200 || $httpCode >= 300) {
-            return null;
+            return ['body' => null, 'status' => $httpCode, 'retryAfterSec' => $retryAfterSec];
         }
         if (strlen($resp) > $maxResponseBytes) {
-            return null;
+            return ['body' => null, 'status' => $httpCode, 'retryAfterSec' => $retryAfterSec];
         }
-        if (self::declaredLengthMismatch($resp, $headers)) {
-            return null;
+        if (self::declaredLengthMismatch($resp, $responseHeaders)) {
+            return ['body' => null, 'status' => $httpCode, 'retryAfterSec' => $retryAfterSec];
         }
-        return $resp;
+        return ['body' => $resp, 'status' => $httpCode, 'retryAfterSec' => $retryAfterSec];
     }
 
     /**
@@ -432,5 +506,54 @@ final class Http
             }
         }
         return 0;
+    }
+
+    /**
+     * Extract a Retry-After delay in whole seconds from a response
+     * header list (once-S45, php-dup-finder-once-111). RFC 9110 allows
+     * two spellings and both decode here:
+     *
+     * - delta-seconds (`Retry-After: 7`) — a non-negative integer;
+     * - HTTP-date (`Retry-After: Wed, 21 Oct 2015 07:28:00 GMT`) —
+     *   converted against the current clock and clamped at 0 once the
+     *   moment has passed.
+     *
+     * The FIRST `retry-after` line wins (header-name match is
+     * case-insensitive, and transport header lines may carry trailing
+     * CRLF — trimmed before matching). Absent, unparseable, or a
+     * value that is neither spelling yields null: this class is
+     * mechanics, and "no usable hint" is the honest answer it hands
+     * up. No ceiling or flooring of the parsed magnitude happens here
+     * — bounding is the caller's policy (see
+     * {@see \Phpdup\Parallel\PairScoreWorker::backoffDelaySec()}).
+     *
+     * @param array<string> $headers
+     */
+    public static function parseRetryAfter(array $headers): ?int
+    {
+        foreach ($headers as $header) {
+            if (preg_match('/^retry-after\s*:\s*(.*)$/i', $header, $m) !== 1) {
+                continue;
+            }
+            $value = trim($m[1]);
+            if (preg_match('/^\d+$/', $value) === 1) {
+                return (int) $value;
+            }
+            // HTTP-date arm: only the RFC 1123 shape (day-name, DD
+            // Mon YYYY HH:MM:SS + zone) is admitted. strtotime() alone
+            // would happily eat relative junk like "-5" or "tomorrow"
+            // and mint a fake hint out of a malformed header — the
+            // grammar fence keeps the parser strict, matching this
+            // class's refuse-don't-repair posture.
+            if (preg_match('/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2}/', $value) !== 1) {
+                return null;
+            }
+            $when = strtotime($value);
+            if ($when === false) {
+                return null;
+            }
+            return max(0, $when - time());
+        }
+        return null;
     }
 }

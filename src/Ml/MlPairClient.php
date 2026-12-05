@@ -63,7 +63,12 @@ use Phpdup\Util\Http;
  * callers fall back to the AST-level scoring tiers without code-
  * path branching. This is the same risk-mitigation pattern as the
  * IR lifter: when the ML service is unavailable, phpdup keeps
- * working with reduced precision rather than failing the run.
+ * working with reduced precision rather than failing the run. The
+ * null is not, however, informationless: since once-S45 the seam
+ * records WHAT the endpoint answered ({@see self::lastHttpStatus()},
+ * {@see self::lastCallRateLimited()}, {@see self::lastRetryAfterSec()})
+ * so a THROTTLED sidecar (429) can be told apart from a dead one and
+ * given a bounded backoff-retry rather than a hammering re-POST.
  *
  * **Degraded mode (once-S70, php-dup-finder-once-082)**
  *
@@ -86,13 +91,20 @@ use Phpdup\Util\Http;
  * sidecar that answers HTTP — even with junk, non-2xx, or a
  * deadline-missed reply after an earlier good response — keeps the
  * established engine-S20 per-pair null-verdict tolerance untouched.
- * On the stream leg the shared transport surfaces no error detail
- * (once-S89 layering; Util\Http is outside this lane), so the honest
- * evidence there is silence-to-date: an endpoint that has never
- * produced a single HTTP reply is unreachable; once one has
- * answered, later nulls are verdict fallbacks, not reachability
- * verdicts (documented residual: mid-run death on that leg is
- * indistinguishable from a lying body).
+ * Since once-S45 (php-dup-finder-once-111) the stream leg runs on
+ * Util\Http's DETAILED transports, so a stream-leg dial that produced
+ * ANY status line (a 429, a 5xx, a late-but-headed reply) proves an
+ * answering endpoint too; only a dial that carried no headers at all
+ * still reads as silence-to-date (status 0: no response EVER on this
+ * instance → the probe failed → unreachable; once one has answered,
+ * later nulls are verdict fallbacks, not reachability verdicts —
+ * documented residual: a mid-run header-less death on that leg is
+ * indistinguishable from a lying body). THE 429 MEANING: a throttled
+ * sidecar is reachable and busy — it never latches the client; {@see
+ * self::lastCallRateLimited()} and {@see self::lastRetryAfterSec()}
+ * carry that verdict to the worker tier, which answers with ONE
+ * bounded, jittered retry after a wait instead of the per-pair
+ * re-POST storm the finding named (INTEG-06).
  *
  * "Malformed" is enforced strictly since engine-S20 (php-dup-finder-
  * engine-013/014): every verdict number — similarity/confidence in
@@ -582,6 +594,21 @@ final class MlPairClient implements PairScorer
     private string $lastCallLeg = '';
 
     /**
+     * once-S45 (php-dup-finder-once-111): the SHAPE of the most recent
+     * dial, surfaced through Util\Http's detailed transports. `lastStatus`
+     * is the HTTP status (0 = no status line ever arrived — connect
+     * death, fopen failure, or a read that died before headers);
+     * `lastRetryAfterSec` is the parsed Retry-After hint the sidecar
+     * sent with it (null = none sent/none usable). Both seams reset
+     * them at entry, so a call that dialled nothing answers "no
+     * information", never a stale verdict. The pair tier's backoff
+     * consumer is {@see \Phpdup\Parallel\PairScoreWorker}.
+     */
+    private int $lastStatus = 0;
+
+    private ?int $lastRetryAfterSec = null;
+
+    /**
      * Writer for the one-time degrade notice — php://stderr resolved
      * lazily by {@see self::errorWriter()}; the property is a test
      * seam so pins can assert on the ACTUAL writer, not a mirror.
@@ -660,6 +687,10 @@ final class MlPairClient implements PairScorer
         if ($this->baseUrl === '') {
             return null;
         }
+        // once-S45: a call that never dials must not inherit the answer
+        // shape of an earlier one — clear the stamps first.
+        $this->lastStatus        = 0;
+        $this->lastRetryAfterSec = null;
         if ($this->degraded) {
             return null; // once-S70 fallback mode: the probe already failed, no re-dial
         }
@@ -768,6 +799,9 @@ final class MlPairClient implements PairScorer
         if ($this->baseUrl === '' || $pairs === []) {
             return null;
         }
+        // once-S45: no-dial answers carry no rate-limit shape (see score()).
+        $this->lastStatus        = 0;
+        $this->lastRetryAfterSec = null;
         if ($this->degraded) {
             return null; // once-S70 fallback mode: the probe already failed, no re-dial
         }
@@ -819,6 +853,46 @@ final class MlPairClient implements PairScorer
             return 'reachable';
         }
         return 'idle';
+    }
+
+    /**
+     * once-S45 (php-dup-finder-once-111): did the most recent dial of
+     * this instance come back HTTP 429 (Too Many Requests)?
+     *
+     * The backoff contract for consumers: a null verdict from
+     * score()/scoreBatch() that reads true here was a THROTTLE, not a
+     * failure — the endpoint is up and asking for space, so the right
+     * move is one bounded retry after a wait (see
+     * {@see \Phpdup\Parallel\PairScoreWorker}'s retry cadence), never
+     * a hammering re-POST per candidate and never the once-S70
+     * unreachable latch (429s are reachability PROOF; see
+     * {@see self::classifyLiveness()}). A dial that never happened
+     * (degraded short-circuit, gate refusal) answers false.
+     */
+    public function lastCallRateLimited(): bool
+    {
+        return $this->lastStatus === 429;
+    }
+
+    /**
+     * The sidecar's Retry-After hint for the most recent dial, in whole
+     * seconds (null = absent, unparseable, or no dial). Surfaced on any
+     * response that carried the header, per Util\Http's detailed
+     * transports; consumers must treat it as a FLOOR worth honouring,
+     * not a promise to sleep uncapped (PairScoreWorker bounds it).
+     */
+    public function lastRetryAfterSec(): ?int
+    {
+        return $this->lastRetryAfterSec;
+    }
+
+    /**
+     * HTTP status of the most recent dial (0 = no status line arrived:
+     * transport death before headers, or a call that dialled nothing).
+     */
+    public function lastHttpStatus(): int
+    {
+        return $this->lastStatus;
     }
 
     /**
@@ -919,7 +993,10 @@ final class MlPairClient implements PairScorer
      * The pinning and cap policy is shared with MlClient (engine-S19b)
      * and since once-S89 the transport MECHANICS are too — both seam
      * methods below are thin delegations onto Util\Http, this client
-     * contributing its fork-guarded reused handle (engine-S21).
+     * contributing its fork-guarded reused handle (engine-S21). Since
+     * once-S45 the seams ride Util\Http's DETAILED variants and stamp
+     * the answer's shape (status / Retry-After) on the instance before
+     * returning the body — the null-body policy itself is unchanged.
      *
      * @param array{host: string, port: int, addresses: list<string>} $decision
      * @return string|null Raw response body, or null on transport error or non-2xx response.
@@ -981,13 +1058,18 @@ final class MlPairClient implements PairScorer
      *   PROVE an answering endpoint; any other errno means the
      *   connection was refused, timed out, or died before a reply
      *   ever started — unreachable;
-     * - stream leg → Util\Http collapses every failure shape into
-     *   null (once-S89 layering; its file is outside this lane), so
-     *   the honest evidence is silence-to-date: no response EVER on
-     *   this instance → the probe failed → unreachable; an endpoint
-     *   that has answered before keeps the per-pair null-verdict
-     *   tolerance (documented residual: mid-run death on this leg
-     *   looks like a lying body).
+     * - stream leg → since once-S45 (php-dup-finder-once-111) the
+     *   detailed transport surfaces the status line even when the body
+     *   is refused, so a stream-leg dial that produced ANY status (a
+     *   429, a 500, a late-but-headed reply) proves an answering
+     *   endpoint — it marks reached and never latches. What still
+     *   collapses to silence (status 0: connect death, fopen failure,
+     *   a read that died before headers) keeps the old honest rule:
+     *   no response EVER on this instance → the probe failed →
+     *   unreachable; an endpoint that has answered before keeps the
+     *   per-pair null-verdict tolerance (documented residual: a
+     *   mid-run header-less death on this leg is indistinguishable
+     *   from a lying body).
      */
     private function classifyLiveness(?string $body): void
     {
@@ -1005,6 +1087,15 @@ final class MlPairClient implements PairScorer
                 return;
             }
             $this->enterDegraded("connection error (curl errno $errno)");
+            return;
+        }
+        if ($this->lastStatus > 0) {
+            // once-S45: headers arrived on the stream leg — an
+            // answering endpoint, whatever the verdict. Pre-detailed
+            // transport this shape (a first-answer 429) was the exact
+            // false "unreachable" that could kill the tier on a
+            // stream-only host.
+            $this->everReached = true;
             return;
         }
         if (!$this->everReached) {
@@ -1066,6 +1157,8 @@ final class MlPairClient implements PairScorer
      */
     private function postJsonCurl(string $url, string $body, array $decision): ?string
     {
+        $this->lastStatus        = 0;
+        $this->lastRetryAfterSec = null;
         $ch = $this->sharedCurlHandle();
         if ($ch === null) {
             return null;
@@ -1076,7 +1169,13 @@ final class MlPairClient implements PairScorer
         }
         $this->lastCallDialled = true;
         $this->lastCallLeg     = 'curl';
-        return Http::curlPost($url, $body, $pins, $ch, $this->timeoutSec, MlClient::MAX_RESPONSE_BYTES);
+        // once-S45: the detailed leg — the body policy is identical to
+        // the old ?string transport, but the 429/Retry-After shape the
+        // sidecar actually sent survives the call for the backoff loop.
+        $result = Http::curlPostDetailed($url, $body, $pins, $ch, $this->timeoutSec, MlClient::MAX_RESPONSE_BYTES);
+        $this->lastStatus        = $result['status'];
+        $this->lastRetryAfterSec = $result['retryAfterSec'];
+        return $result['body'];
     }
 
     /**
@@ -1099,13 +1198,21 @@ final class MlPairClient implements PairScorer
      */
     private function postJsonStream(string $url, string $body, array $decision): ?string
     {
+        $this->lastStatus        = 0;
+        $this->lastRetryAfterSec = null;
         $pin = MlClient::pinnedStreamRequest($url, $decision);
         if ($pin === null) {
             return null; // rewrite refusal: dial nothing (once-S70: no liveness evidence either)
         }
         $this->lastCallDialled = true;
         $this->lastCallLeg     = 'stream';
-        return Http::streamPost($pin, $body, $this->timeoutSec, MlClient::MAX_RESPONSE_BYTES);
+        // once-S45: the detailed leg — a stream-leg 429 now carries its
+        // status/hint up to the classifier and the worker instead of
+        // collapsing into the old "silence up to now" residual.
+        $result = Http::streamPostDetailed($pin, $body, $this->timeoutSec, MlClient::MAX_RESPONSE_BYTES);
+        $this->lastStatus        = $result['status'];
+        $this->lastRetryAfterSec = $result['retryAfterSec'];
+        return $result['body'];
     }
 
     /**

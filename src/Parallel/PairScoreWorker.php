@@ -25,6 +25,19 @@ use Phpdup\Similarity\TreeEditDistance;
  * Edge format: {a_id, b_id, similarity, tier} — tier strings funnel
  * through the MatchTier vocabulary via self::edge() (shell-S46), so
  * nothing outside that enum can ever reach the wire.
+ *
+ * Rate-limit economics (once-S45, php-dup-finder-once-111): when the
+ * ML pair sidecar answers 429 (Too Many Requests), this worker honors
+ * the hint with a BOUNDED, JITTERED backoff and a single retry per
+ * logical operation (batch, then each individual pair) — and stops
+ * asking once its per-instance budgets are spent. Before this, a
+ * throttled batch fell through to the individual retry loop with no
+ * wait at all, so every candidate pair hammered the sidecar that had
+ * just asked for space (the "rate-limited sidecar that ate the run",
+ * INTEG-06). The budgets below are per worker INSTANCE, mirroring the
+ * memoized client's own lifetime: they survive the resident-window
+ * chunk loop, so a long run can never accumulate unbounded retry
+ * sleep. All backoff state is plain scalars — Socketpair-Law safe.
  */
 final class PairScoreWorker
 {
@@ -38,7 +51,42 @@ final class PairScoreWorker
     public const TIER_IR = 'ir';
     public const TIER_ML = 'ml';
 
+    // -----------------------------------------------------------------
+    // once-S45 (php-dup-finder-once-111): rate-limit backoff bounds.
+    // Plain public consts on the worker (no TIER_ prefix — the tier
+    // belt's set-equality census ignores them; and MlPairClient's own
+    // zero-constant census forbids minting these there).
+    // -----------------------------------------------------------------
+
+    /** Ceiling for one backoff WAIT (the hint is honored, then bounded). */
+    public const MAX_BACKOFF_SEC = 2.0;
+
+    /** Wait used when a 429 arrives with no usable Retry-After hint. */
+    public const DEFAULT_BACKOFF_SEC = 1.0;
+
+    /** Upper bound of the uniform jitter ADDED to each bounded wait. */
+    public const BACKOFF_JITTER_SEC = 0.2;
+
+    /** Floor of every actual wait — guarantees jitter is never drawn as 0. */
+    public const MIN_BACKOFF_SEC = 0.01;
+
+    /** Total backoff sleep one worker instance spends before it stops retrying. */
+    public const RATE_LIMIT_SLEEP_BUDGET_SEC = 5.0;
+
+    /** Total backoff RETRIES (batch + individual) one worker instance spends. */
+    public const RATE_LIMIT_RETRY_BUDGET = 4;
+
     private ?MlPairClient $mlPairClient = null;
+
+    /**
+     * once-S45 backoff state (per worker INSTANCE, like the memoized
+     * client): retries and seconds of rate-limit sleep spent so far.
+     * Plain scalars, never serialized anywhere — the fork zone gets
+     * them by inheritance exactly like the client memo.
+     */
+    private int $rateLimitRetriesSpent = 0;
+
+    private float $rateLimitSleepSpent = 0.0;
 
     public function __construct(
         private readonly BlockIndex $index,
@@ -185,7 +233,15 @@ final class PairScoreWorker
         }
 
         // Batch ML scoring — single HTTP round-trip for all candidates.
-        // Falls back to individual scoring if batch endpoint is unavailable.
+        // Falls back to individual scoring if batch endpoint is
+        // unavailable. once-S45 (php-dup-finder-once-111): a 429 batch
+        // refusal gets ONE bounded, jittered retry after honoring the
+        // Retry-After hint; the individual fallback gets the same
+        // single-retry cadence per pair while the worker's budgets
+        // last — and BREAKS out of the loop the moment a rate-limited
+        // verdict arrives with no budget left, so a persistently
+        // throttling sidecar is never hammered by the whole candidate
+        // list.
         if ($mlCandidates !== []) {
             // Extract just the Block pairs for the batch API.
             $mlBlockPairs = array_map(
@@ -193,6 +249,10 @@ final class PairScoreWorker
                 $mlCandidates,
             );
             $batchResults = $client->scoreBatch($mlBlockPairs);
+            if ($batchResults === null && $this->mlRetryAllowed($client)) {
+                $this->backoffOnRateLimit($client);
+                $batchResults = $client->scoreBatch($mlBlockPairs);
+            }
             if ($batchResults !== null) {
                 foreach ($mlCandidates as $idx => [$a, $b, $aId, $bId]) {
                     $mlScore = $batchResults[$idx] ?? null;
@@ -204,6 +264,16 @@ final class PairScoreWorker
                 // Batch failed — fall back to individual scoring.
                 foreach ($mlCandidates as [$a, $b, $aId, $bId]) {
                     $mlScore = $client->score($a, $b);
+                    if ($mlScore === null && $client->lastCallRateLimited()) {
+                        if (!$this->mlRetryAllowed($client)) {
+                            break; // throttling sidecar, zero budget: stop hammering
+                        }
+                        $this->backoffOnRateLimit($client);
+                        $mlScore = $client->score($a, $b);
+                        if ($mlScore === null && $client->lastCallRateLimited() && !$this->mlRetryAllowed($client)) {
+                            break;
+                        }
+                    }
                     if ($mlScore !== null && $mlScore['similarity'] >= $this->mlPairThreshold) {
                         $edges[] = self::edge($aId, $bId, $mlScore['similarity'], self::TIER_ML);
                     }
@@ -212,6 +282,72 @@ final class PairScoreWorker
         }
 
         return $edges;
+    }
+
+    /**
+     * once-S45: may this rate-limited operation spend one backoff+retry?
+     * True only while BOTH per-instance budgets (retry count, sleep
+     * seconds) still have room; the client itself must be reporting a
+     * 429 — every other null verdict is a quality/reachability shape
+     * the once-S70 machinery already owns.
+     */
+    private function mlRetryAllowed(MlPairClient $client): bool
+    {
+        return $client->lastCallRateLimited()
+            && $this->rateLimitRetriesSpent < self::RATE_LIMIT_RETRY_BUDGET
+            && $this->rateLimitSleepSpent < self::RATE_LIMIT_SLEEP_BUDGET_SEC;
+    }
+
+    /**
+     * once-S45: pay one backoff — count the retry, compute the bounded
+     * jittered delay from the sidecar's hint, sleep it, and charge the
+     * run's sleep budget. The delay never exceeds the budget remaining,
+     * so the worker's total rate-limit sleep is capped by
+     * RATE_LIMIT_SLEEP_BUDGET_SEC no matter how many 429s arrive.
+     */
+    private function backoffOnRateLimit(MlPairClient $client): void
+    {
+        $this->rateLimitRetriesSpent++;
+        $delay = self::backoffDelaySec(
+            $client->lastRetryAfterSec(),
+            self::RATE_LIMIT_SLEEP_BUDGET_SEC - $this->rateLimitSleepSpent,
+        );
+        $this->rateLimitSleepSpent += $delay;
+        if ($delay > 0.0) {
+            usleep((int) round($delay * 1_000_000));
+        }
+    }
+
+    /**
+     * once-S45: the pure backoff shape — hint honored, then bounded,
+     * then jittered, then clamped to the run's remaining sleep budget:
+     *
+     * - no/absent hint    → DEFAULT_BACKOFF_SEC base;
+     * - hint above the cap → MAX_BACKOFF_SEC base (the sidecar asked
+     *   for space; we give a bounded measure of it, never an
+     *   unbounded sleep that burns the run — the Retry-After token
+     *   carries no promise a fork pool may keep);
+     * - jitter ∈ [MIN_BACKOFF_SEC, BACKOFF_JITTER_SEC] is ADDED so the
+     *   several fork children never wake in lockstep on the same hint
+     *   (thundering herd back into the throttling endpoint).
+     *
+     * Total is then min()'d against $remainingBudgetSec, making
+     * over-sleeping the run budget structurally impossible. Public as
+     * the deterministic pin seam (the randomness is the jitter draw
+     * only); mutation-reading cadence is pinned end-to-end in
+     * tests/Unit/Ml/MlPair429BackoffTest.php.
+     */
+    public static function backoffDelaySec(?int $retryAfterSec, float $remainingBudgetSec): float
+    {
+        if ($remainingBudgetSec <= 0.0) {
+            return 0.0;
+        }
+        $base   = $retryAfterSec === null
+            ? self::DEFAULT_BACKOFF_SEC
+            : min((float) max(0, $retryAfterSec), self::MAX_BACKOFF_SEC);
+        $jitter = self::MIN_BACKOFF_SEC
+            + (random_int(0, 1_000_000) / 1_000_000) * (self::BACKOFF_JITTER_SEC - self::MIN_BACKOFF_SEC);
+        return min($base + $jitter, $remainingBudgetSec);
     }
 
     /**
