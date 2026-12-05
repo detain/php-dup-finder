@@ -856,7 +856,10 @@ final class ClusterHistoryAnalyzer
      * (no spawn, no realpath: the raw '/'-keyed discipline this cache has
      * always used); a boundary means resolveRepo must spawn and let git
      * adjudicate the nested repo. The tree is treated as static while
-     * correlate() works — the exact roster-S44 memo law this rides.
+     * correlate() works — the exact roster-S44 memo law this rides. The
+     * stats follow symlinks, and staying honest through that is the
+     * scanner's shell-S31 symlink-candidate refusal gating members
+     * upstream — the outer guard this probe may never re-implement.
      */
     private function gapHasGitBoundary(string $ancestor, string $dir): bool
     {

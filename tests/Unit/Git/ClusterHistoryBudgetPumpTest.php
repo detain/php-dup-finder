@@ -190,6 +190,53 @@ final class ClusterHistoryBudgetPumpTest extends TestCase
         self::assertSame([], $second->notes);
     }
 
+    public function testMintedDeadlineExpiresIntoTheSharedLatch(): void {
+        // M1 (r1): the AGGREGATE-CLOCK close itself. Every other
+        // exhaustion pin drives the CLOSED sentinel (arm 1) through the
+        // reflection door; this one seeds a POSITIVE, already-PAST
+        // deadline — the arm-3 mint shape — so the ONLY way the run can
+        // answer is the wall-clock expiry branch (arm 2): hrtime is
+        // already ≫ 0.000001s after any process start, no sleep needed,
+        // deterministic. Two claims: the refusal rides the SHARED
+        // git_timeout census (same bucket, same roster-S42 note grammar
+        // as the sentinel feed — never a forked expiry note), AND the
+        // map entry is REWRITTEN to 0.0 (latched once: a later ask takes
+        // arm (1), not the clock arithmetic again). Deleting arm (2)
+        // would make the seeded entry read "alive forever": the pinned
+        // answer and the pinned rewrite are exactly what that mutation
+        // cannot survive.
+        $repo = $this->repoWithPairs(1);
+        $root = (string) GitCli::findRepositoryRoot($repo . '/d0');
+        $an   = $this->analyzer($repo, $this->cacheDir());
+        (new \ReflectionProperty(ClusterHistoryAnalyzer::class, 'budgetDeadlineByRoot'))
+            ->setValue($an, [$root => 0.000001]);
+
+        $history = $an->correlate($this->pairClusters($repo, 1));
+
+        self::assertCount(1, $history->rows);
+        self::assertSame('unmeasurable', $history->rows[0]['verdict']);
+        self::assertSame('git_timeout', $history->rows[0]['reason'], 'the expiry arm feeds the SAME shared latch — one bucket for sentinel and clock alike');
+        $joined = implode("\n", $history->notes);
+        self::assertStringContainsString(
+            sprintf('history: %d clusters hit a git deadline (%ss) — those clusters report unmeasurable', 1, number_format(GitCli::TIMEOUT_SECONDS)),
+            $joined,
+            'expiry closes bill through the existing census, never a forked note',
+        );
+        self::assertCount(1, $history->notes, 'the one deadline line — no expiry-specific note exists');
+
+        $deadline = (new \ReflectionProperty(ClusterHistoryAnalyzer::class, 'budgetDeadlineByRoot'))->getValue($an);
+        self::assertSame(0.0, $deadline[$root], 'arm (2) rewrote the minted deadline to the CLOSED sentinel — latched once');
+
+        // Stability arm: a SECOND run over the same corpus reproduces
+        // the answer byte-for-byte and the map entry is STILL the
+        // sentinel — the flip never re-mints (the memo door answers
+        // first on this leg; the re-read is what pins the stability).
+        $again = $an->correlate($this->pairClusters($repo, 1));
+        self::assertSame($history->rows, $again->rows, 'the expiry answer is reproducible — the latched close persists across runs');
+        $deadline = (new \ReflectionProperty(ClusterHistoryAnalyzer::class, 'budgetDeadlineByRoot'))->getValue($an);
+        self::assertSame(0.0, $deadline[$root], 'and the entry stays 0.0 — never re-minted');
+    }
+
     // ------------------------------------------------------------------ pump seam
 
     public function testPumpFiresEveryPumpEveryClustersWithMonotoneOrdinals(): void
@@ -204,8 +251,14 @@ final class ClusterHistoryBudgetPumpTest extends TestCase
         $repo = $this->repoWithColdFiles(17);
         $an   = $this->analyzer($repo, $this->cacheDir());
 
+        // One and the same Cluster list drives every arm below (the m1
+        // strengthen): the identity claim is FULL-ROW — cluster ids and
+        // all — because the ONLY legitimate difference between a pumped
+        // and an unpumped run is the callback, never the rows.
+        $clusters = $this->starClusters($repo, 16);
+
         $fired = [];
-        $history = $an->correlate($this->starClusters($repo, 16), static function (int $ordinal) use (&$fired): void {
+        $history = $an->correlate($clusters, static function (int $ordinal) use (&$fired): void {
             $fired[] = $ordinal;
         });
 
@@ -213,18 +266,14 @@ final class ClusterHistoryBudgetPumpTest extends TestCase
         self::assertSame([4, 8, 12, 16], $fired, 'every K-th cluster, in order, floor(N/K) beats for N=16 candidates');
         self::assertGreaterThanOrEqual(intdiv(16, 4), count($fired));
 
-        // Nullary-compat arm + the default-caller identity: without a
-        // pump the SAME clusters answer row-for-row identical.
-        $plain = $this->analyzer($repo, $this->cacheDir())->correlate($this->starClusters($repo, 16, 'plain'));
-        $strip = static fn (array $rows): array => array_map(
-            static function (array $row): array { unset($row['cluster']); return $row; },
-            $rows,
-        );
-        self::assertSame($strip($history->rows), $strip($plain->rows), 'the null default keeps every existing caller byte-identical');
+        // Default-caller identity on the SAME list through a fresh
+        // unpumped analyzer: byte-identical rows, no retag, no key-strip.
+        $plain = $this->analyzer($repo, $this->cacheDir())->correlate($clusters);
+        self::assertSame($history->rows, $plain->rows, 'the null default keeps every existing caller byte-identical — full-row, ids included');
 
         $nullary = 0;
         $this->analyzer($repo, $this->cacheDir())->correlate(
-            $this->starClusters($repo, 16, 'nullary'),
+            $clusters,
             static function () use (&$nullary): void {
                 ++$nullary;
             },
