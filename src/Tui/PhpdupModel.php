@@ -83,6 +83,40 @@ final class PhpdupModel implements Model, ProgressListener
     private const RSS_SAMPLE_INTERVAL_SECONDS = 0.25;
 
     /**
+     * shell-S14 (php-dup-finder-shell-013): frame-rate floor for repaints,
+     * seconds. The pump chain used to re-arm with {@see Cmd::tick} at 0.0
+     * after every single yield, so dispatch cadence was analysis-rate-
+     * coupled: a hot corpus pumped yields — and with them repaint
+     * requests, each dispatch raising sugar-core's dirty flag — faster
+     * than any terminal can carry. One frame every 1/60 s sits inside the
+     * finding's 16–33 ms band and matches the runtime's own 60 fps frame
+     * tick: a request re-armed while a paint is still pending now schedules
+     * Cmd::tick(remaining) instead of a near-immediate re-dispatch.
+     */
+    public const FRAME_FLOOR_SECONDS = 1.0 / 60.0;
+
+    /**
+     * shell-S14: yields a COALESCED pump dispatch may consume in one go
+     * (catch-up budget). Deferring the repaint must not defer the
+     * analysis — several pump steps land per frame so a floor-deferred
+     * arrival still walks the pipeline forward by up to this many
+     * checkpoints. Content invariance is pinned by FrameFloorTest: the
+     * extra steps only skip INTERMEDIATE frames; the frame painted at any
+     * given model position is byte-identical to the per-yield cadence's.
+     */
+    public const PUMPS_PER_FRAME = 16;
+
+    /**
+     * Wall time stamped at the top of every {@see self::view()} — the
+     * "previous paint" the frame floor measures its remaining time
+     * against. Null only before the first frame ever; each
+     * {@see self::beginRun()} clears it so a watch-mode restart starts its
+     * chain fresh (and on a real terminal the runtime paints the initial
+     * frame synchronously before the loop's first pump dispatch anyway).
+     */
+    private ?float $lastPaintAt = null;
+
+    /**
      * Clock backing the RSS throttle ({@see self::$lastRssSampleAt}).
      * Injectable so unit tests pin the window without sleeping; the
      * default is wall-clock seconds like every other timer in this model.
@@ -320,6 +354,12 @@ final class PhpdupModel implements Model, ProgressListener
         if ($msg instanceof WindowSizeMsg) {
             $this->viewState->cols = $msg->cols;
             $this->viewState->rows = $msg->rows;
+            // shell-S14 geometry gate: sugar-core's headless viewport (piped
+            // IO — the live TuiRunnerTest harnesses) reports zero size, so
+            // paints there are free and the pump chain keeps the historic
+            // 0-delay shape; only a sized viewport proves real terminal
+            // repaints are on the menu for the floor to govern.
+            $this->paintsAreLive = $msg->cols > 0 && $msg->rows > 0;
             return [$this, null];
         }
         if ($msg instanceof KeyMsg) {
@@ -342,7 +382,14 @@ final class PhpdupModel implements Model, ProgressListener
             return [$this, $cmd];
         }
         if ($msg instanceof StagePumpedMsg) {
-            return $this->pumpPipeline();
+            // shell-S14 mirror of the vendor's dispatch: every message the
+            // runtime handles raises its dirty flag, so from here until the
+            // next frame render (which calls {@see self::view()}, clearing
+            // both) a repaint is PENDING. Re-arming while it is pending is
+            // the storm the floor governs; on a headless viewport paints are
+            // free and nothing is ever pending.
+            $this->dirtyPending = $this->paintsAreLive;
+            return $this->pumpPipeline($msg);
         }
         if ($msg instanceof RestartPipelineMsg) {
             return $this->restart($msg->reload);
@@ -351,44 +398,53 @@ final class PhpdupModel implements Model, ProgressListener
     }
 
     /**
-     * Pump the cooperative pipeline iterator one step. Each pump advances to
-     * the next yield point; between pumps the runtime renders.
+     * Pump the cooperative pipeline iterator. A plain arrival advances one
+     * step (the historic cadence); a {@see StagePumpedMsg::$coalesced}
+     * arrival — one the floor deferred while a repaint was pending — drains
+     * up to {@see self::PUMPS_PER_FRAME} steps so the deferred repaint
+     * never defers the analysis itself. Completion and halt end the chain
+     * from any step exactly as the one-step form did; nothing between steps
+     * is observable except through the next paint, and the paint at a given
+     * model position is the same frame either regime would show.
      *
      * @return array{0: Model, 1: \Closure|null}
      */
-    private function pumpPipeline(): array
+    private function pumpPipeline(StagePumpedMsg $msg): array
     {
         if ($this->iterator === null) {
             return [$this, null];
         }
 
-        try {
-            if (!$this->iteratorStarted) {
-                $this->iterator->rewind();
-                $this->iteratorStarted = true;
-            } else {
-                $this->iterator->next();
+        $budget = $msg->coalesced ? self::PUMPS_PER_FRAME : 1;
+        for ($step = 0; $step < $budget; $step++) {
+            try {
+                if (!$this->iteratorStarted) {
+                    $this->iterator->rewind();
+                    $this->iteratorStarted = true;
+                } else {
+                    $this->iterator->next();
+                }
+            } catch (\Throwable $e) {
+                // once-S07 (php-dup-finder-once-007): a pump that dies is a FAILURE,
+                // not a completion. Record the raw halt fact (panel + exit code read
+                // it), and route the breadcrumb toast through ViewState's display
+                // door so the text is sanitized-and-clipped on the way in — stamped
+                // on the model's clock so the paint can expire it (once-S63).
+                $this->pipelineError = $e->getMessage();
+                $this->pipelineErrorClass = $e::class;
+                $this->viewState->pushToast('Pipeline error: ' . $e->getMessage(), ($this->nowSeconds)());
+                $this->iterator = null;
+                $this->viewState->analysisComplete = true;
+                $this->freezeElapsed(); // once-S96: a halt ends the run — the clock stops with it
+                return [$this, null];
             }
-        } catch (\Throwable $e) {
-            // once-S07 (php-dup-finder-once-007): a pump that dies is a FAILURE,
-            // not a completion. Record the raw halt fact (panel + exit code read
-            // it), and route the breadcrumb toast through ViewState's display
-            // door so the text is sanitized-and-clipped on the way in — stamped
-            // on the model's clock so the paint can expire it (once-S63).
-            $this->pipelineError = $e->getMessage();
-            $this->pipelineErrorClass = $e::class;
-            $this->viewState->pushToast('Pipeline error: ' . $e->getMessage(), ($this->nowSeconds)());
-            $this->iterator = null;
-            $this->viewState->analysisComplete = true;
-            $this->freezeElapsed(); // once-S96: a halt ends the run — the clock stops with it
-            return [$this, null];
-        }
 
-        if (!$this->iterator->valid()) {
-            $this->iterator = null;
-            $this->viewState->analysisComplete = true;
-            $this->freezeElapsed(); // once-S96: completion freezes the elapsed ticker (once-120 U-07)
-            return [$this, null];
+            if (!$this->iterator->valid()) {
+                $this->iterator = null;
+                $this->viewState->analysisComplete = true;
+                $this->freezeElapsed(); // once-S96: completion freezes the elapsed ticker (once-120 U-07)
+                return [$this, null];
+            }
         }
 
         return [$this, $this->scheduleNextPump()];
@@ -448,19 +504,80 @@ final class PhpdupModel implements Model, ProgressListener
         // A fresh run must not inherit the previous run's throttle window —
         // the new dashboard's first progress callback samples immediately.
         $this->lastRssSampleAt = null;
+        // shell-S14: same for the frame floor — a restart's first pump
+        // dispatches immediately (no paint backlog), then floors normally.
+        $this->lastPaintAt  = null;
+        $this->dirtyPending = false;
         // Fresh run, fresh spinner identity (once-S72 A-20): straggler tick
         // messages from a dead chain can no longer pass the id guard.
         $this->spinner = Spinner::new(SpinnerStyle::miniDot());
     }
 
+    /**
+     * Arm the next pump. shell-S14 (php-dup-finder-shell-013): the finding
+     * is pump cadence == paint cadence on a HOT pipeline — yields arriving
+     * faster than the frame floor re-arm at 0.0 and each dispatch marks
+     * the runtime dirty, so every yield paints. The floor therefore gates
+     * on PAINT BACKLOG, not on raw time:
+     *
+     *  - Nothing pending display ({@see self::$dirtyPending} clear — the
+     *    runtime painted the last dispatch, or a slow pipeline's inter-
+     *    paint gap already exceeds the frame tick): re-arm at 0.0, exactly
+     *    the historic immediate chain. A pipeline pumping slower than the
+     *    floor never sees a coalesced message and never loses a beat.
+     *  - Paint backlog (dispatches arriving inside the runtime's 1/60 s
+     *    window): defer the request to the floor boundary with
+     *    `Cmd::tick(remaining)` and mark the arrival coalesced — it drains
+     *    up to {@see self::PUMPS_PER_FRAME} yields on arrival, so the
+     *    repaint never defers the analysis.
+     *
+     * The floor sits inside the finding's 16–33 ms band and matches the
+     * runtime's 60 Hz frame tick; a deferred arrival still repaints
+     * downstream, so the final frame of any sequence is the frame the
+     * per-yield cadence paints (byte-identical, pinned by FrameFloorTest).
+     */
     private function scheduleNextPump(): \Closure
     {
-        return Cmd::tick(0.0, static fn() => new StagePumpedMsg());
+        if ($this->dirtyPending) {
+            $floor = self::FRAME_FLOOR_SECONDS;
+            $elapsed = $this->lastPaintAt === null ? 0.0 : ($this->nowSeconds)() - $this->lastPaintAt;
+            return Cmd::tick(
+                max(0.0, $floor - $elapsed),
+                static fn(): StagePumpedMsg => new StagePumpedMsg(coalesced: true),
+            );
+        }
+        return Cmd::tick(0.0, static fn(): StagePumpedMsg => new StagePumpedMsg());
     }
+
+    /**
+     * shell-S14: dirty-backlog posture mirrored from the runtime. The
+     * vendor sets a dirty flag at every dispatch and clears it at every
+     * frame render (sugar-core Program::dispatch / renderFrame, 1/framerate
+     * tick) — a pump re-armed while it is still set is a repaint request
+     * landing BEFORE the previous paint has even happened, the exact hot-
+     * pipeline storm this step floors. Observed at the model's own seams:
+     * raised by a sized {@see WindowSizeMsg} (proof the runtime renders),
+     * cleared by every {@see self::view()} (this frame is the pending
+     * paint). Headless zero-sized viewports never raise it, so their pump
+     * chain keeps the historic 0-delay shape.
+     */
+    private bool $dirtyPending = false;
+
+    /**
+     * shell-S14: a sized viewport has been reported at least once (the
+     * runtime's boot WindowSizeMsg on a real terminal). Headless zero-size
+     * viewports leave this false and keep the historic 0-delay chain.
+     */
+    private bool $paintsAreLive = false;
 
     #[\Override]
     public function view(): View
     {
+        // Paint stamp for the frame floor (shell-S14): recorded at the top
+        // so a frame that raises inside rendering still counts as painted —
+        // the floor bounds repaint REQUESTS, it never gates content.
+        $this->lastPaintAt  = ($this->nowSeconds)();
+        $this->dirtyPending = false;
         return new View(
             body: $this->renderBody(),
             progressBar: $this->taskbarProgress(),

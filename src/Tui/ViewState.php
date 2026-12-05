@@ -302,8 +302,50 @@ final class ViewState
      * sub-parameterised underline, a stray byte — fails SAFE to `''`:
      * monochrome paint beats a throw at repaint time (the once-075 lesson:
      * a failure inside rendering must never crash the run it decorates).
+     *
+     * shell-S14 (php-dup-finder-shell-013): the fold is memoized per STYLE
+     * IDENTITY. Keying rationale: a sugar `Style` is a final, fully
+     * readonly value object — `render('')` consults nothing but the
+     * instance's own state, so for one object the derived parameter string
+     * is invariant for its lifetime. Identity (the WeakMap slot) is the
+     * sound key; value-keying would need a composition hash the class does
+     * not publish, and two equal-composition objects deriving separate
+     * entries costs nothing (each pays exactly one probe render, ever).
+     * Invalidation law: there is NONE to have — entries can only go stale
+     * if a Style could mutate after derivation, which readonly promotion
+     * forbids; the WeakMap drops entries when the Style itself dies, and
+     * every theme slot in {@see \Phpdup\Tui\TuiRunner::resolveTheme()} is
+     * built once per boot and shared by all panes all run, so the live
+     * working set is the (tiny) theme. The map is process-static because
+     * the derivation it caches is a pure function of the key — the same
+     * answer any ViewState instance would compute; nothing per-instance
+     * leaks across the seam. {@see self::trustedStyleDerivations()} counts
+     * MISS derivations only, giving tests (and the S14 benchmark) an
+     * observable memo-hit seam.
      */
     public static function trustedStyle(Style $style): string
+    {
+        $memo = self::$trustedStyleMemo ??= new \WeakMap();
+        if ($memo->offsetExists($style)) {
+            return $memo[$style];
+        }
+        self::$trustedStyleDerivations++;
+        return $memo[$style] = self::deriveTrustedStyle($style);
+    }
+
+    /** shell-S14: probe-derivations performed (cache MISSES only) — memo-hit seam. */
+    public static function trustedStyleDerivations(): int
+    {
+        return self::$trustedStyleDerivations;
+    }
+
+    /** @var \WeakMap<Style, string>|null */
+    private static ?\WeakMap $trustedStyleMemo = null;
+
+    private static int $trustedStyleDerivations = 0;
+
+    /** The one probe render + fold per Style identity (see trustedStyle). */
+    private static function deriveTrustedStyle(Style $style): string
     {
         $probe = $style->render('');
         if ($probe === '') {
