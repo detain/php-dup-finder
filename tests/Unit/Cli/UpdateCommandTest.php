@@ -52,6 +52,13 @@ use Symfony\Component\Console\Style\SymfonyStyle;
  * failure legs cannot pass on a globally broken rename. All legs drive
  * the mocked file:// transport under scratch — `phpdup update` is never
  * run against this checkout.
+ *
+ * once-S80 legs (php-dup-finder-once-186): the release-metadata read is
+ * shape-guarded — a present-but-non-string tag_name/published_at (the
+ * finding's array-body scenario, and the wider scalar family) refuses
+ * gracefully as malformed metadata (exit 1) ahead of every string
+ * consumer, closing the strict_types TypeError and array-to-string
+ * family; absent/null fields keep their pre-existing 'unknown' fallbacks.
  */
 final class UpdateCommandTest extends TestCase
 {
@@ -1481,6 +1488,100 @@ final class UpdateCommandTest extends TestCase
         $this->assertStringNotContainsString('Refusing to downgrade', $flat, 'the gate must stay silent when it cannot parse');
         $this->assertStringContainsString('pinned to the signed manifest', $flat, 'the manifest, not the version parser, carries this install');
         $this->assertStringEqualsFile($this->fakePharPath(), (string)file_get_contents($artifact), 'the verified install hot-swaps normally');
+    }
+
+    // ------------------------------------------------------------------
+    // once-S80 — metadata shape guards at the read (php-dup-finder-once-186, INTEG-08)
+    // ------------------------------------------------------------------
+
+    /**
+     * The finding's two named slots (:346 tag_name, :394 published_at at
+     * raiser time) poisoned with non-string bodies — the array is the
+     * scenario the acceptance names; the integer pins the wider family
+     * (every non-string shape, not just the one the finding saw).
+     *
+     * @return array<string, array{0: string, 1: mixed, 2: string}>
+     *         [field to poison, poison value, observed type the refusal must name]
+     */
+    public static function malformedMetadataCases(): array
+    {
+        return [
+            'tag_name array'     => ['tag_name', ['v1.0.0', 'v2.0.0'], 'array'],
+            'tag_name integer'   => ['tag_name', 42, 'int'],
+            'published_at array' => ['published_at', ['2026-01-01T00:00:00Z'], 'array'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('malformedMetadataCases')]
+    public function testNonStringMetadataFieldRefusesAsMalformedMetadata(string $field, mixed $poison, string $expectedType): void
+    {
+        // The TypeError family the finding recorded was a FATAL: an array
+        // in tag_name reached compareTagToRunning(string $tagName) under
+        // strict_types, and an array in published_at reached string
+        // concatenation. Every poisoned slot now dies at the read: exit 1,
+        // the refusal names the field and the observed shape honestly,
+        // and no downstream string consumer (pre-release wording, the
+        // downgrade gate, the Published display, the asset-not-found text,
+        // the manifest tag binding) is ever handed the lie. The guard
+        // sits ahead of the once-S99 gate, so the published_at case —
+        // whose tag alone is perfectly comparable — proves boundary
+        // placement, not gate precedence.
+        $command = $this->s99Command('v9.9.9-poison', '0.0.0');
+        $command->releasePayload[$field] = $poison;
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput([]), $output);
+        $flat   = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('malformed metadata', $flat, 'the graceful refusal of the acceptance');
+        $this->assertStringContainsString($field, $flat, 'the refusal names the poisoned field');
+        $this->assertStringContainsString($expectedType, $flat, 'the refusal names the observed shape');
+        $this->assertStringContainsString('Nothing was downloaded or installed', $flat);
+        $this->assertStringNotContainsString('Downloading', $flat, 'the refusal short-circuits every transfer leg');
+        $this->assertStringNotContainsString('Latest tag', $flat, 'the display stage never sees a malformed reply');
+        $this->assertSame(0, $command->downloadCalls, 'no download leg may be dialed');
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+        $this->assertSame([], $this->scratchGlob('*.tmp.*'));
+    }
+
+    public function testAbsentMetadataFieldsKeepTheirUnknownFallbacks(): void
+    {
+        // The guards tighten the shape of what is PRESENT; they must not
+        // invent refusals for what is ABSENT. The missing-tag 'unknown'
+        // placeholder (once-S91 wording, once-S99 skip-gate) and the
+        // missing-published_at 'unknown' display are existing policy,
+        // unchanged — degrading a null-valued key through ?? is exactly
+        // what the pre-guard code did and still does.
+        $command = $this->s99Command('v9.9.9-absent', '0.0.0');
+        unset($command->releasePayload['published_at']);
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput([]), $output);
+        $flat   = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit, 'an assets-less release is still the pre-existing missing-asset refusal');
+        $this->assertStringNotContainsString('malformed metadata', $flat, 'an absent field is the existing fallback, never a new refusal');
+        $this->assertStringContainsString('Published: unknown', $flat, 'the display falls back to the placeholder it always used');
+        $this->assertStringContainsString('not found in release v9.9.9-absent', $flat);
+    }
+
+    public function testNullMetadataFieldDegradesThroughTheFallbackNotTheRefusal(): void
+    {
+        // A present-but-null key still coalesces to 'unknown' through
+        // ??, so the shape guard must never fire on null — pinning the
+        // exact boundary between the existing degrade policy (absent or
+        // null) and the new refusal (present with a non-string body).
+        $command = $this->s99Command('v9.9.9-null', '0.0.0');
+        $command->releasePayload['published_at'] = null;
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput([]), $output);
+        $flat   = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit, 'still the pre-existing missing-asset refusal down the road');
+        $this->assertStringNotContainsString('malformed metadata', $flat);
+        $this->assertStringContainsString('Published: unknown', $flat);
     }
 
     public function testDowngradeRefusalRunsOverTheRealLoopbackTransport(): void

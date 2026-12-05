@@ -25,7 +25,11 @@ use Phar;
  *      reply is surfaced as the transport failure it is, with any
  *      Retry-After guidance reported. The reply is also byte-capped
  *      (shell-S24, php-dup-finder-shell-025): a metadata body over the
- *      ceiling is refused whole — never fully read, never decoded.
+ *      ceiling is refused whole — never fully read, never decoded. The
+ *      decoded reply is then shape-parsed at the read (once-S80,
+ *      php-dup-finder-once-186): a tag_name/published_at that is present
+ *      but not a string is a malformed-metadata refusal, never a string
+ *      operation downstream.
  *   2. Download `phpdup.phar`, then the signed release manifest
  *      (`phpdup.release.json`) and its HMAC-SHA256 signature
  *      (`phpdup.release.json.sig`). A download counts as complete only
@@ -434,9 +438,30 @@ HELP
             return $this->noReleaseYet($io, $dryRun);
         }
 
-        $tagName    = $release['tag_name']    ?? 'unknown';
-        $prerelease = (bool)($release['prerelease'] ?? false);
-        $draft      = (bool)($release['draft']      ?? false);
+        $tagName     = $release['tag_name']     ?? 'unknown';
+        $publishedAt = $release['published_at'] ?? 'unknown';
+        $prerelease  = (bool)($release['prerelease'] ?? false);
+        $draft       = (bool)($release['draft']      ?? false);
+
+        // once-S80 (php-dup-finder-once-186, INTEG-08): parse at the
+        // boundary, not downstream. GitHub's real shape is string-valued
+        // tag_name/published_at, but a proxy or mirror lying about the
+        // body can carry an array (or any scalar) in either slot — and
+        // those slots feed string operations: the once-S99 gate calls
+        // compareTagToRunning(string $tagName) (a strict_types TypeError
+        // on an array), the manifest binding casts (string)$tagName, and
+        // the display legs interpolate or concatenate. The finding's
+        // :346/:394 pair is exactly these two reads. A field that is
+        // PRESENT but not a string refuses the reply whole as malformed
+        // metadata; a field that is ABSENT keeps its existing 'unknown'
+        // fallback untouched (the placeholder-tag flows — asset-not-found
+        // wording, uncomparable gate skip — are once-S91/S99 policy).
+        if (!is_string($tagName)) {
+            return $this->failed($io, self::malformedMetadataMessage('tag_name', $tagName));
+        }
+        if (!is_string($publishedAt)) {
+            return $this->failed($io, self::malformedMetadataMessage('published_at', $publishedAt));
+        }
 
         // once-S99 (php-dup-finder-once-124): the pre-release skip arm used
         // to print "To install anyway: self:update --pre" — a promise no
@@ -482,7 +507,7 @@ HELP
 
         $io->text([
             "  Latest tag:  <fg=green>{$tagName}</>",
-            '  Published:  ' . ($release['published_at'] ?? 'unknown'),
+            '  Published:  ' . $publishedAt,
         ]);
 
         // -----------------------------------------------------------------
@@ -621,7 +646,7 @@ HELP
             $manifestBytes = @file_get_contents($tmpManifest);
             @unlink($tmpManifest);
             $decoded = is_string($manifestBytes) ? json_decode($manifestBytes, true) : null;
-            $expectedSha256 = $this->validateManifest(is_array($decoded) ? $decoded : null, (string)$tagName, $io);
+            $expectedSha256 = $this->validateManifest(is_array($decoded) ? $decoded : null, $tagName, $io);
             if ($expectedSha256 === null) {
                 @unlink($tmpFile);
                 return 1;
@@ -1223,6 +1248,23 @@ HELP
     private function retryHint(?int $retryAfter): string
     {
         return $retryAfter === null ? '' : " Retry after {$retryAfter}s as the API asked.";
+    }
+
+    /**
+     * The one refusal sentence for a release-metadata field that arrives
+     * in a non-string shape (php-dup-finder-once-186, landed by once-S80):
+     * names the field, names the observed type honestly, and states that
+     * nothing was installed — the reply is refused whole at the read,
+     * never coerced downstream into a string operation.
+     */
+    private static function malformedMetadataMessage(string $field, mixed $observed): string
+    {
+        return sprintf(
+            'The release API reply is malformed metadata: field "%s" must be a string (%s given).'
+            . ' Nothing was downloaded or installed.',
+            $field,
+            get_debug_type($observed),
+        );
     }
 
 
