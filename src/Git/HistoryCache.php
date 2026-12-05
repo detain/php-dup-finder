@@ -79,12 +79,69 @@ use Phpdup\Util\Json;
  *    The fence COMPOSES with the roster-S35 store-and-verify leg (the
  *    content hash rides the payload, the key domain stays stable); it
  *    replaces nothing.
+ *
+ * roster-S38 (fixes roster-029) — the blame payload carries the RUN MAP:
+ *  - `lines` (one entry per blamed line) becomes `runs` — maximal
+ *    porcelain regions (start, count, sha) as BlameIndex now stores them.
+ *    The replay door polices the new shape with the SAME named-and-ignored
+ *    posture: each run is a 3-field record, start/count are int32-domain
+ *    line numbers (>= 1), the run's sha is a line answer so the roster-S37
+ *    refusal keeps its exact grammar ('blame line sha out of domain'), and
+ *    the list must be strictly ascending and disjoint — a re-ordered or
+ *    overlapping map is planted material, never a git answer, and is
+ *    refused rather than silently re-sorted (the ORDER PIN: the sort that
+ *    used to launder it is retired).
+ *  - CACHE-COMPAT stance: old v1 per-line entries are honestly REFUSED,
+ *    not translated. The file's own versioning idiom is the single shared
+ *    VERSION constant on the silent `v` gate, so the bump 1→2 lands every
+ *    pre-run payload as an ordinary miss that self-heals on the next
+ *    store — the exact lineage of roster-S35's legacy-content arm. A
+ *    translate-on-read leg would double the replay fence surface (two sha
+ *    domains policed forever), keep materializing the unbounded per-line
+ *    shape roster-029 indicts, and buy nothing a miss does not: git
+ *    re-answers. The bump is payload-wide by idiom: the log door pays one
+ *    re-fetch per repo, which is a miss, never an error.
+ *  - GROWTH SEAM: one sibling-prefix gc per instance, run strictly AFTER
+ *    the trusted publish path (the S36/S37 gc-after-trust ordering): it
+ *    keeps the newest self::BLAME_HEADS_KEPT head8 buckets in the blame
+ *    dir and retires the files under older ones, ranked by max file mtime
+ *    (roster-S35's downstream note: entries cannot be mapped back to live
+ *    files — the key hashes the abs path irreversibly — so retirement is
+ *    recency-based). Measure before delete; it never follows a link, never
+ *    touches a stranger-writable dir, never eats the entry it just
+ *    published, and a throw anywhere in it is swallowed: the cache is an
+ *    optimisation, never an error.
  */
 final class HistoryCache
 {
     use EnforcesPrivateCacheDir;
 
-    private const VERSION = 1;
+    /**
+     * Payload version — the file's ONE versioning idiom, shared by both
+     * doors through the same silent `v` gate. v1 = per-line blame maps
+     * (roster-S35 shape); v2 = roster-S38 run maps. Bumping here is the
+     * chosen REFUSE for old per-line entries (see the class note's
+     * CACHE-COMPAT stance); a v mismatch is an ordinary silent miss that
+     * self-heals on the next store.
+     */
+    private const VERSION = 2;
+
+    /**
+     * Blame run fields live in git's line-number domain: porcelain prints
+     * them as %d, so a value past int32 is not a mintable row (the same
+     * value-question posture as the all-zero sha refusal — shape first,
+     * domain second).
+     */
+    private const MAX_RUN_LINE = 2_147_483_647;
+
+    /**
+     * Growth seam: how many head8 buckets the blame dir keeps after a
+     * write (roster-S38). Generous on purpose — one bucket per distinct
+     * HEAD a machine has recently blamed under, every blamed FILE of a
+     * run living inside the current one; 24 heads retire only the
+     * per-(head,path) growth the finding indicted, never the working set.
+     */
+    private const BLAME_HEADS_KEPT = 24;
 
     /**
      * The blame filename domain as blameKey() mints it: substr(head,0,8)
@@ -117,6 +174,9 @@ final class HistoryCache
 
     /** Whether the root trust guard has rendered its verdict this instance. */
     private bool $rootEnforced = false;
+
+    /** Whether this instance has already run the blame growth seam (once is enough). */
+    private bool $blameGcDone = false;
 
     /**
      * @var list<string> named-and-ignored replay refusals (test witness;
@@ -270,25 +330,57 @@ final class HistoryCache
             || ($decoded['head'] ?? null) !== $headSha
             || ($decoded['rel'] ?? null) !== $relPath
             || ($decoded['content'] ?? null) !== $contentSha1
-            || !isset($decoded['lines']) || !is_array($decoded['lines'])
+            || !isset($decoded['runs']) || !is_array($decoded['runs'])
             || !isset($decoded['commits']) || !is_array($decoded['commits'])
             || !isset($decoded['previous']) || !is_array($decoded['previous'])
         ) {
             return null;
         }
-        /** @var array<int, string|null> $lineSha */
-        $lineSha = [];
-        foreach ($decoded['lines'] as $line => $sha) {
-            // roster-S37 fence 2: a line answer is null (the capture's
-            // uncommitted marker) or a git commit sha — capture maps the
-            // null sha to null and never stores it (BlameIndex::isNullSha,
-            // roster-S31), so replay must not re-admit what capture
-            // refuses: out-of-shape and all-zero values miss, named.
+        // roster-S38: the run map replays under the same named-and-ignored
+        // posture as the per-line map it replaces. A run's sha answers for
+        // every line it spans, so the roster-S37 sha refusal keeps its
+        // exact grammar; the NEW domains (line numbers, ordering, shape)
+        // are policed as a planted material is policed: refuse, name, miss.
+        /** @var list<array{start: int, count: int, sha: string|null}> $runs */
+        $runs = [];
+        $lastEnd = 0;
+        $position = 0;
+        foreach ($decoded['runs'] as $run) {
+            $position++;
+            if (
+                !is_array($run) || count($run) !== 3
+                || !isset($run['start'], $run['count'])
+                || !array_key_exists('sha', $run)
+            ) {
+                $this->note('blame run shape out of domain', '#' . $position);
+                return null;
+            }
+            $start = $run['start'];
+            $count = $run['count'];
+            if (
+                !is_int($start) || $start < 1 || $start > self::MAX_RUN_LINE
+                || !is_int($count) || $count < 1 || $count > self::MAX_RUN_LINE
+            ) {
+                $this->note('blame run shape out of domain', '#' . $position);
+                return null;
+            }
+            $sha = $run['sha'];
             if ($sha !== null && (!is_string($sha) || !self::commitShaIsMintable($sha))) {
                 $this->note('blame line sha out of domain', is_string($sha) ? $sha : get_debug_type($sha));
                 return null;
             }
-            $lineSha[(int)$line] = $sha;
+            if ($start <= $lastEnd) {
+                $this->note('blame runs not ascending-disjoint', '#' . $position);
+                return null;
+            }
+            $runs[] = ['start' => $start, 'count' => $count, 'sha' => $sha];
+            $lastEnd = $start + $count - 1;
+        }
+        if ($runs === []) {
+            // parse() refuses an empty stream, so the capture never mints
+            // an empty run map: an empty map is not a git answer.
+            $this->note('empty blame run map refused', $key);
+            return null;
         }
         /** @var array<string, array{author: string, time: int, msg: string}> $commits */
         $commits = [];
@@ -311,28 +403,35 @@ final class HistoryCache
             }
             $previous[] = $path;
         }
-        return BlameIndex::fromParts($lineSha, $commits, $previous);
+        return BlameIndex::fromParts($runs, $commits, $previous);
     }
 
     /**
      * @param string $contentSha1 sha1 of the file's working-tree bytes at
      *                            capture (roster-S35) — the answer is only
      *                            ever valid for exactly those bytes.
-     * @param array<int, string|null> $lineSha
+     * @param list<array{start: int, count: int, sha: string|null}> $runs the compact blame run map (roster-S38) — one entry per maximal porcelain region, ascending and disjoint in stream order
      * @param array<string, array{author: string, time: int, msg: string}> $commits
      * @param list<string> $previous
      */
-    public function storeBlame(string $key, string $headSha, string $relPath, string $contentSha1, array $lineSha, array $commits, array $previous): void
+    public function storeBlame(string $key, string $headSha, string $relPath, string $contentSha1, array $runs, array $commits, array $previous): void
     {
-        $this->writeJson($this->dir . '/blame/' . $key . '.json', [
+        $path = $this->dir . '/blame/' . $key . '.json';
+        $this->writeJson($path, [
             'v'        => self::VERSION,
             'head'     => $headSha,
             'rel'      => $relPath,
             'content'  => $contentSha1,
-            'lines'    => $lineSha,
+            'runs'     => $runs,
             'commits'  => $commits,
             'previous' => $previous,
         ]);
+        // roster-S38 growth seam, STRICTLY after the trusted publish path
+        // (the S36/S37 gc-after-trust ordering): every trust verdict the
+        // write needed has already been rendered by writeJson's
+        // enforceRoot/ensurePrivateDir legs, and the gc re-checks the
+        // blame dir's own trust before touching a name.
+        $this->gcBlameSiblings($path);
     }
 
     /**
@@ -561,6 +660,102 @@ final class HistoryCache
             if (@is_file($litter)) {
                 @unlink($litter);
             }
+        }
+    }
+
+    /**
+     * roster-S38 growth seam — the cheap sibling-prefix gc on write.
+     *
+     * The finding (roster-029): every HEAD rewrite mints a fresh 8-hex
+     * bucket and the (head8, path) entries under the old ones never
+     * retired — per-(head,path) growth with no ceiling. The seam: after a
+     * blame publish, rank the blame dir's head8 buckets by their newest
+     * file mtime and retire the files under everything older than the
+     * newest self::BLAME_HEADS_KEPT. Rationale for recency-of-mtime (not
+     * content-compare): roster-S35's downstream note — the key hashes the
+     * abs path irreversibly, so an entry cannot be mapped back to a live
+     * file; age is the only honest retirement axis from the cache side.
+     *
+     * Posture — the cache is an optimisation, never an error:
+     *  - runs AT MOST ONCE per instance, strictly after the trusted write
+     *    path (S36/S37 gc-after-trust ordering) — a whole analysis prunes
+     *    once, not once per file;
+     *  - measure before delete: the dir is only acted on once its minted
+     *    entries have been tallied, and an unreadable tally means NO
+     *    deletions;
+     *  - trust first, always: no link is followed at the dir or entry
+     *    level, a stranger-writable blame dir is not touched at all (what
+     *    lives there is planted material, and this run is not its
+     *    shredder), and the entry just published is never eaten;
+     *  - only names INSIDE the mint grammar are attributed and counted;
+     *    anything else is planted residue the replay doors already refuse,
+     *    and sweeping unattributable names would be deletion by guess;
+     *  - every failure mode — vanished file, exotic fs, a throw from any
+     *    leg — is swallowed. On such a host the cache may sit over the
+     *    cap; that is the same honest degradation a refused write already
+     *    is. Nothing here is ever an error, a note, or a changed exit code.
+     */
+    private function gcBlameSiblings(string $publishedPath): void
+    {
+        try {
+            if ($this->blameGcDone || $this->disabled()) {
+                return;
+            }
+            $dir = dirname($publishedPath);
+            if (basename($dir) !== 'blame') {
+                return;
+            }
+            $this->blameGcDone = true;
+            if (is_link($dir)) {
+                return;
+            }
+            clearstatcache(true, $dir);
+            $mode = @fileperms($dir);
+            if (!is_int($mode) || ($mode & 0o022) !== 0) {
+                return; // stranger-writable: hands off (refused-to-write posture, mirrored for deletes)
+            }
+            $entries = @scandir($dir);
+            if ($entries === false) {
+                return; // measure-before-delete: unreadable dir, nothing is removed
+            }
+            /** @var array<string, int> $newest head8 -> newest mtime in its bucket */
+            $newest = [];
+            /** @var array<string, list<string>> $files head8 -> minted entry names */
+            $files = [];
+            foreach ($entries as $entry) {
+                if (preg_match('/^([0-9a-f]{8})-[0-9a-f]{64}\.json$/', $entry, $m) !== 1) {
+                    continue; // litter, tmp, and unattributable names are not this seam's business
+                }
+                $full = $dir . '/' . $entry;
+                if (is_link($full) || !is_file($full)) {
+                    continue; // never delete through a link, never a non-entry
+                }
+                $mtime = @filemtime($full);
+                if (!is_int($mtime)) {
+                    continue; // unknown age is presumed live — measure-before-delete
+                }
+                $files[$m[1]][] = $entry;
+                $newest[$m[1]]  = max($newest[$m[1]] ?? 0, $mtime);
+            }
+            if (count($newest) <= self::BLAME_HEADS_KEPT) {
+                return;
+            }
+            // Rank heads newest-first; an equal mtime resolves by head8
+            // bytes so the retirement set is deterministic, not a race.
+            $heads = array_keys($newest);
+            usort($heads, static function (string $a, string $b) use ($newest): int {
+                return $newest[$b] <=> $newest[$a] ?: strcmp($b, $a);
+            });
+            foreach (array_slice($heads, self::BLAME_HEADS_KEPT) as $head8) {
+                foreach ($files[$head8] as $entry) {
+                    if ($dir . '/' . $entry === $publishedPath) {
+                        continue; // belt: this write's own answer survives the sweep
+                    }
+                    @unlink($dir . '/' . $entry);
+                }
+            }
+        } catch (\Throwable) {
+            // Swallowed by law: see the posture docblock.
         }
     }
 }

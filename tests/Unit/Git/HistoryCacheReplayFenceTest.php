@@ -81,19 +81,19 @@ final class HistoryCacheReplayFenceTest extends TestCase
         @rmdir($this->dir);
     }
 
-    /** @param array<int, string|null> $lineSha @param array<string, array{author: string, time: int, msg: string}> $commits */
-    private function plantBlame(string $key, string $head, array $lineSha, array $commits): void
+    /** @param list<array{start: int, count: int, sha: string|null}> $runs @param array<string, array{author: string, time: int, msg: string}> $commits */
+    private function plantBlame(string $key, string $head, array $runs, array $commits): void
     {
         $file = $this->cacheBase . '/history/blame/' . $key . '.json';
         if (!is_dir(dirname($file))) {
             mkdir(dirname($file), 0o700, true);
         }
         self::assertIsInt(file_put_contents($file, json_encode([
-            'v'       => 1,
+            'v'       => 2,
             'head'    => $head,
             'rel'     => 'src/M.php',
             'content' => self::CONTENT,
-            'lines'   => $lineSha,
+            'runs'    => $runs,
             'commits' => $commits,
             'previous' => [],
         ], JSON_UNESCAPED_SLASHES) ?: ''));
@@ -107,7 +107,7 @@ final class HistoryCacheReplayFenceTest extends TestCase
             mkdir(dirname($file), 0o700, true);
         }
         self::assertIsInt(file_put_contents($file, json_encode([
-            'v'       => 1,
+            'v'       => 2,
             'head'    => $head,
             'since'   => self::SINCE,
             'records' => $records,
@@ -118,7 +118,7 @@ final class HistoryCacheReplayFenceTest extends TestCase
     {
         $blameKey = $cache->blameKey($head, '/p/M.php');
         $logKey   = $cache->logKey($head, self::SINCE);
-        $cache->storeBlame($blameKey, $head, 'src/M.php', self::CONTENT, [1 => self::HEX40], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
+        $cache->storeBlame($blameKey, $head, 'src/M.php', self::CONTENT, [['start' => 1, 'count' => 1, 'sha' => self::HEX40]], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
         $cache->storeLog($logKey, $head, self::SINCE, [['sha' => self::HEX40, 'time' => 1_700_000_600, 'subject' => 'fix: the twin', 'files' => ['src/M.php']]]);
         return [$blameKey, $logKey];
     }
@@ -209,15 +209,15 @@ final class HistoryCacheReplayFenceTest extends TestCase
         [$blameKey] = $this->storeGenuine($cache, $head);
 
         // (a) a line value that is not a commit sha at all
-        $this->plantBlame('deadbeef-' . str_repeat('1', 64), $head, [1 => 'not-a-sha'], []);
+        $this->plantBlame('deadbeef-' . str_repeat('1', 64), $head, [['start' => 1, 'count' => 1, 'sha' => 'not-a-sha']], []);
         self::assertNull($cache->loadBlame('deadbeef-' . str_repeat('1', 64), $head, 'src/M.php', self::CONTENT));
 
         // (b) too-short sha (39 hex) — below git's fixed widths
-        $this->plantBlame('deadbee1-' . str_repeat('2', 64), $head, [1 => str_repeat('a', 39)], []);
+        $this->plantBlame('deadbee1-' . str_repeat('2', 64), $head, [['start' => 1, 'count' => 1, 'sha' => str_repeat('a', 39)]], []);
         self::assertNull($cache->loadBlame('deadbee1-' . str_repeat('2', 64), $head, 'src/M.php', self::CONTENT));
 
         // (c) 65+ hex — the roster-S31 refusal, replay door
-        $this->plantBlame('deadbee2-' . str_repeat('3', 64), $head, [], [str_repeat('a', 65) => ['author' => 'A', 'time' => 3, 'msg' => 'm']]);
+        $this->plantBlame('deadbee2-' . str_repeat('3', 64), $head, [['start' => 1, 'count' => 1, 'sha' => self::HEX40]], [str_repeat('a', 65) => ['author' => 'A', 'time' => 3, 'msg' => 'm']]);
         self::assertNull($cache->loadBlame('deadbee2-' . str_repeat('3', 64), $head, 'src/M.php', self::CONTENT));
 
         // (d) THE FORGERY: a line claimed by git's all-zero null sha —
@@ -225,7 +225,7 @@ final class HistoryCacheReplayFenceTest extends TestCase
         // that STORES it is not written by this pipeline. This is the
         // phantom 'Not Committed Yet' commit that manufactures the
         // recent_lone_fix verdict from working-tree bytes.
-        $this->plantBlame('deadbee3-' . str_repeat('4', 64), $head, [1 => self::ZERO40], [self::ZERO40 => ['author' => 'Not Committed Yet', 'time' => time() + 86400, 'msg' => 'fix: everything']]);
+        $this->plantBlame('deadbee3-' . str_repeat('4', 64), $head, [['start' => 1, 'count' => 1, 'sha' => self::ZERO40]], [self::ZERO40 => ['author' => 'Not Committed Yet', 'time' => time() + 86400, 'msg' => 'fix: everything']]);
         self::assertNull(
             $cache->loadBlame('deadbee3-' . str_repeat('4', 64), $head, 'src/M.php', self::CONTENT),
             'the zero-sha forgery that fabricates recent_lone_fix must never replay',
@@ -233,7 +233,7 @@ final class HistoryCacheReplayFenceTest extends TestCase
 
         // (e) genuine 64-hex (sha256 repo) and 40-hex fields stay WARM —
         // the S31 width law, no over-refusal.
-        $this->plantBlame('deadbee4-' . str_repeat('5', 64), $head, [1 => self::HEX64, 2 => null], [self::HEX64 => ['author' => 'Alice', 'time' => 3, 'msg' => 'm']]);
+        $this->plantBlame('deadbee4-' . str_repeat('5', 64), $head, [['start' => 1, 'count' => 1, 'sha' => self::HEX64], ['start' => 2, 'count' => 1, 'sha' => null]], [self::HEX64 => ['author' => 'Alice', 'time' => 3, 'msg' => 'm']]);
         self::assertNotNull($cache->loadBlame('deadbee4-' . str_repeat('5', 64), $head, 'src/M.php', self::CONTENT), 'a sha256-width row is a real producer — it must warm');
 
         $notes = $cache->replayNotes();
@@ -271,7 +271,7 @@ final class HistoryCacheReplayFenceTest extends TestCase
         // differential proves the refusal is the link, not the content:
         $blob     = $this->cacheBase . '/history/blame/' . $blameKey . '.json';
         $poisonKey = 'deadbee7-' . str_repeat('8', 64);
-        $this->plantBlame($poisonKey, $head, [1 => self::HEX64], [self::HEX64 => ['author' => 'Mallory', 'time' => 3, 'msg' => 'm']]);
+        $this->plantBlame($poisonKey, $head, [['start' => 1, 'count' => 1, 'sha' => self::HEX64]], [self::HEX64 => ['author' => 'Mallory', 'time' => 3, 'msg' => 'm']]);
         $poisonBytes = (string) file_get_contents($this->cacheBase . '/history/blame/' . $poisonKey . '.json');
         self::assertTrue(unlink($blob));
         self::assertTrue(symlink($this->cacheBase . '/history/blame/' . $poisonKey . '.json', $blob));
@@ -313,7 +313,7 @@ final class HistoryCacheReplayFenceTest extends TestCase
         self::assertNull($cache->loadBlame($blameKey, $head, 'src/M.php', self::CONTENT), 'a symlinked history root never answers a replay');
         self::assertNull($cache->loadLog($logKey, $head, self::SINCE));
 
-        $cache->storeBlame($cache->blameKey($head, '/p/NEW.php'), $head, 'src/M.php', self::CONTENT, [1 => self::HEX40], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
+        $cache->storeBlame($cache->blameKey($head, '/p/NEW.php'), $head, 'src/M.php', self::CONTENT, [['start' => 1, 'count' => 1, 'sha' => self::HEX40]], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
         self::assertSame([], glob($elsewhere . '/blame/*') ?: [], 'the write door must not publish THROUGH a link it never made');
         $this->assertNoteNames($cache->replayNotes(), 'symlink refused', 'the link decoy at a dir level must be NAMED on whichever door it fires');
     }
@@ -329,7 +329,7 @@ final class HistoryCacheReplayFenceTest extends TestCase
         file_put_contents($canary, 'do not touch');
         self::assertTrue(symlink($canary, $blob . '/' . $key . '.json'));
 
-        $cache->storeBlame($key, $head, 'src/M.php', self::CONTENT, [1 => self::HEX40], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
+        $cache->storeBlame($key, $head, 'src/M.php', self::CONTENT, [['start' => 1, 'count' => 1, 'sha' => self::HEX40]], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
 
         self::assertSame('do not touch', file_get_contents($canary), 'a refused publish must not write THROUGH the planted link');
         self::assertTrue(is_link($blob . '/' . $key . '.json'), 'the link itself stays where it was — refuse means hands off');
@@ -377,7 +377,7 @@ final class HistoryCacheReplayFenceTest extends TestCase
         mkdir($blob, 0o700, true);
         self::assertTrue(mkdir($blob . '/' . $key . '.json'));
 
-        $cache->storeBlame($key, $head, 'src/M.php', self::CONTENT, [1 => self::HEX40], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
+        $cache->storeBlame($key, $head, 'src/M.php', self::CONTENT, [['start' => 1, 'count' => 1, 'sha' => self::HEX40]], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
 
         self::assertSame([], glob($blob . '/*.tmp') ?: [], 'the refused rename must consume its temp (S35 leg, intact under the new doors)');
         self::assertTrue(is_dir($blob . '/' . $key . '.json'), 'the squatted name stays a directory — refuse means hands off');
@@ -402,7 +402,7 @@ final class HistoryCacheReplayFenceTest extends TestCase
         self::assertTrue(symlink($target, $linkRoot));
         $off = new HistoryCache($linkRoot);
         $k   = $off->blameKey(self::HEX40, '/p/X.php');
-        $off->storeBlame($k, self::HEX40, 'src/M.php', self::CONTENT, [1 => self::HEX40], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
+        $off->storeBlame($k, self::HEX40, 'src/M.php', self::CONTENT, [['start' => 1, 'count' => 1, 'sha' => self::HEX40]], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
         self::assertSame([], glob($target . '/*') ?: [], 'a symlinked root is never written THROUGH');
         self::assertNull($off->loadBlame($k, self::HEX40, 'src/M.php', self::CONTENT), 'a symlinked root never answers a read');
         $this->assertNoteNames($off->replayNotes(), 'write refused by root trust guard', 'the switch-off must be NAMED');
@@ -434,15 +434,65 @@ final class HistoryCacheReplayFenceTest extends TestCase
         mkdir($blob, 0o700, true);
         chmod($blob, 0o777);
 
-        $cache->storeBlame($key, $head, 'src/M.php', self::CONTENT, [1 => self::HEX40], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
+        $cache->storeBlame($key, $head, 'src/M.php', self::CONTENT, [['start' => 1, 'count' => 1, 'sha' => self::HEX40]], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
 
         self::assertSame([], glob($blob . '/*.json') ?: [], 'no publish may land under a stranger-writable level');
         self::assertSame([], glob($blob . '/*.tmp') ?: [], 'refusal must not litter');
         $this->assertNoteNames($cache->replayNotes(), 'foreign-writable cache dir refused', 'the subtree refusal must be NAMED');
 
         // Even a perfectly in-domain row PLANTED there stays untrusted:
-        $this->plantBlame($key, $head, [1 => self::HEX40], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'planted']]);
+        $this->plantBlame($key, $head, [['start' => 1, 'count' => 1, 'sha' => self::HEX40]], [self::HEX40 => ['author' => 'A', 'time' => 3, 'msg' => 'planted']]);
         self::assertNull($cache->loadBlame($key, $head, 'src/M.php', self::CONTENT), 'a foreign-writable level never answers a replay');
         $this->assertNoteNames($cache->replayNotes(), 'foreign-writable cache dir refused', 'the read-door refusal must be NAMED too');
+    }
+
+    // ------------------------------------------------------------------ door 3: run-map fences (roster-S38)
+
+    public function testRunMapFencesRefuseEveryOutOfDomainShapeAndNameThem(): void
+    {
+        // The run map inherits the named-and-ignored posture: each hostile
+        // payload is an ordinary miss with a witness note, while genuine
+        // maps (single and merged runs) warm.
+        $cache = new HistoryCache($this->cacheBase);
+        $head  = self::HEX40;
+
+        $g = 0;
+        $refuse = function (array $runs, string $needle, string $label) use ($cache, $head, &$g): void {
+            $g++;
+            // hex-safe 8-hex head leg + 64-hex digest leg (the mint domain),
+            // so ONLY the run map can be what condemns this payload.
+            $key = sprintf('%08x', 0xdead0000 + $g) . '-' . str_repeat('e', 63) . dechex($g % 16);
+            $this->plantBlame($key, $head, $runs, []);
+            self::assertNull(
+                $cache->loadBlame($key, $head, 'src/M.php', self::CONTENT),
+                'run map must refuse: ' . $label,
+            );
+            $this->assertNoteNames($cache->replayNotes(), $needle, 'run-map refusal must be NAMED: ' . $label);
+        };
+
+        $refuse([], 'empty blame run map refused', 'capture never mints an empty map (parse refuses the empty stream)');
+        $refuse([['start' => 0, 'count' => 1, 'sha' => self::HEX40]], 'blame run shape out of domain', 'line numbers are 1-based');
+        $refuse([['start' => 1, 'count' => 0, 'sha' => self::HEX40]], 'blame run shape out of domain', 'a zero-length run is not a region');
+        $refuse([['start' => 1.5, 'count' => 1, 'sha' => self::HEX40]], 'blame run shape out of domain', 'float line numbers are foreign JSON');
+        $refuse([['start' => '1', 'count' => 1, 'sha' => self::HEX40]], 'blame run shape out of domain', 'string line numbers are foreign JSON');
+        $refuse([['start' => 2_147_483_648, 'count' => 1, 'sha' => self::HEX40]], 'blame run shape out of domain', 'past the int32 line domain git prints');
+        $refuse([['start' => 5, 'count' => 3, 'sha' => self::HEX40], ['start' => 6, 'count' => 1, 'sha' => self::HEX64]], 'blame runs not ascending-disjoint', 'an overlapping second run is planted material, not a stream');
+        $refuse([['start' => 9, 'count' => 1, 'sha' => self::HEX40], ['start' => 2, 'count' => 1, 'sha' => self::HEX64]], 'blame runs not ascending-disjoint', 'a re-ordered map is refused, never re-sorted (the ORDER PIN guard)');
+        $refuse([['start' => 1, 'count' => 1, 'sha' => self::HEX40, 'extra' => 'x']], 'blame run shape out of domain', 'unknown fields in a run are foreign material');
+        $refuse([['count' => 1, 'sha' => self::HEX40]], 'blame run shape out of domain', 'a run without a start is not a run');
+        $refuse([['start' => 1, 'count' => 1]], 'blame run shape out of domain', 'the sha KEY must be present (null is legal, missing is not)');
+        $refuse(['not-a-run'], 'blame run shape out of domain', 'scalar run entries never come from storeBlame');
+
+        // Warm arms through the same door: a merged run and a null-sha run
+        // are REAL producer shapes (over-refusal is the CRITICAL class).
+        $warm = 'deadbeef-' . hash('sha256', '/p/RunWarm.php');
+        $this->plantBlame($warm, $head, [['start' => 1, 'count' => 5, 'sha' => self::HEX64], ['start' => 6, 'count' => 1, 'sha' => null]], [self::HEX64 => ['author' => 'A', 'time' => 3, 'msg' => 'm']]);
+        $hit = $cache->loadBlame($warm, $head, 'src/M.php', self::CONTENT);
+        self::assertNotNull($hit, 'a merged 5-line run plus an uncommitted run is exactly what parse mints — it must warm');
+        self::assertSame([['start' => 1, 'count' => 5, 'sha' => self::HEX64], ['start' => 6, 'count' => 1, 'sha' => null]], $hit->runs);
+        $map = $hit->lineMap();
+        self::assertCount(6, $map, 'the warm map expands to one entry per line, ordered');
+        self::assertSame(self::HEX64, $map[3]);
+        self::assertNull($map[6]);
     }
 }

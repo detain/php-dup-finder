@@ -16,6 +16,36 @@ use Phpdup\Util\ControlText;
  * line; later occurrences are header + content only. That is exactly the
  * doc's "parsed once into line->(sha,author,time,msg)".
  *
+ * roster-S38 (fixes roster-029) — the answer is stored as PORCELAIN RUNS,
+ * not per-line entries. git prints the fourth field `<num-lines>` at each
+ * blamed region's start header to declare the region's length, and one
+ * header per line for every line inside it. The historic parser discarded
+ * the declaration and materialized one array entry per line — the finding:
+ * a 500k-line file cost ~50 MB of per-line map per blamed file, memoed
+ * whole in the analyzer. The run law now:
+ *
+ *  - the representation is `list<array{start: int, count: int, sha: string|null}>`,
+ *    each entry one maximal stretch of consecutive final lines blamed to
+ *    one commit (or to the working tree, when sha is null);
+ *  - the DECLARED count is consumed: it bounds the region a continuation
+ *    header must fall inside to merge into the open run (`A 1 1 5` followed
+ *    by the 3-field headers for lines 2..5 yields ONE run (1, 5, A), never
+ *    five); a same-sha header past the declaration is a NEW region and
+ *    opens a NEW run (real git re-declares with its own count there);
+ *  - the headers are the per-line TRUTH and the declaration is advisory:
+ *    a stored count is the number of headers that actually backed the
+ *    region, so a synthetic or truncated stream (a declaration the rest of
+ *    the stream never honors) degrades to the proven length — never to
+ *    fabricated lines. Expansion ({@see lineMap()}) of any stream that
+ *    parsed answers exactly what the old per-line map answered — the
+ *    verdict surfaces are byte-identical, this is a storage change;
+ *  - ORDER LAW (the pin that replaces the retired ksort): parse emits runs
+ *    in strictly ascending, disjoint line order because git blames final
+ *    lines 1..N in order; the cache replay door REFUSES anything else
+ *    (HistoryCache's run fences) instead of silently re-sorting, so every
+ *    index in the process carries stream-ordered runs. {@see lineMap()}
+ *    expands ascending; {@see lastTouch()} keeps its first-wins tie law.
+ *
  * Two honest wrinkles the analyzer downstream must respect:
  *  - lines whose commit is all-zero sha are NOT COMMITTED YET (working
  *    tree edits); they map to null and contribute no date. The null sha is
@@ -41,9 +71,12 @@ use Phpdup\Util\ControlText;
  * including the cache store, fed only from parsed output — sees text whose
  * forge bytes are already the one visible marker. The load path
  * (fromParts) is a structural rebuild, never a porcelain re-parse, so
- * capture scrub is what keeps it clean; legacy rows written before this
- * step stay raw until their head-key moves on (the replay door is
- * roster-S37's fence, cited not built).
+ * capture scrub is what keeps it clean; roster-S38's version bump means
+ * the pre-run (per-line) cache rows retire through the honest version
+ * gate rather than replaying raw at all.
+ *
+ * @property-read array<int, string|null> $lineSha roster-S38 BC window —
+ *             the pre-run per-line map, expanded on access (see __get).
  */
 final class BlameIndex
 {
@@ -63,12 +96,12 @@ final class BlameIndex
     }
 
     /**
-     * @param array<int, string|null> $lineSha final line number -> commit sha (null = uncommitted)
+     * @param list<array{start: int, count: int, sha: string|null}> $runs maximal blame regions, ascending and disjoint (the order law)
      * @param array<string, array{author: string, time: int, msg: string}> $commits sha -> metadata
      * @param list<string> $previousPaths path aliases seen in the stream (previous boundary headers, and filename paths differing from the blamed name)
      */
     private function __construct(
-        public readonly array $lineSha,
+        public readonly array $runs,
         public readonly array $commits,
         public readonly array $previousPaths,
     ) {
@@ -77,15 +110,20 @@ final class BlameIndex
     /**
      * Rebuild an index from cached parts (HistoryCache hit path).
      *
-     * @param array<int, string|null> $lineSha
+     * The run list is taken AS GIVEN — the replay door that produced it
+     * (HistoryCache::loadBlame) already refused anything not ascending and
+     * disjoint, and re-sorting here would launder a hostile map past the
+     * fence that exists to catch it. This is the ORDER PIN: parse order is
+     * the only order.
+     *
+     * @param list<array{start: int, count: int, sha: string|null}> $runs
      * @param array<string, array{author: string, time: int, msg: string}> $commits
      * @param list<string> $previousPaths
      */
-    public static function fromParts(array $lineSha, array $commits, array $previousPaths): self
+    public static function fromParts(array $runs, array $commits, array $previousPaths): self
     {
-        ksort($lineSha);
         sort($previousPaths);
-        return new self($lineSha, $commits, $previousPaths);
+        return new self($runs, $commits, $previousPaths);
     }
 
     /**
@@ -93,8 +131,10 @@ final class BlameIndex
      */
     public static function parse(string $porcelain): ?self
     {
-        /** @var array<int, string|null> $lineSha */
-        $lineSha = [];
+        /** @var list<array{start: int, count: int, sha: string|null}> $runs */
+        $runs = [];
+        /** @var array{start: int, count: int, sha: string|null, claim_end: int}|null $open the run the stream is inside of */
+        $open = null;
         /** @var array<string, array{author: string, time: int, msg: string}> $commits */
         $commits = [];
         /** @var array<string, true> $prevPaths parent paths seen at rename boundaries */
@@ -116,10 +156,7 @@ final class BlameIndex
                 if ($curSha === null || $curLine === null) {
                     return null; // content without a header — not porcelain
                 }
-                if (self::isNullSha($curSha)) {
-                    $lineSha[$curLine] = null;
-                } else {
-                    $lineSha[$curLine] = $curSha;
+                if (!self::isNullSha($curSha)) {
                     if (!isset($commits[$curSha])) {
                         if ($pendingAuthor === null || $pendingTime === null || $pendingSummary === null) {
                             return null; // first occurrence must carry metadata
@@ -140,13 +177,44 @@ final class BlameIndex
                 continue;
             }
             // Header line: "<sha> <orig> <final> [<count>]"; the count (and
-            // the metadata block) rides only a commit's FIRST occurrence,
-            // repeats are 3-field. Boundary commits may carry a "^" prefix.
+            // the metadata block) rides a commit region's FIRST header —
+            // both the commit's first occurrence AND a later region of an
+            // already-seen commit re-declare; inside a region the repeats
+            // are 3-field. Boundary commits may carry a "^" prefix.
             // roster-S31: {40,64} hex — git hex is fixed-width per repo
             // (object-format is repo-global), one consistent form per site.
             if (preg_match('/^\^?([0-9a-f]{40,64}) (\d+) (\d+)(?: (\d+))?$/', $raw, $m) === 1) {
+                $final = (int)$m[3];
+                // roster-S38: the declaration is CONSUMED — a region
+                // header bounds how far its continuation headers may
+                // merge into the open run. Absent means one line; a
+                // claimed zero (real git only ever prints 1..N) decays to
+                // one honestly instead of minting an empty region.
+                $claim = isset($m[4]) ? max(1, (int)$m[4]) : 1;
+                // The uncommitted marker is a run like any other: git
+                // prints full 4-field headers for working-tree regions
+                // too, so its continuations merge under the same law.
+                $runSha = self::isNullSha($m[1]) ? null : $m[1];
+                if (
+                    $open !== null
+                    && $runSha === $open['sha']
+                    && $final === $open['start'] + $open['count']
+                    && $final <= $open['claim_end']
+                ) {
+                    $open['count']++; // continuation inside the declaration
+                } else {
+                    if ($open !== null) {
+                        $runs[] = self::sealRun($open);
+                    }
+                    $open = [
+                        'start'     => $final,
+                        'count'     => 1,
+                        'sha'       => $runSha,
+                        'claim_end' => $final + $claim - 1,
+                    ];
+                }
                 $curSha       = $m[1];
-                $curLine      = (int)$m[3];
+                $curLine      = $final;
                 $seenAnything = true;
                 continue;
             }
@@ -207,11 +275,70 @@ final class BlameIndex
         if (!$seenAnything) {
             return null; // empty output is not a blame answer
         }
-        ksort($lineSha);
+        if ($open !== null) {
+            // The proven length is stored, never the declared one: a
+            // stream that ends mid-region is a truncated answer and the
+            // lines the headers never named do not exist as data.
+            $runs[] = self::sealRun($open);
+        }
         $previousPaths = array_keys($prevPaths);
         sort($previousPaths);
 
-        return new self($lineSha, $commits, array_map('strval', $previousPaths));
+        return new self($runs, $commits, array_map('strval', $previousPaths));
+    }
+
+    /**
+     * Drop the bookkeeping-only region declaration from the open run.
+     *
+     * @param array{start: int, count: int, sha: string|null, claim_end: int} $open
+     * @return array{start: int, count: int, sha: string|null}
+     */
+    private static function sealRun(array $open): array
+    {
+        return ['start' => $open['start'], 'count' => $open['count'], 'sha' => $open['sha']];
+    }
+
+    /**
+     * Expand the run map to the historic per-line answer (roster-S38
+     * differential and test venue). O(lines) per call — nothing that
+     * wants the compact representation may route through it; production
+     * consumers (lastTouch/commitsInRange) iterate the runs directly.
+     *
+     * @return array<int, string|null> final line number -> commit sha (null = uncommitted)
+     */
+    public function lineMap(): array
+    {
+        $map = [];
+        foreach ($this->runs as $run) {
+            for ($offset = 0; $offset < $run['count']; $offset++) {
+                $map[$run['start'] + $offset] = $run['sha'];
+            }
+        }
+        return $map;
+    }
+
+    /**
+     * roster-S38 BC window: the pre-run `lineSha` property reads as the
+     * expansion above. The compact map is the source of truth; this leg
+     * exists so the representation change cannot silently break a named
+     * consumer (the tests/Integration quotePath pin), and it is a
+     * documented retirement candidate the moment that file moves — the
+     * O(lines) expansion is exactly the shape roster-029 indicted, so no
+     * src/ consumer may route through it.
+     *
+     * @return array<int, string|null>
+     */
+    public function __get(string $name): array
+    {
+        if ($name === 'lineSha') {
+            return $this->lineMap();
+        }
+        throw new \Error('Undefined property: ' . self::class . '::$' . $name);
+    }
+
+    public function __isset(string $name): bool
+    {
+        return $name === 'lineSha';
     }
 
     /**
@@ -219,21 +346,29 @@ final class BlameIndex
      * committed line answers (all-uncommitted span, or a span outside the
      * blamed file — both are honest unknowns).
      *
+     * The scan walks RUNS (ascending, disjoint — the order law): a span
+     * straddling a run boundary reads the same commits the per-line walk
+     * read, in the same order, so the first-wins tie law is preserved
+     * byte-for-byte.
+     *
      * @return array{sha: string, time: int, msg: string}|null
      */
     public function lastTouch(int $start, int $end): ?array
     {
         $best = null;
-        foreach ($this->lineSha as $line => $sha) {
-            if ($sha === null || $line < $start || $line > $end) {
+        foreach ($this->runs as $run) {
+            if ($run['start'] > $end) {
+                break; // ascending starts: the span is behind us
+            }
+            if ($run['sha'] === null || $run['start'] + $run['count'] - 1 < $start) {
                 continue;
             }
-            $commit = $this->commits[$sha] ?? null;
+            $commit = $this->commits[$run['sha']] ?? null;
             if ($commit === null) {
                 return null; // dangling reference: refuse to half-answer
             }
             if ($best === null || $commit['time'] > $best['time']) {
-                $best = ['sha' => $sha, 'time' => $commit['time'], 'msg' => $commit['msg']];
+                $best = ['sha' => $run['sha'], 'time' => $commit['time'], 'msg' => $commit['msg']];
             }
         }
         return $best;
@@ -247,14 +382,17 @@ final class BlameIndex
     public function commitsInRange(int $start, int $end): array
     {
         $set = [];
-        foreach ($this->lineSha as $line => $sha) {
-            if ($sha === null || $line < $start || $line > $end) {
+        foreach ($this->runs as $run) {
+            if ($run['start'] > $end) {
+                break; // ascending starts: the span is behind us
+            }
+            if ($run['sha'] === null || $run['start'] + $run['count'] - 1 < $start) {
                 continue;
             }
-            if (!isset($this->commits[$sha])) {
+            if (!isset($this->commits[$run['sha']])) {
                 return []; // corrupt — callers treat empty as no answer
             }
-            $set[$sha] = true;
+            $set[$run['sha']] = true;
         }
         $list = array_keys($set);
         sort($list);

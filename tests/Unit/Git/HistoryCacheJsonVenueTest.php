@@ -85,7 +85,7 @@ final class HistoryCacheJsonVenueTest extends TestCase
             $head,
             'src/A.php',
             $content,
-            [1 => $sha],
+            [['start' => 1, 'count' => 1, 'sha' => $sha]],
             [$sha => [
                 'author' => 'Jos' . "\xE9" . ' ' . self::FORGE,
                 'time'   => 5,
@@ -162,7 +162,7 @@ final class HistoryCacheJsonVenueTest extends TestCase
 
             $blameKey = $cache->blameKey($head, '/p/C.php');
             $content  = sha1('<?php // C' . "\n");
-            $cache->storeBlame($blameKey, $head, 'C.php', $content, [1 => $sha],
+            $cache->storeBlame($blameKey, $head, 'C.php', $content, [['start' => 1, 'count' => 1, 'sha' => $sha]],
                 [$sha => ['author' => self::FORGE, 'time' => 1, 'msg' => self::FORGE]], []);
             self::assertNotNull($cache->loadBlame($blameKey, $head, 'C.php', $content));
 

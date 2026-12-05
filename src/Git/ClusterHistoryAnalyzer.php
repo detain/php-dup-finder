@@ -19,6 +19,12 @@ use Phpdup\Util\ControlText;
  * 'unmeasurable' row plus one aggregated note, never a fatal, never an
  * exit-code change.
  *
+ * roster-S38 (fixes roster-029): the per-member blame answer is held as
+ * porcelain RUNS end to end — the `blameByFile` memo retains one compact
+ * index per file (the plan's :67/:496 cites are stale for the memo site:
+ * it lives at the :77 declaration and the :584 blameFor leg), and the
+ * disk sidecar carries the same run map (HistoryCache, v2).
+ *
  * Per candidate cluster (>= 2 distinct member files) it answers the
  * doc's four questions:
  *  1. last-changed date per member        (one `blame --porcelain` per file, cached
@@ -614,7 +620,11 @@ final class ClusterHistoryAnalyzer
                     if ($parsed !== null) {
                         $result = $parsed;
                         if ($content !== null) {
-                            $this->cache->storeBlame($key, $repo['head'], $rel, $content, $parsed->lineSha, $parsed->commits, $parsed->previousPaths);
+                            // roster-S38: the run map is stored compactly;
+                            // the in-process memo below holds the same
+                            // compact index (the plan's :67/:496 cites are
+                            // stale — blameByFile is the :77/:584 memo).
+                            $this->cache->storeBlame($key, $repo['head'], $rel, $content, $parsed->runs, $parsed->commits, $parsed->previousPaths);
                         }
                     } else {
                         $this->issueBuckets[$absFile] = 'history_unparseable';

@@ -90,8 +90,9 @@ final class Sha256RepositoryE2ETest extends TestCase
         self::assertNotNull($index, 'a real sha256 blame stream parses — the original refusal made every cluster unmeasurable');
 
         $zero64 = str_repeat('0', 64);
-        self::assertArrayHasKey(6, $index->lineSha, 'the appended uncommitted line is blamed (fixture law: t1.php has 5 committed lines + 1 dirty)');
-        self::assertNull($index->lineSha[6], 'real git prints its null sha at 64 zeros and the parser maps it to null, not to a phantom commit');
+        $lineMap = $index->lineMap();
+        self::assertArrayHasKey(6, $lineMap, 'the appended uncommitted line is blamed (fixture law: t1.php has 5 committed lines + 1 dirty)');
+        self::assertNull($lineMap[6], 'real git prints its null sha at 64 zeros and the parser maps it to null, not to a phantom commit');
         self::assertNull($index->commit($zero64), "'Not Committed Yet' answers at either width: never a commit");
         foreach (array_keys($index->commits) as $sha) {
             self::assertSame(1, preg_match('/\A[0-9a-f]{40,64}\z/', $sha), 'every commit key is a fixed-width git sha — no zero-pseudo-commit rode in');

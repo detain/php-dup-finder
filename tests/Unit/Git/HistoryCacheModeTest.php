@@ -70,11 +70,11 @@ final class HistoryCacheModeTest extends TestCase
      */
     private const BLAME_CONTENT = 'da39a3ee5e6b4b0d3255bfef95601890afd80709';
 
-    /** @param array<int, string|null> $lineSha */
     private function storeBlameEntry(HistoryCache $cache, string $key, string $head, string $rel = 'src/M.php'): void
     {
+        // roster-S38: run-map shape (one proven line per entry).
         $sha = str_repeat('7b', 20);
-        $cache->storeBlame($key, $head, $rel, self::BLAME_CONTENT, [1 => $sha], [$sha => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
+        $cache->storeBlame($key, $head, $rel, self::BLAME_CONTENT, [['start' => 1, 'count' => 1, 'sha' => $sha]], [$sha => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
     }
 
     public function testFreshHistoryTreeIsMintedPrivate(): void

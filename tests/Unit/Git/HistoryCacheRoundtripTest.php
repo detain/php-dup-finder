@@ -49,13 +49,19 @@ final class HistoryCacheRoundtripTest extends TestCase
 
         // roster-S35: the blame answer belongs to the blamed bytes — the
         // round trip carries the content hash through store and load.
+        // roster-S38: the payload leg is the run map.
         $content = sha1('<?php // A.php as blamed' . "\n");
+        $runs    = [
+            ['start' => 1, 'count' => 1, 'sha' => $sha],
+            ['start' => 2, 'count' => 1, 'sha' => null],
+        ];
 
-        $cache->storeBlame($key, $head, 'src/A.php', $content, [1 => $sha, 2 => null], [$sha => ['author' => 'A', 'time' => 5, 'msg' => 'm']], ['src/Old.php']);
+        $cache->storeBlame($key, $head, 'src/A.php', $content, $runs, [$sha => ['author' => 'A', 'time' => 5, 'msg' => 'm']], ['src/Old.php']);
 
         $hit = $cache->loadBlame($key, $head, 'src/A.php', $content);
         self::assertNotNull($hit);
-        self::assertSame([1 => $sha, 2 => null], $hit->lineSha);
+        self::assertSame($runs, $hit->runs, 'the run map round-trips field-exact, sha null included');
+        self::assertSame([1 => $sha, 2 => null], $hit->lineMap(), 'the expansion still answers the historic per-line question');
         self::assertSame(5, $hit->commit($sha)['time'] ?? null);
         self::assertSame(['src/Old.php'], $hit->previousPaths);
     }
@@ -69,16 +75,18 @@ final class HistoryCacheRoundtripTest extends TestCase
         // content hash it stored with, so only head/rel/shape ever differ
         // (the content leg's own door is HistoryCacheContentBindingTest).
         $content = sha1('<?php // B.php as blamed' . "\n");
-        $cache->storeBlame($key, $head, 'B.php', $content, [1 => $head], [$head => ['author' => 'B', 'time' => 1, 'msg' => 'm']], []);
+        $cache->storeBlame($key, $head, 'B.php', $content, [['start' => 1, 'count' => 1, 'sha' => $head]], [$head => ['author' => 'B', 'time' => 1, 'msg' => 'm']], []);
 
         self::assertNotNull($cache->loadBlame($key, $head, 'B.php', $content));
         self::assertNull($cache->loadBlame($key, str_repeat('d4', 20), 'B.php', $content), 'a moved HEAD invalidates the entry');
         self::assertNull($cache->loadBlame($key, $head, 'renamed/B.php', $content), 'a renamed path invalidates the entry');
 
-        // Rot the stored shape: a foreign v2 payload must miss, not crash.
+        // Rot the stored shape: a foreign version must miss, not crash.
+        // roster-S38 rode the payload to v2, so the rot arm now plants a
+        // FAR future version — any value but the mint's own must miss.
         $path = $this->cacheBase . '/history/blame/' . $key . '.json';
         $raw  = (string) file_get_contents($path);
-        file_put_contents($path, str_replace('"v":1', '"v":2', $raw));
+        file_put_contents($path, str_replace('"v":2', '"v":99', $raw));
         self::assertNull($cache->loadBlame($key, $head, 'B.php', $content), 'version rot degrades to a miss');
 
         file_put_contents($path, '{ not json');
@@ -113,7 +121,7 @@ final class HistoryCacheRoundtripTest extends TestCase
         $head  = str_repeat('a1', 20);
         $sha   = str_repeat('9f', 20);
         $key   = $cache->blameKey($head, '/p/C.php');
-        $cache->storeBlame($key, $head, 'C.php', sha1('<?php // C.php' . "\n"), [3 => $sha], [$sha => ['author' => 'C', 'time' => 9, 'msg' => 'msg']], []);
+        $cache->storeBlame($key, $head, 'C.php', sha1('<?php // C.php' . "\n"), [['start' => 3, 'count' => 1, 'sha' => $sha]], [$sha => ['author' => 'C', 'time' => 9, 'msg' => 'msg']], []);
 
         $hit = $cache->loadBlame($key, $head, 'C.php', sha1('<?php // C.php' . "\n"));
         self::assertInstanceOf(BlameIndex::class, $hit);

@@ -57,7 +57,7 @@ final class HistoryCacheContentBindingTest extends TestCase
             $head,
             'src/A.php',
             $content,
-            [1 => $sha, 2 => null],
+            [['start' => 1, 'count' => 1, 'sha' => $sha], ['start' => 2, 'count' => 1, 'sha' => null]],
             [$sha => ['author' => 'A', 'time' => 5, 'msg' => 'm']],
             ['src/Old.php'],
         );
@@ -84,7 +84,7 @@ final class HistoryCacheContentBindingTest extends TestCase
         );
     }
 
-    public function testPayloadCarriesTheContentLegWithoutASchemaBump(): void
+    public function testPayloadCarriesTheContentLegAndTheRunMapAtTheCurrentVersion(): void
     {
         $content = sha1('<?php // A.php' . "\n");
         [$cache, $head, $key] = $this->storeWith($content);
@@ -93,19 +93,84 @@ final class HistoryCacheContentBindingTest extends TestCase
         self::assertFileExists($path);
         $decoded = json_decode((string) file_get_contents($path), true);
         self::assertIsArray($decoded);
-        self::assertSame(1, $decoded['v'], 'the content leg is a load-time verifier, not a version event');
+        self::assertSame(2, $decoded['v'], 'roster-S38 IS the version event (run maps); the content leg itself rode v1 unchanged');
         self::assertSame($content, $decoded['content'], 'the answer records the bytes it was blamed against');
         self::assertSame($head, $decoded['head']);
         self::assertSame('src/A.php', $decoded['rel']);
+        self::assertArrayHasKey('runs', $decoded, 'the compact run map is the payload shape');
+        self::assertArrayNotHasKey('lines', $decoded, 'the per-line shape is gone from new writes');
+    }
+
+    public function testV1PerLinePayloadIsHonestlyRefusedAndSelfHeals(): void
+    {
+        // roster-S38 CACHE-COMPAT stance: old per-line entries are REFUSED
+        // via the version gate, not translated. This is the cross-poison
+        // spine (r26 class): a payload written by the OLD writer must land
+        // as an ordinary SILENT miss under the new reader — never a
+        // misparse, never an error — and self-heal on the next store.
+        $cache = new HistoryCache($this->cacheBase);
+        $head  = str_repeat('c3', 20);
+        $key   = $cache->blameKey($head, '/p/V1.php');
+
+        $v1 = [
+            'v'        => 1,
+            'head'     => $head,
+            'rel'      => 'V1.php',
+            'content'  => sha1('bound bytes'),
+            'lines'    => [1 => str_repeat('0d', 20), 2 => null],
+            'commits'  => [str_repeat('0d', 20) => ['author' => 'L', 'time' => 4, 'msg' => 'legacy']],
+            'previous' => [],
+        ];
+        $blameDir = $this->cacheBase . '/history/blame';
+        mkdir($blameDir, 0o700, true);
+        file_put_contents($blameDir . '/' . $key . '.json', json_encode($v1, JSON_UNESCAPED_SLASHES) ?: '');
+
+        self::assertNull(
+            $cache->loadBlame($key, $head, 'V1.php', sha1('bound bytes')),
+            'the version gate misses a v1 payload even when every other leg matches — no per-line map is ever misread as a run map',
+        );
+        self::assertSame([], $cache->replayNotes(), 'the v-gate miss is the file\'s silent posture (shape drift is an ordinary miss, not a poisoning accusation)');
+
+        $healed = str_repeat('0e', 20);
+        $cache->storeBlame($key, $head, 'V1.php', sha1('bound bytes'), [['start' => 1, 'count' => 1, 'sha' => $healed]], [$healed => ['author' => 'H', 'time' => 6, 'msg' => 'healed']], []);
+        $hit = $cache->loadBlame($key, $head, 'V1.php', sha1('bound bytes'));
+        self::assertNotNull($hit, 'self-heal in place under the same key');
+        self::assertSame([['start' => 1, 'count' => 1, 'sha' => $healed]], $hit->runs);
+    }
+
+    public function testV2PayloadWithALinesKeyIsRefusedNotHalfRead(): void
+    {
+        // Right version, wrong shape (a mis-tagged writer, a hand-plant):
+        // the shape leg refuses on the absent `runs` key before any other
+        // leg is consulted — no compatibility shim reads `lines` at v2.
+        $cache = new HistoryCache($this->cacheBase);
+        $head  = str_repeat('c3', 20);
+        $key   = $cache->blameKey($head, '/p/MIX.php');
+        $mix   = [
+            'v'        => 2,
+            'head'     => $head,
+            'rel'      => 'MIX.php',
+            'content'  => sha1('bound bytes'),
+            'lines'    => [1 => str_repeat('0d', 20)],
+            'commits'  => [str_repeat('0d', 20) => ['author' => 'L', 'time' => 4, 'msg' => 'm']],
+            'previous' => [],
+        ];
+        $blameDir = $this->cacheBase . '/history/blame';
+        mkdir($blameDir, 0o700, true);
+        file_put_contents($blameDir . '/' . $key . '.json', json_encode($mix, JSON_UNESCAPED_SLASHES) ?: '');
+
+        self::assertNull($cache->loadBlame($key, $head, 'MIX.php', sha1('bound bytes')), 'lines at v2 is not a run map — refuse, never translate');
     }
 
     public function testLegacyPayloadWithoutContentFieldFailsClosed(): void
     {
         // The CACHE-COMPAT proof the contract demands: an entry written
         // by the pre-S35 store (exact v1 shape, no `content` key) must
-        // NEVER be read back as a blame answer — it degrades to the same
-        // ordinary miss as a corrupt file, then self-heals in place when
-        // the analyzer re-stores under the unchanged key.
+        // NEVER be read back as a blame answer. roster-S38 keeps the
+        // outcome and moves the door forward — it fails the version gate
+        // ahead of the content verifier now — degrading to the same
+        // ordinary miss, then self-healing in place when the analyzer
+        // re-stores under the unchanged key.
         $cache = new HistoryCache($this->cacheBase);
         $head  = str_repeat('c3', 20);
         $key   = $cache->blameKey($head, '/p/B.php');
@@ -128,9 +193,9 @@ final class HistoryCacheContentBindingTest extends TestCase
         );
 
         // Self-heal in place: the next store under the SAME key carries
-        // the content leg and the entry answers again.
+        // the content leg and the run map, and the entry answers again.
         $live = sha1('<?php // B.php live' . "\n");
-        $cache->storeBlame($key, $head, 'B.php', $live, [1 => str_repeat('0e', 20)], [str_repeat('0e', 20) => ['author' => 'H', 'time' => 6, 'msg' => 'healed']], []);
+        $cache->storeBlame($key, $head, 'B.php', $live, [['start' => 1, 'count' => 1, 'sha' => str_repeat('0e', 20)]], [str_repeat('0e', 20) => ['author' => 'H', 'time' => 6, 'msg' => 'healed']], []);
         self::assertNotNull($cache->loadBlame($key, $head, 'B.php', $live), 'the healed entry binds to live content');
     }
 

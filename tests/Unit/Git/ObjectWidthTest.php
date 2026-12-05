@@ -108,8 +108,13 @@ final class ObjectWidthTest extends TestCase
         self::assertNotNull($index, 'a 64-hex blame stream is real porcelain — it must parse, not degrade to unmeasurable');
         self::assertSame(
             [1 => self::SHA64_A, 2 => self::SHA64_A, 3 => null, 4 => self::SHA64_A],
-            $index->lineSha,
+            $index->lineMap(),
             'the 64-hex line map binds byte-exact; the all-zero line maps to null like its 40-hex sibling',
+        );
+        self::assertSame(
+            [['start' => 1, 'count' => 2, 'sha' => self::SHA64_A], ['start' => 3, 'count' => 1, 'sha' => null], ['start' => 4, 'count' => 1, 'sha' => self::SHA64_A]],
+            $index->runs,
+            'the run map is the stored shape at either width (roster-S38)',
         );
         $commit = $index->commit(self::SHA64_A);
         self::assertIsArray($commit);
@@ -148,7 +153,7 @@ final class ObjectWidthTest extends TestCase
         self::assertNotNull($index, 'the sha1-era stream must never regress');
         self::assertSame(
             [1 => self::SHA1_A, 2 => self::SHA1_A, 3 => null, 4 => self::SHA1_A],
-            $index->lineSha,
+            $index->lineMap(),
         );
         self::assertNull($index->commit(self::SHA1_ZERO));
         self::assertSame(['lib/old-name.php'], $index->previousPaths);
@@ -246,10 +251,10 @@ final class ObjectWidthTest extends TestCase
 
         $blameKey = $cache->blameKey(self::SHA64_A, $absPath);
         self::assertStringStartsWith('aaaaaaaa-', $blameKey, 'the 8-char head prefix is taken from the 64-hex head exactly as from a 40-hex one');
-        $cache->storeBlame($blameKey, self::SHA64_A, $relPath, sha1(''), [1 => self::SHA64_A], [self::SHA64_A => ['author' => 'Alice', 'time' => 1700000100, 'msg' => 'Seed']], []);
+        $cache->storeBlame($blameKey, self::SHA64_A, $relPath, sha1(''), [['start' => 1, 'count' => 1, 'sha' => self::SHA64_A]], [self::SHA64_A => ['author' => 'Alice', 'time' => 1700000100, 'msg' => 'Seed']], []);
         $hit = $cache->loadBlame($blameKey, self::SHA64_A, $relPath, sha1(''));
         self::assertNotNull($hit, 'a 64-hex head round-trips through the blame cache');
-        self::assertSame([1 => self::SHA64_A], $hit->lineSha);
+        self::assertSame([1 => self::SHA64_A], $hit->lineMap());
         self::assertNull(
             $cache->loadBlame($blameKey, self::SHA1_A, $relPath, sha1('')),
             'head equality still refuses a cross-repo replay — the 64-hex head is not interchangeable with a 40-hex one',
