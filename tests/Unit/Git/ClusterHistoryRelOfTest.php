@@ -83,6 +83,22 @@ final class ClusterHistoryRelOfTest extends TestCase
         }
     }
 
+    public function testSlashDialectInputsKeepTheLeadingCollapseAndInteriorByteIdentity(): void
+    {
+        // roster-S46 battery, relOf's input leg (roster-023 family): the
+        // guard's PASSING branch is ltrim(substr(...),'/') — a doubled
+        // separator at the join collapses (git pathspecs reject a
+        // separator-led rel), while interior doubles stay byte-identical
+        // (git resolves them; inventing a normalisation here would move
+        // bytes the historic clean-rel path never moved). And a
+        // trailing-separator root is a dialect mismatch BY THE GUARD:
+        // str_starts_with($abs, $root.'/') demands '/repo//' at the join
+        // and answers null — never a rel with a leading hole.
+        self::assertSame('a.php', $this->relOf('/srv/repo', '/srv/repo//a.php'), 'leading double separator collapses onto the rooted rel');
+        self::assertSame('sub//deep/x.php', $this->relOf('/srv/repo', '/srv/repo/sub//deep/x.php'), 'interior doubles ride as data — byte-identity of the passing branch');
+        self::assertNull($this->relOf('/srv/repo/', '/srv/repo/a.php'), 'a trailing-separator root meets the guard, not a slice artifact');
+    }
+
     // ------------------------------------------------------------------ the cascade, dead
 
     public function testMismatchedMemberRoutesToHonestBucketNotUntrackedCascade(): void
