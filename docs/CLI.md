@@ -443,6 +443,38 @@ without deleting anything.
 | `--plain`                                  | off     | Force plain CLI output (no TUI, no ANSI colours). Useful when CI shells report `isatty()=true`.      |
 | `--watch`                                  | off     | Stay running and re-analyze on file changes via a poll-based `React\EventLoop` timer (1.5 s default poll). Combines with `--tui`. |
 
+#### Keyboard shortcuts
+
+The `--tui` dashboard binds exactly the keys below, read live from
+`PhpdupModel::handleKey()`. The table and the binding surface are kept in
+mechanical parity both ways by `tests/Unit/Tui/TuiKeymapDocsBeltTest.php`:
+an active binding with no row here, or a row here the model never binds,
+fails the test. (The one-line `h` overlay in the dashboard shows the same
+roster while it is open.)
+
+| Key        | Action                                                                                                  |
+|------------|---------------------------------------------------------------------------------------------------------|
+| `Up`       | Cycle focus to the previous stage pane (Scanning · Preprocessing · Clustering · Refactoring, wrapping)  |
+| `Down`     | Cycle focus to the next stage pane (wrapping)                                                           |
+| `Left`     | Detail pane: show the previous cluster (wrapping)                                                       |
+| `Right`    | Detail pane: show the next cluster (wrapping)                                                           |
+| `Enter`    | Open the cluster detail; on an open detail, toggle the expanded posture (always restarts at the first page) |
+| `Esc`      | Fold an expanded detail (back to its first page); on a folded detail, close it                          |
+| `PgUp`     | Expanded detail: step to the previous page                                                              |
+| `PgDn`     | Expanded detail: step to the next page                                                                  |
+| `Home`     | Expanded detail: jump to the first page                                                                 |
+| `End`      | Expanded detail: jump to the last page                                                                  |
+| `t`        | Cycle the cluster-list sort key (impact → members → block-size → lines → similarity → confidence → name; direction unchanged) |
+| `T`        | Flip the sort direction (ascending / descending)                                                        |
+| `h`        | Toggle the in-app help overlay                                                                          |
+| `q`        | Quit the dashboard                                                                                      |
+| `Ctrl+C`   | Quit the dashboard (same disposition as `q`)                                                            |
+| `Ctrl+Z`   | Suspend the dashboard to the background (SIGTSTP semantics; the shell's `fg` resumes it)                |
+
+The page keys (`PgUp`, `PgDn`, `Home`, `End`) act on an **expanded** detail
+only — while the detail is folded they are no-ops, as are the detail
+walking keys when no cluster is open.
+
 ### CI / Baseline
 
 The `--baseline` and `--baseline-out` flags implement an incremental CI gate
