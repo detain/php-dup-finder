@@ -1107,16 +1107,17 @@ final class PhpdupModel implements Model, ProgressListener
 
     /**
      * Detail region: the cluster head row plus the signature body, painted
-     * inside a hard budget of at most {@see self::$detailBudget}-many screen
-     * rows (once-S04, php-dup-finder-once-010 — the pane used to count as
-     * one frame row while an 8-parameter signature emitted 33 and tore the
-     * chrome below it). Overflow is never silently truncated: the collapsed
-     * posture shows the budget's head rows plus a "… +N rows · Enter expand"
-     * fold row; the expanded posture pages the body through the upstream
-     * {@see Paginator}'s slice arithmetic (gate-11's adoption arm, once-142's
-     * homesteading ruling — src/Cli/Pager itself is the $PAGER subprocess
-     * spawner and cannot window rows; once-S166 UP-04 settled its fate as
-     * retain-in-tree, so this pane builds on the widgets Paginator instead).
+     * inside the hard screen-row budget $maxRows handed down by
+     * {@see self::renderBody()} (once-S04, php-dup-finder-once-010 — the pane
+     * used to count as one frame row while an 8-parameter signature emitted
+     * 33 and tore the chrome below it). Overflow is never silently
+     * truncated: the collapsed posture shows the budget's head rows plus a
+     * "… +N rows · Enter expand" fold row; the expanded posture pages the
+     * body through the upstream {@see Paginator}'s slice arithmetic
+     * (gate-11's adoption arm, once-142's homesteading ruling — src/Cli/Pager
+     * is the $PAGER subprocess spawner and cannot window rows, so the pane
+     * builds on the widgets Paginator; the once-S166 Pager-consolidation
+     * dependency is noted in the impl report, not resolved here).
      */
     private function renderDetail(int $cols, int $maxRows): string
     {
@@ -1203,7 +1204,7 @@ final class PhpdupModel implements Model, ProgressListener
 
         // Expanded posture: a page of the body, windowed by the upstream
         // Paginator — slice bounds, page clamping and the "2/6" view are
-        // all ITS arithmetic, not a re-implemention (once-142 adopt law).
+        // all ITS arithmetic, not a re-implementation (once-142 adopt law).
         $pager = Paginator::new()
             ->withPerPage($bodyRows)
             ->withTotalItems($total)
