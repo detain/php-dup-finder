@@ -1792,6 +1792,249 @@ final class BlockAstLoaderTest extends TestCase
     }
 
     /**
+     * engine-S27 (engine-029 / PERF-OP-X01) equality harness: over a
+     * synthetic 3k-entry corpus, the derived (start,end) span map and
+     * the (kind, namespace, class[, name]) scope buckets must serve the
+     * SAME entries the removed per-query linear scans served, in the
+     * same NodeTraverser order. The reference is a verbatim
+     * re-implementation of the old loops over the flat per-file list
+     * (read once via reflection — pre-change, that list IS what every
+     * query scanned); the new path runs through the private methods
+     * production uses. Sampled named queries hit every distinct
+     * (kind, ns, class) shape; the structurally decisive spans — the
+     * compact same-line else-if pair (two If_ entries on one span, the
+     * engine-040 nesting law now riding the bucket order) and the
+     * one-line function (function and if entries sharing one span,
+     * split only by the kind arm) — are all covered explicitly, plus
+     * the taken-exclusion skip and the exhausted-bucket null the ledger
+     * law still owes at both shapes.
+     */
+    public function testDerivedMapsServeExactlyWhatTheLinearScansServedOverThreeThousandEntries(): void
+    {
+        $file   = $this->write('k3.php', self::threeKCorpus());
+        $loader = $this->loader();
+
+        // Force the one batched walk, then read the flat order authority.
+        $warm = $this->functionBlock($file, 'probe_0000');
+        $warm->unloadAst();
+        $loader->resolve($warm);
+        $indexProp = new \ReflectionProperty($loader, 'index');
+        $indexProp->setAccessible(true);
+        /** @var list<array{node: Node, kind: string, name: string|null, namespace: string|null, class: string|null, start: int, end: int}> $flat */
+        $flat = $indexProp->getValue($loader)[$file];
+        self::assertGreaterThanOrEqual(3000, count($flat), 'corpus must present at least 3k index entries');
+
+        $strictProp = new \ReflectionMethod($loader, 'findStrict');
+        $strictProp->setAccessible(true);
+        $scopeProp  = new \ReflectionMethod($loader, 'scopeCandidates');
+        $scopeProp->setAccessible(true);
+
+        // The removed linear scans, verbatim, against the flat list.
+        $strictRef = static function (Block $b, array $taken) use ($flat): ?Node {
+            foreach ($flat as $entry) {
+                if ($entry['start'] !== $b->range->start || $entry['end'] !== $b->range->end) {
+                    continue;
+                }
+                if ($entry['kind'] !== $b->kind) {
+                    continue;
+                }
+                if ($b->name !== null && $entry['name'] !== $b->name) {
+                    continue;
+                }
+                if (isset($taken[spl_object_id($entry['node'])])) {
+                    continue;
+                }
+                return $entry['node'];
+            }
+            return null;
+        };
+        $scopeRef = static function (Block $b) use ($flat): array {
+            $out = [];
+            foreach ($flat as $entry) {
+                if ($entry['kind'] !== $b->kind) {
+                    continue;
+                }
+                if ($entry['class'] !== $b->class) {
+                    continue;
+                }
+                if ($entry['namespace'] !== $b->namespace) {
+                    continue;
+                }
+                if ($b->name !== null && $entry['name'] !== $b->name) {
+                    continue;
+                }
+                $out[] = $entry;
+            }
+            return $out;
+        };
+        $proj = static fn (array $es): string => implode(';', array_map(
+            static fn (array $e): string => spl_object_id($e['node']) . '#' . $e['start'] . '-' . $e['end']
+                . '#' . $e['kind'] . '#' . ($e['name'] ?? '~'),
+            $es
+        ));
+        $node = static fn (?Node $n): string => $n === null ? 'null' : (string) spl_object_id($n);
+
+        /** @var array<int, list<int>> $spanHits for finding the collision spans */
+        $spanHits = [];
+        foreach ($flat as $i => $e) {
+            $spanHits[$e['start'] . ':' . $e['end']][] = $i;
+        }
+
+        // Query set 1: every flat entry as a same-shape block — but only
+        // the structurally decisive ones and a named-kind sample run the
+        // reference (keeps the harness at a few dozen full scans, never
+        // a quadratic one in CI).
+        $query = static function (array $e) use ($file): Block {
+            return new Block($file, new LineRange($e['start'], $e['end']), $e['kind'],
+                $e['namespace'], $e['class'], $e['name'], new Node\Stmt\Nop());
+        };
+        foreach ($flat as $i => $e) {
+            $collision = count($spanHits[$e['start'] . ':' . $e['end']]) > 1;
+            if (!$collision && $i % 150 !== 0) {
+                continue;
+            }
+            $b = $query($e);
+            self::assertSame($node($strictRef($b, [])), $node($strictProp->invoke($loader, $b, [])),
+                "strict equality at entry $i (kind {$e['kind']}, span {$e['start']}-{$e['end']}, name " . ($e['name'] ?? '~') . ')');
+            if ($e['name'] !== null) {
+                // nameless twin: the old scan skipped the name arm entirely;
+                // the family bucket must answer the same pool in the same order.
+                $anon = new Block($file, $b->range, $b->kind, $b->namespace, $b->class, null, new Node\Stmt\Nop());
+                self::assertSame($node($strictRef($anon, [])), $node($strictProp->invoke($loader, $anon, [])),
+                    "strict nameless twin at entry $i");
+            }
+        }
+
+        // Query set 2: scope equality over one representative of EVERY
+        // distinct (kind, ns, class) shape, named and family arms.
+        $shapes = [];
+        foreach ($flat as $i => $e) {
+            $key = $e['kind'] . '|' . ($e['namespace'] ?? '~') . '|' . ($e['class'] ?? '~');
+            $shapes[$key] ??= $i;
+        }
+        foreach ($shapes as $key => $i) {
+            $named  = $query($flat[$i]);
+            self::assertSame($proj($scopeRef($named)), $proj($scopeProp->invoke($loader, $named)),
+                "scope equality (named arm) over shape $key");
+            $anon = new Block($file, $named->range, $named->kind, $named->namespace, $named->class, null, new Node\Stmt\Nop());
+            self::assertSame($proj($scopeRef($anon)), $proj($scopeProp->invoke($loader, $anon)),
+                "scope equality (family arm) over shape $key");
+        }
+        $miss = new Block($file, new LineRange(1, 2), 'function', 'K3', null, 'probe_zzzz_absent', new Node\Stmt\Nop());
+        self::assertSame($proj($scopeRef($miss)), $proj($scopeProp->invoke($loader, $miss)),
+            'an absent name must serve the same empty pool');
+
+        // Query set 3: the engine-040 nesting law rides the bucket order —
+        // taken exclusion walks the SAME span bucket, first-untaken wins.
+        $duoKey = null;
+        foreach ($spanHits as $k => $idxs) {
+            $kinds = array_map(static fn (int $i): string => $flat[$i]['kind'], $idxs);
+            if (count($idxs) > 1 && count(array_unique($kinds)) === 1 && $kinds[0] === 'if') {
+                $duoKey = $k;
+                break;
+            }
+        }
+        self::assertNotNull($duoKey, 'the else-if line must present two same-kind same-span entries');
+        [$outerI, $innerI] = $spanHits[$duoKey];
+        $onOneLine = $query($flat[$outerI]); // nameless if on the chain's span
+        self::assertSame($node($strictRef($onOneLine, [])), $node($strictProp->invoke($loader, $onOneLine, [])),
+            'bucket order answers the outer node first, exactly like the old scan');
+        $takenOuter = [spl_object_id($flat[$outerI]['node']) => true];
+        self::assertSame($node($strictRef($onOneLine, $takenOuter)), $node($strictProp->invoke($loader, $onOneLine, $takenOuter)),
+            'with the outer claimed, the physically distinct inner node is served — not shadowed');
+        $takenBoth = $takenOuter + [spl_object_id($flat[$innerI]['node']) => true];
+        self::assertSame($node($strictRef($onOneLine, $takenBoth)), $node($strictProp->invoke($loader, $onOneLine, $takenBoth)),
+            'an exhausted bucket still answers null (the loud-refusal backstop is unchanged)');
+        // Same-span DIFFERENT-kind collision: the one-line function's span
+        // hosts a function entry AND its inner if entry on one [L,L].
+        $mixedKey = null;
+        foreach ($spanHits as $k => $idxs) {
+            $kinds = array_map(static fn (int $i): string => $flat[$i]['kind'], $idxs);
+            if (count($idxs) > 1 && count(array_unique($kinds)) > 1) {
+                $mixedKey = $k;
+                break;
+            }
+        }
+        self::assertNotNull($mixedKey, 'the one-line function must share its span with its if');
+        [$mixA, $mixB] = $spanHits[$mixedKey];
+        foreach ([$mixA, $mixB] as $mixI) {
+            $b = $query($flat[$mixI]);
+            self::assertSame($node($strictRef($b, [])), $node($strictProp->invoke($loader, $b, [])),
+                "kind filter splits the mixed bucket at position $mixI");
+        }
+
+        // Production path at scale: a sampled sweep of unloaded blocks
+        // resolves through the very findStrict the map now backs, while
+        // the whole corpus still rides ONE walk.
+        $served = [];
+        foreach ($flat as $i => $e) {
+            if ($i % 251 !== 0) {
+                continue;
+            }
+            $b = $query($e);
+            $b->unloadAst();
+            $node_ = $loader->resolve($b);
+            self::assertNotNull($node_);
+            self::assertSame($e['node'], $node_, "resolve sample at entry $i lands on the indexed node");
+            self::assertSame([$e['start'], $e['end']], [$b->range->start, $b->range->end]);
+            $served[] = $node_;
+        }
+        self::assertSame(1, $loader->rebaseStats()['walks'],
+            'thousands of entries and a sampled resolve sweep — still one whole-file walk');
+    }
+
+    /**
+     * engine-S27 code shape (acceptance 2): the map-backed lookups must
+     * STAY map-backed. Slicing the methods out of the class source with
+     * reflection: neither findStrict nor scopeCandidates may iterate
+     * `indexFor`'s full list per call anymore, the three derived maps
+     * must be minted in the single writer (indexFor), and the maps'
+     * docblocks must carry the finding token and cite the repo's
+     * documented-by-design posture line for unbounded run-scoped memos
+     * (the HtmlReporter "accepted cost by design" sentence — the plan
+     * body requires the citation in this same step).
+     */
+    public function testLookupMapsReplaceThePerQueryListScansInShape(): void
+    {
+        $rc  = new \ReflectionClass(BlockAstLoader::class);
+        $src = (string) file_get_contents((string) $rc->getFileName());
+        $body = static function (string $method) use ($rc, $src): string {
+            $m = $rc->getMethod($method);
+            return implode("\n", array_slice(
+                explode("\n", $src),
+                $m->getStartLine() - 1,
+                $m->getEndLine() - $m->getStartLine() + 1
+            ));
+        };
+        $strict = $body('findStrict');
+        $scope  = $body('scopeCandidates');
+        self::assertStringNotContainsString('foreach ($this->indexFor(', $strict,
+            'the per-query full-list scan must be gone from findStrict');
+        self::assertStringNotContainsString('foreach ($this->indexFor(', $scope,
+            'the per-query full-list scan must be gone from scopeCandidates');
+        self::assertStringContainsString('$this->strictBySpan[', $strict, 'findStrict consults the span map');
+        self::assertStringContainsString('$this->scopeAnyName[', $scope, 'scopeCandidates consults the family bucket');
+        self::assertStringContainsString('$this->scopeFull[', $scope, 'scopeCandidates consults the full-key bucket');
+        $indexFor = $body('indexFor');
+        foreach (['strictBySpan', 'scopeAnyName', 'scopeFull'] as $map) {
+            self::assertMatchesRegularExpression('/\$this->' . $map . '\[\$file\]\s*=/', $indexFor,
+                "$map is minted by the single writer after the batched walk");
+        }
+        self::assertStringContainsString('PERF-OP-X01', $strict);
+        self::assertStringContainsString('PERF-OP-X01', $scope);
+        $docs = '';
+        foreach (['strictBySpan', 'scopeAnyName', 'scopeFull'] as $prop) {
+            $p = $rc->getProperty($prop);
+            $p->setAccessible(true);
+            $docs .= (string) $p->getDocComment();
+            self::assertSame([], $p->getValue($this->loader()), "$prop starts empty until a walk mints it");
+        }
+        self::assertStringContainsString('HtmlReporter.php:117-119', $docs,
+            'the memo-growth posture cites the documented-by-design authority');
+        self::assertStringContainsString('accepted cost by design', $docs);
+    }
+
+    /**
      * once-S87 (DET-04/DET-07 scan half): the dedupe mechanics themselves,
      * pinned at the stage boundary with the census warnings they owe.
      *  - exact-duplicate roots (same disk path, any spelling) collapse
@@ -2772,6 +3015,32 @@ final class BlockAstLoaderTest extends TestCase
                 }
             }
             PHP;
+    }
+
+    /**
+     * Synthetic 3k-entry corpus for the engine-S27 equality harness:
+     * 1500 probe functions each carrying one multi-line if (3000 plain
+     * entries), one named class with one method (2 more), a compact
+     * if/else-if one-liner INSIDE the method whose TWO If_ nodes share
+     * one span (the engine-040 nesting shape, entries 3-4), and a
+     * one-line function that shares its [L,L] span with its own if
+     * (the same-span different-kind collision, entries 5-6). 3006
+     * servable entries in walk order.
+     */
+    private static function threeKCorpus(): string
+    {
+        $src  = "<?php\n\nnamespace K3;\n\nclass Nest\n{\n    public function gate(int \$x): int\n    {\n";
+        $src .= "        if (\$x > 1) { \$x += 1; } else if (\$x > 2) { \$x = min(\$x, 2); } else { \$x += 3; };\n";
+        $src .= "        return \$x;\n    }\n}\n\n";
+        $src .= "function short_b(int \$x): int { if (\$x > 0) { return 1; } else { return 2; } }\n\n";
+        for ($i = 0; $i < 1500; $i++) {
+            $src .= sprintf(
+                "function probe_%04d(int \$x): int\n{\n    if (\$x > %d) {\n        return 1;\n    }\n    return 0;\n}\n\n",
+                $i,
+                $i
+            );
+        }
+        return $src;
     }
 
     /**

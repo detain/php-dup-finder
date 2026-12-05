@@ -37,6 +37,20 @@ use Phpdup\Util\LineRange;
  * process's own scan (engine-031/output-015 leg A: the walk count is
  * bounded by the number of distinct files, never by the block count).
  *
+ * engine-S27 (engine-029 / PERF-OP-X01): directly after that batched
+ * walk the entries are minted into per-file lookup maps — a
+ * (start,end)-keyed span index for the strict triple and
+ * (kind, namespace, class[, name]) scope buckets for the re-anchor
+ * pool — so every query is a keyed hit instead of a scan over the
+ * whole per-file entry list. The buckets hold POSITIONS into the flat
+ * list in NodeTraverser order, so every served node, every pool, and
+ * every first-hit is decision-identical to the removed linear scans;
+ * only the cost shape changed. The maps are unbounded per-process memo
+ * growth — the same documented-by-design posture the walk memo and the
+ * candidate-hash memo already carry (see {@see $strictBySpan}, citing
+ * the HtmlReporter memo-growth law, the repo's authority sentence for
+ * run-scoped memos).
+ *
  * A range replayed from the cluster cache is only an ADVISORY hint:
  * content-preserving edits (comment or blank-line shifts) leave the
  * structuralHash — and therefore the corpus cache token — untouched, so
@@ -146,11 +160,66 @@ final class BlockAstLoader
      * cached stmt tree — the same node objects the old per-call
      * visitors yielded, never a copy: pooled leaves (engine-S04) keep
      * their exact aliasing, the index only READS kind/scope/span
-     * metadata off them.
+     * metadata off them. Since engine-S27 this flat list is also the
+     * single order authority the per-file lookup maps below index
+     * INTO — minting and querying never reorder it, and a file's
+     * entry list is frozen the moment its walk completes.
      *
      * @var array<string, list<array{node: Node, kind: string, name: string|null, namespace: string|null, class: string|null, start: int, end: int}>>
      */
     private array $index = [];
+
+    /**
+     * Per-file span index (engine-S27 / engine-029 / PERF-OP-X01):
+     * `start:end` → positions into {@see $index}, appended in walk
+     * order, so findStrict answers from the one bucket the exact triple
+     * can live in instead of scanning every entry of the file per
+     * query. Entries sharing a span are exactly the nested same-line
+     * shapes engine-040 (half A) keeps servable (the compact
+     * `if … } else if …` chain, a one-line function wrapping its
+     * body); a bucket's order is the old visitor order, so its FIRST
+     * untaken hit is still the outer node — the span map changes cost,
+     * never the claim law.
+     *
+     * Unbounded per-process memo growth by design: the posture
+     * HtmlReporter.php:117-119 records for run-scoped memos — "A Report
+     * is a terminal render artifact (one pass over frozen inputs), so
+     * unbounded memo growth within a run is the accepted cost by design"
+     * — which here reads one-per-process: loaders are per-process and
+     * their memos ({@see $index},
+     * {@see $candidateHashes}, these maps) die with them. Buckets hold
+     * ints, not entry copies, so minting adds O(entries) slots per
+     * file, never a second entry list.
+     *
+     * @var array<string, array<string, list<int>>>
+     */
+    private array $strictBySpan = [];
+
+    /**
+     * Per-file scope buckets (engine-S27 / engine-029 / PERF-OP-X01):
+     * the family key `kind|namespace|class` → positions of EVERY entry
+     * of that family (name unconstrained), and the full key
+     * `kind|namespace|class|name` → positions of that exact family
+     * member — both in walk order. scopeCandidates serves a block WITH
+     * a declared name from the full-key bucket and a nameless
+     * control/closure block from the family bucket: the two arms of
+     * the old per-query `$block->name !== null && …` filter, minted
+     * once per file instead of evaluated against every entry on every
+     * call. Storage and query keys run through the same
+     * {@see scopeFamilyKey()}, symmetry by construction. Same
+     * by-design memo posture as {@see $strictBySpan}.
+     *
+     * @var array<string, array<string, list<int>>>
+     */
+    private array $scopeAnyName = [];
+
+    /**
+     * Full (kind, namespace, class, name) scope buckets — see
+     * {@see $scopeAnyName} for the family-key sibling and the law.
+     *
+     * @var array<string, array<string, list<int>>>
+     */
+    private array $scopeFull = [];
 
     /**
      * spl_object_id candidate hash memo (engine-031 / output-015 /
@@ -530,12 +599,15 @@ final class BlockAstLoader
      * on one exact range, and pre-order answers with the outer first,
      * exactly like the old whole-file visitor did.
      *
-     * Answered from the per-file batched index in NodeTraverser order,
-     * so the FIRST hit of the ordered scan is exactly the node the old
+     * Answered from the per-file batched index (since engine-S27 via
+     * its (start,end) span bucket) in NodeTraverser order, so the
+     * FIRST hit of the ordered scan is exactly the node the old
      * whole-file visitor would have landed on, and the lookup returns
-     * on it — decisive at the match site, zero post-match visiting.
-     * The strict triple carries no scope law (identity is the span
-     * itself), so scope is not filtered here — unchanged semantics.
+     * on it — decisive at the match site, zero post-match visiting,
+     * and since engine-S27 zero scanning of entries whose span cannot
+     * match at all. The strict triple carries no scope law (identity
+     * is the span itself), so scope is not filtered here — unchanged
+     * semantics.
      *
      * @param array<int, true>    $taken      claimed-node object-id set
      * @param array{int,int}|null $forceRange
@@ -544,10 +616,14 @@ final class BlockAstLoader
     {
         $wantStart = $forceRange[0] ?? $block->range->start;
         $wantEnd   = $forceRange[1] ?? $block->range->end;
-        foreach ($this->indexFor($block->file) as $entry) {
-            if ($entry['start'] !== $wantStart || $entry['end'] !== $wantEnd) {
-                continue;
-            }
+        // engine-S27 (PERF-OP-X01): consult the (start,end)-keyed
+        // bucket. Entries outside it failed the span arms of the strict
+        // triple anyway — scanning them per query was the O(B×E) cost
+        // the finding named. indexFor() keeps its side: it MINTS the
+        // memo and the maps on the file's first lookup.
+        $this->indexFor($block->file);
+        foreach ($this->strictBySpan[$block->file][$wantStart . ':' . $wantEnd] ?? [] as $i) {
+            $entry = $this->index[$block->file][$i];
             if ($entry['kind'] !== $block->kind) {
                 continue;
             }
@@ -1293,30 +1369,45 @@ final class BlockAstLoader
     /**
      * Index entries of the block's (kind, scope, name) family in file
      * traversal order — the shared collection law the old dedicated
-     * findReanchored/liveCandidateNodes visitors enforced, now answered
-     * from the memo instead of a per-call walk.
+     * findReanchored/liveCandidateNodes visitors enforced, answered
+     * from the memo. Since engine-S27 (PERF-OP-X01) the answer is a
+     * single keyed bucket hit — the full (kind, namespace, class,
+     * name) bucket when the block carries a declared name, the
+     * (kind, namespace, class) family bucket when it does not (the
+     * exact shape of the old `$block->name !== null && …` filter arm,
+     * with no name condition to apply) — never a per-call walk of the
+     * file's whole entry list. Both buckets were minted in walk order,
+     * so the pool's sequence is bit-identical to the old scan's.
      *
      * @return list<array{node: Node, kind: string, name: string|null, namespace: string|null, class: string|null, start: int, end: int}>
      */
     private function scopeCandidates(Block $block): array
     {
+        // engine-S27 (PERF-OP-X01): mint on demand (first lookup of the
+        // file pays the one batched walk), then serve from the keyed bucket.
+        $this->indexFor($block->file);
+        $family = self::scopeFamilyKey($block->kind, $block->namespace, $block->class);
+        $bucket = $block->name === null
+            ? $this->scopeAnyName[$block->file][$family] ?? []
+            : $this->scopeFull[$block->file][$family . "\x1f" . $block->name] ?? [];
         $out = [];
-        foreach ($this->indexFor($block->file) as $entry) {
-            if ($entry['kind'] !== $block->kind) {
-                continue;
-            }
-            if ($entry['class'] !== $block->class) {
-                continue;
-            }
-            if ($entry['namespace'] !== $block->namespace) {
-                continue;
-            }
-            if ($block->name !== null && $entry['name'] !== $block->name) {
-                continue;
-            }
-            $out[] = $entry;
+        foreach ($bucket as $i) {
+            $out[] = $this->index[$block->file][$i];
         }
         return $out;
+    }
+
+    /**
+     * Family key for the scope buckets: the '*' sentinel stands for a
+     * null namespace/class exactly like groupKey() does (a declared
+     * name can never BE '*', so the sentinel keeps null and the literal
+     * apart on both the storage and the query side), and entries
+     * minted into the buckets run through this same function — query
+     * and storage keys are symmetric by construction.
+     */
+    private static function scopeFamilyKey(string $kind, ?string $namespace, ?string $class): string
+    {
+        return $kind . "\x1f" . ($namespace ?? '*') . "\x1f" . ($class ?? '*');
     }
 
     /**
@@ -1328,6 +1419,11 @@ final class BlockAstLoader
      * anonymous sentinel ('<anonymous>', BlockExtractor.php:101 — a
      * divergent sentinel silently drops every anonymous-class member,
      * the self-scan warm replay caught this), leaveNode unwinds.
+     *
+     * This method is the SINGLE writer of the flat list and of the
+     * engine-S27 lookup maps derived from it: one walk, one mint, then
+     * both are immutable-at-use ({@see $strictBySpan},
+     * {@see $scopeAnyName}, {@see $scopeFull}).
      *
      * @return list<array{node: Node, kind: string, name: string|null, namespace: string|null, class: string|null, start: int, end: int}>
      */
@@ -1420,8 +1516,28 @@ final class BlockAstLoader
         };
         $traverser->addVisitor($visitor);
         $traverser->traverse($stmts);
-        $this->index[$file] = $visitor->entries;
-        return $this->index[$file];
+        $entries = $visitor->entries;
+        $this->index[$file] = $entries;
+
+        // engine-S27 (engine-029 / PERF-OP-X01): mint the per-file
+        // lookup maps directly after the batched walk — one pass over
+        // the fresh entries appending POSITIONS in walk order, so every
+        // later strict/scope query is a keyed hit. From here the flat
+        // list and its maps are immutable-at-use for the rest of the
+        // process's life over this file.
+        $bySpan  = [];
+        $anyName = [];
+        $full    = [];
+        foreach ($entries as $i => $entry) {
+            $bySpan[$entry['start'] . ':' . $entry['end']][] = $i;
+            $family = self::scopeFamilyKey($entry['kind'], $entry['namespace'], $entry['class']);
+            $anyName[$family][] = $i;
+            $full[$family . "\x1f" . ($entry['name'] ?? '*')][] = $i;
+        }
+        $this->strictBySpan[$file] = $bySpan;
+        $this->scopeAnyName[$file] = $anyName;
+        $this->scopeFull[$file]    = $full;
+        return $entries;
     }
 
     /**
