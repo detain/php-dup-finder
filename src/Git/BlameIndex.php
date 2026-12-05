@@ -89,6 +89,23 @@ use Phpdup\Util\ControlText;
  * kept from the plan: land before roster-S41, whose narrower -L output
  * makes the cascade's per-line tax measurable.
  *
+ * roster-S40 (fixes roster-053) — span queries pay O(log runs + span),
+ * not O(runs): {@see lastTouch()} and {@see commitsInRange()} binary-seek
+ * the FIRST run that can reach the span start (one search per query),
+ * then walk the covered tail with the historic guards verbatim, so both
+ * paths answer byte-identically. The seek consumes a lazily-minted
+ * sortedness proof ({@see binarySearchSafe()}) — the same strictly
+ * ascending-and-disjoint predicate the HistoryCache::loadBlame replay
+ * fence applies on the cache door. This is DETECT-AND-DEGRADE, not
+ * normalize-and-refuse: the gate cannot live at the construction doors
+ * because parse() provably ACCEPTS an out-of-order synthetic stream
+ * (the S39 corpus 'multi-run' case parses to overlapping starts and its
+ * accept digest is frozen), HistoryCache's fence already refuses hostile
+ * replays, and silently re-sorting would launder a hostile map past both
+ * — so a proven-ordered index (every real git stream, every cache load)
+ * takes the logarithmic seek, and a pathologically synthetic one keeps
+ * the historic linear scan, answers unchanged.
+ *
  * @property-read array<int, string|null> $lineSha roster-S38 BC window —
  *             the pre-run per-line map, expanded on access (see __get).
  */
@@ -120,6 +137,17 @@ final class BlameIndex
         public readonly array $previousPaths,
     ) {
     }
+
+    /**
+     * roster-S40: the lazily-minted sortedness proof consumed by the span
+     * seek — null until the first span query scans the run list once.
+     * Lazy by DESIGN: an index that never answers a span query (a parsed
+     * file no member span touches, a store-only memo) pays nothing, and
+     * the one-pass proof is amortized across every query an index does
+     * answer. Malformed entries cannot crash either minting site because
+     * the scan guards on entry shape, not by trusting it.
+     */
+    private ?bool $binarySearchSafe = null;
 
     /**
      * Rebuild an index from cached parts (HistoryCache hit path).
@@ -407,21 +435,92 @@ final class BlameIndex
     }
 
     /**
+     * roster-S40: the one-time sortedness proof over the run list. The
+     * predicate is exactly the replay fence's law (HistoryCache::loadBlame
+     * refuses anything else on the cache door): every start sits strictly
+     * after the previous run's last line, so starts AND ends ascend and
+     * runs are disjoint — the precondition the binary seek below consumes.
+     * Malformed entries (non-array, non-int start/count) prove nothing and
+     * keep the historic scan, which is where such a map answers today.
+     */
+    private function binarySearchSafe(): bool
+    {
+        if ($this->binarySearchSafe === null) {
+            $safe        = true;
+            $previousEnd = null;
+            foreach ($this->runs as $run) {
+                if (
+                    !is_array($run)
+                    || !isset($run['start'], $run['count'])
+                    || !is_int($run['start'])
+                    || !is_int($run['count'])
+                ) {
+                    $safe = false;
+                    break;
+                }
+                if ($previousEnd !== null && $run['start'] <= $previousEnd) {
+                    $safe = false;
+                    break;
+                }
+                $previousEnd = $run['start'] + $run['count'] - 1;
+            }
+            $this->binarySearchSafe = $safe;
+        }
+        return $this->binarySearchSafe;
+    }
+
+    /**
+     * roster-S40: binary-seek the index of the FIRST run that can reach
+     * line $spanStart (sound only under {@see binarySearchSafe()}): the
+     * last run whose start is at or before the line answers if its own
+     * last line reaches it, otherwise its successor is the first candidate.
+     * Runs before the returned index are provably out of reach of the
+     * span, and every walk still applies the historic per-run guards.
+     */
+    private function firstIntersectingRun(int $spanStart): int
+    {
+        $runs = $this->runs;
+        $lo   = 0;
+        $hi   = count($runs) - 1;
+        $t    = -1; // last index with a start at or before $spanStart
+        while ($lo <= $hi) {
+            $mid = $lo + intdiv($hi - $lo, 2);
+            if ($runs[$mid]['start'] <= $spanStart) {
+                $t  = $mid;
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid - 1;
+            }
+        }
+        if ($t >= 0 && $runs[$t]['start'] + $runs[$t]['count'] - 1 >= $spanStart) {
+            return $t;
+        }
+        return $t + 1;
+    }
+
+    /**
      * Latest committed touch of the inclusive line span, or null when no
      * committed line answers (all-uncommitted span, or a span outside the
      * blamed file — both are honest unknowns).
      *
-     * The scan walks RUNS (ascending, disjoint — the order law): a span
-     * straddling a run boundary reads the same commits the per-line walk
-     * read, in the same order, so the first-wins tie law is preserved
-     * byte-for-byte.
+     * roster-S40: on a proven-ordered index the walk SEEKS its first
+     * intersecting run via {@see firstIntersectingRun()} and stops at the
+     * historic `start > end` break; the guards below are the pre-search
+     * body verbatim, so a straddling span reads the same commits the
+     * per-line walk read, in the same order, and the first-wins tie law
+     * is preserved byte-for-byte. Null-sha runs answer as they did:
+     * skipped, contributing no date.
      *
      * @return array{sha: string, time: int, msg: string}|null
      */
     public function lastTouch(int $start, int $end): ?array
     {
+        $runs = $this->runs;
         $best = null;
-        foreach ($this->runs as $run) {
+        $i    = $this->binarySearchSafe() ? $this->firstIntersectingRun($start) : 0;
+        $stop = count($runs);
+        for (; $i < $stop; $i++) {
+            $run = $runs[$i];
             if ($run['start'] > $end) {
                 break; // ascending starts: the span is behind us
             }
@@ -442,12 +541,20 @@ final class BlameIndex
     /**
      * Every committed sha whose lines fall in the inclusive span.
      *
+     * roster-S40: seeked walk, same slice of runs the historic scan
+     * visited on an ordered index; the sorted answer list is untouched
+     * arithmetic (the set rides array_keys + sort exactly as before).
+     *
      * @return list<string>
      */
     public function commitsInRange(int $start, int $end): array
     {
-        $set = [];
-        foreach ($this->runs as $run) {
+        $runs = $this->runs;
+        $set  = [];
+        $i    = $this->binarySearchSafe() ? $this->firstIntersectingRun($start) : 0;
+        $stop = count($runs);
+        for (; $i < $stop; $i++) {
+            $run = $runs[$i];
             if ($run['start'] > $end) {
                 break; // ascending starts: the span is behind us
             }
