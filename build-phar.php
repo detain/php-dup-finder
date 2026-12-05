@@ -57,11 +57,11 @@ declare(strict_types=1);
  *     the artifact instead of being silently stripped
  *   - editorconfig / styleci / scrutinizer config noise
  *
- * and excludes the zero-consumer src tier listed in PHAR_EXCLUDED_SRC
- * (once-S48: LshIndex/MinHashSignature/BloomCandidateIndex/ExternalSort +
- * FuzzCorpusGenerator — census-enforced; see OWNER_GATES #2 posture there
- * for why the future `--lsh-tier` flag ships inert while the exclusion
- * stands, and why the build refuses once it is wired).
+ * and excludes the residual zero-consumer src tier listed in
+ * PHAR_EXCLUDED_SRC (once-S48: ExternalSort + FuzzCorpusGenerator —
+ * census-enforced; the LSH half of the original roster was lifted at
+ * once-S107 once once-S163 wired `--lsh-tier`, per the OWNER_GATES #2
+ * posture recorded on the constant).
  *
  * To enable phar writes, set `phar.readonly=0` in php.ini, or pass
  * `-d phar.readonly=0` on the command line.
@@ -73,32 +73,37 @@ const DIST_INFO = 'dist-info.json';
 
 /**
  * Zero-consumer src tier excluded from the artifact (once-S48 /
- * php-dup-finder-once-115): the LSH scaling tier (LshIndex, plus its
- * MinHashSignature dependency — imported at LshIndex.php:7 but living
- * under src/Fingerprint/) with BloomCandidateIndex and ExternalSort,
- * plus the retired-from-corpus-duty FuzzCorpusGenerator. Nothing
- * outside the tier itself references them in code (grep-proven at the
- * step across src/, bin/, bench/); they stay in the checkout for their
- * unit tests, but packing them into every distributed artifact ships
- * dead weight.
+ * php-dup-finder-once-115), narrowed by once-S107.
  *
- * OWNER_GATES #2 posture (ruling b — once-S163 wires the LSH tier behind
- * a `--lsh-tier` opt-in): while this exclusion stands, the flag ships
- * INERT in the phar — in the checkout the tier exists and the flag
- * works; in the artifact the wired code would demand classes that are
- * not packed. That split is never allowed to go silent: the builder
- * re-proves the zero-consumer fact on EVERY build via
- * excludedTierConsumerScan() below and REFUSES the artifact the moment
- * any other src file references the tier in code. A wired `--lsh-tier`
- * must ship its tier — lifting the exclusion (dropping the paths from
- * this list) is the deliberate, loud act that arms the flag in the
+ * The original roster was five entries: the LSH scaling tier
+ * (LshIndex, plus its MinHashSignature dependency and
+ * BloomCandidateIndex) and the retired-from-corpus-duty
+ * FuzzCorpusGenerator. Nothing outside the tier itself referenced them
+ * in code (grep-proven at the step across src/, bin/, bench/); they
+ * stayed in the checkout for their unit tests, and packing them into
+ * every distributed artifact shipped dead weight.
+ *
+ * once-S163 (the `--lsh-tier` wiring of OWNER_GATES #2 ruling b)
+ * changed the LSH half of that premise: src/Clustering/Clusterer.php
+ * and src/Cli/Command.php now reference the LshIndex /
+ * BloomCandidateIndex / MinHashSignature classes in CODE, so the
+ * builder's own census refuses an artifact that ships the wired tier
+ * excluded — a `phpdup.phar --lsh-tier` whose classes are missing at
+ * phar:// time is exactly the silent split the census exists to
+ * prevent. once-S163's impl report explicitly routed the lift to "a
+ * following lane over build-phar.php"; once-S107 is that lane, and
+ * dropping MinHashSignature/LshIndex/BloomCandidateIndex from this
+ * roster IS the deliberate, loud act that arms the flag in the
  * artifact.
+ *
+ * The remaining two entries keep once-S48's posture: still zero
+ * consumers in the shipped surface (the census re-proves it on EVERY
+ * build via excludedTierConsumerScan() below and REFUSES the artifact
+ * the moment either gains one), still living in the checkout for their
+ * unit tests.
  */
 const PHAR_EXCLUDED_SRC = [
-    'src/Fingerprint/MinHashSignature.php',
-    'src/Index/BloomCandidateIndex.php',
     'src/Index/ExternalSort.php',
-    'src/Index/LshIndex.php',
     'src/Testing/FuzzCorpusGenerator.php',
 ];
 
@@ -154,7 +159,7 @@ if ($foundDev !== []) {
     }
     fwrite(STDERR, "  Re-run `composer install --no-dev --optimize-autoloader` for a slim phar.\n");
     fwrite(STDERR, "  Building anyway with dev deps will produce a phar several-fold over the lean baseline.\n");
-    fwrite(STDERR, "  Expect a multi-minute vendor walk; one progress line prints per package.\n\n");
+    fwrite(STDERR, "  One progress line prints per vendor package; the walk is single-pass streaming (once-S107).\n\n");
 }
 
 // ----------------------------------------------------------------------
@@ -322,8 +327,63 @@ if (str_contains($stub, '{{')) {
 }
 
 // ----------------------------------------------------------------------
-// 6. Create the phar
+// 6. Assemble the phar — streaming, single-sign (once-S107)
 // ----------------------------------------------------------------------
+// once-S107 (php-dup-finder-once-229): assembly used to loop
+// Phar::addFile() entry by entry. Even between startBuffering() and
+// stopBuffering(), EVERY addFile re-hashes the archive that has grown so
+// far, so the old build was O(n²) — measured on this host: 2000 synthetic
+// entries took 205s via addFile (per-batch cost climbing linearly with n)
+// against 1.8s for 4000 entries via buildFromIterator (cost climbing with
+// n). The vendor+src walk of a real tree extrapolated to tens of minutes
+// (the finding's QA-04 leg ran >35 min to no completion), which is why
+// every artifact smoke before this step could only ever exercise
+// truncated mini-builds. buildFromIterator() admits the whole file list in
+// one streaming pass and the archive is signed ONCE at stopBuffering(); a
+// cold build lands in minutes and the full-build smoke is now an
+// honest unit leg (PharArtifactSmokeTest).
+//
+// Entry equivalence was measured, not assumed: for the same source files
+// the per-entry name/size/content dumps of the addFile loop and of
+// buildFromIterator are identical (the extension routes both through the
+// same add-entry path; the difference is purely how often the growing
+// archive gets re-processed). The generators below preserve the old walk
+// order (vendor DFS, src DFS, then the discrete legs), the XP-09
+// separator fold, the once-S98 per-package progress lines, the
+// PHAR_EXCLUDED_SRC census, every refusal message verbatim, and the
+// build-summary counters.
+//
+// Ordering note (once-S107): the tier census, profiles and root-LICENSE
+// guards (6-pre) now run BEFORE the output file is unlinked and the
+// archive is created — the same fail-loud refusals, raised one stage
+// earlier, so a broken input tree can no longer destroy the previous
+// artifact first.
+
+// 6-pre. Fail-loud guards, raised before any archive byte is spent:
+//   - PHAR_EXCLUDED_SRC zero-consumer census (the old 6b check)
+//   - profiles/*.json existence (the old 6f check)
+//   - root LICENSE existence (the old 6g check)
+// Same messages, same exit codes, moved upstream of the unlink below —
+// this reordering is disclosed in the once-S107 impl report.
+$tierRefusals = excludedTierConsumerScan();
+if ($tierRefusals !== []) {
+    fwrite(STDERR, "build-phar: the PHAR_EXCLUDED_SRC tier is no longer zero-consumer — refusing to ship it excluded:\n");
+    foreach ($tierRefusals as $refusal) {
+        fwrite(STDERR, "  - {$refusal}\n");
+    }
+    fwrite(STDERR, "  A wired tier (e.g. --lsh-tier, once-S163 / OWNER_GATES #2) must ship in the artifact: drop the file(s) above from PHAR_EXCLUDED_SRC in build-phar.php and rebuild.\n");
+    exit(1);
+}
+$profileFiles = glob(__DIR__ . '/profiles/*.json') ?: [];
+if ($profileFiles === []) {
+    fwrite(STDERR, "build-phar: profiles/*.json not found — shipping the init command without its data would make `phpdup.phar init` dead on arrival\n");
+    exit(1);
+}
+if (!is_file(__DIR__ . '/LICENSE')) {
+    fwrite(STDERR, "build-phar: root LICENSE not found — a redistributable artifact must carry its own license text (php-dup-finder-once-209)\n");
+    exit(1);
+}
+
 if (file_exists($outPath)) {
     unlink($outPath);
 }
@@ -331,7 +391,8 @@ $phar = new \Phar($outPath, 0, basename($outPath));
 $phar->setSignatureAlgorithm(\Phar::SHA256);
 $phar->startBuffering();
 
-// Counters for the build summary.
+// Counters for the build summary. The generators below fill them while
+// buildFromIterator() pulls entries; $counters is bound by reference.
 $counters = [
     'vendor_added'    => 0,
     'vendor_skipped'  => 0,
@@ -342,103 +403,104 @@ $counters = [
     'bytes_skipped'   => 0,
 ];
 
-// 6a. Add vendor/ — filtering out test/docs/CI cruft.
-// once-S98 (php-dup-finder-once-123, QA-L4): a dev-vendor walk is the
-// long pole of a cold build — previously minutes of total silence. The
-// loop now prints one progress line per package boundary on STDERR and
-// the summary carries the measured walk time. DFS traversal keeps each
-// package directory's subtree contiguous; an exotic split layout may
-// print the same package twice, but the running totals stay honest.
-$baseVendor = __DIR__ . '/vendor';
-$walkStart  = \microtime(true);
-$pkgNow     = null;
-$pkgAdded   = 0;
-$pkgSkipped = 0;
-$iterator = new \RecursiveIteratorIterator(
-    new \RecursiveDirectoryIterator($baseVendor, \FilesystemIterator::SKIP_DOTS),
-    \RecursiveIteratorIterator::LEAVES_ONLY,
-);
-
-/** @var \SplFileInfo $file */
-foreach ($iterator as $file) {
-    if ($file->isDir()) {
-        continue;
-    }
-    // XP-09 (php-dup-finder-once-127, once-S102): getSubPathName() joins
-    // with the OS-native separator, so a Windows-built phar would mint
-    // entry keys like `vendor\pkg\file.php` — literal backslash names the
-    // composer PSR-4 map inside the phar cannot resolve. The published
-    // artifact is safe (release.yml builds on ubuntu-latest, and the
-    // once-S56 artifact-smoke job execs that same Linux build); this is
-    // the belt for users who follow the README and build on Windows. On
-    // POSIX DIRECTORY_SEPARATOR === '/' and the fold is a byte no-op.
-    $localPath = 'vendor/' . str_replace(\DIRECTORY_SEPARATOR, '/', $iterator->getSubPathName());
-
-    $seg = \explode('/', $localPath);
-    $pkg = isset($seg[2]) ? $seg[1] . '/' . $seg[2] : '(vendor root files)';
-    if ($pkg !== $pkgNow) {
-        if ($pkgNow !== null) {
-            \fwrite(STDERR, \sprintf("build-phar:   vendor %-28s added=%-4d skipped=%-4d  (totals %d/%d)\n", $pkgNow, $pkgAdded, $pkgSkipped, $counters['vendor_added'], $counters['vendor_skipped']));
+// 6a. Stream vendor/ — filtering out test/docs/CI cruft, walking the tree
+// exactly once (the generator IS the old foreach loop; buildFromIterator
+// just consumes it without re-processing the growing archive).
+// once-S98 (php-dup-finder-once-123, QA-L4): the walk prints one progress
+// line per package boundary on STDERR and the summary carries the
+// measured walk time — the feature that made the pre-once-S107 stall
+// legible. DFS traversal keeps each package directory's subtree
+// contiguous; an exotic split layout may print the same package twice,
+// but the running totals stay honest.
+$vendorEntries = (static function () use (&$counters): \Generator {
+    $baseVendor = __DIR__ . '/vendor';
+    $iterator = new \RecursiveIteratorIterator(
+        new \RecursiveDirectoryIterator($baseVendor, \FilesystemIterator::SKIP_DOTS),
+        \RecursiveIteratorIterator::LEAVES_ONLY,
+    );
+    $pkgNow     = null;
+    $pkgAdded   = 0;
+    $pkgSkipped = 0;
+    /** @var \SplFileInfo $file */
+    foreach ($iterator as $file) {
+        if ($file->isDir()) {
+            continue;
         }
-        $pkgNow     = $pkg;
-        $pkgAdded   = 0;
-        $pkgSkipped = 0;
+        // XP-09 (php-dup-finder-once-127, once-S102): getSubPathName() joins
+        // with the OS-native separator, so a Windows-built phar would mint
+        // entry keys like `vendor\pkg\file.php` — literal backslash names the
+        // composer PSR-4 map inside the phar cannot resolve. The published
+        // artifact is safe (release.yml builds on ubuntu-latest, and the
+        // once-S56 artifact-smoke job execs that same Linux build); this is
+        // the belt for users who follow the README and build on Windows. On
+        // POSIX DIRECTORY_SEPARATOR === '/' and the fold is a byte no-op.
+        $localPath = 'vendor/' . str_replace(\DIRECTORY_SEPARATOR, '/', $iterator->getSubPathName());
+
+        $seg = \explode('/', $localPath);
+        $pkg = isset($seg[2]) ? $seg[1] . '/' . $seg[2] : '(vendor root files)';
+        if ($pkg !== $pkgNow) {
+            if ($pkgNow !== null) {
+                \fwrite(STDERR, \sprintf("build-phar:   vendor %-28s added=%-4d skipped=%-4d  (totals %d/%d)\n", $pkgNow, $pkgAdded, $pkgSkipped, $counters['vendor_added'], $counters['vendor_skipped']));
+            }
+            $pkgNow     = $pkg;
+            $pkgAdded   = 0;
+            $pkgSkipped = 0;
+        }
+
+        if (shouldSkipVendorPath($localPath)) {
+            $counters['vendor_skipped']++;
+            $counters['bytes_skipped'] += $file->getSize();
+            $pkgSkipped++;
+            continue;
+        }
+        $counters['vendor_added']++;
+        $pkgAdded++;
+        yield $localPath => $file->getPathname();
     }
 
-    if (shouldSkipVendorPath($localPath)) {
-        $counters['vendor_skipped']++;
-        $counters['bytes_skipped'] += $file->getSize();
-        $pkgSkipped++;
-        continue;
+    if ($pkgNow !== null) {
+        \fwrite(STDERR, \sprintf("build-phar:   vendor %-28s added=%-4d skipped=%-4d  (totals %d/%d)\n", $pkgNow, $pkgAdded, $pkgSkipped, $counters['vendor_added'], $counters['vendor_skipped']));
     }
-    $phar->addFile($file->getPathname(), $localPath);
-    $counters['vendor_added']++;
-    $pkgAdded++;
-}
-
-if ($pkgNow !== null) {
-    \fwrite(STDERR, \sprintf("build-phar:   vendor %-28s added=%-4d skipped=%-4d  (totals %d/%d)\n", $pkgNow, $pkgAdded, $pkgSkipped, $counters['vendor_added'], $counters['vendor_skipped']));
-}
+})();
+$walkStart = \microtime(true);
+$phar->buildFromIterator($vendorEntries);
 $vendorWalkSeconds = \microtime(true) - $walkStart;
 
-// 6b. Add src/ (everything PHP) except the excluded zero-consumer tier
-// (PHAR_EXCLUDED_SRC, once-S48). The exclusion's premise is re-proved on
-// every build: if the tier gained a consumer — e.g. once-S163 wiring
-// `--lsh-tier` once OWNER_GATES #2 ruling b lands in code — shipping the
-// artifact without it would make the flag inert inside the phar while
-// working in the checkout, so the builder refuses instead of laundering
-// the split. Lifting the exclusion is the loud, deliberate fix.
-$tierRefusals = excludedTierConsumerScan();
-if ($tierRefusals !== []) {
-    fwrite(STDERR, "build-phar: the PHAR_EXCLUDED_SRC tier is no longer zero-consumer — refusing to ship it excluded:\n");
-    foreach ($tierRefusals as $refusal) {
-        fwrite(STDERR, "  - {$refusal}\n");
+// 6b. Stream src/ (everything PHP) except the residual zero-consumer tier
+// (PHAR_EXCLUDED_SRC, once-S48, narrowed by once-S107). The exclusion's
+// premise is re-proved on every build: if a remaining entry gains a
+// consumer the artifact would ship the wired flag inert inside the phar
+// while working in the checkout, so the builder refuses instead of
+// laundering the split. Lifting an exclusion is the loud, deliberate fix
+// — exactly what once-S107 did for the once-S163-wired LSH tier (see the
+// constant's docblock).
+// (The census runs up-front in 6-pre above: same refusal, raised before
+// the first archive byte is spent.)
+// 6c. bin/phpdup rides the same streaming pass right after the src walk —
+// for reference (the phar uses its own stub, but shipping the original
+// entrypoint helps reproducibility).
+$srcEntries = (static function () use (&$counters): \Generator {
+    $excludedSrc = array_fill_keys(PHAR_EXCLUDED_SRC, true);
+    $srcDir = __DIR__ . '/src';
+    $iterator = new \RecursiveIteratorIterator(
+        new \RecursiveDirectoryIterator($srcDir, \FilesystemIterator::SKIP_DOTS),
+        \RecursiveIteratorIterator::LEAVES_ONLY,
+    );
+    foreach ($iterator as $file) {
+        if ($file->isDir() || !str_ends_with($file->getFilename(), '.php')) {
+            continue;
+        }
+        $localPath = 'src/' . str_replace(\DIRECTORY_SEPARATOR, '/', $iterator->getSubPathName()); // XP-09 fold, see vendor leg above
+        if (isset($excludedSrc[$localPath])) {
+            $counters['src_excluded']++;
+            continue;
+        }
+        $counters['src_added']++;
+        yield $localPath => $file->getPathname();
     }
-    fwrite(STDERR, "  A wired tier (e.g. --lsh-tier, once-S163 / OWNER_GATES #2) must ship in the artifact: drop the file(s) above from PHAR_EXCLUDED_SRC in build-phar.php and rebuild.\n");
-    exit(1);
-}
-$excludedSrc = array_fill_keys(PHAR_EXCLUDED_SRC, true);
-$srcDir = __DIR__ . '/src';
-$iterator = new \RecursiveIteratorIterator(
-    new \RecursiveDirectoryIterator($srcDir, \FilesystemIterator::SKIP_DOTS),
-    \RecursiveIteratorIterator::LEAVES_ONLY,
-);
-foreach ($iterator as $file) {
-    if ($file->isDir() || !str_ends_with($file->getFilename(), '.php')) {
-        continue;
-    }
-    $localPath = 'src/' . str_replace(\DIRECTORY_SEPARATOR, '/', $iterator->getSubPathName()); // XP-09 fold, see vendor leg above
-    if (isset($excludedSrc[$localPath])) {
-        $counters['src_excluded']++;
-        continue;
-    }
-    $phar->addFile($file->getPathname(), $localPath);
-    $counters['src_added']++;
-}
-
-// 6c. Add bin/phpdup for reference (the phar uses its own stub, but
-// shipping the original entrypoint helps reproducibility).
-$phar->addFile(__DIR__ . '/bin/phpdup', 'bin/phpdup');
+    yield 'bin/phpdup' => __DIR__ . '/bin/phpdup';
+})();
+$phar->buildFromIterator($srcEntries);
 
 // 6d. Embed the stub script as an in-phar file. createDefaultStub()
 // generates a launcher that includes this file via phar:// — so it must
@@ -459,36 +521,31 @@ $distInfo = json_encode([
 ], JSON_PRETTY_PRINT);
 $phar->addFromString(DIST_INFO, (string)$distInfo);
 
-// 6f. Embed profiles/ — the stub now ships `init`, and InitCommand reads
-// its data at runtime through ProfileRegistry::bundled(), i.e.
-// dirname(__DIR__, 2) . '/profiles' (shell-S35). Inside the phar that path
-// resolves to <phar>/profiles, so the tree must travel with the artifact or
-// the listed command would be a lie. Fail loud rather than ship a stub-only
-// init: this is the same posture as the vendor/autoload guard above.
-$profileFiles = glob(__DIR__ . '/profiles/*.json') ?: [];
-if ($profileFiles === []) {
-    fwrite(STDERR, "build-phar: profiles/*.json not found — shipping the init command without its data would make `phpdup.phar init` dead on arrival\n");
-    exit(1);
-}
-foreach ($profileFiles as $profileFile) {
-    $phar->addFile($profileFile, 'profiles/' . basename($profileFile));
-    $counters['profiles_added']++;
-}
-
-// 6g. Embed the root LICENSE (php-dup-finder-once-209, PKG-07). The docs
-// advertise the artifact as the "self-contained PHAR binary" and the
-// vendor filter above already carries every bundled package's license
-// text (once-096) — but the project's own MIT license was the one legal
-// file the archive never shipped. Fail loud rather than redistribute
-// license-free: .gitattributes lists LICENSE as runtime export surface
-// (once-097), so a tree reaching this line without it is broken input,
-// not a license-free build posture.
-if (!is_file(__DIR__ . '/LICENSE')) {
-    fwrite(STDERR, "build-phar: root LICENSE not found — a redistributable artifact must carry its own license text (php-dup-finder-once-209)\n");
-    exit(1);
-}
-$phar->addFile(__DIR__ . '/LICENSE', 'LICENSE');
-$counters['license_added']++;
+// 6f/6g. Stream profiles/ and the root LICENSE.
+//
+// profiles/: the stub now ships `init`, and InitCommand reads its data at
+// runtime through ProfileRegistry::bundled(), i.e. dirname(__DIR__, 2) .
+// '/profiles' (shell-S35). Inside the phar that path resolves to
+// <phar>/profiles, so the tree must travel with the artifact or the listed
+// command would be a lie. This is the same posture as the vendor/autoload
+// guard above; the emptiness refusal now lands in 6-pre.
+//
+// LICENSE (php-dup-finder-once-209, PKG-07): the docs advertise the
+// artifact as the "self-contained PHAR binary" and the vendor filter
+// already carries every bundled package's license text (once-096) — but
+// the project's own MIT license was the one legal file the archive never
+// shipped. .gitattributes lists LICENSE as runtime export surface
+// (once-097), so a tree reaching this leg without it is broken input, not
+// a license-free build posture; the refusal likewise lands in 6-pre.
+$tailEntries = (static function () use (&$counters, $profileFiles): \Generator {
+    foreach ($profileFiles as $profileFile) {
+        $counters['profiles_added']++;
+        yield 'profiles/' . basename($profileFile) => $profileFile;
+    }
+    $counters['license_added']++;
+    yield 'LICENSE' => __DIR__ . '/LICENSE';
+})();
+$phar->buildFromIterator($tailEntries);
 
 // 6h. Set the launcher stub. createDefaultStub() output begins with
 // '<?php', so the artifact as written here had NO shebang: ./phpdup.phar

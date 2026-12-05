@@ -11,21 +11,23 @@ use PHPUnit\Framework\TestCase;
  * long shipped every bundled package's license text, but the archive
  * redistributing MIT code omitted its own license file entirely.
  *
- * Why a mini-checkout build in a subprocess instead of inspecting the real
- * artifact: build-phar.php is pinned to its own __DIR__ (the checkout
- * root), and until once-S107 lands its O(n) assembly the per-entry
- * re-sign makes a full-tree build quadratic — far too slow for a unit
- * gate. And phar WRITING needs phar.readonly=0, which is NOT ini_set-able
- * (changeable would have to be PHP_INI_ALL; it is not, verified on the
- * host), so the write leg runs under `php -d phar.readonly=0` while this
- * process only ever OPENS archives for reading (always permitted).
+ * The mini-checkout builds stay the default harness shape: they are
+ * hand-fulls of bytes, hermetic, and pin the refusal grammar exactly.
+ * Before once-S107 they were ALSO the only feasible shape — the shipped
+ * builder's per-entry addFile loop re-processed the growing archive and
+ * made a full-tree build quadratic (php-dup-finder-once-229: >35 min to
+ * no completion). With the streaming single-sign assembly landed, this
+ * file additionally runs the REAL builder over the REAL checkout in
+ * testFullCheckoutBuildCarriesTheCompleteShippedSurface — the full
+ * artifact smoke once-229 said could never run as a unit leg. The
+ * once-S30/once-S31/once-S10 stub laws (shebang, version splicing,
+ * stamps kept out of stub bytes, the applyLaunchGuard verb-gate) are
+ * pinned there on the genuinely-shipped artifact, not a truncated proxy.
  *
- * The harness copies the shipped builder itself into a scratch mini-tree,
- * so the assertions run against the real build code end to end. The
- * once-S30/once-S31 stub laws (shebang, version splicing, stamps kept out
- * of stub bytes) are pinned in the same listing so once-S107's
- * "re-verify f30's stub registration and f209's LICENSE leg post-change"
- * acceptance starts from a green baseline.
+ * phar WRITING needs phar.readonly=0, which is NOT ini_set-able
+ * (changeable would have to be PHP_INI_ALL; it is not, verified on the
+ * host), so the write legs run under `php -d phar.readonly=0` while this
+ * process only ever OPENS archives for reading (always permitted).
  */
 final class PharArtifactSmokeTest extends TestCase
 {
@@ -163,12 +165,16 @@ final class PharArtifactSmokeTest extends TestCase
     // ------------------------------------------------------------------
 
     /**
-     * Stand-ins for the excluded tier at the REAL manifest paths, so the
-     * exclusion leg of the shipped builder runs against exactly the
-     * checkout-relative paths PHAR_EXCLUDED_SRC lists. The LshIndex body
-     * mirrors the tier-internal import the planter census tolerates
-     * (LshIndex.php:7 pulls in MinHashSignature — inside the excluded set
-     * that is the tier referencing itself, never a consumer).
+     * Stand-ins for the once-S48 tier paths at their REAL manifest paths so
+     * both legs of the exclusion roster run against checkout-relative
+     * paths: the two entries still in PHAR_EXCLUDED_SRC (ExternalSort,
+     * FuzzCorpusGenerator) must vanish from the artifact, and the three
+     * LSH-tier entries lifted at once-S107 (once once-S163 wired
+     * `--lsh-tier` in code) must now SHIP — the lift is pinned from both
+     * sides here. The LshIndex body mirrors the real file's tier-internal
+     * import of MinHashSignature (LshIndex.php:7), which since the lift is
+     * an ordinary shipped-src reference, never a census consumer of an
+     * excluded entry.
      *
      * @var array<string,string>
      */
@@ -187,17 +193,19 @@ final class PharArtifactSmokeTest extends TestCase
 
     public function testZeroConsumerTierIsExcludedFromTheArtifactFileList(): void
     {
-        // The exclusion PIN on the artifact file list: with every tier file
-        // present on disk at its real path, the built artifact must carry
-        // exactly the baseline surface — the five tier paths dropped,
-        // nothing else displaced.
+        // The exclusion PIN on the artifact file list, post-once-S107: with
+        // every old-tier file present on disk at its real path, the built
+        // artifact must carry the residual two entries dropped (the
+        // still-zero-consumer ExternalSort + FuzzCorpusGenerator) and the
+        // three lifted LSH-tier entries SHIPPED (once-S163 wired the flag
+        // in code; the lift makes the artifact match the checkout).
         $root = $this->makeMiniCheckout();
         $this->plantTierFiles($root);
         $out = $root . '/phpdup-mini.phar';
 
         [$code, $stdout, $stderr] = $this->runBuilder($root, $out);
         $this->assertSame(0, $code, "census-clean tier build must stay green — stderr was:\n{$stderr}");
-        $this->assertStringContainsString('5 tier files excluded', $stdout, 'the summary must disclose the exclusion count');
+        $this->assertStringContainsString('2 tier files excluded', $stdout, 'the summary must disclose the exclusion count');
 
         $phar = new \Phar($out);
         $this->builtPhars[] = $out;
@@ -210,30 +218,37 @@ final class PharArtifactSmokeTest extends TestCase
             'phpdup-stub.php',
             'profiles/mini.json',
             'src/Example.php',
+            'src/Fingerprint/MinHashSignature.php',
+            'src/Index/BloomCandidateIndex.php',
+            'src/Index/LshIndex.php',
             'src/Util/Version.php',
             'vendor/autoload.php',
-        ], $listing, 'the excluded tier must vanish from the artifact while every other entry rides unchanged');
+        ], $listing, 'the residual excluded entries must vanish while the lifted LSH tier rides the artifact and nothing else is displaced');
     }
 
     public function testWiredTierRefusesTheBuildInsteadOfShippingAnInertFlag(): void
     {
-        // Defect-shape pin for the OWNER_GATES #2 posture: once a src file
-        // references the tier in CODE (the once-S163 --lsh-tier wiring
-        // shape), the exclusion is stale and the builder must die loudly —
-        // shipping the artifact anyway would leave the wired flag finding
-        // its classes missing at phar:// time.
+        // Defect-shape pin for the OWNER_GATES #2 posture (re-aimed at the
+        // residual roster by once-S107 — the doctrine is unchanged, only
+        // its live subject): once a src file references a STILL-EXCLUDED
+        // entry in CODE, the exclusion is stale and the builder must die
+        // loudly — shipping the artifact anyway would leave the wired
+        // consumer finding its class missing at phar:// time. LshIndex is
+        // no longer a valid subject for this arm (once-S163 wired it and
+        // once-S107 lifted it into the artifact); ExternalSort is the
+        // excluded entry with the real class shape.
         $root = $this->makeMiniCheckout();
         $this->plantTierFiles($root);
         $this->writeOrDie(
             $root . '/src/Wired.php',
-            "<?php\ndeclare(strict_types=1);\n\nnamespace Phpdup;\n\nuse Phpdup\\Index\\LshIndex;\n\nfinal class Wired\n{\n    public function __construct(private readonly LshIndex \$index)\n    {\n    }\n}\n",
+            "<?php\ndeclare(strict_types=1);\n\nnamespace Phpdup;\n\nuse Phpdup\\Index\\ExternalSort;\n\nfinal class Wired\n{\n    public function __construct(private readonly ExternalSort \$sort)\n    {\n    }\n}\n",
         );
         $out = $root . '/phpdup-mini.phar';
 
         [$code, , $stderr] = $this->runBuilder($root, $out);
-        $this->assertSame(1, $code, 'a tier with a code consumer must refuse exclusion — silent inert flags are the once-115 disease');
+        $this->assertSame(1, $code, 'an excluded entry with a code consumer must refuse exclusion — silent inert flags are the once-115 disease');
         $this->assertStringContainsString('src/Wired.php', $stderr, 'the refusal names the consuming file and line');
-        $this->assertStringContainsString('LshIndex', $stderr);
+        $this->assertStringContainsString('ExternalSort', $stderr);
         $this->assertStringContainsString('PHAR_EXCLUDED_SRC', $stderr, 'the refusal must state the lift-the-exclusion remedy');
     }
 
@@ -281,6 +296,88 @@ final class PharArtifactSmokeTest extends TestCase
             $this->assertFileExists($repoRoot . '/' . $rel, "stale exclusion manifest: {$rel} is gone — retire its PHAR_EXCLUDED_SRC row in the same step");
         }
         $this->assertSame([], excludedTierConsumerScan(), 'the grep-proven zero-consumer premise behind the exclusion must stay machine-checked');
+    }
+
+    // ------------------------------------------------------------------
+    // once-S107 (php-dup-finder-once-229): the FULL-CHECKOUT artifact smoke
+    // ------------------------------------------------------------------
+
+    public function testFullCheckoutBuildCarriesTheCompleteShippedSurface(): void
+    {
+        // The leg once-229 declared impossible as a unit gate: with the
+        // builder's streaming single-sign assembly landed, the REAL
+        // builder runs over the REAL checkout in seconds-to-a-minute, so
+        // the shipped-surface invariants are finally pinned against a
+        // genuine full artifact instead of only truncated mini-builds.
+        // Vendor contents legitimately vary with the local composer shape
+        // (--no-dev vs dev), so this asserts the INVARIANT surface —
+        // license, stub legs, tier roster, version identity — never the
+        // vendor inventory.
+        $repoRoot = \dirname(__DIR__, 3);
+        if (!is_file($repoRoot . '/vendor/autoload.php')) {
+            self::markTestSkipped('full-build smoke needs an installed vendor tree');
+        }
+        $scratch = sys_get_temp_dir() . '/phpdup-s107-full-' . bin2hex(random_bytes(6));
+        if (!mkdir($scratch, 0o777, true) && !is_dir($scratch)) {
+            $this->fail('cannot create scratch dir ' . $scratch);
+        }
+        $this->scratchDirs[] = $scratch;
+        $out = $scratch . '/phpdup-full.phar';
+
+        [$code, $stdout, $stderr] = $this->runBuilder($repoRoot, $out);
+        $this->assertSame(0, $code, "the shipped builder refused the real checkout — stderr was:\n{$stderr}");
+        $this->assertStringContainsString('license: 1 file embedded', $stdout);
+        $this->assertStringContainsString('2 tier files excluded', $stdout, 'the residual roster (ExternalSort + FuzzCorpusGenerator) is what the real build must report');
+
+        $phar = new \Phar($out);
+        $this->builtPhars[] = $out;
+        $listing = $this->collectListing($phar, $out);
+
+        // f209/once-209 LICENSE leg on the real artifact, byte-exact.
+        $this->assertContains('LICENSE', $listing, 'the full build must carry the root LICENSE (PKG-07 leg, re-verified post-once-S107)');
+        $this->assertStringEqualsFile(
+            $repoRoot . '/LICENSE',
+            (string) file_get_contents('phar://' . $out . '/LICENSE'),
+            'the embedded LICENSE must be the checkout root license byte-for-byte',
+        );
+
+        // f30-era stub registration + the once-S10 verb-gate, on the real
+        // artifact (prior smokes could only ever see truncated builds).
+        $this->assertContains('phpdup-stub.php', $listing, 'the inner stub entry must ride the full artifact');
+        $innerStub = (string) file_get_contents('phar://' . $out . '/phpdup-stub.php');
+        foreach (['AuditCommand', 'CompletionCommand', 'InitCommand', 'ServeCommand', 'UpdateCommand'] as $command) {
+            $this->assertStringContainsString('new ' . $command . '()', $innerStub, "the full-build stub must register {$command} exactly as bin/phpdup does (once-S10 parity)");
+        }
+        $this->assertStringContainsString('Command::applyLaunchGuard(', $innerStub, 'the once-S10 launch guard rides the stub — the streaming rewrite must never drop the verb-gate leg');
+        $kernelStub = $phar->getStub();
+        $this->assertStringStartsWith("#!/usr/bin/env php\n<?php", $kernelStub, 'f30-era shebang law (once-035) on the full artifact');
+        $this->assertStringContainsString('phpdup-stub.php', $kernelStub);
+
+        // Version identity (once-S30): stub, dist-info and metadata all
+        // agree with the single-sourced Version::STRING.
+        $versionSrc = (string) file_get_contents($repoRoot . '/src/Util/Version.php');
+        $this->assertSame(1, preg_match('/const\s+STRING\s*=\s*"([^"]+)"/', $versionSrc, $m));
+        $this->assertStringContainsString("PHPDUP_PHAR_VERSION = '" . $m[1] . "'", $innerStub);
+        $this->assertStringNotContainsString('{{', $innerStub);
+        $distInfo = json_decode((string) file_get_contents('phar://' . $out . '/dist-info.json'), true);
+        $this->assertSame($m[1], $distInfo['version'] ?? null);
+        $this->assertSame('unknown', $distInfo['commit'] ?? null, '--no-git stamps ride dist-info');
+
+        // once-S107 lift, pinned on the real build: the once-S163-wired LSH
+        // tier SHIPS (the flag works inside the artifact), while the two
+        // residual excluded entries do not.
+        foreach (['src/Index/LshIndex.php', 'src/Index/BloomCandidateIndex.php', 'src/Fingerprint/MinHashSignature.php'] as $shipped) {
+            $this->assertContains($shipped, $listing, "the lifted tier entry {$shipped} must ship now that once-S163 wired it");
+        }
+        foreach (PHAR_EXCLUDED_SRC as $excluded) {
+            $this->assertNotContains($excluded, $listing, "the residual excluded entry {$excluded} must stay out of the artifact");
+        }
+
+        // The phar:// runtime actually resolves inside the artifact: boot
+        // the kernel with --version (read-only exec, no -d needed) and pin
+        // the identity line.
+        $version = trim((string) shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($out) . ' --version 2>/dev/null'));
+        $this->assertSame('phpdup ' . $m[1], $version, 'the full artifact must boot and answer --version');
     }
 
     /**
