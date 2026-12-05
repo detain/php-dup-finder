@@ -155,9 +155,13 @@ shape).
   the file and publishes its ORIGINAL bytes, so a password in a scanned
   `.yaml` appears verbatim in the artifact. SARIF and GitLab SAST embed no
   source text and carry the raw file identity (path; SARIF as its
-  percent-encoded URI) plus line coordinates. The scrubbed doors (fold
-  stream, name mints, display sinks) scrub CONTROL bytes, never secrets;
-  no redaction knob exists because redaction was not the ruling. Ship and
+  percent-encoded URI) plus line coordinates. The mint doors (fold
+  stream, names, AuditMd's inline/code venues) substitute the
+  stream-forging control class only — the FORGE_BYTES roster
+  (NUL/LF/CR/ESC) — never secrets: other control bytes in a minted name
+  ride raw, and the fold stream is control-free via the tokenizer gate,
+  not the mint substitute. No redaction knob exists because redaction
+  was not the ruling. Ship and
   store a report written over a secret-dense tree like the sources it
   quotes; the class docblock in `src/Text/TextBlockFactory.php` is the
   authority and the README carries the same posture for readers.

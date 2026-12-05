@@ -219,9 +219,11 @@ publishes its ORIGINAL bytes: a password planted in a scanned `.yaml`
 appears verbatim in the report. That is the ruled posture — disclosure,
 not redaction (roster-S64, OWNER ruling 2026-12-03; there is no redaction
 knob). SARIF and GitLab SAST outputs embed no source text at all, only the
-raw file path and line coordinates. Control characters are scrubbed where
-the report mints strings (cluster names, the fold stream); secrets are
-scrubbed nowhere. Ship and store a report written over a secret-dense tree
+raw file path and line coordinates. Where the report mints strings
+(cluster names, the fold stream) the scrubbed class is the stream-forging
+control bytes only (NUL/LF/CR/ESC) — other control bytes in a minted name
+ride raw, and the fold stream's control-free status comes from the
+tokenizer gate; secrets are scrubbed nowhere. Ship and store a report written over a secret-dense tree
 like the sources it quotes. The text-tier entry in
 [`docs/CLI.md`](docs/CLI.md#block-kinds) states the same posture in full.
 

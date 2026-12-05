@@ -30,10 +30,12 @@ use Phpdup\Text\LangProfiles;
  *     docblock names).
  *
  * Mutation proof (measured): appending a fake extension to
- * LangProfiles::all() in a scratch clone reddens ALL roster arms (one per
- * surface); deleting a posture sentence, the substitute() on either mint
- * line or an AuditMd scrub venue, or bypassing SourceTextStore at a named
- * surface reddens its leg.
+ * LangProfiles::all() in a scratch clone reddens the roster arm — ONE arm
+ * per run (assertSame aborts at the first failing surface; each surface
+ * is checked in the same loop, so a fix-and-rerun cycle is needed to
+ * sweep all three); deleting a posture sentence, the substitute() on
+ * either mint line or an AuditMd scrub venue, or bypassing SourceTextStore
+ * at a named surface reddens its leg.
  */
 final class TextDisclosurePostureTest extends TestCase
 {
@@ -74,7 +76,7 @@ final class TextDisclosurePostureTest extends TestCase
         foreach (self::surfaces() as $label => $path) {
             $body = file_get_contents($path);
             self::assertIsString($body);
-            foreach (['MATCHING only', 'verbatim', 'redaction'] as $token) {
+            foreach (['MATCHING only', 'verbatim', 'redaction', 'NUL/LF/CR/ESC'] as $token) {
                 self::assertStringContainsString(
                     $token,
                     $body,
@@ -146,14 +148,15 @@ final class TextDisclosurePostureTest extends TestCase
         );
     }
 
-    public function testScrubbedMintDoorsStillScrubControlBytes(): void
+    public function testMintDoorsStillSubstituteTheForgeBytesClass(): void
     {
         $body = file_get_contents(self::ROOT . 'src/Text/TextBlockFactory.php');
         self::assertIsString($body);
         self::assertGreaterThanOrEqual(
             2,
             substr_count($body, 'ControlText::substitute'),
-            'the S61 fold-stream and S62 name mint doors are the scrubbed sinks the docblock names'
+            'the S61 fold-stream and S62 name mint doors are the FORGE_BYTES (NUL/LF/CR/ESC) '
+                . 'substitute sinks the docblock names — wider control claims belong to the tokenizer gate, not these doors'
         );
     }
 }

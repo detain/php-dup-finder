@@ -98,12 +98,17 @@ use Phpdup\Util\LineRange;
  * percent-encoded URI form) plus line coordinates, with no source text
  * embedded — verified at this tip, and an arm that ever starts embedding
  * evidence would ride this same posture. No Codacy emitter ships in this
- * tree. The scrubbed doors (S61/S62 mint arms, the tokenizer gate, the
- * displayable() display venue, AuditMd's inline/code venues) scrub
- * CONTROL bytes, never secrets: the ruling's second half was the mint
- * scrub, delivered there, and the sink caveat in the bullet above stays
- * the honest scope — no artifact byte is promised control-free beyond
- * those doors. The redaction-knob arm was NOT ruled: there is no key,
+ * tree. The scrubbed doors (S61/S62 mint arms, AuditMd's inline/code
+ * venues) substitute the stream-forging control class only — the
+ * FORGE_BYTES roster (NUL/LF/CR/ESC, {@see ControlText::substitute()}) —
+ * and never touch secrets: other control bytes in a minted name ride
+ * raw (a BEL in a filename survives the name mint), and the fold stream
+ * earns its control-free status from the tokenizer gate (C0/DEL/C1
+ * erasure), not from the mint substitute; the displayable() venue is
+ * the CLI display arm, not an artifact door. The ruling's second half
+ * was this mint scrub, delivered there, and the sink caveat in the
+ * bullet above stays the honest scope — no artifact byte is promised
+ * control-free beyond those doors. The redaction-knob arm was NOT ruled: there is no key,
  * flag or substitution of secret bytes at any door, and if the owner
  * ever rules redaction semantics it changes report payloads (breaking-
  * ish for artifact consumers) and must re-open this contract. Practical
