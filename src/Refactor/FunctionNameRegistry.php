@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace Phpdup\Refactor;
 
 use Phpdup\Clustering\Cluster;
+use Phpdup\Util\NodePath;
+use PhpParser\Node;
 
 /**
  * Cross-cluster function-name uniqueness (W4-B fix M3/M4).
@@ -47,11 +49,40 @@ use Phpdup\Clustering\Cluster;
  * an earlier apply already populated re-mints names the earlier
  * generation cannot see — the cross-run collision class {@see
  * self::applyRootOccupancy()} exists to refuse.
+ *
+ * output-S02 (php-dup-finder-output-002) adds the BALLOT EXCLUSION law:
+ * a proposed name that also appears as an unqualified function call INSIDE
+ * the cluster's own generalized template body is dropped — hoisting that
+ * body into `namespace Refactored;` under the same name turns every call
+ * into a self-recursive loop (the mined-verb pollution class: the template
+ * calls `audit()`, the miner names the artifact `audit`). The exclusion
+ * lives here, at the single name-decision point, so it guards EVERY name
+ * source (mined verbs and member names alike) in one pass; SignatureBuilder
+ * stays a pure propose-what-fits synthesizer. The fallback never re-enters
+ * the body: {@see self::ballotFallback()} walks a ladder off
+ * {@see self::NEUTRAL_NAME} that avoids the recorded call set by
+ * construction. Collision-suffixed names are exempt from re-screening:
+ * id-derived suffixes cannot pre-exist inside any template body. The
+ * printing leg of the same fix (ApplyExtractor fully-qualifying unqualified
+ * calls in emitted artifacts) is the belt; this exclusion is the braces.
  */
 final class FunctionNameRegistry
 {
     /** @var int Hex characters of the cluster id used for the first suffix tier. */
     private const SHORT_ID = 8;
+
+    /**
+     * Neutral artifact name shared with the pre-mining fallback posture —
+     * the ballot-exclusion ladder starts here and grows suffixed variants
+     * only when a template body provably calls the neutral name itself.
+     */
+    public const NEUTRAL_NAME = 'extractedFunction';
+
+    /** @var string Suffix grown onto the neutral name by the ballot ladder. */
+    private const BALLOT_SUFFIX = '_dup';
+
+    /** @var int How many suffixed rungs the ballot ladder grows before hashing. */
+    private const BALLOT_LADDER_MAX = 3;
 
     /**
      * Name RefactorPatchReporter writes its F1b summary under — restated as
@@ -82,11 +113,28 @@ final class FunctionNameRegistry
             if ($name === null) {
                 continue; // signature text we cannot parse; consumers keep their own fallbacks
             }
+
+            // output-S02 ballot exclusion: a name the template body itself
+            // calls unqualified would send the hoisted artifact into an
+            // infinite self-recursive loop. Drop it BEFORE the claim pass so
+            // the fallback (not the poisoned verb) is what competes for the
+            // claims. An empty body-call set proves nothing — the template
+            // may be absent (worker-stripped cache) — and stays untouched.
+            $bodyCalls = self::unqualifiedCallNames($c);
+            $balloted  = $bodyCalls !== [] && isset($bodyCalls[strtolower($name)]);
+            if ($balloted) {
+                $name         = self::ballotFallback($bodyCalls, $c->id);
+                $c->signature = self::withName($c->signature, $name);
+            }
+
             $owner = $this->claims[$name] ?? null;
             if ($owner === null || $owner === $c->id) {
                 // First claim wins verbatim; re-resolving a payload this
                 // instance already named is a no-op (idempotent pass).
                 $this->claims[$name] = $c->id;
+                if ($balloted) {
+                    $renamed++; // renamed by the ballot, not by a collision
+                }
                 continue;
             }
             $unique         = $this->uniqueName($name, $c->id);
@@ -114,6 +162,116 @@ final class FunctionNameRegistry
             $signature,
             1,
         );
+    }
+
+    /**
+     * Unqualified function-call names present in the cluster's generalized
+     * template — the ballot's exclusion set.
+     *
+     * Hole-subtree aware, mirroring ApplyExtractor::replaceHolesWithParams:
+     * a required hole's slot becomes a bare Variable, so its template
+     * subtree (and any calls inside it) never reaches the emitted body and
+     * cannot self-call; an optional_block hole's statement SURVIVES inside
+     * its `if ($knob) { … }` gate, so its subtree stays counted. When the
+     * hole path targets the call-name slot itself, the FuncCall loses its
+     * name at emission and is not a call either.
+     *
+     * @return array<string,true> lowercased call names (empty = nothing provable)
+     */
+    private static function unqualifiedCallNames(Cluster $c): array
+    {
+        $template = $c->generalizedAst;
+        if (!$template instanceof Node) {
+            return []; // worker-stripped or cache-less template: proves nothing, exclude nothing
+        }
+
+        /** @var array<string,true> $skipKeys */
+        $skipKeys = [];
+        foreach ($c->holes as $hole) {
+            if ($hole->kind === 'optional_block' || !isset($c->holePaths[$hole->placeholder])) {
+                continue; // gated content survives the substitution — keep counting it
+            }
+            $skipKeys[NodePath::keyOfList($c->holePaths[$hole->placeholder])] = true;
+        }
+
+        $calls = [];
+        self::collectCallNames($template, NodePath::root(), $skipKeys, $calls);
+        return $calls;
+    }
+
+    /**
+     * One recursive pass of the mineTokens walk grammar: visit every
+     * subnode (array elements included), skipping replaced hole subtrees.
+     *
+     * @param array<string,true> $skipKeys hole-path keys replaced at emission
+     * @param array<string,true> $calls     collected lowercased call names
+     */
+    private static function collectCallNames(Node $node, NodePath $path, array $skipKeys, array &$calls): void
+    {
+        if (isset($skipKeys[$path->key()])) {
+            return; // this slot is replaced by its parameter binding at emission time
+        }
+        if (
+            $node instanceof Node\Expr\FuncCall
+            && $node->name instanceof Node\Name
+            && self::isPlainUnqualified($node->name)
+            && !isset($skipKeys[$path->child('name')->key()])
+        ) {
+            $calls[strtolower($node->name->toString())] = true;
+        }
+        foreach ($node->getSubNodeNames() as $sub) {
+            $child = $node->{$sub};
+            if ($child instanceof Node) {
+                self::collectCallNames($child, $path->child($sub), $skipKeys, $calls);
+                continue;
+            }
+            if (is_array($child)) {
+                foreach ($child as $index => $item) {
+                    if ($item instanceof Node) {
+                        self::collectCallNames($item, $path->child($sub)->child($index), $skipKeys, $calls);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * True only for a bare `foo` name node: `Name::isUnqualified()` is a
+     * string test alone, so a single-segment FullyQualified (`\foo`) and a
+     * Relative (`namespace\foo`) read unqualified through it — both spell
+     * different resolution classes and must never vote on the ballot.
+     */
+    private static function isPlainUnqualified(Node\Name $name): bool
+    {
+        return !$name instanceof Node\Name\FullyQualified
+            && !$name instanceof Node\Name\Relative
+            && $name->isUnqualified();
+    }
+
+    /**
+     * The ballot's replacement name: the neutral artifact name, grown with
+     * {@see self::BALLOT_SUFFIX} rungs while a body provably calls it too,
+     * then an id-hash tier — every rung is screened against the exclusion
+     * set, so the emitted body can never self-call its own function under
+     * any spelling the ladder lands on.
+     *
+     * @param array<string,true> $bodyCalls
+     */
+    private static function ballotFallback(array $bodyCalls, string $clusterId): string
+    {
+        $name = self::NEUTRAL_NAME;
+        for ($rung = 0; $rung < self::BALLOT_LADDER_MAX && isset($bodyCalls[strtolower($name)]); $rung++) {
+            $name .= self::BALLOT_SUFFIX;
+        }
+        if (isset($bodyCalls[strtolower($name)])) {
+            $name = self::NEUTRAL_NAME . '_' . hash('sha256', $clusterId);
+        }
+        if (isset($bodyCalls[strtolower($name)])) {
+            // Practically unreachable: an id-hash name cannot pre-exist in
+            // a template body mined from real calls.
+            throw new \LogicException("FunctionNameRegistry could not mint a non-self-calling fallback for cluster {$clusterId}");
+        }
+        return $name;
     }
 
     /**

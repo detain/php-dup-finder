@@ -2228,6 +2228,18 @@ final class ApplyExtractor
         $params = $this->extractParameters($cluster->signature ?? '');
         $memberCount = count($cluster->members);
 
+        // output-S02 (php-dup-finder-output-002), the printing belt: the
+        // body lands inside `namespace Refactored;`, so EVERY unqualified
+        // call left in it would resolve relatively first — a hoisted
+        // `error_log(...)` would chase a generated \Refactored\error_log
+        // that may or may not exist (and for the self-called name class,
+        // resolve straight back into infinite recursion). Qualifying all
+        // unqualified FuncCall names at emission is generic: it protects
+        // any future name source and any function name, with no builtin
+        // list to go stale. Names already qualified (relative or fully)
+        // keep their spelling — this leg admits no scope-resolution guesses.
+        $this->qualifyUnqualifiedCalls($modifiedAst);
+
         // Extract the statements from the modified AST to use as function
         // body. output-005: if extraction cannot produce a body, the
         // CLUSTER is refused before a byte of the plan exists. The old
@@ -2263,6 +2275,42 @@ final class ApplyExtractor
         ];
 
         return implode("\n", $lines) . "\n";
+    }
+
+    /**
+     * Rewrite every unqualified function-call name in the hoisted template
+     * to its fully-qualified spelling (output-S02). The walker visits all
+     * subnodes, array elements included (the mineTokens grammar); only bare
+     * `foo` name nodes are touched — `Name::isUnqualified()` alone also
+     * accepts single-segment FullyQualified (`\foo`) and Relative
+     * (`namespace\foo`) spellings, which resolve differently already.
+     * Mutates the node in place — callers hand in a private deep clone.
+     */
+    private function qualifyUnqualifiedCalls(Node $node): void
+    {
+        if (
+            $node instanceof Node\Expr\FuncCall
+            && $node->name instanceof Node\Name
+            && !$node->name instanceof Node\Name\FullyQualified
+            && !$node->name instanceof Node\Name\Relative
+            && $node->name->isUnqualified()
+        ) {
+            $node->name = new Node\Name\FullyQualified($node->name->getParts(), $node->name->getAttributes());
+        }
+        foreach ($node->getSubNodeNames() as $sub) {
+            $child = $node->{$sub};
+            if ($child instanceof Node) {
+                $this->qualifyUnqualifiedCalls($child);
+                continue;
+            }
+            if (is_array($child)) {
+                foreach ($child as $item) {
+                    if ($item instanceof Node) {
+                        $this->qualifyUnqualifiedCalls($item);
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -2446,9 +2494,18 @@ final class ApplyExtractor
         }
 
         // Non-declaration members (if/for/… regions) carry no signature to
-        // keep — the bare call is the whole rewrite for them. Closure/arrow
-        // kinds never reach here: apply() refuses them up front (S46).
-        return $call;
+        // keep — the bare call is the whole rewrite for them. But a region
+        // target STANDS IN A STATEMENT SLOT, and the traverser refuses to
+        // replace a statement with an expression: the once-S02 integration
+        // surfaced that the old bare-Expr return could never rewrite a
+        // region at all (the LogicException aborted apply before any file
+        // reached disk). An Expression statement carries the delegation for
+        // every statement-position member; a genuinely expression-addressed
+        // target keeps the bare call. Closure/arrow kinds never reach here:
+        // apply() refuses them up front (S46).
+        return $targetNode instanceof Node\Stmt
+            ? new Node\Stmt\Expression($call)
+            : $call;
     }
 
     /**

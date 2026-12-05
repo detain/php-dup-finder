@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Phpdup\Tests\Unit\Refactor;
 
+use PhpParser\Node;
 use PhpParser\Node\Stmt\Nop;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Cli\Config;
@@ -11,6 +12,7 @@ use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\Stages\ReportStage;
 use Phpdup\Refactor\ApplyExtractor;
 use Phpdup\Refactor\FunctionNameRegistry;
+use Phpdup\Refactor\Hole;
 use Phpdup\Reporting\RefactorPatchReporter;
 use Phpdup\Util\LineRange;
 use PHPUnit\Framework\TestCase;
@@ -372,6 +374,196 @@ final class FunctionNameRegistryTest extends TestCase
         ), 'the dry leg touches nothing but its own apply.diff');
     }
 
+    // ── output-S02: ballot exclusion (php-dup-finder-output-002) ────────
+
+    public function testSelfCalledMinedNamesAreDroppedForEveryPollutionVerb(): void
+    {
+        // The finding's family: the template body calls `audit()` and the
+        // miner names the artifact `audit` — hoisted, that is infinite
+        // self-recursion. Each pollution verb cast from the body must lose
+        // its ballot; the neutral fallback wins instead.
+        foreach (['audit', 'array_key_exists', 'is_array', 'error_log', '__construct'] as $verb) {
+            $cluster = $this->templated('FAUDIT' . substr(strtoupper(md5($verb)), 0, 10), $verb, $verb);
+
+            $renamed = (new FunctionNameRegistry())->resolve([$cluster]);
+
+            $this->assertSame(1, $renamed, "self-called {$verb} must be dropped from the ballot");
+            $this->assertStringStartsWith('function extractedFunction(', (string) $cluster->signature,
+                "cluster named after its own body call {$verb} must fall to the neutral name");
+        }
+    }
+
+    public function testFunctionNamesAreCaseInsensitiveSoFoldedSelfCallsAreExcludedToo(): void
+    {
+        foreach ([['audit', 'AUDIT'], ['Audit', 'audit']] as [$name, $bodyCall]) {
+            $cluster = $this->templated('FFOLD00000000000', $name, $bodyCall);
+
+            $this->assertSame(1, (new FunctionNameRegistry())->resolve([$cluster]),
+                "PHP resolves {$bodyCall}() to {$name}() case-insensitively — the recursion is real");
+            $this->assertStringStartsWith('function extractedFunction(', (string) $cluster->signature);
+        }
+    }
+
+    public function testBallotExclusionIsIdempotentWithinOneInstance(): void
+    {
+        $cluster = $this->templated('FAUDIT000000000001', 'audit', 'audit');
+        $registry = new FunctionNameRegistry();
+
+        $this->assertSame(1, $registry->resolve([$cluster]));
+        $this->assertSame(0, $registry->resolve([$cluster]),
+            'the renamed name is not in the body, so the second pass claims it verbatim as a no-op');
+        $this->assertStringStartsWith('function extractedFunction(', (string) $cluster->signature);
+    }
+
+    public function testCallsThatCannotSelfCollideKeepTheirNamesUntouched(): void
+    {
+        // Negatives: method calls, already-qualified calls, and calls whose
+        // subtree is REPLACED at emission (required holes) never vote, and
+        // a missing template proves nothing at all.
+        $methodCall         = $this->cluster('FMCALL0000000000', 'notify');
+        $methodCall->generalizedAst = new Node\Stmt\Expression(new Node\Expr\Assign(
+            new Node\Expr\Variable('r'),
+            new Node\Expr\MethodCall(new Node\Expr\Variable('w'), new Node\Identifier('notify')),
+        ));
+
+        $fullyQualified     = $this->cluster('FFULLQ0000000000', 'audit');
+        $fullyQualified->generalizedAst = new Node\Stmt\Expression(new Node\Expr\Assign(
+            new Node\Expr\Variable('r'),
+            new Node\Expr\FuncCall(new Node\Name\FullyQualified(['audit']), [new Node\Arg(new Node\Scalar\Int_(7))]),
+        ));
+
+        $relativeQualified  = $this->cluster('FRELQ000000000000', 'audit');
+        $relativeQualified->generalizedAst = new Node\Stmt\Expression(new Node\Expr\Assign(
+            new Node\Expr\Variable('r'),
+            new Node\Expr\FuncCall(new Node\Name(['Sub', 'audit']), [new Node\Arg(new Node\Scalar\Int_(7))]),
+        ));
+
+        // The FuncCall sits AT the required hole path — emission replaces
+        // that slot with the parameter Variable, so no call survives.
+        $insideRequiredHole = $this->cluster('FREQHOLE000000000', 'audit');
+        $insideRequiredHole->generalizedAst = new Node\Stmt\Expression(new Node\Expr\Assign(
+            new Node\Expr\Variable('r'),
+            new Node\Expr\FuncCall(new Node\Name('audit'), [new Node\Arg(new Node\Scalar\Int_(7))]),
+        ));
+        $insideRequiredHole->holes      = [new Hole('__P0', 'literal', ['7'])];
+        $insideRequiredHole->holePaths  = ['__P0' => ['expr', 'expr']];
+
+        // The hole path targets the call NAME slot itself — the FuncCall
+        // loses its callee at emission and is not a call either.
+        $nameSlotHole                   = $this->cluster('FNAMHSLOT0000000', 'audit');
+        $nameSlotHole->generalizedAst   = $insideRequiredHole->generalizedAst;
+        $nameSlotHole->holes            = [new Hole('__P0', 'literal', ['audit'])];
+        $nameSlotHole->holePaths        = ['__P0' => ['expr', 'expr', 'name']];
+
+        $noTemplate            = $this->cluster('FNOTMPL000000000', 'audit');
+
+        // One registry per shape: the four `audit`-named negatives must not
+        // collision-dedupe against each other — that rename is a different
+        // law; this pin proves NONE of them was balloted.
+        foreach ([$methodCall, $fullyQualified, $relativeQualified, $insideRequiredHole, $nameSlotHole, $noTemplate] as $c) {
+            $this->assertSame(0, (new FunctionNameRegistry())->resolve([$c]),
+                'shapes that provably cannot self-call must keep their names verbatim');
+            $this->assertMatchesRegularExpression(
+                '/^function (notify|audit)\(/',
+                (string) $c->signature,
+            );
+        }
+    }
+
+    public function testOptionalBlockContentSurvivesEmissionSoItsCallStillVotes(): void
+    {
+        // output-S01 carry-truth: an optional_block slot keeps its statement
+        // inside `if ($knob) { … }` — the call reaches the emitted body, so
+        // the same hole path that is skipped above must EXCLUDE here.
+        $cluster                = $this->cluster('FOPTBLOCK000000', 'audit');
+        $cluster->generalizedAst = new Node\Stmt\Expression(new Node\Expr\Assign(
+            new Node\Expr\Variable('r'),
+            new Node\Expr\FuncCall(new Node\Name('audit'), [new Node\Arg(new Node\Scalar\Int_(7))]),
+        ));
+        $cluster->holes         = [new Hole('__P0', 'optional_block', ['audit(7)'])];
+        $cluster->holePaths     = ['__P0' => ['expr', 'expr']];
+
+        $this->assertSame(1, (new FunctionNameRegistry())->resolve([$cluster]));
+        $this->assertStringStartsWith('function extractedFunction(', (string) $cluster->signature);
+    }
+
+    public function testLadderGrowsWhenTheBodyCallsTheNeutralNameToo(): void
+    {
+        $cluster = $this->templated('FLADDER0000000000', 'audit', 'audit');
+        // A second body call on the neutral name — mirror the template to
+        // add it (one Assign cannot hold two calls, so nest the second).
+        $cluster->generalizedAst = new Node\Stmt\Expression(new Node\Expr\Assign(
+            new Node\Expr\Variable('r'),
+            new Node\Expr\FuncCall(new Node\Name('extractedFunction'), [
+                new Node\Arg(new Node\Expr\FuncCall(new Node\Name('audit'), [new Node\Arg(new Node\Scalar\Int_(7))])),
+            ]),
+        ));
+
+        $this->assertSame(1, (new FunctionNameRegistry())->resolve([$cluster]));
+        $this->assertStringStartsWith('function extractedFunction_dup(', (string) $cluster->signature,
+            'the ladder grows one rung past the neutral name when the body calls that too');
+    }
+
+    public function testBallotFallbackStillYieldsToAClaimedNeutralName(): void
+    {
+        // The two policies compose: a clean cluster claims the neutral name
+        // first, so the balloted loser takes the collision-suffix tier —
+        // uniqueName() ids can never pre-exist in a body, so no re-screen.
+        $clean    = $this->cluster('FAAAAA11112222', 'extractedFunction');
+        $poisoned = $this->cluster('F22222222BBBBBBBB', 'audit');
+        $poisoned->generalizedAst = new Node\Stmt\Expression(new Node\Expr\Assign(
+            new Node\Expr\Variable('r'),
+            new Node\Expr\FuncCall(new Node\Name('audit'), [new Node\Arg(new Node\Scalar\Int_(7))]),
+        ));
+
+        $this->assertSame(1, (new FunctionNameRegistry())->resolve([$clean, $poisoned]));
+        $this->assertStringStartsWith('function extractedFunction(', (string) $clean->signature);
+        $this->assertStringStartsWith('function extractedFunction_F2222222(', (string) $poisoned->signature);
+    }
+
+    public function testReportStageRunsTheBallotOnRealPayloads(): void
+    {
+        // Wiring proof for the exclusion (the resolve() call is shared with
+        // the collision test above; this pins the NAME the payload shows):
+        // the self-called cluster must surface as the neutral fallback.
+        $tmp     = (string) sys_get_temp_dir() . '/phpdup-fnr-s02-' . uniqid('', true);
+        $cache   = $tmp . '/cache';
+        $json    = $tmp . '/report.json';
+        mkdir($cache, 0777, true);
+        try {
+            $config = new Config(
+                paths: [$tmp], exclude: [], cacheDir: $cache, jsonReportFile: $json,
+                minClusterImpact: 1,
+            );
+            $state = new PipelineState($config);
+            $state->files    = ['seeded.php'];
+            $selfCalled      = $this->cluster('FAUDIT000000000001', 'audit', impact: 9);
+            $selfCalled->generalizedAst = new Node\Stmt\Expression(new Node\Expr\Assign(
+                new Node\Expr\Variable('r'),
+                new Node\Expr\FuncCall(new Node\Name('audit'), [new Node\Arg(new Node\Scalar\Int_(7))]),
+            ));
+            $state->clusters = [
+                $this->cluster('FCLEAN0000000000', 'cleanName', impact: 9),
+                $selfCalled,
+            ];
+
+            (new ReportStage(limit: 50, showStats: false))->run($state, new BufferedOutput());
+
+            $decoded = json_decode((string) file_get_contents($json), true);
+            $names   = array_map(
+                static fn(array $c): ?string => FunctionNameRegistry::nameOf((string) $c['signature']),
+                $decoded['clusters'],
+            );
+            sort($names); // Ranker order is not the pin — the NAME pair is
+            $this->assertSame(['cleanName', 'extractedFunction'], $names);
+        } finally {
+            @unlink($json);
+            @array_map('unlink', glob($cache . '/*') ?: []);
+            @rmdir($cache);
+            @rmdir($tmp);
+        }
+    }
+
     // ── fixtures ────────────────────────────────────────────────────────────
 
     private function cluster(string $id, string $name = 'thing', int $impact = 4): Cluster
@@ -379,6 +571,17 @@ final class FunctionNameRegistryTest extends TestCase
         $cluster        = new Cluster($id, [$this->blk('a.php'), $this->blk('b.php')], 0.9, false);
         $cluster->signature = "function {$name}(\n    mixed \$v,\n): mixed";
         $cluster->impact      = $impact;
+        return $cluster;
+    }
+
+    /** A named cluster whose generalized template unqualified-calls `$bodyCall`. */
+    private function templated(string $id, string $name, string $bodyCall): Cluster
+    {
+        $cluster                = $this->cluster($id, $name);
+        $cluster->generalizedAst = new Node\Stmt\Expression(new Node\Expr\Assign(
+            new Node\Expr\Variable('r'),
+            new Node\Expr\FuncCall(new Node\Name($bodyCall), [new Node\Arg(new Node\Scalar\Int_(7))]),
+        ));
         return $cluster;
     }
 

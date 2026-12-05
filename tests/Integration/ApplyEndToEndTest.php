@@ -296,8 +296,9 @@ final class ApplyEndToEndTest extends TestCase
             'statements ALL members share stay in the template');
         $this->assertStringContainsString('sealRow($value);', $artifactBytes,
             'the promoted local is what the shared statement consumes');
-        $this->assertStringContainsString("if (\$includeStamper) {\n    stamper();\n}", $artifactBytes,
-            'S01 carry: the holed call rides the gate at the hole position — neither deleted nor a bare knob read');
+        $this->assertStringContainsString("if (\$includeStamper) {\n    \\stamper();\n}", $artifactBytes,
+            'S01 carry: the holed call rides the gate at the hole position — neither deleted nor a bare knob read '
+            . '(output-S02: emitted calls print fully-qualified, hence the leading backslash)');
         $this->assertDoesNotMatchRegularExpression('/^\s*\$includeStamper\s*;\s*$/m', $artifactBytes,
             'the F-A interim bare-knob print is grep-gone');
         $artifactStmts = (new AstParser())->parseCode($artifactBytes);

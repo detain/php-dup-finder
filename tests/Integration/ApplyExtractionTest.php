@@ -6,6 +6,7 @@ namespace Phpdup\Tests\Integration;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Cli\Config;
 use Phpdup\Clustering\Cluster;
+use Phpdup\Extraction\Block;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\Stages\ClusterStage;
@@ -13,10 +14,12 @@ use Phpdup\Pipeline\Stages\PreprocessStage;
 use Phpdup\Pipeline\Stages\RefactorStage;
 use Phpdup\Pipeline\Stages\ScanningStage;
 use Phpdup\Refactor\ApplyExtractor;
+use Phpdup\Refactor\FunctionNameRegistry;
 use Phpdup\Refactor\Hole;
 use Phpdup\Reporting\RefactorPatchReporter;
 use Phpdup\Reporting\Report;
 use Phpdup\Reporting\SourceTextStore;
+use Phpdup\Util\LineRange;
 use PhpParser\Node;
 use Symfony\Component\Console\Output\NullOutput;
 
@@ -37,6 +40,14 @@ use Symfony\Component\Console\Output\NullOutput;
  * `return \Refactored\…;` that deleted the delegation target and aborted
  * the include, so every caller after it was orphaned. S49a/S49b reuse
  * this external-caller smoke harness pattern.
+ *
+ * output-S02 (php-dup-finder-output-002) extends the RUNNING-trees harness
+ * with the naming arc end to end: a self-called mined verb is balloted
+ * away BEFORE apply, every hoisted unqualified call prints fully-qualified,
+ * and both facts are proven by EXECUTING the applied tree and comparing
+ * its returned value against the untouched original under a child-php
+ * timeout — the defect classes (infinite self-recursion, generated
+ * builtin shadowing) are runtime behaviors `php -l` cannot see.
  */
 final class ApplyExtractionTest extends TestCase
 {
@@ -438,6 +449,293 @@ final class ApplyExtractionTest extends TestCase
         }
     }
 
+    // ── output-S02: self-called mined names + fully-qualified printing, run e2e ──
+
+    public function testSelfCalledMinedVerbBallotedEndToEndBothTreesReturnTheSameValue(): void
+    {
+        // Leg 3, recursion-crash arm (php-dup-finder-output-002 repro). Two
+        // top-level if-regions (nameless members, so the ONLY name source is
+        // the callee-mined verb) call hole-free audit(7) twice; the miner
+        // names the abstraction 'audit' — the exact poison the finding
+        // documents: hoisted as Refactored\audit, the body's audit(7) would
+        // resolve back to itself and the applied tree stack-overflows at
+        // EXEC (php -l can never see this). The registry ballot drops the
+        // name BEFORE apply, and the applied tree must then RETURN exactly
+        // what the untouched original tree returns — value equality pinned
+        // through child-php drivers on both trees under a hard timeout.
+        $dir = $this->makeScratchDir();
+        $tree = $dir . '/pdr';
+        $this->assertTrue(mkdir($tree, 0o775, true));
+        $regionA = <<<'PHP'
+            <?php
+            if (true) {
+                $r = audit(7);
+                $q = audit(7);
+                $s = strrev($q);
+                echo $s;
+                return 'A1';
+            }
+            PHP;
+        file_put_contents($tree . '/alpha.php', $regionA . "\n");
+        file_put_contents($tree . '/beta.php', str_replace('A1', 'B1', $regionA) . "\n");
+
+        // Snapshot the ORIGINALS before any rewrite — the equality arm runs
+        // against these exact bytes.
+        $orig = $dir . '/orig';
+        $this->assertTrue(mkdir($orig, 0o775, true));
+        copy($tree . '/alpha.php', $orig . '/alpha.php');
+        copy($tree . '/beta.php', $orig . '/beta.php');
+
+        $clusters = $this->runPipeline($tree, minBlockSize: 3);
+        $cluster = $this->findMinedCluster($clusters, 'audit');
+        $this->assertNotNull($cluster,
+            'fixture: the real miner must name this corpus after its own hole-free callee — the finding repro shape');
+
+        // The exclusion pass (ReportStage runs this same call before every
+        // sink) renames the poisoned proposal at the single decision point.
+        $this->assertSame(1, (new FunctionNameRegistry())->resolve($clusters));
+        $this->assertStringStartsWith('function extractedFunction(', (string) $cluster->signature);
+
+        $returned = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+        $this->assertCount(2, $returned);
+
+        $artifact = $this->onlyArtifact($dir);
+        $this->assertPhpLints($artifact['path'], 'the balloted artifact');
+        foreach ($returned as $memberPath) {
+            $this->assertPhpLints($memberPath, 'a rewritten member');
+        }
+
+        // Ballot AND print both visible in the emitted bytes: the name is
+        // the neutral fallback and the callee keeps reaching its global.
+        $this->assertStringContainsString('function extractedFunction(', $artifact['bytes']);
+        $this->assertStringContainsString('\\audit(7)', $artifact['bytes']);
+        $this->assertDoesNotMatchRegularExpression('/(?<!\\\\)\baudit\s*\(/', $artifact['bytes'],
+            'no bare self-resolving audit() call survives into the namespaced body');
+
+        $expected = '0707'; // strrev(audit(7)) = strrev('70') = '07' echoed once per file
+        $originalOut = $this->runRequireDriver($dir, false, [$orig . '/alpha.php', $orig . '/beta.php']);
+        $this->assertSame($expected, $originalOut, 'the untouched original tree returns its value');
+        $appliedOut = $this->runRequireDriver($dir, true, [$tree . '/alpha.php', $tree . '/beta.php']);
+        // (rewritten members ride $tree — apply() rewrote them in place)
+        $this->assertSame($expected, $appliedOut,
+            'the applied tree called through the rewritten members returns the SAME value within the timeout — no recursion crash');
+        $this->assertSame($originalOut, $appliedOut);
+    }
+
+    public function testPrintLegQualifiesEveryBuiltinCallInAHoistedBodyEndToEnd(): void
+    {
+        // Leg 3, builtin-shadowing arm (the finding's paired repro): a
+        // hoisted `error_log(...)` body sits under `namespace Refactored;`.
+        // A tie in the verb tally means the ballot never even fires here
+        // (the builder itself lands on extractedFunction) — what protects
+        // the run is the GENERIC printing leg: every unqualified call in
+        // the emitted function file ships fully-qualified, so no future
+        // generated function can ever shadow a callee. The byte pin, the
+        // AST pin and the value-equality driver each hold their own arm.
+        $dir = $this->makeScratchDir();
+        $tree = $dir . '/pdrB';
+        $this->assertTrue(mkdir($tree, 0o775, true));
+        $regionA = <<<'PHP'
+            <?php
+            if (true) {
+                error_log('seed', 3, '/dev/null');
+                $s = strrev('70');
+                $t = strtoupper($s);
+                echo $t;
+                return 'A1';
+            }
+            PHP;
+        file_put_contents($tree . '/alpha.php', $regionA . "\n");
+        file_put_contents($tree . '/beta.php', str_replace('A1', 'B1', $regionA) . "\n");
+
+        $orig = $dir . '/orig';
+        $this->assertTrue(mkdir($orig, 0o775, true));
+        copy($tree . '/alpha.php', $orig . '/alpha.php');
+        copy($tree . '/beta.php', $orig . '/beta.php');
+
+        $clusters = $this->runPipeline($tree, minBlockSize: 3);
+        $cluster = $this->findMinedCluster($clusters, 'extractedFunction');
+        $this->assertNotNull($cluster, 'fixture: a tied verb tally lands on the neutral name (nothing to ballot — the print leg is the whole defense here)');
+        $this->assertSame(0, (new FunctionNameRegistry())->resolve($clusters),
+            'the neutral name is not called by the body, so the ballot abstains');
+
+        $returned = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+        $this->assertCount(2, $returned);
+
+        $artifact = $this->onlyArtifact($dir);
+        $this->assertPhpLints($artifact['path'], 'the printed artifact');
+        foreach (['error_log', 'strrev', 'strtoupper'] as $callee) {
+            $this->assertStringContainsString('\\' . $callee . '(', $artifact['bytes'],
+                "the hoisted body prints {$callee} fully-qualified");
+        }
+        $this->assertDoesNotMatchRegularExpression(
+            '/(?<!\\\\)\b(?:error_log|strrev|strtoupper)\s*\(/',
+            $artifact['bytes'],
+            'no unqualified spelling of any hoisted callee survives in the emitted bytes',
+        );
+
+        // AST arm (mutation-reading a comment-only "fix"): re-parse the
+        // artifact and require EVERY FuncCall name node to be FullyQualified.
+        $stmts = (new AstParser())->parseCode($artifact['bytes']);
+        $this->assertNotNull($stmts, 'the artifact re-parses');
+        $funcCalls = $this->collectFuncCallNames($stmts);
+        $this->assertGreaterThanOrEqual(3, count($funcCalls), 'fixture: the body really hoisted the three callee rows');
+        foreach ($funcCalls as $nameNode) {
+            $this->assertInstanceOf(Node\Name\FullyQualified::class, $nameNode,
+                'every emitted call is fully-qualified — bare: ' . $nameNode->toString());
+        }
+
+        $expected = '0707';
+        $this->assertSame($expected, $this->runRequireDriver($dir, false, [$orig . '/alpha.php', $orig . '/beta.php']));
+        $this->assertSame($expected, $this->runRequireDriver($dir, true, [$tree . '/alpha.php', $tree . '/beta.php']),
+            'the applied tree returns the original value within the timeout — the qualified builtins resolve global at runtime');
+    }
+
+    public function testBuildFunctionFileQualifiesBareCallNamesOnly(): void
+    {
+        // The printing leg spelled out per name-class: only a bare `foo()`
+        // gains the leading backslash. A Qualified (`Sub\helper()`) keeps
+        // its historical relative spelling (disclosed drift, impl report —
+        // guessing current-namespace prefixing would change resolution for
+        // code that already parses), an already-FullyQualified call stays
+        // byte-identical, `namespace\rel()` stays relative, and method
+        // calls never qualify.
+        $cluster = new Cluster(
+            'FBUILDFILE0000000',
+            [
+                new Block('m1.php', new LineRange(1, 6), 'if', null, null, null, new Node\Stmt\Nop()),
+                new Block('m2.php', new LineRange(1, 6), 'if', null, null, null, new Node\Stmt\Nop()),
+            ],
+            0.95,
+            false,
+        );
+        $cluster->signature = 'function thing(mixed $v): mixed';
+
+        $source = <<<'PHP'
+            <?php
+            if (true) {
+                Sub\helper();
+                \Glob\x();
+                namespace\rel();
+                $w->m();
+                error_log('x');
+            }
+            PHP;
+        $stmts = (new AstParser())->parseCode($source . "\n");
+        $this->assertIsArray($stmts, 'fixture: the probe source parses');
+
+        $extractor = new ApplyExtractor();
+        $bytes = (new \ReflectionMethod($extractor, 'buildFunctionFile'))
+            ->invoke($extractor, 'thing', $stmts[0], $cluster);
+
+        $this->assertStringContainsString('function thing(', $bytes);
+        $this->assertStringContainsString('\\error_log(', $bytes, 'the bare callee gains the leading backslash');
+        $this->assertDoesNotMatchRegularExpression('/(?<!\\\\)\berror_log\s*\(/', $bytes);
+        $this->assertStringContainsString('Sub\helper();', $bytes, 'a Qualified name is left alone');
+        $this->assertStringNotContainsString('\\Sub\helper(', $bytes, 'and never gains the leading backslash');
+        $this->assertStringContainsString('\Glob\x();', $bytes, 'an already-FullyQualified call stays byte-identical');
+        $this->assertStringNotContainsString('\\\Glob', $bytes);
+        $this->assertStringContainsString('namespace\rel();', $bytes, 'a Relative call stays relative');
+        $this->assertStringContainsString('$w->m();', $bytes, 'method calls are not functions');
+        $lintFile = tempnam(sys_get_temp_dir(), 's02c');
+        $this->assertIsString($lintFile);
+        file_put_contents($lintFile, $bytes);
+        $lint = (string) shell_exec('php -l ' . escapeshellarg($lintFile) . ' 2>&1');
+        @unlink($lintFile);
+        $this->assertStringContainsString('No syntax errors', (string) $lint, 'the emitted file lints — ' . $lint);
+    }
+
+    // ── output-S02 fixtures ──────────────────────────────────────────────
+
+    /**
+     * The one non-bootstrap artifact the apply wrote, as path+bytes.
+     *
+     * @return array{path: string, bytes: string}
+     */
+    private function onlyArtifact(string $dir): array
+    {
+        $artifacts = array_values(array_filter(
+            (array) glob($dir . '/out/Refactored/*.php'),
+            static fn (string $f): bool => basename($f) !== '_autoload.php',
+        ));
+        $this->assertCount(1, $artifacts, 'fixture: exactly one abstraction artifact landed');
+        $path = (string) $artifacts[0];
+        return ['path' => $path, 'bytes' => (string) file_get_contents($path)];
+    }
+
+    /**
+     * Child-php value driver: (bootstrap stub when asked,) then require
+     * each file — the regions emit their observable at include time and
+     * the echoes concatenate one stdout row. `timeout 30` bounds the whole
+     * run: a pre-fix recursion either crashes fast (stack overflow) or
+     * hangs into the timeout — either way it cannot return $expected.
+     *
+     * @param list<string> $requires files required in order
+     */
+    private function runRequireDriver(string $dir, bool $autoload, array $requires): string
+    {
+        static $leg = 0;
+        $driver = $dir . '/drv_s02_' . (++$leg) . '.php';
+        $code = "<?php\nerror_reporting(E_ALL);\n";
+        if ($autoload) {
+            $code .= 'require ' . var_export($dir . '/out/Refactored/_autoload.php', true) . ";\n";
+        }
+        $code .= "function audit(\$n) { return (string)(\$n * 10); }\n";
+        foreach ($requires as $file) {
+            $this->assertFileExists($file, 'driver fixture: required file exists');
+            $code .= 'require ' . var_export($file, true) . ";\n";
+        }
+        file_put_contents($driver, $code);
+        $output = shell_exec('timeout 30 ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($driver) . ' 2>&1');
+        $this->assertIsString($output, 'fixture: the timed child php run produced output');
+        return $output;
+    }
+
+    /** The cluster whose signature declares $name with at least two members. */
+    private function findMinedCluster(array $clusters, string $name): ?Cluster
+    {
+        foreach ($clusters as $cluster) {
+            if ($cluster->size() >= 2 && FunctionNameRegistry::nameOf((string) $cluster->signature) === $name) {
+                return $cluster;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Every FuncCall name node in the tree (the print leg's AST census).
+     *
+     * @param Node[]|Node $nodes
+     * @return list<Node\Name>
+     */
+    private function collectFuncCallNames($nodes): array
+    {
+        $found = [];
+        $walk = static function (Node $node) use (&$walk, &$found): void {
+            if ($node instanceof Node\Expr\FuncCall && $node->name instanceof Node\Name) {
+                $found[] = $node->name;
+            }
+            foreach ($node->getSubNodeNames() as $sub) {
+                $child = $node->{$sub};
+                if ($child instanceof Node) {
+                    $walk($child);
+                } elseif (is_array($child)) {
+                    foreach ($child as $item) {
+                        if ($item instanceof Node) {
+                            $walk($item);
+                        }
+                    }
+                }
+            }
+        };
+        foreach ((array) $nodes as $node) {
+            if ($node instanceof Node) {
+                $walk($node);
+            }
+        }
+        return $found;
+    }
+
     /**
      * @param list<Cluster> $clusters
      * @return Cluster|null the cluster whose members are ALL $kind blocks
@@ -469,12 +767,12 @@ final class ApplyExtractionTest extends TestCase
      *
      * @return list<Cluster>
      */
-    private function runPipeline(string $tree): array
+    private function runPipeline(string $tree, int $minBlockSize = 4): array
     {
         $config = new Config(
             paths: [$tree],
             exclude: Config::defaults([])->exclude,
-            minBlockSize: 4,
+            minBlockSize: $minBlockSize,
             // Tiny scratch corpus — the default max_df strips every n-gram.
             maxDocumentFrequency: 0.5,
             minClusterImpact: 1,

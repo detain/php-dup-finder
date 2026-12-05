@@ -1220,7 +1220,10 @@ final class ApplyExtractorTest extends TestCase
         // cure, see the commit body): the segment is no longer 'holed out of
         // the body'. The optional statement rides the body INSIDE the knob
         // gate, at the hole position, and the carrier's behavior survives.
-        $this->assertStringContainsString("if (\$__O0) {\n    cleanup();\n}", $body,
+        // output-S02: the printed call is now fully-qualified (\cleanup()) —
+        // hoisted bodies resolve every unqualified call against the global
+        // namespace, never the Refactored\ one.
+        $this->assertStringContainsString("if (\$__O0) {\n    \\cleanup();\n}", $body,
             'the optional segment is re-emitted gated by its knob, not deleted (this hand-built '
             . 'cluster carries no ParameterSynthesizer name, so the knob rides its placeholder — '
             . 'the real-pipeline leg in ApplyExtractionTest pins the human $includeFee spelling)');

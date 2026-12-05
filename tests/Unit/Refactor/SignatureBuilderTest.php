@@ -321,6 +321,33 @@ final class SignatureBuilderTest extends TestCase
     }
 
     /**
+     * output-S02 (php-dup-finder-output-002) division-of-labor pin: the
+     * ballot exclusion lives at the single name-decision point
+     * (FunctionNameRegistry::resolve), NOT in the propose-what-fits
+     * synthesizer — the builder still mints a self-called mined verb, and
+     * the registry pass below is what drops it. Both rows are the contract:
+     * deleting either leg goes red.
+     */
+    public function testBuilderStillProposesASelfCalledMinedVerbAndTheRegistryDropsIt(): void
+    {
+        $cluster = new Cluster('TEST', [$this->memberNamed(null)], 1.0, false);
+        $cluster->generalizedAst = new Node\Stmt\Expression(
+            new Node\Expr\Assign(
+                new Node\Expr\Variable('r'),
+                new Node\Expr\FuncCall(new Node\Name('audit'), [new Node\Arg(new Node\Scalar\Int_(7))]),
+            )
+        );
+
+        (new SignatureBuilder())->buildSignature($cluster);
+        $this->assertSame('function audit(): mixed', $cluster->signature,
+            'the builder proposes what the corpus evidence says; the exclusion is not its law');
+
+        $this->assertSame(1, (new FunctionNameRegistry())->resolve([$cluster]));
+        $this->assertSame('function extractedFunction(): mixed', $cluster->signature,
+            'the registry ballot drops the self-called candidate');
+    }
+
+    /**
      * output-S23 byte-identity arm: nothing that was compilable changes.
      * A plain suggestion survives untouched, and a reserved BASE under
      * the By<Role> compound stays byte-identical too — `printByStrategy`
