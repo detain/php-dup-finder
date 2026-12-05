@@ -100,8 +100,9 @@ class Command extends SymfonyCommand
     /**
      * once-S26: bounded-read cap for the auto-tune probe's forgiving
      * pre-read of the root --config file — deliberately the same figure as
-     * ConfigLoader::MAX_CONFIG_FILE_BYTES (kept as a local mirror because
-     * that constant is private and ConfigLoader is not this lane's file).
+     * ConfigLoader::MAX_CONFIG_FILE_BYTES (kept as a local mirror so the
+     * forgiving tuner leg stays decoupled from the loud loader seam even
+     * though shell-S06 made that constant public).
      */
     private const TUNER_CONFIG_READ_CAP = 1_048_576;
 
@@ -2831,17 +2832,31 @@ HELP;
             return 2;
         }
         if (!is_file($configFile)) {
+            if (file_exists($configFile)) {
+                // Exists but is not a regular file (FIFO, directory,
+                // device): shell-S06 keeps this out of the not-found arm so
+                // the refusal says WHAT it is — and the door never opens a
+                // FIFO, which would block on fopen().
+                $output->writeln("<error>phpdup: config file could not be read (not a regular file): {$configFile}</error>");
+                return 2;
+            }
             $output->writeln("<error>phpdup: config file not found: {$configFile}</error>");
             return 2;
         }
-        $decoded = json_decode((string)file_get_contents($configFile), true);
-        if (!is_array($decoded)) {
-            $output->writeln("<error>phpdup: config file is not valid JSON: {$configFile}</error>");
+        // shell-S06 (php-dup-finder-shell-007): the ONE bounded, loud decode
+        // shared with ConfigLoader::load() — cap-sized bounded read,
+        // depth-bounded JSON_THROW_ON_ERROR, and a stream failure that names
+        // the OS reason instead of laundering into "not valid JSON". The old
+        // ad-hoc file_get_contents + unbounded json_decode is gone; the
+        // composed refusal is byte-identical in shape to load()'s own.
+        $payload = ConfigLoader::decodeConfigFile($configFile);
+        if (is_string($payload)) {
+            $output->writeln('<error>phpdup: config file ' . $payload . ': ' . $configFile . '</error>');
             return 2;
         }
 
         try {
-            $this->doorConfigLoader()->validate($decoded, $configFile);
+            $this->doorConfigLoader()->validate($payload, $configFile);
         } catch (\RuntimeException $e) {
             $output->writeln('<error>phpdup: ' . $e->getMessage() . '</error>');
             return 2;

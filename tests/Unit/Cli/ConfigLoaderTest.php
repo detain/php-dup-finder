@@ -609,6 +609,37 @@ final class ConfigLoaderTest extends TestCase
         }
     }
 
+    /**
+     * shell-S06 (php-dup-finder-shell-007): decodeConfigFile is the PUBLIC
+     * bounded, loud seam shared by load() AND the --validate-config door.
+     * Pin the seam at its own level: success returns the decoded array; a
+     * stream failure names the OS reason and carries NO JSON wording, so
+     * neither consumer can ever launder EACCES into "not valid JSON".
+     */
+    public function testDecodeConfigFileSeamNamesTheOsReasonForUnreadableBytes(): void
+    {
+        $tmp = sys_get_temp_dir() . '/phpdup-' . uniqid() . '.json';
+        file_put_contents($tmp, '{"min_block_size": 10}');
+        try {
+            $payload = ConfigLoader::decodeConfigFile($tmp);
+            $this->assertIsArray($payload, 'a readable config returns the decoded array through the seam');
+            $this->assertSame(['min_block_size' => 10], $payload);
+
+            chmod($tmp, 0o000);
+            if (is_readable($tmp)) {
+                $this->markTestSkipped('cannot produce a real permission denial for this effective uid (root-like); refusing to fake it');
+            }
+            $reason = ConfigLoader::decodeConfigFile($tmp);
+            $this->assertIsString($reason);
+            $this->assertStringContainsString('could not be read (Permission denied)', $reason);
+            $this->assertStringNotContainsString('not valid JSON', $reason,
+                'the cannot-read reason stays distinct from the JSON-grammar reasons');
+        } finally {
+            @chmod($tmp, 0o644);
+            @unlink($tmp);
+        }
+    }
+
     public function testSkipNotesResetOnEveryLoad(): void
     {
         $loader = new ConfigLoader(warnOnSkip: false);

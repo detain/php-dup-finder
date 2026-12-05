@@ -13,8 +13,13 @@ final class ConfigLoader
      * 65.4 s / 438 MB RSS). Over-cap files are refused (root) or skipped
      * (discovery), and the READ is bounded, so oversized input never
      * enters memory whole.
+     *
+     * Public since shell-S06: the --validate-config door shares {@see
+     * decodeConfigFile()} as its ONE decode venue, so the cap is stated
+     * exactly once — and the bounded-probe pins read it from here rather
+     * than mirroring the literal.
      */
-    private const MAX_CONFIG_FILE_BYTES = 1_048_576;
+    public const MAX_CONFIG_FILE_BYTES = 1_048_576;
 
     /** @var list<string> skip notes recorded during the most recent load() */
     private array $skipNotes = [];
@@ -1302,20 +1307,30 @@ final class ConfigLoader
      * depth limit keeps a pathological nesting from recursing into the
      * parser's own stack exhaustion.
      *
+     * Public since shell-S06 (php-dup-finder-shell-007): this is THE one
+     * bounded, loud config-file decode. The `--validate-config` door routes
+     * through it instead of keeping an ad-hoc file_get_contents +
+     * unbounded json_decode, so cap, depth bound, and the cannot-read /
+     * not-valid-JSON distinction (a stream failure now names the OS reason
+     * rather than laundering into "not valid JSON") are shared by every
+     * config-file consumer. The seam never opens a non-regular file —
+     * callers gate with is_file() first, and a FIFO open would block.
+     *
      * @return array<array-key,mixed>|string the decoded payload on success,
      *         or a human-readable reason WITHOUT the path on failure (the
      *         callers compose it; per-directory notes name the file once)
      */
-    private static function decodeConfigFile(string $path): array|string
+    public static function decodeConfigFile(string $path): array|string
     {
+        error_clear_last();
         $handle = @fopen($path, 'rb');
         if ($handle === false) {
-            return 'could not be read';
+            return 'could not be read' . self::lastStreamReason();
         }
         $bytes = @stream_get_contents($handle, self::MAX_CONFIG_FILE_BYTES + 1);
         fclose($handle);
         if ($bytes === false) {
-            return 'could not be read';
+            return 'could not be read' . self::lastStreamReason();
         }
         if (strlen($bytes) > self::MAX_CONFIG_FILE_BYTES) {
             return sprintf('exceeds the size cap of %d bytes', self::MAX_CONFIG_FILE_BYTES);
@@ -1329,6 +1344,28 @@ final class ConfigLoader
             return sprintf('is not a JSON object (got %s)', get_debug_type($decoded));
         }
         return $decoded;
+    }
+
+    /**
+     * The OS reason carried by the stream warning a suppressed read call
+     * just recorded ('fopen(/p): Failed to open stream: Permission denied'
+     * → ' (Permission denied)'), so a cannot-read refusal names what the
+     * kernel actually answered (shell-S06). Falls back to the bare phrase
+     * when no warning was recorded — the refusal never DEPENDS on warning
+     * text, only decorates with it.
+     */
+    private static function lastStreamReason(): string
+    {
+        $error = error_get_last();
+        $message = $error === null ? '' : $error['message'];
+        if ($message === '') {
+            return '';
+        }
+        $needle = 'Failed to open stream: ';
+        $at = strpos($message, $needle);
+        return $at === false
+            ? ' (' . $message . ')'
+            : ' (' . substr($message, $at + strlen($needle)) . ')';
     }
 
     /**
