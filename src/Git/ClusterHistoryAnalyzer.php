@@ -88,9 +88,52 @@ final class ClusterHistoryAnalyzer
     {
         $this->cache         = new HistoryCache($config->cacheDir);
         $this->windowMonths  = max(1, $config->historyWindowMonths);
-        // Snap the window to a UTC day boundary so the cache key (and the
-        // --since argument) is stable for the whole calendar day.
-        $this->cutoffTime = (int)strtotime('midnight', strtotime('-' . $this->windowMonths . ' months'));
+        $this->cutoffTime    = self::resolveCutoffTime($this->windowMonths, \time());
+    }
+
+    /**
+     * roster-S28 (fixes roster-025 + roster-028) — the window cutoff as a
+     * UTC-pinned epoch second, false-proof against the silent-wide window.
+     *
+     * The historic expression snapped to midnight IN THE HOST TIMEZONE:
+     * strtotime('midnight', …) resolves through date.timezone, so one run
+     * carried cutoffs (and `--since` arguments, and logKey cache keys) a
+     * full day apart on hosts either side of UTC — breaking the documented
+     * "stable for the calendar day" promise and disagreeing with
+     * formatDate()'s gmdate() display, which speaks UTC. The anchor is now
+     * a DateTimeImmutable with an explicit UTC zone, snapped to UTC
+     * midnight: cutoff and display share one epoch semantics.
+     *
+     * The false guard: 'midnight' over an out-of-range anchor answers
+     * false, and (int)false lands the cutoff on epoch 0 — `--since=@0`,
+     * logKey '<head8>-0', a silently full-history window (the SEC-04
+     * shape). timelib does not even refuse absurd month counts — it WRAPS
+     * to ±83-million-year dates either direction. Any result outside
+     * [1, $now) is therefore refused and clamped to 1: an absurd window
+     * honestly means "everything since epoch", never the 0 sentinel and
+     * never a silently inverted (future) one.
+     *
+     * Bounds upstream: windowMonths reaches here >= 1 by construction
+     * (ConfigLoader::NUMERIC_KEYS floor 1, Config's own >= 1 refusal, this
+     * class's max(1, …) belt) — but it has NO ceiling, which is what makes
+     * the wrap guard load-bearing.
+     */
+    private static function resolveCutoffTime(int $windowMonths, int $now): int
+    {
+        $anchor = (new \DateTimeImmutable('@' . $now, new \DateTimeZone('UTC')))
+            ->modify('-' . $windowMonths . ' months');
+        $midnight = $anchor instanceof \DateTimeImmutable ? $anchor->setTime(0, 0) : null;
+        if ($midnight instanceof \DateTimeImmutable) {
+            $cutoff = $midnight->getTimestamp();
+        } else {
+            // Explicit false leg: arithmetic 30-day months. The float is
+            // deliberate — absurd windows overflow the integer domain and
+            // PHP's int arithmetic promotes silently; that wrapped value is
+            // exactly what the interval check below refuses, so nothing is
+            // ever cast back trustingly.
+            $cutoff = (float) $now - $windowMonths * 30 * 86400;
+        }
+        return \is_int($cutoff) && $cutoff >= 1 && $cutoff < $now ? $cutoff : 1;
     }
 
     /**
