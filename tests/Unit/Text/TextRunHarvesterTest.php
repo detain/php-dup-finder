@@ -945,6 +945,52 @@ final class TextRunHarvesterTest extends TestCase
         $this->assertSame([$this->workNote(500_000, 1)], $h->notes());
     }
 
+    public function testWorkBudgetTripsOncePerPairAcrossSeedKeys(): void
+    {
+        // fix1 (r1 M1): the trip census counts tripped PAIRS, not trip
+        // EVENTS. The pin the single-key fixture above cannot be: ONE pair
+        // over a REPEATED-KEY stream — ('@'×400 + '#'×400) × 3, whose
+        // ten distinct window keys (the binary alphabet makes 5-gram
+        // CONTENT the unit: pure masses plus boundary shapes; measured, not
+        // hand-derived) ALL carry multiple positions. That is load-bearing:
+        // a single-occurrence key's sweep skips every seen anchor, COMPLETES
+        // without tripping, and its end-of-body $tripped break would end the
+        // seeds loop even under the broken continue-3 — an earlier
+        // 3-mass-and-mix-boundary version of this fixture died exactly that
+        // way (green on the mutant, i.e. vacuous). Here every seed sweep
+        // meets an unseen diagonal BEFORE completing: the first walk
+        // (identical streams agree all 2,400 tokens) charges ~2,397 against
+        // the 1,000 seam, and under continue 3 each of the later nine keys
+        // re-trips at its first unseen anchor — the clone run counted TEN
+        // EVENTS for this one pair (red tail pasted in the impl fix1
+        // section); under break 2 the first trip lands on the $tripped
+        // guard and ends the seeds loop — ONE pair named, and the reached
+        // 0:2400 agreement stands (identical runs both ways: the trips
+        // already stopped the work; only the disclosed number moves).
+        $profile = LangProfiles::profileFor('x.js');
+        $this->assertNotNull($profile, 'fixture premise: .js has a profile');
+        $tokens = $this->positionedTokens(array_merge(
+            array_fill(0, 400, '@'),
+            array_fill(0, 400, '#'),
+            array_fill(0, 400, '@'),
+            array_fill(0, 400, '#'),
+            array_fill(0, 400, '@'),
+            array_fill(0, 400, '#'),
+        ));
+        $files = [
+            new TextFileTokens('/tmp/ma.js', $profile, $tokens),
+            new TextFileTokens('/tmp/mb.js', $profile, $tokens),
+        ];
+        $h   = new TextRunHarvester(5, 1000);
+        $map = $this->runMap($h->harvest($files));
+        $this->assertSame(['ma.js' => ['0:2400'], 'mb.js' => ['0:2400']], $map, 'the reached agreement survives the trip');
+        $this->assertSame(
+            [$this->workNote(1000, 1)],
+            $h->notes(),
+            'ten repeated-key sweeps, one tripped pair: events must not masquerade as pairs',
+        );
+    }
+
     public function testPairCapStillEvictsBeyondTheSpreadCaps(): void
     {
         // MAX_PAIRS's firing surface stays observable after the spread cap

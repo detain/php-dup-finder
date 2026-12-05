@@ -119,8 +119,9 @@ final class TextRunHarvester
      * boundary-stop case over-charges by ≤ 2, conservative on purpose).
      * The check runs per anchor before its walk, so one walk may spend
      * past the budget by at most its own two-sided cost before the pair
-     * stops extending (counted once). Exhaustion is disclosed by one
-     * aggregate note.
+     * stops extending — the first trip ends the pair (break 2 into the
+     * $tripped guard), so the census counts tripped PAIRS, one per pair.
+     * Exhaustion is disclosed by one aggregate note.
      */
     public const MAX_EXTENSION_COMPARISONS = 50_000_000;
 
@@ -489,8 +490,10 @@ final class TextRunHarvester
      * skipped for free (no walk, no charge); the per-file merge proves the
      * re-derivation was redundant all along. Every executed walk then
      * charges $l + $r + 2 comparisons against the harvest budget; once it
-     * is spent the pair stops extending (counted once, disclosed at the
-     * harvest end — degrade-with-note, never silent).
+     * is spent the pair stops extending at its first trip (break 2 lands on
+     * the $tripped guard, which ends the seeds loop — one increment per
+     * tripped pair, disclosed at the harvest end — degrade-with-note, never
+     * silent).
      *
      * @param list<string> $ta
      * @param list<string> $tb
@@ -531,12 +534,19 @@ final class TextRunHarvester
                         continue;
                     }
                     if ($this->extensionComparisons >= $this->maxExtensionComparisons) {
-                        // roster-S52 work budget spent: this pair is done
-                        // (the $tripped guard below keeps the count at one
-                        // per pair; continue 3 alone would re-trip per seed).
+                        // roster-S52 (fix1): the work budget is spent — THIS
+                        // PAIR is done. break 2 (not continue 3): PHP's
+                        // continue N skips the target iteration's remaining
+                        // body, so continue 3 jumped clean over the $tripped
+                        // end-of-body break below and every later seed key's
+                        // sweep re-tripped here, counting up to MAX_SEEDS
+                        // EVENTS for one pair (r1 M1). break 2 exits the i/j
+                        // loops and lands ON that guard, which ends the
+                        // seeds loop: first trip wins, one increment per
+                        // tripped pair, no later sweep gets a turn on it.
                         $this->workTrippedPairs++;
                         $tripped = true;
-                        continue 3;
+                        break 2;
                     }
                     // window equality: [i, i+n) of A and [j, j+n) of B share the digest key.
                     $l = 0;
