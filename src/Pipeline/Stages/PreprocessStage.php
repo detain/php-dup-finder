@@ -23,8 +23,8 @@ use Phpdup\Text\TextFileTokens;
 use Phpdup\Text\TextRunHarvester;
 use Phpdup\Text\TextTokenizer;
 use Phpdup\Util\CountPhrase;
+use Phpdup\Util\Markup;
 use Phpdup\Util\MemoryDebug;
-use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Output\OutputInterface;
 
 final class PreprocessStage implements CooperativeStageInterface
@@ -789,7 +789,7 @@ final class PreprocessStage implements CooperativeStageInterface
         // parser's real message — the difference between '26 parse errors'
         // and being able to fix them. Both fields are raw bytes (a crafted
         // filename, a parser message quoting source) so markup-escape at the
-        // sink, the shell-S34 law ScanningStage::escapeMarkup documents.
+        // sink, the shell-S34 law Markup::escape documents (once-S62).
         if ($output->getVerbosity() >= OutputInterface::VERBOSITY_VERBOSE && $state->parseFailures !== []) {
             $shown = 0;
             foreach ($state->parseFailures as $failure) {
@@ -802,8 +802,8 @@ final class PreprocessStage implements CooperativeStageInterface
                 }
                 $output->writeln(sprintf(
                     '<comment>phpdup: parse failure %s: %s</comment>',
-                    self::escapeMarkup($failure['file']),
-                    self::escapeMarkup($failure['message']),
+                    Markup::escape($failure['file']),
+                    Markup::escape($failure['message']),
                 ));
                 $shown++;
             }
@@ -1236,17 +1236,5 @@ final class PreprocessStage implements CooperativeStageInterface
                 $sizes[0], $p(0.5), $p(0.9), $p(0.99), end($sizes)
             ));
         }
-    }
-
-    /**
-     * $bytes as literal console text (once-S37; the shell-S34 law,
-     * mirrored from ScanningStage where its rationale is documented in
-     * full): raw path/ref bytes inside a writeln() line are markup — and
-     * injection — material. OutputFormatter::escape() passes ordinary
-     * values through byte-for-byte, so no render pin can drift.
-     */
-    private static function escapeMarkup(string $bytes): string
-    {
-        return OutputFormatter::escape($bytes);
     }
 }

@@ -436,6 +436,54 @@ function qux() { return 4; }
         (new ScanningStage())->run($state, new NullOutput());
         return $state;
     }
+
+    /**
+     * once-S62 (php-dup-finder-once-131): the verbose parse-failure arms
+     * route the file path and parser message through the Markup::escape
+     * choke. A bracket-bearing file name must print its ORIGINAL bytes —
+     * never swallowed as markup, never double-escaped — in both the
+     * decorated and the plain posture.
+     */
+    public function testS62ParseFailureArmsPrintBracketedFileBytesOnce(): void
+    {
+        $dir = (string) sys_get_temp_dir() . '/phpdup-s62-pre-' . uniqid('', true);
+        mkdir($dir, 0o775, true);
+        $weird = $dir . '/bad<error>file.php';
+        $this->assertNotFalse(file_put_contents($weird, "<?php\nfunction broken(( { }\n"));
+
+        try {
+            foreach ([true, false] as $decorated) {
+                $posture = $decorated ? 'decorated' : 'plain';
+                $config = Config::defaults([$dir]);
+                $state  = new PipelineState($config);
+                $state->files = [$weird];
+                $out = new \Symfony\Component\Console\Output\BufferedOutput(
+                    \Symfony\Component\Console\Output\OutputInterface::VERBOSITY_VERBOSE,
+                    $decorated,
+                );
+
+                (new PreprocessStage(useCache: false))->run($state, $out);
+
+                $this->assertNotSame([], $state->parseFailures, "the broken file must be a parse failure ($posture)");
+                $display = str_replace("\r", '', $out->fetch());
+                $lines = array_values(array_filter(
+                    explode("\n", $display),
+                    static fn(string $line): bool => str_contains($line, 'parse failure'),
+                ));
+                $this->assertCount(1, $lines, "the failure is named exactly once ($posture)");
+                $visible = (string) preg_replace('/\x1b\[[0-9;]*m/', '', $lines[0]);
+                $this->assertStringContainsString(
+                    'phpdup: parse failure ' . $weird . ':',
+                    $visible,
+                    "the bracketed path round-trips the formatter as literal bytes ($posture)",
+                );
+                $this->assertStringNotContainsString('&lt;', $visible, "no entities residue ($posture)");
+            }
+        } finally {
+            @unlink($weird);
+            @rmdir($dir);
+        }
+    }
 }
 
 /**

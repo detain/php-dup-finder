@@ -215,4 +215,80 @@ final class CliReporterTest extends TestCase
 
         return $out->fetch();
     }
+
+    /**
+     * once-S62 (php-dup-finder-once-131): scrub() is now the TWO-LAYER
+     * composition venue — control substitution first, markup escape last.
+     * A member name forged with both an ESC byte and a formatter tag must
+     * print: ESC as the one visible replacement char (once-S15 arm intact),
+     * the tag bytes as LITERAL text (choke arm), in both postures.
+     */
+    public function testS62ScrubComposesSubstituteThenChokeOnForgedName(): void
+    {
+        foreach ([true, false] as $decorated) {
+            $posture = $decorated ? 'decorated' : 'plain';
+            $weird   = 'a<info>b</info>c.php';
+            $cluster = new Cluster('PAIR', [
+                new Block('/tmp/s62/' . $weird, new LineRange(1, 3), 'method', 'Acme', 'A', "m\x1b[31mz<fg=red>x", new Nop()),
+                new Block('/tmp/s62/B.php', new LineRange(1, 3), 'method', 'Acme', 'B', 'run', new Nop()),
+            ], 0.9, false);
+            $cluster->impact = 2;
+
+            $report = new Report(
+                files: 2, blocks: 2, parseErrors: 0, clusters: [$cluster],
+                config: new Config(paths: ['/tmp/s62'], exclude: []),
+            );
+            $out = new BufferedOutput(OutputInterface::VERBOSITY_NORMAL, $decorated);
+            (new CliReporter())->render($report, $out);
+
+            $visible = (string) preg_replace('/\x1b\[[0-9;]*m/', '', str_replace("\r", '', $out->fetch()));
+            $this->assertStringContainsString(
+                $weird,
+                $visible,
+                "the bracketed file bytes must survive as literal text, not be consumed as markup ($posture)",
+            );
+            $this->assertStringContainsString(
+                '[31mz<fg=red>x',
+                $visible,
+                "the substituted ESC arm and the escaped tag arm both stay visible ($posture)",
+            );
+            $this->assertStringNotContainsString('&lt;', $visible, "no entities residue class ($posture)");
+        }
+    }
+
+    /**
+     * once-S62: the architectural notes message/suggestion sinks were the
+     * last raw interpolations in the reporter (the reject gate above them
+     * is the once-S15 input sanitizer, a DISTINCT concern from markup
+     * escaping at the sink). Markup-bearing prose must print literally.
+     */
+    public function testS62ArchNotesPrintBracketedMessageAndSuggestionOnce(): void
+    {
+        $findings = [new Finding(
+            'SolidAnalyzer',
+            'srp-mixed-concerns',
+            'pair splits a<info>b</info>c across layers',
+            Finding::SEVERITY_WARNING,
+            'extract the repo<x>name access behind one door',
+        )];
+
+        foreach ([true, false] as $decorated) {
+            $posture = $decorated ? 'decorated' : 'plain';
+            $buffer = new BufferedOutput(OutputInterface::VERBOSITY_NORMAL, $decorated);
+            $this->renderWithFindings($findings, $buffer);
+
+            $visible = (string) preg_replace('/\x1b\[[0-9;]*m/', '', str_replace("\r", '', $buffer->fetch()));
+            $this->assertStringContainsString(
+                'pair splits a<info>b</info>c across layers',
+                $visible,
+                "message bytes round-trip the formatter ($posture)",
+            );
+            $this->assertStringContainsString(
+                '↳ extract the repo<x>name access behind one door',
+                $visible,
+                "suggestion bytes round-trip the formatter ($posture)",
+            );
+            $this->assertStringNotContainsString('&lt;', $visible, "no entities residue ($posture)");
+        }
+    }
 }

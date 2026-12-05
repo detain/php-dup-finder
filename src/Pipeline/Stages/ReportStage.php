@@ -47,7 +47,7 @@ use Phpdup\Reporting\SourceTextStore;
 use Phpdup\Reporting\TimeseriesReporter;
 use Phpdup\Reporting\ThemeAnalyzer;
 use Phpdup\Reporting\WritesReportFile;
-use Symfony\Component\Console\Formatter\OutputFormatter;
+use Phpdup\Util\Markup;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -359,10 +359,10 @@ final class ReportStage implements CooperativeStageInterface
                     // shell-S08 (php-dup-finder-shell-009): both tokens are
                     // free-form bytes — --scope is user input, repo labels
                     // are filesystem-derived — so both are markup material
-                    // at this writeln sink. shell-S34 escape law, mirrored
-                    // from PreprocessStage::escapeMarkup.
-                    self::escapeMarkup($config->scope),
-                    self::escapeMarkup(implode(', ', array_keys($labels))),
+                    // at this writeln sink. shell-S34 escape law, routed
+                    // through the once-S62 choke Markup::escape.
+                    Markup::escape($config->scope),
+                    Markup::escape(implode(', ', array_keys($labels))),
                 );
                 // True stderr on the CLI (ConsoleOutput); every other host
                 // (TUI, NullOutput tests) keeps the passed stream unchanged.
@@ -396,7 +396,9 @@ final class ReportStage implements CooperativeStageInterface
                 // went. Same error-output routing as the label hint.
                 $demoteLine = sprintf(
                     'phpdup: --scope=%s demoted %d vendored-duplicate cluster(s), %d lines, to the report\'s vendored_duplicates section',
-                    $config->scope,
+                    // once-S62: --scope is user bytes; same markup material
+                    // as the label-hint sink above (shell-S08/S34 law).
+                    Markup::escape($config->scope),
                     $vendoredDuplicates['clusters'],
                     $vendoredDuplicates['lines'],
                 );
@@ -633,7 +635,7 @@ final class ReportStage implements CooperativeStageInterface
                     if ($e->getCode() !== 2) {
                         throw $e;
                     }
-                    $output->writeln('<comment>phpdup: warning: ' . OutputFormatter::escape($e->getMessage())
+                    $output->writeln('<comment>phpdup: warning: ' . Markup::escape($e->getMessage())
                         . ' — registry dispositions not applied this run</comment>');
                 }
             }
@@ -961,7 +963,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report, $sourceText): string {
                     (new JsonReporter($sourceText))->writeTo($report, $target);
 
-                    return "<info>phpdup</info> json report → {$target}";
+                    return "<info>phpdup</info> json report → " . Markup::escape($target);
                 },
             ],
             [
@@ -970,7 +972,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report, $sourceText): string {
                     (new HtmlReporter($sourceText))->writeTo($report, $target);
 
-                    return "<info>phpdup</info> html report → {$target}/index.html";
+                    return "<info>phpdup</info> html report → " . Markup::escape($target) . "/index.html";
                 },
             ],
             [
@@ -979,7 +981,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report): string {
                     (new SarifReporter())->writeTo($report, $target);
 
-                    return "<info>phpdup</info> sarif report → {$target}";
+                    return "<info>phpdup</info> sarif report → " . Markup::escape($target);
                 },
             ],
             [
@@ -988,7 +990,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report): string {
                     (new GitLabSastReporter())->writeTo($report, $target);
 
-                    return "<info>phpdup</info> gitlab-sast report → {$target}";
+                    return "<info>phpdup</info> gitlab-sast report → " . Markup::escape($target);
                 },
             ],
             [
@@ -999,7 +1001,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report, $sourceText): string {
                     (new DiffReporter($sourceText))->writeDir($report, $target);
 
-                    return "<info>phpdup</info> diff reports → {$target}/";
+                    return "<info>phpdup</info> diff reports → " . Markup::escape($target) . "/";
                 },
             ],
             [
@@ -1008,7 +1010,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report, $sourceText): string {
                     (new DiffReporter($sourceText))->writePatch($report, $target);
 
-                    return "<info>phpdup</info> cumulative patch → {$target}";
+                    return "<info>phpdup</info> cumulative patch → " . Markup::escape($target);
                 },
             ],
             [
@@ -1017,7 +1019,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report): string {
                     (new CheckstyleReporter())->writeTo($report, $target);
 
-                    return "<info>phpdup</info> checkstyle report → {$target}";
+                    return "<info>phpdup</info> checkstyle report → " . Markup::escape($target);
                 },
             ],
             [
@@ -1026,7 +1028,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report): string {
                     (new CsvReporter())->writeTo($report, $target);
 
-                    return "<info>phpdup</info> csv report → {$target}";
+                    return "<info>phpdup</info> csv report → " . Markup::escape($target);
                 },
             ],
             [
@@ -1035,7 +1037,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report): string {
                     (new PrometheusReporter())->writeTo($report, $target);
 
-                    return "<info>phpdup</info> prometheus report → {$target}";
+                    return "<info>phpdup</info> prometheus report → " . Markup::escape($target);
                 },
             ],
             [
@@ -1044,7 +1046,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report): string {
                     (new TimeseriesReporter())->writeTo($report, $target);
 
-                    return "<info>phpdup</info> timeseries record appended → {$target}";
+                    return "<info>phpdup</info> timeseries record appended → " . Markup::escape($target);
                 },
             ],
             [
@@ -1053,7 +1055,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report): string {
                     (new GraphvizReporter())->writeTo($report, $target);
 
-                    return "<info>phpdup</info> graphviz dot → {$target}";
+                    return "<info>phpdup</info> graphviz dot → " . Markup::escape($target);
                 },
             ],
             [
@@ -1062,7 +1064,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report): string {
                     (new PlantumlReporter())->writeTo($report, $target);
 
-                    return "<info>phpdup</info> plantuml file → {$target}";
+                    return "<info>phpdup</info> plantuml file → " . Markup::escape($target);
                 },
             ],
             [
@@ -1071,7 +1073,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report, $sourceText): string {
                     (new RefactorPatchReporter($sourceText))->writeTo($report, $target);
 
-                    return "<info>phpdup</info> refactor patches → {$target}/";
+                    return "<info>phpdup</info> refactor patches → " . Markup::escape($target) . "/";
                 },
             ],
             [
@@ -1103,7 +1105,7 @@ final class ReportStage implements CooperativeStageInterface
                         : RefactorPatchReporter::APPLY_SUMMARY_FILE;
                     $applyLabel = $this->applyDryRun ? 'diff' : 'summary';
 
-                    return "<info>phpdup</info> apply {$applyLabel} → {$target}/{$applyArtifact}";
+                    return "<info>phpdup</info> apply {$applyLabel} → " . Markup::escape($target) . "/{$applyArtifact}";
                 },
             ],
             [
@@ -1112,7 +1114,7 @@ final class ReportStage implements CooperativeStageInterface
                 'emit' => static function (string $target) use ($report): string {
                     (new RefactorTestReporter())->writeTo($report, $target);
 
-                    return "<info>phpdup</info> refactor test skeletons → {$target}/";
+                    return "<info>phpdup</info> refactor test skeletons → " . Markup::escape($target) . "/";
                 },
             ],
             [
@@ -1127,7 +1129,7 @@ final class ReportStage implements CooperativeStageInterface
                     (new EvidencePackBuilder($sourceText, $state->sequenceIndex?->helperAdoption()?->rows()))
                         ->writeTo($report, $target);
 
-                    return "<info>phpdup</info> evidence packs → {$target}/";
+                    return "<info>phpdup</info> evidence packs → " . Markup::escape($target) . "/";
                 },
             ],
             [
@@ -1142,7 +1144,7 @@ final class ReportStage implements CooperativeStageInterface
                     (new AuditMdReporter($sourceText, $state->sequenceIndex?->helperAdoption()?->rows()))
                         ->writeTo($report, $target);
 
-                    return "<info>phpdup</info> audit markdown → {$target}";
+                    return "<info>phpdup</info> audit markdown → " . Markup::escape($target);
                 },
             ],
         ];
@@ -1179,22 +1181,6 @@ final class ReportStage implements CooperativeStageInterface
             }
         }
         return $active;
-    }
-
-    /**
-     * shell-S08 (php-dup-finder-shell-009): $bytes as literal console text —
-     * the shell-S34 law documented in full at ScanningStage::escapeMarkup()
-     * and mirrored at PreprocessStage. Like both models this is the STATIC
-     * OutputFormatter::escape(): it binds to no formatter instance, because
-     * the writer never knows which formatter (or decorated posture) receives
-     * the line — Output::writeln formats in BOTH postures, so escaping the
-     * input covers decorated interpretation and plain stripping alike. The
-     * round-trip guarantee keeps every existing render pin exact: values
-     * without `<`/`>`/trailing "\" pass through byte-for-byte.
-     */
-    private static function escapeMarkup(string $bytes): string
-    {
-        return OutputFormatter::escape($bytes);
     }
 
     /**

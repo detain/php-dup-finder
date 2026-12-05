@@ -11,6 +11,7 @@ use Phpdup\Refactor\HoleCoverage;
 use Phpdup\Refactor\PlacementAdvisor;
 use Phpdup\Util\ControlText;
 use Phpdup\Util\CountPhrase;
+use Phpdup\Util\Markup;
 use SugarCraft\Core\Util\Color;
 use SugarCraft\Core\Util\Width;
 use SugarCraft\Cli\Banner;
@@ -34,10 +35,12 @@ use Symfony\Component\Console\Output\OutputInterface;
  *
  * output-046 boundary law: every scanned-derived string (member paths and
  * names, signatures, hole evidence, pattern tags, composer host packages)
- * is scrubbed through the shared {@see ControlText} substitute arm before
- * it reaches writeln(); the architectural finding message/suggestion arms
- * pass the reject arm first (once-034) — a forging byte there refuses the
- * run with the named diagnostic. Theme::plain() neutralizes THIS file's own Style
+ * is scrubbed through the shared {@see ControlText} substitute arm AND the
+ * once-S62 markup choke {@see Markup::escape} (substitute first, escape
+ * last) before it reaches writeln(); the architectural finding
+ * message/suggestion arms pass the reject arm first (once-034) — a forging
+ * byte there refuses the run with the named diagnostic — and the markup
+ * choke at the sink. Theme::plain() neutralizes THIS file's own Style
  * objects — nothing neutralizes an ESC byte that rode in inside a scanned
  * filename, and OSC window-title/clipboard payloads drive the terminal of
  * whoever cats the output even under --no-ansi. Clean text stays
@@ -619,10 +622,12 @@ final class CliReporter
                     '  [%s] %s — %s',
                     strtoupper($f->severity),
                     $f->code,
-                    $f->message,
+                    // once-S62: reject above is the input gate; this choke
+                    // wrap is the markup layer for the writeln sink.
+                    Markup::escape($f->message),
                 ));
                 if ($f->suggestion !== null) {
-                    $out->writeln('       ↳ ' . $f->suggestion);
+                    $out->writeln('       ↳ ' . Markup::escape($f->suggestion));
                 }
             }
         }
@@ -707,15 +712,18 @@ final class CliReporter
 
     /**
      * Boundary scrub for a scanned-derived string about to reach writeln()
-     * (output-046). Delegates to the shared {@see ControlText} substitute arm
-     * — this reporter does not fork a second sanitizer — so ESC/CR/LF/NUL
-     * become one visible replacement char (no OSC/CSI sequence can then
-     * start on whoever cats the report), while clean paths and names return
-     * byte-identical.
+     * (output-046 + the once-S62 choke). Two layers, fixed order: the
+     * shared {@see ControlText} substitute arm first — this reporter does
+     * not fork a second sanitizer — so ESC/CR/LF/NUL become one visible
+     * replacement char (no OSC/CSI sequence can then start on whoever cats
+     * the report); {@see Markup::escape} second, so surviving `<`/`>` bytes
+     * reach the Symfony formatter as literal text instead of markup.
+     * Escaping LAST means the substitute output is never re-escaped and
+     * clean paths and names return byte-identical through both layers.
      */
     private static function scrub(string $text): string
     {
-        return ControlText::substitute($text);
+        return Markup::escape(ControlText::substitute($text));
     }
 
     /**

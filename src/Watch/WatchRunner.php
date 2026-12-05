@@ -14,9 +14,9 @@ use Phpdup\Refactor\TextKindApplyRefusal;
 use Phpdup\Refactor\ScriptKindApplyRefusal;
 use Phpdup\Refactor\WindowApplyRefusal;
 use Phpdup\Util\CountPhrase;
+use Phpdup\Util\Markup;
 use Psr\Log\LoggerInterface;
 use React\EventLoop\Loop;
-use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
@@ -327,7 +327,7 @@ final class WatchRunner
         // every innocuous path, so the shell-S33 render pins hold byte-exact).
         $this->output->writeln(sprintf(
             '<info>phpdup</info> change detected (%s: %s%s) — reload #%d',
-            $type->value, self::escapeMarkup($path), $coalesced, $this->reloadCount,
+            $type->value, Markup::escape($path), $coalesced, $this->reloadCount,
         ));
 
         // once-S08 (php-dup-finder-once-008 closure): the WHOLE dispatch —
@@ -385,7 +385,7 @@ final class WatchRunner
             // window sibling (E2 r1 MAJOR-1) embeds the same material:
             // both refusals carry the block path and line range, so the
             // markup escape stays on every typed-halt render.
-            $this->output->writeln('<error>phpdup: ' . self::escapeMarkup($e->getMessage()) . '</error>');
+            $this->output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return true;
         } catch (\Throwable $e) {
             $this->notePassFailure($e);
@@ -410,7 +410,7 @@ final class WatchRunner
         $this->output->writeln(sprintf(
             '<error>phpdup: watch pass failed (%s): %s</error>',
             $e::class,
-            self::escapeMarkup($e->getMessage()),
+            Markup::escape($e->getMessage()),
         ));
     }
 
@@ -424,19 +424,5 @@ final class WatchRunner
             '<comment>watching %s · last update %s</comment>',
             CountPhrase::files($fileCount), date('H:i:s'),
         ));
-    }
-
-    /**
-     * shell-S34 (php-dup-finder-shell-025): $bytes as literal console text.
-     * Symfony's formatter consumes `<...>` inside any writeln() line, so
-     * raw path/message bytes embedded mid-line are markup — and injection —
-     * material (SEC proved `<fg=red>` swallowing). OutputFormatter::escape()
-     * carries Symfony's round-trip guarantee: the formatter prints the
-     * result byte-for-byte as the original value, and innocuous values pass
-     * through unchanged, so the shell-S33 render pins stay byte-exact.
-     */
-    private static function escapeMarkup(string $bytes): string
-    {
-        return OutputFormatter::escape($bytes);
     }
 }

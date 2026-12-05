@@ -32,12 +32,12 @@ use Phpdup\Reporting\BaselineFilter;
 use Phpdup\Reporting\BaselineStore;
 use Phpdup\Reporting\ReportWriteException;
 use Phpdup\Scanning\FileScanner;
+use Phpdup\Util\Markup;
 use Phpdup\Parallel\WorkerPool;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Command\Command as SymfonyCommand;
 use Symfony\Component\Console\Exception\CommandNotFoundException;
 use Symfony\Component\Console\Exception\RuntimeException as ConsoleRuntimeException;
-use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -749,7 +749,7 @@ HELP;
             // (every "TypeError" hit in tests/ asserts its ABSENCE), so
             // translating the class loses no debuggability: the friendly
             // line still carries PHP's full ctor message verbatim.
-            $output->writeln('<error>phpdup: ' . self::escapeMarkup($e->getMessage()) . '</error>');
+            $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return ['code' => 2];
         }
 
@@ -766,7 +766,7 @@ HELP;
                 // bounded system vocabulary, kept raw so its (N) grammar stays
                 // byte-identical (see impl table adjudication).
                 $output->writeln('<error>phpdup: --debug-log path is not writable: '
-                    . self::escapeMarkup($config->debugLog) . ' (' . $debugLogError . ')</error>');
+                    . Markup::escape($config->debugLog) . ' (' . $debugLogError . ')</error>');
                 return ['code' => 2];
             }
         }
@@ -789,7 +789,7 @@ HELP;
         }
         if ($missingRoots !== []) {
             $output->writeln('<error>phpdup: path not found: ' . implode(', ', array_map(
-                static fn (string $root): string => self::escapeMarkup($root),
+                static fn (string $root): string => Markup::escape($root),
                 $missingRoots,
             )) . '</error>');
             return ['code' => 2];
@@ -827,14 +827,14 @@ HELP;
                 // embeds the probed directory name and git's raw stderr —
                 // untrusted bytes, markup-escaped before they touch the
                 // <error> line.
-                $output->writeln('<error>' . self::escapeMarkup($cohort['error']) . '</error>');
+                $output->writeln('<error>' . Markup::escape($cohort['error']) . '</error>');
                 return ['code' => 2];
             }
             if ($cohort['paths'] === []) {
                 $output->writeln(sprintf(
                     '<error>phpdup: --diff-base %s: no changed files match the named scan root(s); refusing the unscoped full scan%s</error>',
                     // shell-S34: the refusal echoes the raw argv ref.
-                    self::escapeMarkup($config->diffBase),
+                    Markup::escape($config->diffBase),
                     $cohort['unmatched'] === []
                         ? ''
                         : ' — ' . count($cohort['unmatched']) . ' changed path(s) in range are not on disk under the roots',
@@ -845,9 +845,9 @@ HELP;
             // shell-S34: the count echo carries the raw ref twice.
             $output->writeln(sprintf(
                 "<info>phpdup</info> diff-base %s: %d changed file(s) from git diff --name-only %s..HEAD",
-                self::escapeMarkup($config->diffBase),
+                Markup::escape($config->diffBase),
                 count($diffCohort),
-                self::escapeMarkup($config->diffBase),
+                Markup::escape($config->diffBase),
             ));
             if ($cohort['unmatched'] !== []) {
                 // XP-03's "report unmatched" leg: changed-but-gone paths
@@ -856,7 +856,7 @@ HELP;
                 $output->writeln(sprintf(
                     '<comment>phpdup: --diff-base: %d changed path(s) under the named root(s) are no longer on disk (deleted or renamed away); excluded from the cohort: %s</comment>',
                     count($cohort['unmatched']),
-                    implode(', ', array_map(static fn (string $p): string => self::escapeMarkup($p), $cohort['unmatched'])),
+                    implode(', ', array_map(static fn (string $p): string => Markup::escape($p), $cohort['unmatched'])),
                 ));
             }
             // Re-load with an explicit null so BOTH sources of diff_base
@@ -879,7 +879,7 @@ HELP;
                 // shell-S27 \TypeError class arm; in practice nothing can
                 // newly fail here — the inputs differ only in the key this
                 // block just consumed.
-                $output->writeln('<error>phpdup: ' . self::escapeMarkup($e->getMessage()) . '</error>');
+                $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
                 return ['code' => 2];
             }
         }
@@ -950,7 +950,7 @@ HELP;
             // Malformed entries are admission-class (same door as the config
             // load above). ConfigLoader::assertListOfStrings already bounds
             // every supported path here; belt discipline keeps the arm.
-            $output->writeln('<error>phpdup: ' . self::escapeMarkup($e->getMessage()) . '</error>');
+            $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return ['code' => 2];
         }
         $pluginNotes = [];
@@ -967,7 +967,7 @@ HELP;
                     $pluginFailures[$pluginName],
                 );
                 $pluginNotes[] = $note;
-                $output->writeln('<comment>phpdup: warning: ' . self::escapeMarkup($note) . '</comment>');
+                $output->writeln('<comment>phpdup: warning: ' . Markup::escape($note) . '</comment>');
             }
             $pipelineConfig = $pipelineConfig->withNormalizationPlugins($survivingPlugins);
         }
@@ -1018,11 +1018,11 @@ HELP;
         if (is_string($applyRoot) && $applyRoot !== '' && is_link($applyRoot)) {
             $linkTarget = readlink($applyRoot);
             $output->writeln('<error>phpdup: apply refused — the apply directory '
-                . self::escapeMarkup($applyRoot) . ' is a symbolic link'
-                . ($linkTarget === false ? '' : ' (target ' . self::escapeMarkup($linkTarget) . ')')
+                . Markup::escape($applyRoot) . ' is a symbolic link'
+                . ($linkTarget === false ? '' : ' (target ' . Markup::escape($linkTarget) . ')')
                 . '; apply-posture writes would follow it out of the requested root</error>');
             $output->writeln('<comment>phpdup: remove the link (or run from a tree where '
-                . self::escapeMarkup($applyRoot) . ' is a plain directory) and re-run. '
+                . Markup::escape($applyRoot) . ' is a plain directory) and re-run. '
                 . 'No analysis was run and no file was written.</comment>');
             return ['code' => 3];
         }
@@ -1051,16 +1051,16 @@ HELP;
             $occupied = FunctionNameRegistry::applyRootOccupancy($applyRoot);
             if ($occupied !== []) {
                 $output->writeln('<error>phpdup: real apply refused — the apply directory '
-                    . self::escapeMarkup($applyRoot)
+                    . Markup::escape($applyRoot)
                     . ' already holds the output of an earlier real apply</error>');
                 foreach ($occupied as $marker => $reason) {
-                    $output->writeln('  <error>' . self::escapeMarkup($marker)
-                        . ' — ' . self::escapeMarkup($reason) . '</error>');
+                    $output->writeln('  <error>' . Markup::escape($marker)
+                        . ' — ' . Markup::escape($reason) . '</error>');
                 }
                 $output->writeln('<comment>phpdup: generated function names are deduplicated in memory per run '
                     . '(FunctionNameRegistry is constructed fresh for every report and never persisted), so this '
                     . 'run cannot see the names the earlier apply minted under '
-                    . self::escapeMarkup($applyRoot . '/Refactored') . '; those orphans are never swept and load '
+                    . Markup::escape($applyRoot . '/Refactored') . '; those orphans are never swept and load '
                     . 'beside this generation — the redeclare class the registry exists to prevent, reopened across '
                     . 'runs.</comment>');
                 $output->writeln('<comment>phpdup: move the earlier generation aside — its backup/ holds the '
@@ -1094,11 +1094,11 @@ HELP;
             if ($dirtyTrees !== []) {
                 foreach ($dirtyTrees as $entry) {
                     $output->writeln('<error>phpdup: real apply refused — '
-                        . self::escapeMarkup($entry['root'])
+                        . Markup::escape($entry['root'])
                         . ' is a git work tree with ' . count($entry['rows'])
                         . ' uncommitted tracked change(s); the target tree is dirty</error>');
                     foreach (array_slice($entry['rows'], 0, 8) as $row) {
-                        $output->writeln('  <error>' . self::escapeMarkup($row) . '</error>');
+                        $output->writeln('  <error>' . Markup::escape($row) . '</error>');
                     }
                 }
                 $output->writeln('<comment>phpdup: commit or restore the changes above, or '
@@ -1108,14 +1108,14 @@ HELP;
             }
             $output->writeln('<comment>phpdup: real apply armed (--dry-run=false) — '
                 . 'member files will be rewritten; originals back up under '
-                . self::escapeMarkup((string) $pipelineOpts['reportArgs']['applyDir']) . '/backup</comment>');
+                . Markup::escape((string) $pipelineOpts['reportArgs']['applyDir']) . '/backup</comment>');
         } elseif (is_string($applyRoot)) {
             // once-S29: honest PREVIEW posture announcement, mirroring the
             // armed line above — every apply run now states, before the
             // pipeline is built, exactly what will and will not touch disk
             // (finding once-033: the surface was inert-but-documented).
             $output->writeln('<comment>phpdup: dry-run apply posture (--dry-run default) — '
-                . 'a preview patch lands under ' . self::escapeMarkup($applyRoot)
+                . 'a preview patch lands under ' . Markup::escape($applyRoot)
                 . '/apply.diff; no member file is rewritten. Re-run with --dry-run=false to apply.</comment>');
         }
 
@@ -1428,23 +1428,6 @@ HELP;
     }
 
     /**
-     * shell-S34 (php-dup-finder-shell-025): $bytes as literal console text.
-     * Symfony's formatter consumes `<...>` inside any writeln() line, so
-     * raw path/ref/message bytes embedded mid-line are markup — and
-     * injection — material (SEC proved `<fg=red>` swallowing). This is the
-     * Command-side embodiment of the OutputInterface::escape convention the
-     * step makes law for path bytes: OutputFormatter::escape() carries
-     * Symfony's round-trip guarantee (the formatter prints the result
-     * byte-for-byte as the original value, trailing-backslash cases
-     * included), and innocuous values pass through unchanged, so the
-     * shell-S28/once-S15 render pins stay byte-exact.
-     */
-    private static function escapeMarkup(string $bytes): string
-    {
-        return OutputFormatter::escape($bytes);
-    }
-
-    /**
      * Lexical half of {@see self::toAbsolutePath()}: join $path on $cwd and
      * strip `.` / `..` / empty segments without touching the filesystem.
      */
@@ -1661,7 +1644,7 @@ HELP;
                 // '…id.. Valid keys: …' seam and listing the keys twice.
                 $output->writeln(sprintf(
                     '<error>phpdup: --sort %s.</error>',
-                    self::escapeMarkup($e->getMessage()),
+                    Markup::escape($e->getMessage()),
                 ));
                 return null;
             }
@@ -1749,7 +1732,7 @@ HELP;
 
         if ($profileName === 'auto') {
             $profileName = (new ProjectProfileDetector())->detect($paths);
-            $output->writeln("<info>phpdup</info> profile auto-detect: " . self::escapeMarkup($profileName));
+            $output->writeln("<info>phpdup</info> profile auto-detect: " . Markup::escape($profileName));
         } elseif (!in_array($profileName, $registry->listAvailable(), true)) {
             throw new \RuntimeException(sprintf(
                 '--profile must be one of %s|auto',
@@ -1779,7 +1762,7 @@ HELP;
         $venue = sprintf("profile '%s' (%s)", $profileName, $registry->pathFor($profileName));
         [$profileOverrides, $dropWarnings] = self::admitProfileDocument($profileData, $venue);
         foreach ($dropWarnings as $warning) {
-            $output->writeln('<comment>phpdup: warning: ' . self::escapeMarkup($warning) . '</comment>');
+            $output->writeln('<comment>phpdup: warning: ' . Markup::escape($warning) . '</comment>');
         }
 
         // 'exclude' is handled separately (it goes through ConfigLoader's
@@ -2019,7 +2002,7 @@ HELP;
                 ? ConfigLoader::coerceRuntimeFloat('min_safety', $input->getOption('min-safety'), 0.0, 1.0)
                 : 0.0;
         } catch (\InvalidArgumentException $e) {
-            $output->writeln('<error>phpdup: ' . self::escapeMarkup($e->getMessage()) . '</error>');
+            $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return null;
         }
 
@@ -2377,7 +2360,7 @@ HELP;
             // window's WritesReportFile spine) is a loud typed runtime
             // halt, never a Symfony throwable dump, and never a laundered
             // success: it reaches this render, exit 1, no summary claim.
-            $output->writeln('<error>phpdup: ' . self::escapeMarkup($e->getMessage()) . '</error>');
+            $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return ['exit' => 1, 'state' => $state];
         } finally {
             $restoreSignals();
@@ -2389,7 +2372,7 @@ HELP;
             // finding's exact Command sink (old :667-669). Escape at the
             // render; the composed string itself (and its substring pins)
             // stays untouched.
-            $output->writeln('<error>' . self::escapeMarkup($state->scanError) . '</error>');
+            $output->writeln('<error>' . Markup::escape($state->scanError) . '</error>');
             return ['exit' => 2, 'state' => $state];
         }
 
@@ -2507,7 +2490,7 @@ HELP;
                     if ($e->getCode() !== 2) {
                         throw $e;
                     }
-                    $output->writeln('<comment>phpdup: warning: ' . self::escapeMarkup($e->getMessage())
+                    $output->writeln('<comment>phpdup: warning: ' . Markup::escape($e->getMessage())
                         . ' — writing a fresh baseline to ' . $priorPath . '</comment>');
                     $priorRefused = true;
                 }
@@ -2525,7 +2508,7 @@ HELP;
             // are both true (mission contract rc2 + advice + file written).
             if ($config->baselineOutFile !== null) {
                 $baselineStore->writeBaseline($state->clusters, $config->baselineOutFile, $mergedDispositions);
-                $output->writeln("<info>phpdup</info> baseline written to " . self::escapeMarkup($config->baselineOutFile));
+                $output->writeln("<info>phpdup</info> baseline written to " . Markup::escape($config->baselineOutFile));
                 return ['exit' => $priorRefused ? 2 : 0, 'state' => $state];
             }
 
@@ -2534,7 +2517,7 @@ HELP;
                 if (!is_file($config->baselineFile)) {
                     // First run: write baseline and exit 0
                     $baselineStore->writeBaseline($state->clusters, $config->baselineFile, $mergedDispositions);
-                    $output->writeln("<info>phpdup</info> baseline created at " . self::escapeMarkup($config->baselineFile));
+                    $output->writeln("<info>phpdup</info> baseline created at " . Markup::escape($config->baselineFile));
                     return ['exit' => 0, 'state' => $state];
                 }
 
@@ -3036,10 +3019,10 @@ HELP;
                 // shell-S09 (php-dup-finder-shell-038): every --config echo below carries
                 // argv path bytes — escape at the sink, never upstream, so the
                 // loader still reads the raw path.
-                $output->writeln("<error>phpdup: config file could not be read (not a regular file): " . self::escapeMarkup($configFile) . "</error>");
+                $output->writeln("<error>phpdup: config file could not be read (not a regular file): " . Markup::escape($configFile) . "</error>");
                 return 2;
             }
-            $output->writeln("<error>phpdup: config file not found: " . self::escapeMarkup($configFile) . "</error>");
+            $output->writeln("<error>phpdup: config file not found: " . Markup::escape($configFile) . "</error>");
             return 2;
         }
         // shell-S06 (php-dup-finder-shell-007): the ONE bounded, loud decode
@@ -3050,7 +3033,7 @@ HELP;
         // composed refusal is byte-identical in shape to load()'s own.
         $payload = ConfigLoader::decodeConfigFile($configFile);
         if (is_string($payload)) {
-            $output->writeln('<error>phpdup: config file ' . self::escapeMarkup($payload) . ': ' . self::escapeMarkup($configFile) . '</error>');
+            $output->writeln('<error>phpdup: config file ' . Markup::escape($payload) . ': ' . Markup::escape($configFile) . '</error>');
             return 2;
         }
 
@@ -3070,11 +3053,11 @@ HELP;
         try {
             $this->doorConfigLoader()->admit($payload, source: $configFile, discoverPerDirectory: false);
         } catch (\RuntimeException | \InvalidArgumentException | \TypeError $e) {
-            $output->writeln('<error>phpdup: ' . self::escapeMarkup($e->getMessage()) . '</error>');
+            $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return 2;
         }
 
-        $output->writeln("<info>phpdup</info> config OK: " . self::escapeMarkup($configFile));
+        $output->writeln("<info>phpdup</info> config OK: " . Markup::escape($configFile));
         return 0;
     }
 }
