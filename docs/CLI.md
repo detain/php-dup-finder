@@ -407,16 +407,28 @@ event: unarmed payloads stay byte-identical and the goldens stay frozen.
 
 #### Cache retention and pruning
 
-phpdup ships no prune subcommand and no TTL knob — deliberately (once-S64,
-php-dup-finder-once-073, owner ruling: documented removal over an
-implemented flag). Every entry under `cache_dir` is content-addressed: a
-snapshot replays only while its `file_hash`, parser stamp and config key
-all still match, so a stale entry is a correctness non-event — it can
-only waste disk, never serve wrong results. The pruning policy is
-therefore **documented rm**: to reclaim space or clear suspect state,
-delete the cache directory (`rm -rf .phpdup-cache`, or the configured
-`cache_dir`) and rerun; the next analysis rebuilds every slot it needs.
-The stores self-heal around a removed or poisoned tree — a vanished dir
+phpdup ships no prune subcommand and no retention CLI flag — deliberately,
+and since once-S36 (php-dup-finder-once-060) it needs neither: every disk
+store sweeps its own dead weight ON LOAD. The first read of a run prunes
+entries dormant past a 90-day mtime horizon (a constant,
+`CacheGc::HORIZON_DAYS` — config-key disposition documented on the
+`cache_dir` row; no flag by plan), and pruning is strictly conservative:
+only entries that provably cannot serve another hit are reaped — a
+superseded parser stamp or config key, a source file that no longer
+exists, a corrupt header, or a name this store never wrote — while an
+entry whose fingerprint still matches a live source is kept however old
+it is, and a cache HIT renews its entry's use witness. Stale entries
+therefore self-evict instead of accumulating forever (the finding's
+artifact: 11,043 orphan snapshots on one repo with no eviction path at
+all). Before once-S36 the disposition was **documented rm** (once-S64's
+owner ruling: documented removal over an implemented flag); rm still
+works and is still the right answer for clearing SUSPECT state — the
+retention sweep is about unbounded growth, while trust belongs to the
+directory gates, which run before any pruning. Every entry stays
+content- and fingerprint-verified: a stale or pruned entry is a
+correctness non-event — it can only waste disk, never serve wrong
+results — and a prune that catches a still-valid dormant slot costs
+exactly one recompute. The stores self-heal around a removed or poisoned tree — a vanished dir
 is recreated private (0700, blobs 0600) by the next construction, a
 group-writable dir is write-tightened on adoption, a symlinked one is
 refused outright with the store degraded to plain misses — and

@@ -5,6 +5,7 @@ namespace Phpdup\Parsing;
 
 use Composer\InstalledVersions;
 use PhpParser\Token;
+use Phpdup\Persistence\CacheGc;
 use Phpdup\Persistence\EnforcesPrivateCacheDir;
 use Phpdup\Persistence\SerializedClassAllowList;
 
@@ -69,6 +70,16 @@ use Phpdup\Persistence\SerializedClassAllowList;
  * AstCache stores parsed Stmt[] (heavier, fully resolved) while
  * TokenCache stores the raw token stream (lighter, useful when the
  * caller wants to re-parse with a different node visitor configuration).
+ *
+ * Garbage collection (once-S36, php-dup-finder-once-060) mirrors the
+ * AstCache doctrine across the shared marker-parity rule: the first
+ * get() behind both trust gates sweeps aged `tok-v*` blobs once
+ * ({@see CacheGc} — 90-day mtime horizon), a HIT touches the blob as
+ * the LRU witness, the entry the triggering read consumes is protected
+ * from its own sweep, and foreign-shaped names in the directory are
+ * never this store's material. TokenCache is pre-wired and not yet
+ * instantiated in production, so the arm rides the same discipline the
+ * moment its wiring step lands.
  */
 final class TokenCache
 {
@@ -112,6 +123,13 @@ final class TokenCache
     private static int $hashCount = 0;
 
     /**
+     * once-S36: the load-time sweep runs at most once per cache instance
+     * (mirror of the AstCache field; the two classes deliberately share
+     * no state beyond the engine-006/019 trust flag).
+     */
+    private bool $gcSwept = false;
+
+    /**
      * @param string      $cacheDir               disk cache directory ('' disables the cache)
      * @param string|null $parserVersionOverride  pins the parser marker inside cache keys
      *                                            (the two-marker identity unit, engine-S24);
@@ -141,18 +159,32 @@ final class TokenCache
             // was given. Refuse the read BEFORE hashing or touching the blob (the
             // same AstCache guard, the same shared flag — no second switch), so a
             // committed decoy token stream can never surface; the caller re-lexes
-            // real source.
+            // real source. once-S36: the same gate bounds the gc — an in-root
+            // cache on an untrusted tree is never pruned, because deletion would
+            // be a write side-channel into material the read gate refuses.
             return null;
         }
         $key = $this->keyFor($path);
         if ($key === null) {
             return null;
         }
-        $payload = CacheBlob::read($this->cacheDir . '/' . $key . '.tok');
+        $file = $this->cacheDir . '/' . $key . '.tok';
+
+        // once-S36 (php-dup-finder-once-060): opportunistic sweep, once per
+        // instance, behind both trust gates; this read's own blob is
+        // protected so the hit that triggered the gc can never be stolen.
+        $this->sweepOnce($file);
+
+        $payload = CacheBlob::read($file);
         if ($payload === null) {
             return null;
         }
-        return CacheBlob::decode($payload, SerializedClassAllowList::parserClasses(), Token::class);
+        $decoded = CacheBlob::decode($payload, SerializedClassAllowList::parserClasses(), Token::class);
+        if ($decoded !== null) {
+            // once-S36: touch-on-hit — the LRU witness the horizon reads.
+            @touch($file);
+        }
+        return $decoded;
     }
 
     /** @param list<Token> $tokens */
@@ -177,6 +209,35 @@ final class TokenCache
     public static function hashCount(): int
     {
         return self::$hashCount;
+    }
+
+    /**
+     * once-S36 (php-dup-finder-once-060): the once-per-instance
+     * load-time sweep, run by get() only behind both trust gates.
+     */
+    private function sweepOnce(?string $protect): void
+    {
+        if ($this->gcSwept) {
+            return;
+        }
+        $this->gcSwept = true;
+        CacheGc::sweep($this->cacheDir, '*.tok', self::agedBlobIsPrunable(...), $protect);
+    }
+
+    /**
+     * once-S36: the sweep's ownership + evictability witness, mirroring
+     * AstCache's across the engine-S24 marker-parity rule (same doctrine,
+     * own naming: every generation here spells
+     * `tok-v<digits>_<env marker>_<40 hex>.tok`). Content-addressed
+     * blobs decide liveness by USE — put() writes fresh, a get() hit
+     * touches, so an age-past-the-horizon name is a stream no caller has
+     * asked for in a full horizon and cannot be proven current any
+     * cheaper than by re-hashing the corpus. Foreign-shaped names are
+     * not this store's material and survive untouched.
+     */
+    private static function agedBlobIsPrunable(string $file): bool
+    {
+        return preg_match('/\Atok-v\d+_[A-Za-z0-9._-]+_[0-9a-f]{40}\.tok\z/', basename($file)) === 1;
     }
 
     /**

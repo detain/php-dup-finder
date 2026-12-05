@@ -19,6 +19,7 @@ use Phpdup\Parsing\CacheBlob;
  *     file_hash:<sha1(file_contents)>
  *     parser_version:<PARSER_VERSION>
  *     config_key:<sha1(serialize(relevant_config_fields))>
+ *     source_path_b64:<base64(absolute source path)>   (once-S36)
  *     <blank line>
  *     <byte-length>:<serialize(['blocks' => Block[]])>
  *
@@ -40,6 +41,29 @@ use Phpdup\Parsing\CacheBlob;
  * Snapshots are independent per source file, so adding one new file or
  * editing one existing file invalidates only that file's snapshot — the
  * rest replay verbatim.
+ *
+ * **Garbage collection (once-S36, php-dup-finder-once-060):** the first
+ * load() of a store instance sweeps the directory once (shared venue
+ * {@see CacheGc}, horizon + ordering contract there). An aged entry is
+ * pruned only when it provably cannot serve another hit: a malformed or
+ * pre-framing header, a parser_version/config_key this build would
+ * discard anyway (the supersession arms — newer same-key saves win by
+ * overwrite, superseded fingerprints by prune), or a claimed source
+ * path that no longer exists. An entry whose fingerprint still matches
+ * AND whose claimed source is alive is kept however old it is — the
+ * conservative default — and the entry the triggering load is about to
+ * read is exempt from its own sweep, so a hit can never be stolen by
+ * the gc it invoked. Entries written before this step carry no
+ * source_path_b64, and their liveness is undecidable at the header;
+ * after a full horizon of dormancy they are swept once and re-saved on
+ * the next visit WITH the claim (a one-time migration miss per dormant
+ * slot, never a wrong result). A HIT refreshes the entry's mtime
+ * (touch-on-use): the sweep only ever catches snapshots unused for the
+ * whole horizon. The cluster store's single `clusters.idx` slot lives
+ * in the same directory and is excluded by name — it has no
+ * accumulation to reap (one file, last-writer-wins). Bounded steady
+ * state: survivors are ≤ one per live source file plus the young
+ * entries still in use, so growth cannot outrun the corpus.
  *
  * Cache-semantics & hook-contract epoch (once-S99, php-dup-finder-once-211):
  * the contract page for these semantics and for plugin authorship is
@@ -157,6 +181,13 @@ final class IndexStore
      */
     private array $hashMemo = [];
 
+    /**
+     * once-S36: the load-time sweep runs at most once per store
+     * instance (one directory pass per analysis run — PreprocessStage
+     * holds exactly one of these).
+     */
+    private bool $gcSwept = false;
+
     public function __construct(
         private readonly string $cacheDir,
         private readonly string $configKey,
@@ -174,9 +205,19 @@ final class IndexStore
      */
     public function load(string $filePath, ?string $fileHash = null): ?array
     {
-        if (!$this->isEnabled() || !is_file($filePath)) return null;
+        if (!$this->isEnabled()) return null;
 
         $cacheFile = $this->cacheFor($filePath);
+
+        // once-S36 (php-dup-finder-once-060): opportunistic prune, once
+        // per store instance, running ONLY after the directory-trust
+        // gate above has passed — pruning a directory the trust guard
+        // refused would invert the posture into a write channel on
+        // untrusted trees. The entry this read is about to consume is
+        // protected, so a hit can never be stolen by its own sweep.
+        $this->sweepOnce($cacheFile);
+
+        if (!is_file($filePath)) return null;
         if (!is_file($cacheFile)) return null;
 
         // Bounded header read — the payload is only ever opened after
@@ -303,6 +344,12 @@ final class IndexStore
             }
         }
 
+        // once-S36: touch-on-hit. The sweep keys dormancy off mtime, so
+        // every replayed entry renews its use witness and stays out of
+        // reach for another full horizon; a refused touch is silent
+        // like every other cache leg.
+        @touch($cacheFile);
+
         return array_values($blocks);
     }
 
@@ -339,9 +386,20 @@ final class IndexStore
         }
 
         $bytes = self::buildHeader([
-            'file_hash'      => $sha,
-            'parser_version' => self::PARSER_VERSION,
-            'config_key'     => $this->configKey,
+            'file_hash'       => $sha,
+            'parser_version'  => self::PARSER_VERSION,
+            'config_key'      => $this->configKey,
+            // once-S36 (php-dup-finder-once-060): the source-path claim
+            // that lets the load-time sweep decide an aged entry's
+            // liveness. base64 because a raw path may carry the colon
+            // the header splits on — or worse, a newline that would
+            // break the bounded header parse itself — and the strict
+            // base64 alphabet is header-safe by construction. Pre-S36
+            // readers skip the unknown key exactly as the format note
+            // promises, so no PARSER_VERSION bump: this is metadata,
+            // not a semantics change (entries it cannot name still
+            // miss-and-resave into the claim, once).
+            'source_path_b64' => base64_encode($filePath),
         ]) . CacheBlob::frame($blob);
 
         if (@file_put_contents($cacheFile, $bytes, LOCK_EX) === false) {
@@ -393,6 +451,77 @@ final class IndexStore
     private function cacheFor(string $filePath): string
     {
         return $this->cacheDir . '/' . sha1($filePath) . '.idx';
+    }
+
+    /**
+     * once-S36 (php-dup-finder-once-060): the once-per-instance
+     * load-time sweep. Callers run behind the isEnabled() trust gate;
+     * $protect names the entry the triggering read is about to consume.
+     */
+    private function sweepOnce(?string $protect): void
+    {
+        if ($this->gcSwept) {
+            return;
+        }
+        $this->gcSwept = true;
+        CacheGc::sweep($this->cacheDir, '*.idx', $this->agedEntryIsPrunable(...), $protect);
+    }
+
+    /**
+     * The sweep's liveness witness, called only on entries already
+     * past {@see CacheGc::HORIZON_DAYS} (mtime = last save or last
+     * HIT touch, so aged means a full horizon of dormancy): true when
+     * the entry can never serve another hit for this build.
+     *
+     * Arms, in the order a load() would have met them —
+     *  - `clusters.idx` is the cluster store's slot, never this sweep's
+     *    material (excluded by name, header untouched);
+     *  - unreadable or unparseable header (pre-S18 raw blobs, torn
+     *    bytes): load() misses on these forever — dead weight;
+     *  - parser_version / config_key mismatch: the same two gates
+     *    load() consults before anything else; failing them is a
+     *    permanent miss, the definition of superseded;
+     *  - a valid source_path_b64 whose sha1 reproduces this file's own
+     *    name claims liveness honestly iff the source still exists —
+     *    fingerprint-current AND path-live is the conservative KEEP
+     *    (however old); path gone means the lookup key can never be
+     *    requested again — the rename/delete orphan class the finding
+     *    counted at 11,043;
+     *  - no (or undecodable, or key-lying) path claim: a pre-S36 entry
+     *    whose liveness the header cannot prove. Dormant for the whole
+     *    horizon and unprovable, it sweeps once and the next visit
+     *    re-saves it WITH the claim — a bounded one-time migration
+     *    miss, never a wrong result.
+     */
+    private function agedEntryIsPrunable(string $cacheFile): bool
+    {
+        if (basename($cacheFile) === 'clusters.idx') {
+            return false;
+        }
+        $prefix = @file_get_contents($cacheFile, false, null, 0, self::HEADER_READ_BYTES);
+        if (!is_string($prefix)) {
+            return true;
+        }
+        $header = self::parseHeader($prefix);
+        if ($header === null) {
+            return true;
+        }
+        [$meta] = $header;
+        if (($meta['parser_version'] ?? '') !== self::PARSER_VERSION) {
+            return true;
+        }
+        if (($meta['config_key'] ?? '') !== $this->configKey) {
+            return true;
+        }
+        $encoded = $meta['source_path_b64'] ?? '';
+        $claimed = $encoded !== '' ? base64_decode($encoded, true) : false;
+        if (!is_string($claimed) || $claimed === '') {
+            return true;
+        }
+        if (sha1($claimed) . '.idx' !== basename($cacheFile)) {
+            return true;   // the claim does not belong to this key — untrustworthy, sweep
+        }
+        return !is_file($claimed);
     }
 
     /**

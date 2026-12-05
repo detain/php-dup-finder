@@ -5,6 +5,7 @@ namespace Phpdup\Parsing;
 
 use Composer\InstalledVersions;
 use PhpParser\Node;
+use Phpdup\Persistence\CacheGc;
 use Phpdup\Persistence\EnforcesPrivateCacheDir;
 use Phpdup\Persistence\SerializedClassAllowList;
 
@@ -53,6 +54,29 @@ use Phpdup\Persistence\SerializedClassAllowList;
  * is the read-path trust gate Command arms for that case: when set, every
  * get() is a cold miss and the source is genuinely re-parsed, while
  * `--trust-in-root-cache` opts back in to the fast-but-trusting reads.
+ *
+ * **Garbage collection (once-S36, php-dup-finder-once-060):** the first
+ * get() of a cache instance sweeps aged blobs once, behind BOTH trust
+ * gates (isEnabled() dir-trust first, then the engine-006 in-root
+ * refusal — pruning a tree this build refuses to READ would turn the
+ * gc into a write side-channel on untrusted material). Blobs are
+ * content-addressed, so no name can prove its content still lives in
+ * some file: the liveness witness here is USE. A HIT touches the blob
+ * (writes are born fresh), which is exactly what the shared
+ * {@see CacheGc} horizon (90 days of dormancy) can decide; the entry
+ * the triggering read is about to consume is protected from its own
+ * sweep, so a scheduled hit is never stolen. Aged this-generation
+ * names (`parser-vN_*`) all prune — the old content of an edited file
+ * is the growth the finding counted, and it has been unused for a full
+ * horizon; a false prune costs one re-parse and put() rewrites the
+ * slot fresh, never a wrong result. Foreign-shaped names in the dir
+ * are not this store's material and are never touched. The sweep is
+ * this class's `*.cache` files one directory level deep only; steady
+ * state is bounded: survivors are the blobs used or written inside the
+ * horizon, so corpus churn can no longer pile up old-content orphans
+ * forever (the finding's 11,043-entry accumulation on this repo is the
+ * IndexStore share; these content-addressed blobs are the same growth
+ * without a path to evict it).
  */
 final class AstCache
 {
@@ -100,6 +124,14 @@ final class AstCache
     private static bool $refuseInRootCacheReads = false;
 
     /**
+     * once-S36: the load-time sweep runs at most once per cache
+     * instance — in the fork pool that is once per worker process
+     * (workers construct their own caches post-fork; the single stat
+     * pass amortizes across the whole worker stream).
+     */
+    private bool $gcSwept = false;
+
+    /**
      * @param string      $cacheDir               disk cache directory ('' disables the cache)
      * @param string|null $parserVersionOverride  pins the parser marker inside cache keys
      *                                            (the two-marker identity unit, engine-S24);
@@ -128,17 +160,32 @@ final class AstCache
             // scan root and no --trust-in-root-cache opt-in was given. Refuse
             // the read BEFORE hashing or touching the blob, so a committed
             // decoy can never surface — the caller re-parses real source.
+            // once-S36: this gate also bounds the gc — an in-root cache on an
+            // untrusted tree is never pruned, because deletion would be a
+            // write side-channel into exactly the material the gate refuses.
             return null;
         }
         $key = $this->keyFor($path);
         if ($key === null) {
             return null;
         }
-        $payload = CacheBlob::read($this->cacheDir . '/' . $key . '.cache');
+        $file = $this->cacheDir . '/' . $key . '.cache';
+
+        // once-S36 (php-dup-finder-once-060): opportunistic sweep, once per
+        // instance, behind both trust gates above; this read's own blob is
+        // protected so the hit that triggered the gc can never be stolen.
+        $this->sweepOnce($file);
+
+        $payload = CacheBlob::read($file);
         if ($payload === null) {
             return null;
         }
-        return CacheBlob::decode($payload, SerializedClassAllowList::parserClasses(), Node\Stmt::class);
+        $decoded = CacheBlob::decode($payload, SerializedClassAllowList::parserClasses(), Node\Stmt::class);
+        if ($decoded !== null) {
+            // once-S36: touch-on-hit — the LRU witness the horizon reads.
+            @touch($file);
+        }
+        return $decoded;
     }
 
     /**
@@ -195,6 +242,46 @@ final class AstCache
     public static function refusesInRootCacheReads(): bool
     {
         return self::$refuseInRootCacheReads;
+    }
+
+    /**
+     * once-S36 (php-dup-finder-once-060): the once-per-instance
+     * load-time sweep, run by get() only behind both trust gates.
+     */
+    private function sweepOnce(?string $protect): void
+    {
+        if ($this->gcSwept) {
+            return;
+        }
+        $this->gcSwept = true;
+        CacheGc::sweep($this->cacheDir, '*.cache', self::agedBlobIsPrunable(...), $protect);
+    }
+
+    /**
+     * The sweep's ownership + evictability witness for content-addressed
+     * blobs. It runs ONLY on entries already past
+     * {@see CacheGc::HORIZON_DAYS}, and the horizon mtime is a USE
+     * witness here: put() writes fresh bytes and every get() hit touches
+     * the blob, so an aged name has been unused for a full horizon —
+     * dormant long enough that its content is no longer being asked for
+     * by anything in the corpus (the finding's old-content edits, each
+     * leaving an orphan the old posture kept forever).
+     *
+     * The name shape IS the identity: every generation of this store
+     * spells `parser-v<digits>_<env marker>_<40 hex>.cache` (the marker
+     * is filename-sanitized, so [A-Za-z0-9._-]); anything this class
+     * cannot recognize as its own naming scheme is not this sweep's
+     * material and survives untouched (a foreign file — another tool's
+     * `.cache` — is never garbage for us). A recognized, aged name always
+     * prunes: the conservative alternative (keep `parser-v6` blobs whose
+     * content may still live somewhere) would keep 100% of the growth,
+     * because "still matching a current fingerprint" is undecidable at a
+     * content-addressed name without re-hashing the corpus — the touch
+     * is precisely that witness, and a false prune costs one re-parse.
+     */
+    private static function agedBlobIsPrunable(string $file): bool
+    {
+        return preg_match('/\Aparser-v\d+_[A-Za-z0-9._-]+_[0-9a-f]{40}\.cache\z/', basename($file)) === 1;
     }
 
     /**

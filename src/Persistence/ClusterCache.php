@@ -92,6 +92,16 @@ use Phpdup\Util\ControlText;
  * disabled store never writes through the path it refused. The guard
  * body is the shared {@see EnforcesPrivateCacheDir} trait since
  * once-S34 — hoisted out of the two framed classes' verbatim mirrors.
+ *
+ * **Garbage collection (once-S36, php-dup-finder-once-060): this store
+ * is gc-exempt BY SHAPE, not by oversight.** The cluster cache is a
+ * single fixed-name slot (`clusters.idx`): every save() overwrites the
+ * one file, so supersession is complete by construction and the
+ * accumulation the finding measured cannot exist here — a sweep would
+ * have nothing to reap. The load-time sweeps (IndexStore's `*.idx`,
+ * AstCache's `*.cache`, TokenCache's `*.tok`, shared venue
+ * {@see \Phpdup\Persistence\CacheGc}) exclude this file name
+ * explicitly, so the per-file store never reaps the cluster slot.
  */
 final class ClusterCache
 {
