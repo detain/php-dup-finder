@@ -238,4 +238,24 @@ final class LiteralCensusTest extends TestCase
         $census->recordFile('b.php', [['string', 'h1', $sample, '', 2, [7]]]);
         self::assertSame(3, $census->sitesOf('string', 'h1'));
     }
+
+    public function testWireRejectsMoreThanFourSampleLines(): void
+    {
+        // roster-S09 (fixes roster-035): the "same rule at both ends"
+        // door, mirrored from SubtreeCensus' wire-cap guard — the cap is
+        // MAX_WIRE_LINES = 4 (miner's ROW_CAP), so the boundary is
+        // pinned exact: a 4-line row is legal, a 5-line row halts at the
+        // boundary instead of ingesting silently.
+        $census = new LiteralCensus();
+        $census->recordFile('a.php', [self::row('string', 'boundary_row', '', 5, [1, 2, 3, 4])]);
+        self::assertSame(
+            5,
+            $census->bucketTotals()['string']['sites'],
+            'the 4-line boundary row is legal',
+        );
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('wire cap is 4');
+        $census->recordFile('b.php', [self::row('string', 'over_row', '', 6, [1, 2, 3, 4, 5])]);
+    }
 }

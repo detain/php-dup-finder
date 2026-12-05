@@ -117,6 +117,20 @@ final class LiteralCensus
             if (ControlText::containsForgeBytes($sample) || !mb_check_encoding($sample, 'UTF-8')) {
                 throw new \InvalidArgumentException('literal sample must be UTF-8-clean and control-free in ' . $file);
             }
+            // roster-S09 (fixes roster-035): the class law promises the
+            // line sets "ride the wire's <=ROW_CAP per-file samples" —
+            // the cap now binds at ingest through the idiom census' own
+            // door (SubtreeCensus' wire-cap guard, mirrored idiom for
+            // idiom): a longer row is malformed at the boundary
+            // regardless of which producer emitted it.
+            if (count($lines) > self::MAX_WIRE_LINES) {
+                throw new \InvalidArgumentException(sprintf(
+                    'literal row carries %d sample lines, wire cap is %d in %s',
+                    count($lines),
+                    self::MAX_WIRE_LINES,
+                    $file,
+                ));
+            }
             $key = $kind . "\0" . $hash;
             if (!isset($this->byKey[$key])) {
                 $this->byKey[$key]    = ['kind' => $kind, 'hash' => $hash, 'sample' => $sample, 'sites' => 0];
