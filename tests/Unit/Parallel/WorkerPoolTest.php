@@ -929,6 +929,26 @@ final class WorkerPoolTest extends TestCase
         $this->assertSame([], $lateReaped, 'cancelled children must be SIGTERMed and reaped before the return surfaces');
     }
 
+    /**
+     * Existence census for ONE hostile child of the bounded finally (once-S106).
+     *
+     * The reap census above cannot see a child that never died: a stopped or
+     * TERM-swallowing straggler answers waitpid with 0 forever, so "no reapable
+     * corpse remains" passes even when the ladder abandoned the child alive.
+     * This census closes exactly that escape — signal 0 must NOT be answered —
+     * and is the discriminating arm under the KILL-escalation mutation: a
+     * ladder that stops at TERM leaves the hostile alive here and reddens
+     * this line (mutation-proven in the lane report).
+     */
+    private function assertHostilePidGone(int $pid, string $label): void
+    {
+        $this->assertGreaterThan(0, $pid, $label . ' must have reported its pid before parking');
+        $this->assertFalse(
+            @posix_kill($pid, 0),
+            $label . ' must be dead-and-reaped after the bounded finally; answering signal 0 means the ladder never escalated to KILL',
+        );
+    }
+
     public function testPreArmedCancelStartsNothingAtAll(): void
     {
         if (!WorkerPool::isAvailable()) {
@@ -1011,7 +1031,11 @@ final class WorkerPoolTest extends TestCase
      * corpse on the poll's own WNOHANG step: bounded return, zero strays.
      * The sibling batch stays a plain stall, proving the first rung still
      * clears cooperative children. Grace scale 0.1 keeps the whole
-     * exercise inside the file's hermetic-window note.
+     * exercise inside the file's hermetic-window note. The stopped child
+     * reports its pid on disk BEFORE its one record, so the census can
+     * name the corpse-kicker: the reap census alone cannot see a child
+     * that stayed alive-stopped — the existence assert below is the arm
+     * that reddens when the KILL escalation is removed (once-S106 rider).
      */
     public function testCancelledRunWithStoppedChildIsReapedByBoundedFinally(): void
     {
@@ -1022,6 +1046,7 @@ final class WorkerPoolTest extends TestCase
             $this->markTestSkipped('posix unavailable');
         }
         $this->withCpuEnv('2', function (): void {
+            $pidFile = sys_get_temp_dir() . '/once-s106-stopper-' . bin2hex(random_bytes(6));
             $state = new PipelineState(Config::defaults([sys_get_temp_dir()]));
             $pool  = new WorkerPool(workers: 2);
             $start = microtime(true);
@@ -1030,8 +1055,12 @@ final class WorkerPoolTest extends TestCase
             try {
                 foreach ($pool->runStreaming(
                     range(1, 16),
-                    static function (array $batch): \Generator {
+                    static function (array $batch) use ($pidFile): \Generator {
                         if (in_array(1, $batch, true)) {
+                            // Pid on disk BEFORE the record: the parent
+                            // cannot have seen 'pre-stall' without the
+                            // marker being complete.
+                            file_put_contents($pidFile, (string) getmypid());
                             // The one record that proves streaming was
                             // live — the frame is on the wire BEFORE the
                             // generator suspends, so the parent is
@@ -1066,6 +1095,79 @@ final class WorkerPoolTest extends TestCase
             // child but abandons it without the WNOHANG reap would leave a
             // reappable corpse here — the ladder reaps as it polls.
             $this->assertPoolLeftNoStrayChildren();
+            // Second discriminating assert: an escalation that drops the
+            // KILL rung leaves the stopped child ALIVE (TERM only pends in
+            // T-state), invisible to the reap census above — the existence
+            // probe reddens exactly there (mutation-proven in the report).
+            $this->assertHostilePidGone((int) @file_get_contents($pidFile), 'the self-SIGSTOPped straggler');
+            @unlink($pidFile);
+        });
+    }
+
+    /**
+     * once-S106 rider (php-dup-finder-once-038): the finally leg against a
+     * child that is TERM-IMMUNE rather than stopped — it installs a no-op
+     * SIGTERM handler (the shape the vendor class doc-block measured: the
+     * pair returns only after the child's whole remaining lifetime) and
+     * then parks. The first rung is spent on a swallow, the literal 9 is
+     * what clears this child; without the KILL escalation the pool's
+     * finally abandons a live worker and the existence census reddens.
+     * Cooperative-sibling clearance on this same path is already pinned
+     * by testStalledChildCancelledMidStreamEndsQuietlyAndReaps.
+     */
+    public function testCancelledRunWithTermIgnoringChildIsKilledAndReapedByBoundedFinally(): void
+    {
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        if (!function_exists('posix_kill') || !function_exists('pcntl_signal')) {
+            $this->markTestSkipped('posix/pcntl needed to swallow TERM and census the tree');
+        }
+        $this->withCpuEnv('2', function (): void {
+            $pidFile = sys_get_temp_dir() . '/once-s106-ignorer-' . bin2hex(random_bytes(6));
+            $state   = new PipelineState(Config::defaults([sys_get_temp_dir()]));
+            $pool    = new WorkerPool(workers: 2);
+            $start   = microtime(true);
+            $seen    = [];
+            WorkerPool::setVerifyGraceScale(0.1);
+            try {
+                foreach ($pool->runStreaming(
+                    range(1, 16),
+                    static function (array $batch) use ($pidFile): \Generator {
+                        if (in_array(1, $batch, true)) {
+                            // Swallow TERM exactly like the vendor's
+                            // measured hostile child: handler installed,
+                            // disposition survives the frame loop.
+                            pcntl_signal(SIGTERM, static function (): void {
+                            });
+                            file_put_contents($pidFile, (string) getmypid());
+                            yield 'pre-stall';
+                        }
+                        // Both children park: the TERM-immune one ignores
+                        // rung 1; the sibling is the cooperative control.
+                        while (true) {
+                            usleep(10000);
+                        }
+                    },
+                    static function () use ($state): bool {
+                        return $state->isCancelled();
+                    },
+                ) as $record) {
+                    $seen[] = $record;
+                    $state->cancellation->cancel();
+                }
+            } catch (\Throwable $e) {
+                $this->fail('a deliberate cancel must end the generator without error, got ' . $e::class . ': ' . $e->getMessage());
+            } finally {
+                WorkerPool::setVerifyGraceScale(null);
+            }
+            $elapsed = microtime(true) - $start;
+            $this->assertSame(['pre-stall'], $seen, 'streaming halts at the cancel, the record before it survives');
+            $this->assertLessThan(15.0, $elapsed, 'the bounded finally returns inside the scaled TERM+KILL windows');
+            $this->assertTrue($state->isCancelled(), 'the exercise went through the real state->isCancelled() field');
+            $this->assertPoolLeftNoStrayChildren();
+            $this->assertHostilePidGone((int) @file_get_contents($pidFile), 'the TERM-swallowing straggler');
+            @unlink($pidFile);
         });
     }
 
