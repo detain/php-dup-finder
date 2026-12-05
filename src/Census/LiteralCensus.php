@@ -32,6 +32,28 @@ use Phpdup\Util\ControlText;
  */
 final class LiteralCensus
 {
+    /**
+     * The five report buckets — the ONE spelling of the literal kind
+     * vocabulary (roster-S10, fixes roster-038). The miner emits exactly
+     * these kinds; {@see self::recordFile()} refuses any other at the
+     * boundary BEFORE a bucket write, so every internal reader trusts
+     * membership and the sinks scaffold from this list alone.
+     */
+    public const BUCKET_STRING   = 'string';
+    public const BUCKET_ARRAY    = 'array';
+    public const BUCKET_NUMBER   = 'number';
+    public const BUCKET_SKELETON = 'skeleton';
+    public const BUCKET_CONST    = 'const';
+
+    /** The bucket kinds, in `bucketTotals()` scaffold order. */
+    public const BUCKETS = [
+        self::BUCKET_STRING,
+        self::BUCKET_ARRAY,
+        self::BUCKET_NUMBER,
+        self::BUCKET_SKELETON,
+        self::BUCKET_CONST,
+    ];
+
     /** Default per-entry location-sample cap. */
     public const DEFAULT_SAMPLE_CAP = 10;
 
@@ -108,6 +130,19 @@ final class LiteralCensus
             [$kind, $hash, $sample, $role, $count, $lines] = $entry;
             if ($kind === '' || $hash === '' || $count < 1) {
                 throw new \InvalidArgumentException('literal row needs kind/hash/count>=1 in ' . $file);
+            }
+            // roster-S10 (fixes roster-038): kind is vocabulary, not
+            // data — a name outside BUCKETS is forged or corrupted wire.
+            // Refused HERE, before any bucket write: ingested, a ghost
+            // kind would auto-vivify in bucketTotals() with an
+            // Undefined-array warning (phpunit failOnWarning class) and
+            // render phantom rows in the sinks.
+            if (!in_array($kind, self::BUCKETS, true)) {
+                throw new \InvalidArgumentException(sprintf(
+                    'literal row kind %s is not a census bucket in %s',
+                    $kind,
+                    $file,
+                ));
             }
             // roster-S01 belt (fixes roster-001/-013): the miner clip
             // leaves every sample UTF-8-clean and control-free, so a
@@ -189,7 +224,7 @@ final class LiteralCensus
             if ($b['sites'] < self::MIN_SITES) {
                 continue;
             }
-            if ($b['kind'] === 'number' && $files < self::NUMBER_MIN_FILES) {
+            if ($b['kind'] === self::BUCKET_NUMBER && $files < self::NUMBER_MIN_FILES) {
                 continue;
             }
             $rows[] = new LiteralEntryRow(
@@ -217,7 +252,7 @@ final class LiteralCensus
     public function bucketTotals(): array
     {
         $totals = [];
-        foreach (['string', 'array', 'number', 'skeleton', 'const'] as $kind) {
+        foreach (self::BUCKETS as $kind) {
             $totals[$kind] = ['entries' => 0, 'sites' => 0];
         }
         foreach ($this->byKey as $b) {
@@ -249,7 +284,7 @@ final class LiteralCensus
         /** @var list<string> $keys string-bucket keys in census order */
         $keys = [];
         foreach ($this->byKey as $key => $b) {
-            if ($b['kind'] === 'string') {
+            if ($b['kind'] === self::BUCKET_STRING) {
                 $keys[] = $key;
             }
         }
@@ -335,7 +370,7 @@ final class LiteralCensus
     {
         $strings = 0;
         foreach ($this->byKey as $b) {
-            if ($b['kind'] === 'string' && ++$strings > self::FAMILY_MAX_DISTINCT) {
+            if ($b['kind'] === self::BUCKET_STRING && ++$strings > self::FAMILY_MAX_DISTINCT) {
                 return false;
             }
         }

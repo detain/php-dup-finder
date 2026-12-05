@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Phpdup\Tests\Unit\Census;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Census\LiteralCensus;
 
@@ -257,5 +258,112 @@ final class LiteralCensusTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('wire cap is 4');
         $census->recordFile('b.php', [self::row('string', 'over_row', '', 6, [1, 2, 3, 4, 5])]);
+    }
+
+    // ---- roster-S10 (fixes roster-038): BUCKETS is the ONE kind
+    // vocabulary. An unknown kind (corrupted payload shape) halts at the
+    // recordFile boundary BEFORE any bucket write; the historic ghost
+    // path let it into byKey, where bucketTotals() auto-vivified it with
+    // an Undefined-array warning (phpunit failOnWarning class) and the
+    // sinks rendered a phantom row. Reverting the guard reddens the
+    // provider arm (no exception) AND the state pin (ghost key in the
+    // scaffold) — the pins below read the mutation. ----
+
+    /** @return list<array{string}> */
+    public static function unknownKindProvider(): array
+    {
+        return [
+            ['magic'],           // invented bucket
+            ['String'],          // case drift off the miner's names
+            ['string '],         // padded whitespace
+            ['strings'],         // plural drift
+            ["str\0ing"],        // spine byte inside the kind
+            ['number @Arg'],     // sample text smuggled as a kind
+        ];
+    }
+
+    #[DataProvider('unknownKindProvider')]
+    public function testUnknownKindRefusedAtBoundaryNamingTheKind(string $kind): void
+    {
+        $census = new LiteralCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage(
+            sprintf('literal row kind %s is not a census bucket in x.php', $kind),
+        );
+        $census->recordFile('x.php', [[$kind, sha1($kind . 'ghost'), 'ghost_sample', '', 1, [2]]]);
+    }
+
+    public function testEmptyKindKeepsTheLegacyRefusalGrammar(): void
+    {
+        // Non-displacement: the kind/hash/count emptiness guard still
+        // owns the empty-kind case (the vocabulary door sits behind it).
+        $census = new LiteralCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('literal row needs kind/hash/count>=1');
+        $census->recordFile('x.php', [['', 'h', 's', '', 1, [2]]]);
+    }
+
+    public function testUnknownKindLeavesNoBucketStateBehind(): void
+    {
+        $census = new LiteralCensus();
+        self::record($census, 'a.php', [self::row('string', 'keeper_literal', '', 2, [2])]);
+        try {
+            $census->recordFile('b.php', [['ghost', sha1('ghost'), 'ghost', '', 1, [2]]]);
+            self::fail('the boundary must refuse an unlisted kind');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('not a census bucket', $e->getMessage());
+        }
+        // The refused row wrote NOTHING anywhere: no entry, no sites,
+        // no ghost scaffold key — with the guard deleted this last
+        // assert reddens via the ghost bucketTotals() entry plus its
+        // Undefined-array warning (failOnWarning promotes it too).
+        self::assertSame(1, $census->entryCount());
+        self::assertSame(2, $census->sitesTotal());
+        self::assertSame(LiteralCensus::BUCKETS, array_keys($census->bucketTotals()));
+    }
+
+    public function testBucketsConstDrivesTheTotalsScaffold(): void
+    {
+        // A corpus touching ONE bucket still scaffolds all five, in
+        // BUCKETS order — the keys come from the const, never from what
+        // happened to be ingested (the historic hard-coded list, now
+        // single-sourced at the class head).
+        $census = new LiteralCensus();
+        self::record($census, 'a.php', [self::row('const', 'MAX_RETRIES', 'decl', 1, [2])]);
+        self::record($census, 'b.php', [self::row('const', 'MAX_RETRIES', 'use', 1, [4])]);
+        $totals = $census->bucketTotals();
+        self::assertSame(LiteralCensus::BUCKETS, array_keys($totals));
+        self::assertSame(
+            // One (kind,hash) ENTRY spanning two files — roles merge
+            // under one key (testConstRolesMergeUnderOneNameKey law) —
+            // while the other four buckets scaffold at zero.
+            ['string' => 0, 'array' => 0, 'number' => 0, 'skeleton' => 0, 'const' => 1],
+            array_map(static fn (array $t): int => $t['entries'], $totals),
+        );
+        self::assertSame(2, $totals['const']['sites']);
+
+        // Accept-side completeness: every name IN the const is a legal
+        // kind at the door — the vocabulary guard cannot false-refuse
+        // the list it is built from.
+        foreach (LiteralCensus::BUCKETS as $i => $bucket) {
+            $probe = new LiteralCensus();
+            $probe->recordFile('p.php', [[$bucket, 'h' . $i, 'sample_' . $i, '', 1, [2]]]);
+            self::assertSame(1, $probe->bucketTotals()[$bucket]['entries'], "$bucket is a listed bucket");
+        }
+    }
+
+    public function testNumberGateStillReadsTheNamedBucket(): void
+    {
+        // The rows() file-rule special case moved onto the const
+        // family (self::BUCKET_NUMBER) — behavior byte-hold pin: the
+        // single-file number stays unreportable, the two-file number
+        // reports, exactly as the historic 'number' spelling did.
+        $census = new LiteralCensus();
+        self::record($census, 'hot.php', [self::row('number', '4096 @Arg', '', 6, [2, 3, 4, 5])]);
+        self::assertSame([], $census->rows(), 'one file never clears the number gate');
+        self::assertSame(6, $census->bucketTotals()[LiteralCensus::BUCKET_NUMBER]['sites'],
+            'the gauge still counts it under the const name');
+        self::record($census, 'cold.php', [self::row('number', '4096 @Arg', '', 1, [9])]);
+        self::assertCount(1, $census->rows(), 'two files do');
     }
 }
