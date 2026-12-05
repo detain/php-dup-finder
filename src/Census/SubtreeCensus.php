@@ -12,10 +12,22 @@ use Phpdup\Util\ControlText;
  * Ingests per-file payloads produced by {@see SubtreeMiner::mineFile()}
  * (wire shape documented there; a scalar JSON string over the mined-row
  * channel), aggregates support, and answers with deterministically
- * ordered rows. Consumer wiring (PreprocessStage dispatch of the
- * 'idiom' flavor, config demand surface, reporting) is a LATER lane per
- * the plan; this class is the substrate they code against — see
- * MINE-C.md 'CONTRACT FOR CONSUMERS'.
+ * ordered rows. The consumer wiring is LIVE (roster-S20, fixes
+ * roster-040 — the "LATER lane" promise this header once carried died
+ * with its vanished plan doc): the config-file key
+ * `idiom_mining` (Config::$idiomMining — deliberately no CLI flag)
+ * makes PreprocessWorker emit each per-file payload as a scalar
+ * 'mined' row of flavor 'idiom' (pool and serial lanes alike);
+ * PreprocessStage::ingestMinedRow() folds those rows master-side into
+ * the ONE instance the run's SequenceIndex hosts — armIdioms() before
+ * recordIdiomFile(), the refuses-while-unarmed LogicException being a
+ * wiring breach that stays loud outside the roster-S23 catch below.
+ * Reporting reads that same instance: ReportStage carries it as
+ * Report::$idiomCensus (null when unarmed), JsonReporter appends the
+ * conditional summary.idiom_census block from maximalRows() capped at
+ * CENSUS_TOP_ROWS, and AuditMdReporter's fragments-and-idioms section
+ * renders the same census; HelperAdoption (item 3.2) queries it via
+ * idiomCensus() — §5c's "ONE shared substrate" is this single fold.
  *
  * Memory policy, pinned by tests and load-bearing for the 80GB posture:
  *  - support counters exist for EVERY distinct hash (int + int + a
