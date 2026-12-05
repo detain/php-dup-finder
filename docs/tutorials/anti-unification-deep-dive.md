@@ -121,7 +121,7 @@ The pipeline emits two scores per cluster:
 Given the notify cluster above, phpdup's pipeline reports:
 
 ```
-Cluster #1 — similarity 1.00 — impact 44 — members 2
+Cluster #1 — similarity 1.00 — impact 5 — members 2
 holes:
   $threshold : int    (10, 20)
   $value     : string ('admin', 'moderator')

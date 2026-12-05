@@ -131,7 +131,7 @@ the other.
 | `similarity` | float | Min pairwise similarity (`0..1`). |
 | `confidence` | float | Anti-unification confidence (`0..1`). |
 | `safety` | float | Refactor-safety score (`0..1`). |
-| `impact` | int | Removal the cluster represents: `(members − 1) × mean member AST-node size − per-hole parameterization penalty`. A node-count score, NOT a line count. |
+| `impact` | int | Removable source LINES if the abstraction is applied: union-line coverage of the members (per-file interval dedupe — nested/overlapping members count shared lines once, never twice) × `(members − 1) / members`, rounded to whole lines — all but one copy can disappear, expressed as mean per-copy coverage so an over-split cluster cannot outscore an equal-size exact clone set. A line count, not a node count: the old node-scaled leg `(members − 1) × mean member AST-node size − per-hole parameterization penalty` is retired (it had no meaning on a lines quantity; discounting shaky generalisations rides on `confidence`). |
 | `pattern_tags` | list&lt;string&gt; | e.g. `sql-builder`, `controller-action`, `loop-map`, `config-driven`. |
 | `outlier_members` | list&lt;int&gt; | Indices of members flagged by coherence analysis. |
 | `architectural_findings` | list&lt;object&gt; | `{analyzer, code, severity, message, suggestion}`. |
@@ -264,7 +264,11 @@ cluster when it has one), `verdict` (`'holds'` | `'drifted'` |
 One `bin/phpdup --json` run over a scratch corpus (two `settle()`
 methods sharing formal params, differing in one literal). Only the two
 long text values marked `…` were elided; every byte shown is output
-bytes, pretty-printed as the tool writes them:
+bytes, pretty-printed as the tool writes them. The `impact` value is
+restated under the lines formula above — the members' shown ranges give
+`(25 − 8 + 1) + (47 − 30 + 1) = 36` union lines × (2 − 1) / 2 = 18;
+the node-era run wrote `96` here, the value the retired node-scaled leg
+produced for two 96-node members.
 
 ```json
 {
@@ -274,7 +278,7 @@ bytes, pretty-printed as the tool writes them:
     "similarity": 1,
     "confidence": 1,
     "safety": 1,
-    "impact": 96,
+    "impact": 18,
     "pattern_tags": ["config-driven", "loop-map", "loop-filter"],
     "outlier_members": [],
     "architectural_findings": [],
