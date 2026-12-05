@@ -228,6 +228,99 @@ jobs:
           name: coverage-${{ matrix.php }}
           path: coverage.xml
 
+  # once-S74 (php-dup-finder-once-147): first EXECUTION proof for the
+  # win/mac surface this repo maintains but has never RUN on its native
+  # OS. The maintained arms — pager spawning + quoting law, the ConPty-era
+  # transport shapes (closed-pipe stdin, numeric-signal kill legs, portable
+  # CPU probes that never shell out), the shebang/PATH worker-inheritance
+  # law, argv-form proc_open, the unix:// disclosure + socket-privacy
+  # posture, and the once-044 Windows path-separator laws — are covered by
+  # injected byte-shape pins and Linux replays only. FileScannerTest's own
+  # once-S40 header states the premise this job cures: "No Windows runner
+  # exists in this fleet." The class::method inventory mapped to each
+  # surface name lives in reviews/exec/once-S74.impl.md.
+  #
+  # NON-BLOCKING IS THE ACCEPTANCE CORE:
+  #   * job-level `continue-on-error: true` (below) floors this job's own
+  #     conclusion — a red leg here reports completed-with-warnings and
+  #     the workflow green bar stays ungated by Windows.
+  #   * no job in this workflow declares a needs-dependency on anything
+  #     (zero needs-keys in this file), so this job cannot cascade either.
+  #   * the Linux `test` matrix above is untouched by this addition.
+  #
+  # WHY the once-S57 pcntl/posix preflight is deliberately NOT mirrored:
+  # on Linux those extensions are REQUIRED and their absence must fail
+  # loud (silent-skip laundering); on Windows pcntl/posix/inotify DO NOT
+  # EXIST and the arms self-gating green IS the maintained posture (the
+  # serial-lane fallback in WorkerPool, the no-shell probes). --display-
+  # skipped below turns the skip census itself into the artifact. gmp is
+  # dropped from the extension list likewise: it is `suggest`, not
+  # `require`, and its absence exercises the maintained byte-table path.
+  #
+  # COST DISCLOSURE (plan once-S74: windows runner cost is owner-adjacent
+  # but in-repo; non-blocking posture keeps it safe): windows-latest
+  # minutes bill at a multiplier over Linux, so this is ONE 8.3 leg (the
+  # project's php floor; every other single-version job here pins '8.3')
+  # under a 15-minute ceiling running ONLY the inventoried surface.
+  #
+  # LIMITATION DISCLOSURE (note, not block): interactive-Windows-only
+  # artifacts — the FAPW/ConPty survivors of sibling programs (real
+  # pseudoconsole legs, live TTY drives) — are out of reach of a headless
+  # runner. This job proves the scripted Windows/macOS surface; it makes
+  # no claim about the interactive one. Local proof is likewise honest:
+  # the lane authoring this job cannot run Windows here; execution proof
+  # arrives at CI runtime.
+  windows-smoke:
+    name: Windows smoke (8.3) — non-blocking win/mac surface
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          # Mirrors the Linux test job MINUS what Windows cannot load /
+          # what the maintained Windows arms intentionally exercise by
+          # absence (see header). hash/mbstring only; gmp absent = the
+          # byte-table fallback arm runs.
+          extensions: hash, mbstring
+          coverage: none
+          tools: composer:v2
+
+      - name: Get composer cache directory
+        id: composer-cache
+        # Windows default shell is cmd; this is the Linux job's :120 step
+        # verbatim, pinned to bash so the $( ) / >> syntax survives.
+        shell: bash
+        run: echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT
+
+      - name: Cache composer dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-php-8.3-${{ hashFiles('**/composer.json') }}
+          restore-keys: ${{ runner.os }}-php-8.3-
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Run the maintained win/mac surface
+        shell: bash
+        # The inventoried filter (impl.md table): pager, the three ConPty-
+        # era transport shapes + the Windows/macOS CPU-probe legs, the
+        # shebang worker-env + phar-stub legs, the proc_open quoting/
+        # closed-pipe/numeric-signal legs, the unix:// disclosure +
+        # socket-privacy legs, and the once-044 Windows path arms.
+        # --display-skipped is the artifact: fork-era arms must skip
+        # GREEN on Windows; a hard setup ERROR stays visible in the log —
+        # non-blocking means it informs, never that it hides.
+        run: |
+          vendor/bin/phpunit --display-deprecations --display-skipped --exclude-group network \
+            --filter '/(Pager|GitCliTransport|ApplicationReadiness|AnalysisWorkerSocketMode|Location)Test::|WorkerPoolTest::(testCpuDetectionNeverShellsOut|testWindowsProbeIsPortableApiNoShell|testDeclaredFallbackWhenNothingVisible)|ServeCommandTest::testWorkerEnvironment|PharArtifactSmokeTest::testPharListing|FileScannerTest::testS40/'
+
   # once-S55 (php-dup-finder-once-124): version identity has ONE source.
   # Version::STRING is tag-bound: the version-parity law says the nearest
   # reachable release tag must equal Version::expectedReleaseTag(). Before
