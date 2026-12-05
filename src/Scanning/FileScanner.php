@@ -868,11 +868,39 @@ final class FileScanner
     }
 
     /**
+     * The ONE root-admission yardstick (shell-S30 / php-dup-finder-shell-031).
+     *
+     * A trailing '/' is not part of a directory's name in any of the
+     * root-relative frames this scan runs in, so it strips. A root made
+     * ENTIRELY of slashes ('/', '//') is the different animal: trimming it
+     * away would name the empty path — a path that never exists — while the
+     * user named the filesystem root, which does. Slash-only spellings
+     * therefore keep the canonical '/' whole (POSIX collapses leading '//'
+     * to '/' anyway, so every such spelling means this one directory).
+     *
+     * FileScanner::scan(), ConfigLoader::discoverPerDirectoryOverrides() and
+     * FileWatcher's root-relative frames all measure here, so the yardsticks
+     * cannot drift again: the finding was precisely a drift between
+     * ConfigLoader's guarded trim (which kept '/' whole) and FileScanner's
+     * bare rtrim (which collapsed it to ''), with a comment claiming the
+     * two agreed. An empty input stays empty — it is refused as the nothing
+     * it is, never blessed into a full-filesystem scan.
+     */
+    public static function normalizeRoot(string $path): string
+    {
+        if ($path === '') {
+            return '';
+        }
+        $stripped = rtrim($path, '/');
+        return $stripped === '' ? '/' : $stripped;
+    }
+
+    /**
      * @return iterable<string> absolute file paths
      */
     public function scan(string $root): iterable
     {
-        $root = rtrim($root, '/');
+        $root = self::normalizeRoot($root);
         if (!is_dir($root)) {
             // item 7.1: a named root file may be a tier file too — the
             // second gate is inert (false for all) unless armed.

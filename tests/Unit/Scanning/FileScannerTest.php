@@ -1923,4 +1923,121 @@ final class FileScannerTest extends TestCase
         $this->assertSame([], $state->report->parseFailures);
         $this->assertFalse($state->report->clustersReplayed);
     }
+
+    // ── shell-S30 — php-dup-finder-shell-031 ───────────────────────────────
+    //    Lone '/' scan root: ONE shared FileScanner::normalizeRoot() keeps
+    //    '/' whole, so a refusal can only ever name the root the user typed.
+    //    The lie closed here is the empty-label double-space note
+    //    'scan root  does not exist' that a bare rtrim('/','/') minted.
+
+    public function testS30NormalizeRootKeepsLoneSlashRootWhole(): void
+    {
+        // Every spelling of the filesystem root lands on the canonical '/'
+        // (trimming it away would name the empty path — a path that never
+        // exists — while the user named the one directory that always does).
+        $this->assertSame('/', FileScanner::normalizeRoot('/'));
+        $this->assertSame('/', FileScanner::normalizeRoot('//'));
+        $this->assertSame('/', FileScanner::normalizeRoot('///'));
+        // Ordinary trailing slashes strip exactly as the old ConfigLoader
+        // guard did — the yardstick FileScanner now shares instead of
+        // contradicting.
+        $this->assertSame('/a/b', FileScanner::normalizeRoot('/a/b/'));
+        $this->assertSame('/a/b', FileScanner::normalizeRoot('/a/b'));
+        $this->assertSame('src', FileScanner::normalizeRoot('src/'));
+        $this->assertSame('src', FileScanner::normalizeRoot('src'));
+        // An empty input is not a slash-spelling of '/': it stays the nothing
+        // it is (admission refuses it) and is never blessed into a
+        // whole-filesystem scan.
+        $this->assertSame('', FileScanner::normalizeRoot(''));
+    }
+
+    public function testS30LoneSlashRootRefusalNamesTheWholeRoot(): void
+    {
+        // is_dir('/') answers true on every host, so scan('/') legitimately
+        // walks the whole filesystem — impractical to exercise in-process.
+        // The refusal branch is driven in a CHILD whose disk view genuinely
+        // hides '/': open_basedir admits only the repo (for the autoloader)
+        // and a scratch bubble, so is_dir('/') and is_file('/') answer false
+        // — silently, and without the enforcement ever touching the PHPUnit
+        // process (once VPDIR activates for a request it keeps biting, which
+        // is what killed the in-process first cut of this pin). argv-only
+        // invocation, no shell layer: the project's own subprocess law.
+        $repo = dirname(__DIR__, 3);
+        $bubble = sys_get_temp_dir() . '/phpdup-s30-bubble-' . getmypid() . '-' . spl_object_id($this);
+        $this->assertNotFalse(mkdir($bubble, 0777, true));
+
+        $driver = $bubble . '/probe.php';
+        file_put_contents(
+            $driver,
+            "<?php\ndeclare(strict_types=1);\n"
+            . 'require ' . var_export($repo . '/vendor/autoload.php', true) . ";\n"
+            . '$scanner = new Phpdup\\Scanning\\FileScanner([], warnOnSkip: false);' . "\n"
+            . '$files = iterator_to_array($scanner->scan("/"), false);' . "\n"
+            . 'fwrite(STDOUT, json_encode([$files, $scanner->skipNotes()]));' . "\n",
+        );
+
+        try {
+            $proc = proc_open(
+                [PHP_BINARY, '-d', 'open_basedir=' . $repo . ':' . $bubble, $driver],
+                [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipes,
+                $repo,
+            );
+            $this->assertNotFalse($proc);
+
+            $out = (string)stream_get_contents($pipes[1]);
+            $err = (string)stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $code = proc_close($proc);
+        } finally {
+            @unlink($driver);
+            @rmdir($bubble);
+        }
+
+        $this->assertSame(0, $code, 'child probe must succeed: ' . $err);
+        $decoded = json_decode($out, true);
+        $this->assertIsArray($decoded, 'child speaks JSON: ' . $out . ' / ' . $err);
+        [$files, $notes] = $decoded;
+        $this->assertSame([], $files, 'an unresolvable root yields nothing');
+        $this->assertSame(['scan root / does not exist'], $notes,
+            'the refusal names the root as given — never the empty-label double-space lie');
+    }
+
+    public function testS30SharedYardstickIsTheOnlyRootTrimAtTheThreeSites(): void
+    {
+        // grep-gone half of the acceptance, at the shape's SOURCE: the
+        // unguarded trims that collapsed '/' to '' may not return to any of
+        // the three admission sites, and each site must measure through the
+        // shared helper.
+        $root = dirname(__DIR__, 3) . '/src/';
+        $sites = [
+            'FileScanner'  => (string)file_get_contents($root . 'Scanning/FileScanner.php'),
+            'ConfigLoader' => (string)file_get_contents($root . 'Cli/ConfigLoader.php'),
+            'FileWatcher'  => (string)file_get_contents($root . 'Watch/FileWatcher.php'),
+        ];
+        foreach ($sites as $who => $code) {
+            $this->assertStringNotContainsString("rtrim(\$root, '/')", $code,
+                $who . ' must never hand-trim a scan root again');
+            $this->assertStringNotContainsString("rtrim(\$this->scanRoot, '/')", $code,
+                $who . ' must never hand-trim scanRoot again');
+        }
+        $this->assertStringContainsString('self::normalizeRoot(', $sites['FileScanner']);
+        $this->assertStringContainsString('FileScanner::normalizeRoot(', $sites['ConfigLoader']);
+        $this->assertGreaterThanOrEqual(2, substr_count($sites['FileWatcher'], 'FileScanner::normalizeRoot('),
+            'both FileWatcher root frames (relUnderRoot, collectInotifySetupDirs) share the yardstick');
+
+        // ONE definition: no second yardstick may be minted inside src/.
+        $defs = [];
+        $it = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+        );
+        foreach ($it as $f) {
+            if ($f->isFile() && str_ends_with($f->getFilename(), '.php')
+                && str_contains((string)file_get_contents($f->getPathname()), 'function normalizeRoot(')) {
+                $defs[] = $f->getFilename();
+            }
+        }
+        $this->assertSame(['FileScanner.php'], $defs);
+    }
 }

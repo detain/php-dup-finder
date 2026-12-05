@@ -981,9 +981,13 @@ final class ConfigLoader
         // ConfigLoader's own recorder.
         $gate = new \Phpdup\Scanning\FileScanner($excludeGlobs, warnOnSkip: false);
         foreach ($paths as $root) {
-            // Same yardstick as FileScanner::scan(): entries are matched
-            // relative to a '/'-trimmed root (a lone "/" root kept whole).
-            $root = strlen($root) > 1 ? rtrim($root, '/') : $root;
+            // Same yardstick as FileScanner::scan(): ONE shared
+            // FileScanner::normalizeRoot() strips a trailing '/' and keeps a
+            // lone "/" root whole — this line used to hand-roll the guard
+            // while citing a rule FileScanner did not itself follow
+            // (shell-S30 / php-dup-finder-shell-031; the comment now names
+            // the call that makes it true of both sides).
+            $root = \Phpdup\Scanning\FileScanner::normalizeRoot($root);
             if (!is_dir($root)) {
                 continue;
             }

@@ -183,6 +183,33 @@ final class PerDirectoryConfigTest extends TestCase
         }
     }
 
+    public function testS30TrailingSlashRootDiscoversThroughTheSharedYardstick(): void
+    {
+        // shell-S30 / php-dup-finder-shell-031: discovery no longer hand-
+        // trims roots — it measures through FileScanner::normalizeRoot(),
+        // the same yardstick FileScanner::scan() uses. A root spelled with a
+        // trailing '/' must therefore discover EXACTLY like its untrimmed
+        // twin (the merge behavior is what the old guarded line promised;
+        // the pin makes the shared call load-bearing).
+        $tmp = self::tmpRoot('s30-perdir');
+        mkdir($tmp . '/legacy');
+        try {
+            file_put_contents(
+                $tmp . '/legacy/.phpdup.json',
+                (string)json_encode(['min_block_size' => 4]),
+            );
+
+            $cfg = (new ConfigLoader())->load(paths: [$tmp . '/'], configFile: null);
+            $real = realpath($tmp . '/legacy');
+
+            $this->assertArrayHasKey($real, $cfg->perDirectoryOverrides);
+            $this->assertSame(4, $cfg->perDirectoryOverrides[$real]['min_block_size']);
+            $this->assertSame(4, $cfg->effectiveFor($tmp . '/legacy/foo.php')->minBlockSize);
+        } finally {
+            self::rmTree($tmp);
+        }
+    }
+
     public function testConfigLoaderRejectsInvalidPerDirectoryFile(): void
     {
         $tmp = sys_get_temp_dir() . '/phpdup-perdir-bad-' . uniqid();

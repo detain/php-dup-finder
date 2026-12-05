@@ -564,14 +564,18 @@ final class FileWatcher
      */
     private function relUnderRoot(string $abs): ?string
     {
-        $root = rtrim($this->scanRoot, '/');
+        $root = FileScanner::normalizeRoot($this->scanRoot);
         if ($abs === $root) {
             return '';
         }
-        if (!str_starts_with($abs, $root . '/')) {
+        // '/'-safe join: a whole-kept "/" root is its own frame — the base
+        // is "/" itself, never "//" (shell-S30 shares FileScanner's single
+        // yardstick instead of hand-trimming here).
+        $base = $root === '/' ? '/' : $root . '/';
+        if (!str_starts_with($abs, $base)) {
             return null;
         }
-        return str_replace('\\', '/', substr($abs, strlen($root) + 1));
+        return str_replace('\\', '/', substr($abs, strlen($base)));
     }
 
     /**
@@ -615,13 +619,16 @@ final class FileWatcher
      */
     private function collectInotifySetupDirs(): array
     {
-        $root = rtrim($this->scanRoot, '/');
+        $root = FileScanner::normalizeRoot($this->scanRoot);
+        // '/'-safe join (shell-S30): children of a whole-kept "/" root are
+        // "/name", not the "//name" a raw concatenation would build.
+        $base = $root === '/' ? '/' : $root . '/';
         $watchable = [];
         /** @var list<string> $queue root-relative directory paths ('' is the root) */
         $queue = [''];
         while ($queue !== []) {
             $rel = (string)array_pop($queue);
-            $abs = $rel === '' ? $root : $root . '/' . $rel;
+            $abs = $rel === '' ? $root : $base . $rel;
             $children = [];
             try {
                 foreach (new \DirectoryIterator($abs) as $entry) {
