@@ -355,6 +355,7 @@ class Command extends SymfonyCommand
                 all rejected a pair. Posts a PairFeatures vector to
                 <URL>/score-pair and accepts pairs at or above --ml-pair-threshold. Returns null
                 on transport failure so unavailability never breaks the run. http(s) only.')
+            ->addOption('ml-pair-allow-private', null, InputOption::VALUE_NONE, 'Admit an --ml-pair-url sidecar living in the PRIVATE address families (loopback, RFC 1918, CGNAT 100.64.0.0/10, link-local, ULA and their IPv6/embedded, incl. NAT64, spellings) — the documented local-sidecar topology. Off by default; reserved non-private spaces (0.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, multicast) stay refused either way. Spelling mirror of the root config key ml_pair_allow_private (subtree .phpdup.json files are refused that key); both merge into the one pair-admission door.')
             ->addOption('ml-pair-threshold', null, InputOption::VALUE_REQUIRED, 'Similarity threshold (0..1) for the ML pair tier. Pairs whose model-returned
                 similarity meets this value emit edges (default: ' . number_format($defaults->mlPairThreshold, 2) . ').')
             ->addOption('fail-on-impact', null, InputOption::VALUE_REQUIRED, 'Exit code 3 when any single cluster impact is >= N (canonical per-cluster maximum formula; the shipped GitHub action fail-on-impact input enforces the same rule). ' . $defaults->failOnImpact . ' = disabled.')
@@ -481,7 +482,7 @@ Options grouped by category:
 {$item}--exact-only, --kinds, --auto-tune,
 {$item}--ted-weights, --db-aware, --trinity-collapse, --honor-gitignore, --symbols, --lsh-tier,
 {$item}--scorer, --ir-threshold,
-{$item}--ml-pair-url, --ml-pair-threshold,
+{$item}--ml-pair-url, --ml-pair-allow-private, --ml-pair-threshold,
 {$item}--profile
 
 {$head}<comment>Output / reports</comment>
@@ -1589,10 +1590,12 @@ HELP;
                 // space); private families pass here and are adjudicated
                 // against the MERGED policy at the Config door, which runs
                 // the same static and surfaces refusals through execute()'s
-                // friendly load-catch (exit 2). The opt-in itself stays a
-                // root-config key with no argv spelling, so the relabel
-                // renames only the URL token — the config-key names in the
-                // guidance sentences stay truthful.
+                // friendly load-catch (exit 2). The opt-in now speaks BOTH
+                // spellings — root config key ml_pair_allow_private and
+                // --ml-pair-allow-private (shell-S43) — merged by
+                // ConfigLoader::load into the one door, so the relabel
+                // renames only the URL token and the config-key names in
+                // the guidance sentences stay truthful either way.
                 $refusal = \Phpdup\Ml\MlPairClient::pairUrlAdmissionError(
                     rtrim($url, '/') . '/score-pair',
                     true,
@@ -1613,6 +1616,17 @@ HELP;
             // Same boundary rationale as ir_threshold: raw string to
             // coerceNumerics(), no silent (float) laundering.
             $overrides['ml_pair_threshold'] = $mlPairThresholdOpt;
+        }
+
+        if ($input->getOption('ml-pair-allow-private')) {
+            // shell-S43 (CONV-out[ml-pair-flag-roster]): VALUE_NONE — an
+            // absent flag never lands the key, so the root config file /
+            // Config::defaults() keep winning untouched. When armed, the
+            // dict entry is the byte-same key+value the config file
+            // writes; ConfigLoader::load merges the spellings into ONE
+            // bool and the Config ctor's pair door stays the single
+            // admission grammar (no second validation leg here).
+            $overrides['ml_pair_allow_private'] = true;
         }
 
         $obFlag = $input->getOption('optional-blocks');

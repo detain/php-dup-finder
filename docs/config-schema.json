@@ -351,7 +351,7 @@
         "ml_pair_allow_private": {
             "type": "boolean",
             "default": false,
-            "description": "Opt-in admitting an ml_pair_url sidecar in the PRIVATE address families — loopback, RFC 1918, CGNAT 100.64.0.0/10, link-local, ULA, and their IPv6/embedded (incl. NAT64) spellings — the documented local-sidecar topology (once-S54). Off by default; reserved non-private spaces (0.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, multicast) stay refused either way. Root-only key: subtree .phpdup.json files carrying it are refused. The root config key takes effect today; the argv spelling does NOT exist at this tip — --ml-pair-allow-private is unregistered in the Command.php option roster (Symfony refuses it as an unknown option, exit 1) and lands with a later option-roster leg. CLI: none in this release (config-file family key until that leg)."
+            "description": "Opt-in admitting an ml_pair_url sidecar in the PRIVATE address families — loopback, RFC 1918, CGNAT 100.64.0.0/10, link-local, ULA, and their IPv6/embedded (incl. NAT64) spellings — the documented local-sidecar topology (once-S54). Off by default; reserved non-private spaces (0.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, multicast) stay refused either way. Root-only key: subtree .phpdup.json files carrying it are refused. The argv leg registered at shell-S43: both spellings merge in ConfigLoader::load into the one pair-admission door (no second validation grammar). CLI: --ml-pair-allow-private."
         },
         "llm_url": {
             "type": "string",

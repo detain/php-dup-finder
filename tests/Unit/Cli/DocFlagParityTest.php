@@ -30,13 +30,14 @@ use Symfony\Component\Console\Input\InputOption;
  *   option — own, global, or the legal negated spelling of a negatable global
  *   (`--no-ansi` on `ansi`), except the single decay-pinned exception below.
  *
- * One exception is unavoidable today: `--ml-pair-allow-private` has a documented
- * row and a live root config key, but its argv registration is deferred to the
- * next Command.php option-roster leg (Config.php notes; once-S20 landed without
- * registering it). test_argv_deferral_has_not_decayed() pins BOTH halves — while
- * the exception stands the token must remain unregistered AND stay documented —
- * so the moment a lane wires the flag the pin flips RED and forces the exception
- * away. An exception can never rot into shelter for a real ghost.
+ * The exception mechanism exists for tokens that are documented before their
+ * argv registration lands; the list is empty at this tip — its one former
+ * entry, `--ml-pair-allow-private`, completed its registration leg at
+ * shell-S43 (the decay pin flipped RED exactly as designed and the exception
+ * was deleted with it). test_argv_deferral_has_not_decayed() pins BOTH
+ * halves for any future entry — while an exception stands the token must
+ * remain unregistered AND stay documented — so an exception can never rot
+ * into shelter for a real ghost.
  *
  * Axis boundary: ConfigSchemaParityTest (once-S51 / shell-S31 era) compares
  * docs/config-schema.json against Config.php's config keys. This belt compares
@@ -45,8 +46,8 @@ use Symfony\Component\Console\Input\InputOption;
  */
 final class DocFlagParityTest extends TestCase
 {
-    /** Rows documented but argv-deferred by design, each decay-pinned below. */
-    private const DEFERRED_ARGV_ROWS = ['ml-pair-allow-private'];
+    /** Rows documented but argv-deferred by design, each decay-pinned below. Empty since shell-S43. */
+    private const DEFERRED_ARGV_ROWS = [];
 
     /** @var array<string, class-string<SymfonyCommand>> command label => class */
     private const COMMANDS = [
@@ -168,6 +169,27 @@ final class DocFlagParityTest extends TestCase
     {
         $documented = $this->parsedDocRows()['longs'];
         $registered = $this->knownLongTokens();
+
+        // The empty roster is itself the pinned shell-S43 closed state:
+        // the list's one historical entry (--ml-pair-allow-private)
+        // completed its registration leg, so ANY re-add must trip this
+        // assert first and be admitted deliberately — with a doc row and
+        // the per-entry loop below keeping it honest.
+        self::assertSame(
+            [],
+            self::DEFERRED_ARGV_ROWS,
+            'argv-deferral roster must be empty at this tip (shell-S43 closed its last entry); '
+                . 'adding an exception is a deliberate act, not a way to park a ghost.'
+        );
+        // The closed loop, pinned permanently: the token this list once
+        // sheltered must stay REGISTERED — argv tier deferral is over,
+        // and a phantom un-registration (or a ghost re-add sheltered by
+        // a re-added roster entry) fails here, not via a decaying foreach.
+        self::assertArrayHasKey(
+            'ml-pair-allow-private',
+            $registered,
+            'the former DEFERRED_ARGV_ROWS entry must remain a registered option (shell-S43 closure)'
+        );
 
         foreach (self::DEFERRED_ARGV_ROWS as $token) {
             self::assertTrue(
