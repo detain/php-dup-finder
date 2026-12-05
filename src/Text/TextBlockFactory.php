@@ -8,6 +8,7 @@ use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Fingerprint\NgramFingerprint;
 use Phpdup\Fingerprint\SubtreeHasher;
+use Phpdup\Util\ControlText;
 use Phpdup\Util\LineRange;
 
 /**
@@ -28,14 +29,36 @@ use Phpdup\Util\LineRange;
  *  - NgramFingerprint::fingerprintTokens() bags the run through the very
  *    same roll-window + master-dictionary path the AST bags use — the
  *    near-duplicate tier sees the same alphabet;
- *  - the fold string is the blanked stream, so raw file bytes (names,
- *    literals) NEVER enter the report payload by this door;
- *  - since roster-063 that stream is mint-gated CONTROL-FREE and
- *    VALID-UTF-8 (see the fold doctrine in {@see TextTokenizer}): the
- *    space-join can no longer emit NUL/ESC/DEL, and a multi-byte
- *    character can no longer be split into invalid halves — so the
- *    canonical fold this factory publishes carries no arbitrary bytes
- *    for any future consumer to inherit.
+ *  - the fold string is the blanked stream: literals blank to 'S', so
+ *    their bytes never cross this door, and identifiers/numbers never
+ *    ride it either (the 'I'/'N' projection);
+ *  - since roster-063 the tokenizer door mints the stream CONTROL-FREE
+ *    and VALID-UTF-8 (see the fold doctrine in {@see TextTokenizer}):
+ *    C0/DEL/C1 and malformed bytes erase at mint to the shared U+FFFD
+ *    marker, and a multi-byte character can no longer be split into
+ *    invalid halves;
+ *  - roster-S61 extends the same erase-at-mint posture to THIS door:
+ *    the run's blanked stream passes through
+ *    {@see \Phpdup\Util\ControlText::substitute()} (the venue's
+ *    FORGE_BYTES arm — NUL/LF/CR/ESC) before the fold joins and before
+ *    the bag and hash read it, so a directly-injected {@see TextFileTokens}
+ *    stream cannot forge the Block's representation even if the
+ *    tokenizer gate were bypassed or regressed. The arm's vocabulary is
+ *    exactly the venue's four forge bytes: BEL stays a tokenizer
+ *    byte-class-gate case and the invisible-format Cf class (U+202E
+ *    included) stays once-144's display-arm jurisdiction — this door
+ *    invents no second scrub;
+ *  - the scope of that promise is the Block's OWN fold representation
+ *    (canonical/ast value, structuralHash, ngramBag). The report
+ *    payload's member TEXT is a different channel: the excerpt and
+ *    source/evidence surfaces RE-READ THE FILE FROM DISK
+ *    (HtmlReporter::loadSources → SourceTextStore::lines, keyed on
+ *    file + range alone), so raw bytes planted in scanned sources reach
+ *    those artifacts through the SINK, and no mint-side scrub can cure
+ *    them — that substitution leg is the once-127 sink family's own
+ *    step, not a claim this door can honestly make. $block->file and
+ *    the basename name arm stay raw by design for the same reason: the
+ *    disk re-readers need the real path (name scrubbing is roster-S62).
  *
  * $size is the token count — the tier's honest stand-in for node count
  * (the doc's 'size = token count proxy'); impact stays line-based via
@@ -51,7 +74,16 @@ final class TextBlockFactory
 
     public function fromRun(TextRun $run): Block
     {
-        $blanked = $run->blankedTokens();
+        // roster-S61 mint scrub: the fold, its hash and its bag are all
+        // derived from ONE ControlText-aligned stream, so a directly
+        // injected run cannot forge the Block representation. For
+        // tokenizer-minted streams this call is byte-identical to the
+        // old pass-through — the roster-063 gate already erased every
+        // forge byte (substitute leaves clean text alone).
+        $blanked = array_map(
+            static fn(string $token): string => ControlText::substitute($token),
+            $run->blankedTokens(),
+        );
         $fold    = implode(' ', $blanked);
         $node    = new Node\Stmt\InlineHTML($fold);
 
