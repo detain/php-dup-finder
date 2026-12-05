@@ -23,6 +23,11 @@ namespace Phpdup\Reporting;
  * AS a link, never written through". The atomic leg needs no leaf refusal by
  * design: its temp+rename swaps the link itself, so no byte ever travels
  * through it (reviewer-verified once-S88 equivalence).
+ * Native admission speaks to native paths only (output-S31, SHELL-CONV-12):
+ * a target carrying a stream-wrapper scheme is addressed entirely to the
+ * wrapper, so the venue creates no native parent for it — recursive mkdir
+ * of dirname('scheme://x') is creation of a literal 'scheme:' directory in
+ * the working directory, the litter this carve-out ends.
  * The one intentional variety is {@see appendFile()}, the documented
  * stream-append exception (output-S54 §54): it appends under LOCK_EX for
  * the growing timeseries ledger, with the identical byte accounting.
@@ -57,12 +62,17 @@ trait WritesReportFile
      * byte is attempted (output-S06): the venue writes to the name it was
      * addressed with, never through a link routed under that name.
      *
+     * A target addressed to a stream wrapper (carrying a `scheme://`
+     * prefix) skips native parent-directory creation entirely
+     * (output-S31): the wrapper owns the whole address, directories
+     * included — see {@see ensureParentDirectory()}.
+     *
      * @param string $path    Absolute or relative file path to write to.
      * @param string $content The complete serialized report content.
      */
     protected function writeFile(string $path, string $content): void
     {
-        $this->ensureDirectory(dirname($path));
+        $this->ensureParentDirectory($path);
         $this->refuseLinkRoutedTarget($path, 'writing');
 
         $expected = strlen($content);
@@ -83,14 +93,15 @@ trait WritesReportFile
      * timeseries ledger wants an append, not a rewrite of its history —
      * but with the same fail-loud contract as {@see writeFile()}: the
      * bytes this call intended must land, or {@see ReportWriteException}
-     * says so with the byte delta.
+     * says so with the byte delta. A scheme-bearing target skips native
+     * parent creation on this leg too (output-S31, shared admission).
      *
      * @param string $path    File to append to (created, with parents, when absent).
      * @param string $content The line (and newline) to append.
      */
     protected function appendFile(string $path, string $content): void
     {
-        $this->ensureDirectory(dirname($path));
+        $this->ensureParentDirectory($path);
         $this->refuseLinkRoutedTarget($path, 'appending');
 
         $expected = strlen($content);
@@ -139,7 +150,7 @@ trait WritesReportFile
     protected function writeFileAtomic(string $path, string $content): void
     {
         $dir      = dirname($path);
-        $this->ensureDirectory($dir);
+        $this->ensureParentDirectory($path);
         $temp     = $dir . DIRECTORY_SEPARATOR . '.' . basename($path) . '.' . bin2hex(random_bytes(8));
         $expected = strlen($content);
 
@@ -222,6 +233,32 @@ trait WritesReportFile
         if ($created === false && !is_dir($dir)) {
             throw ReportWriteException::directoryUnreachable($dir, $diagnostic);
         }
+    }
+
+    /**
+     * Parent admission for a write target (output-S31, SHELL-CONV-12):
+     * ensure the addressed path's directory — UNLESS the target carries a
+     * stream-wrapper scheme, in which case the venue creates nothing
+     * native at all. dirname('scheme://x') is the native RELATIVE path
+     * 'scheme:/', so the recursive mkdir this leg used to run minted a
+     * literal 'scheme:' directory inside whatever directory the process
+     * happened to work in — the empty 'shortsink:' and
+     * 's44b-lying-disk:' roots the wrapper tests littered across the
+     * repo on every suite run. A wrapper-addressed target is addressed
+     * ENTIRELY to the wrapper: it receives the literal string and owns
+     * its own routing, directories included. This is the same native /
+     * wrapper line output-S06 drew for the leaf-link probe — native
+     * admission speaks to native paths only.
+     *
+     * @param string $path The write target whose parent may need creating.
+     */
+    private function ensureParentDirectory(string $path): void
+    {
+        if (self::carriesStreamWrapperScheme($path)) {
+            return;
+        }
+
+        $this->ensureDirectory(dirname($path));
     }
 
     /**

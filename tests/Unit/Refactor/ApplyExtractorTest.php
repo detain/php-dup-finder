@@ -758,6 +758,18 @@ final class ApplyExtractorTest extends TestCase
         $this->assertFileDoesNotExist($dir . '/out/Refactored/S44V.php');
         $this->assertDirectoryDoesNotExist($dir . '/out');
 
+        // output-S31 (SHELL-CONV-12): the ghost is addressed to the
+        // wrapper, so its scheme prefix must never be minted as a native
+        // directory at the working root — dirname('s44b-lying-disk://x')
+        // is the relative path 's44b-lying-disk:/', and pre-cure the
+        // venue's parent admission made it (the second empty root litter
+        // the repro caught; the lying disk itself stays policed by the
+        // read-back verify above). Pre-cure this assertion FAILS.
+        $this->assertDirectoryDoesNotExist(
+            (string) getcwd() . '/s44b-lying-disk:',
+            'a scheme-bearing member target must never mint its scheme prefix as a native directory'
+        );
+
         S44bLyingDisk::$served = [];
         S44bLyingDisk::$recorded = [];
     }

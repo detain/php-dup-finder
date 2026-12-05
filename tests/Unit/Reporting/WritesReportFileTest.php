@@ -18,7 +18,9 @@ use Phpdup\Testing\FuzzCorpusGenerator;
  * output-S06 (php-dup-finder-output-008) the same named-venue doctrine
  * covers ADMISSION: a plain-leg target already planted as a symbolic link —
  * leaf or directory — refuses loudly, naming the link target, mirroring
- * the apply spine's voice.
+ * the apply spine's voice. Since output-S31 (SHELL-CONV-12) the admission
+ * also draws the native/wrapper line: a scheme-bearing target is addressed
+ * entirely to its wrapper and mints no native parent directory anywhere.
  *
  * Hostile targets are crafted only in runtime scratch space (sys_get_temp_dir
  * under a per-test uniqid, chmod-restored in tearDown); the device-full case
@@ -130,6 +132,54 @@ final class WritesReportFileTest extends TestCase
             $this->assertStringContainsString('bytes written', $message);
             $this->assertStringContainsString('delta 10', $message);
         }
+    }
+
+    public function testSchemeBearingTargetsNeverMintNativeParentDirectories(): void
+    {
+        // output-S31 (SHELL-CONV-12): a wrapper-addressed target is
+        // addressed ENTIRELY to the wrapper. dirname('shortsink://x') is
+        // the native RELATIVE path 'shortsink:/', so the venue's parent
+        // admission used to recursive-mkdir a literal 'shortsink:'
+        // directory into the working root on every wrapper write — the
+        // empty litter the shell review found at the repo root. Pre-cure,
+        // both absence assertions below FAIL because the run itself
+        // mints the directory. The failure arm stays untouched: skipping
+        // parent creation must not spare a wrapper that truncates.
+        if (!in_array('shortsink', stream_get_wrappers(), true)) {
+            stream_wrapper_register('shortsink', ShortSink::class);
+        }
+        $junk = (string) getcwd() . '/shortsink:';
+        $this->assertDirectoryDoesNotExist($junk, 'precondition: no stale scheme-prefix directory at the working root');
+
+        $sink = new WritesReportFileSink();
+        try {
+            $sink->store('shortsink://truncated', '0123456789');
+            $this->fail('a short write must not return quietly');
+        } catch (ReportWriteException $failure) {
+            $this->assertStringContainsString('writing shortsink://truncated failed', $failure->getMessage());
+        }
+        $this->assertDirectoryDoesNotExist(
+            $junk,
+            'a scheme-bearing write target must not mint its scheme prefix as a native directory'
+        );
+
+        try {
+            $sink->addLine('shortsink://truncated', '0123456789');
+            $this->fail('the append leg speaks with the same admission voice');
+        } catch (ReportWriteException $failure) {
+            $this->assertStringContainsString('appending shortsink://truncated', $failure->getMessage());
+        }
+        $this->assertDirectoryDoesNotExist(
+            $junk,
+            'the append leg never mints a native parent for a wrapper-addressed target either'
+        );
+
+        // The no-over-refusal arm of the chosen mechanism: the skip is
+        // scoped to scheme-bearing targets — native paths still get their
+        // absent trees created exactly as before.
+        $deep = $this->scratch('/s31-native');
+        $sink->store($deep . '/a/b/report.json', '{}');
+        $this->assertFileExists($deep . '/a/b/report.json');
     }
 
     public function testUnwritableDirectoryFailsLoudInsteadOfSucceedingQuietly(): void
