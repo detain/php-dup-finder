@@ -18,7 +18,16 @@
 > re-anchored to `git ls-tree HEAD` after once-S55's payload re-bind
 > moved the goldens; the goldens' schema label corrected 1.7→1.8, the
 > probe-era 1.7 qualifiers marked historical, and a `golden-pin-parity`
-> CI gate added binding the table to disk truth.)
+> CI gate added binding the table to disk truth.) (once-S118, 2026-12-04:
+> the summary/config/clusters key tables regenerated from disk — the
+> 1.8 emit-window keys finally land in them (five summary, four config),
+> the three conditional cluster keys (`class_shape`, `subsumes`,
+> `scope_ladder`) and the eight demand-armed summary blocks are now
+> declared with their arms marked, and the config echo table enumerates
+> all ten keys against their `Config` ctor backing. Derivation was
+> programmatic — reflection over `JsonSchemaSpec::summaryShape()` /
+> `configShape()` / `clusterShape()` and the `Config` ctor at this tip,
+> re-verified against a live 1.8 probe's bytes; no remembered key lists.)
 
 ## How the plugin invokes phpdup
 
@@ -79,7 +88,7 @@ contract*).
 | `clusters` | list&lt;object&gt; | baseline (pre-1.2) |
 | `declared_twins` | list&lt;object&gt; | 1.3 (trailing) |
 
-### `summary` — 10 keys (`JsonSchemaSpec::summaryShape()`)
+### `summary` — 15 unconditional keys (`JsonSchemaSpec::summaryShape()`)
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -93,6 +102,11 @@ contract*).
 | `files_reused` | int\|null | Since 1.2: cache-warm files. `null` = this producer does not track the bucket. |
 | `files_processed` | int\|null | Since 1.2: freshly parsed files. |
 | `files_without_blocks` | int\|null | Since 1.2: readable files yielding no block. |
+| `blocks_oversized` | int\|null | Since 1.8 (trailing, item 0.6): blocks the extraction size ceiling left FULLY invisible — a fresh-extraction count. `null` = untracked producer (same posture as the 1.2 buckets). Deliberately NOT part of the file-balance identity below. |
+| `scan_notes` | list&lt;string&gt; | Since 1.8 (trailing): the FileScanner skip notes (once-S37 carrier). `[]` when the producer tracked none. |
+| `parse_failures` | list&lt;object&gt; | Since 1.8 (trailing): per-file parse errors as `{file, message}` rows (once-S37 carrier). |
+| `clusters_replayed` | bool\|null | Since 1.8 (trailing): whether the cluster cache answered this run (once-S37 carrier). `null` = untracked. |
+| `ml_status` | string\|null | Since 1.8 (trailing): the run's MASTER-side pair-scoring client — `'off'` \| `'idle'` \| `'reachable'` \| `'unreachable'`; `null` = no ML client wired. Fork-zone workers dial their own endpoints and those dials are invisible here — the field states the master's knowledge, never a fabrication (E2 disclose). |
 
 Accounting law while all buckets are tracked (non-null):
 `files_scanned = files_reused + files_processed + files_without_blocks + parse_errors`.
@@ -100,19 +114,67 @@ Accounting law while all buckets are tracked (non-null):
 producers predating per-bucket tracking (library API, server workers)
 emit `null`.
 
-### `config` — the run's effective tuning echo (6 keys)
+**CONDITIONAL keys.** `summaryShape()` also takes eight demand-armed
+flags; each armed run appends one conditional trailing block, an unarmed
+payload never grows the key (the `JsonSchemaSpec` conditional-key
+carve-out: an opt-in key is not a version event — the default bytes do
+not move, so no consumer's parse changes; the armed spellings ride the
+declaration). Demand knobs are `Config` ctor keys unless noted:
 
-Actual bytes from the probe run whose cluster is reproduced below
-(`paths` prefix elided; everything else verbatim):
+| Conditional key | Arm | Block (declaration method) |
+|-----------------|-----|----------------------------|
+| `idiom_census` | `idiom_mining` | `{hashes, sites, rows}` — `censusBlockShape()` |
+| `cluster_history` | `history` | `{window_months, clusters, omitted, rows}` — `historyBlockShape()` |
+| `vendored_duplicates` | an armed `--scope` run (item 5.2) | `{clusters, lines, omitted, rows}` — `vendoredBlockShape()` |
+| `call_sequences` | `call_sequence` | `{windows, sites, rows}` — `callBlockShape()` |
+| `literal_census` | `literal_census` | `{kinds, sites, rows, families, families_computed}` — `literalBlockShape()` |
+| `rollups` | `corpus_rollups` | totals/top_files/twin_pairs/mirrored directories + `*_truncated` counters — `rollupBlockShape()` |
+| `themes` | `themes` | `{basis, totals, themes, themes_truncated}` — `themeBlockShape()` |
+| `scope_counts` | `scope_labels` | one int per ladder word `{intra-file, intra-package, cross-package, cross-repo}` over the REPORTED cluster set (sum == `summary.clusters`, structural — every cluster lands in exactly one rung) |
+
+When several arms are on, the blocks append in that table order (the
+`summaryShape()` parameter order) — but per the *Stability contract*,
+never rely on key order at all.
+
+### `config` — the run's effective tuning echo (10 keys)
+
+`JsonSchemaSpec::configShape()` declares the key set and
+`JsonReporter::build()` emits all ten unconditionally; every row is
+backed by a promoted parameter of the `Phpdup\Cli\Config` constructor
+(once-S118 derivation: enumerated from those files on disk at this
+tip). The first six keys are the original echo, present since before
+versioning; the last four arrived trailing with schema 1.8 — the three
+operator knobs once-S55 parked for the owner's emit window, plus the
+item-1.2 extraction posture.
+
+| Key | Type | Config backing | Since | Notes |
+|-----|------|----------------|-------|-------|
+| `paths` | list&lt;string&gt; | `$paths` | original echo | The run's scan roots. The committed Goldens redact this key (absolute paths would bind the fixtures to a machine — `tests/Golden/GoldenTest.php`); the wire payload always carries it. |
+| `min_block_size` | int | `$minBlockSize` | original echo | Extraction floor (default 8). |
+| `normalization_mode` | string | `$normalizationMode` | original echo | `'strict'` \| `'default'` \| `'aggressive'`. |
+| `similarity_threshold` | float | `$similarityThreshold` | original echo | `Num::json`-normalised. |
+| `tree_threshold` | float | `$treeThreshold` | original echo | `Num::json`-normalised. |
+| `min_cluster_impact` | int | `$minClusterImpact` | original echo | Reporting impact floor. |
+| `max_hole_coverage` | float | `$maxHoleCoverage` | 1.8 (trailing) | `re_expressed` stance; default `1.0` = the rule never fires. `Num::json`-normalised (whole floats render as ints). |
+| `score_mode` | string | `$scoreMode` | 1.8 (trailing) | `'global'` \| `'per-repo'` \| `'typed'` (item 5.1). |
+| `scope` | string | `$scope` | 1.8 (trailing) | Reported-cluster scope filter: `'all'` (default), `'single'`, `'multi'`, or any exact repo label. |
+| `window_oversized` | bool | `$windowOversized` | 1.8 (trailing) | Item-1.2 statement-window extraction posture (default `true`). |
+
+Actual bytes from a once-S118 probe run at this tip (default knobs,
+schema 1.8):
 
 ```json
 "config": {
-    "paths": ["…/corpus/promoted"],
+    "paths": ["/tmp/s118corpus"],
     "min_block_size": 8,
     "normalization_mode": "aggressive",
     "similarity_threshold": 0.8,
     "tree_threshold": 0.85,
-    "min_cluster_impact": 20
+    "min_cluster_impact": 20,
+    "max_hole_coverage": 1,
+    "score_mode": "global",
+    "scope": "all",
+    "window_oversized": true
 }
 ```
 
@@ -126,17 +188,19 @@ the other.
 | Field | Type | Notes |
 |-------|------|-------|
 | `id` | string | Content-derived cluster id (canonical FindingId stream since 1.3); usable as a stable UI key. |
-| `kind` | string | Block kind of member[0] (method/function/closure/foreach/if/…). |
+| `kind` | string\|null | The members' shared block kind (method/function/closure/foreach/if/…). Null only on a member-less cluster — defensive, never pipeline-emitted (governed nullable by once-S55). |
 | `exact` | bool | True for type-1 (exact-canonical) clusters. |
 | `similarity` | float | Min pairwise similarity (`0..1`). |
 | `confidence` | float | Anti-unification confidence (`0..1`). |
 | `safety` | float | Refactor-safety score (`0..1`). |
 | `impact` | int | Removable source LINES if the abstraction is applied: union-line coverage of the members (per-file interval dedupe — nested/overlapping members count shared lines once, never twice) × `(members − 1) / members`, rounded to whole lines — all but one copy can disappear, expressed as mean per-copy coverage so an over-split cluster cannot outscore an equal-size exact clone set. A line count, not a node count: the old node-scaled leg `(members − 1) × mean member AST-node size − per-hole parameterization penalty` is retired (it had no meaning on a lines quantity; discounting shaky generalisations rides on `confidence`). |
 | `pattern_tags` | list&lt;string&gt; | e.g. `sql-builder`, `controller-action`, `loop-map`, `config-driven`. |
+| `class_shape` | object \| ABSENT | **CONDITIONAL** — present ONLY on opt-in class-kind clusters (`--kinds class`, item 2.3); an ordinary payload never grows this key (conditional-key carve-out — no version event). Value: `{shape_exact: bool, class_names: list<string>, shared_methods: map<method, {members_with_method: int, distinct_strict_hashes: int, distinct_fold_hashes: int, verdict: identical-in-all\|parameterizable\|divergent}>}`. |
+| `subsumes` | list&lt;string&gt; \| ABSENT | **CONDITIONAL** — present ONLY on idiom-mining-armed runs whose subsumption fold attributed clone families to this maximal cluster (item 6.3, the "annotate, do not multiply" surface): ids of the folded families. Unarmed payloads never grow this key. |
 | `outlier_members` | list&lt;int&gt; | Indices of members flagged by coherence analysis. |
 | `architectural_findings` | list&lt;object&gt; | `{analyzer, code, severity, message, suggestion}`. |
 | `signature` | string\|null | Suggested abstraction signature — always ONE line (see below). |
-| `members` | list&lt;object&gt; | `{file, start, end, kind, namespace, class, name, size, repo, scope}` — `start`/`end` are 1-based inclusive line numbers (`start` is a method's signature line); `name` is null for anonymous/inner blocks; `size` is the AST node count; `repo` (scan-root basename, `''` when no root matched) and `scope` are trailing additions since 1.4. |
+| `members` | list&lt;object&gt; | `{file, start, end, kind, namespace, class, name, size, repo, scope}` — `start`/`end` are 1-based inclusive line numbers (`start` is a method's signature line); `name` is null for anonymous/inner blocks; `size` is the AST node count; `repo` (scan-root basename, `''` when no root matched) and `scope` are trailing additions since 1.4. A scope_labels-ARMED run adds a further trailing `package` key (composer name of the nearest in-root manifest, degrading to the repo label; `''` only without a root match) — CONDITIONAL: unarmed member rows never carry it. |
 | `pairs` | list&lt;object&gt; | `{blockA, blockB, matchTier, matchScore}` — intra-cluster scored edges; `matchTier` names the tier that accepted the pair (a probe's exact pair was labelled `exact-hash`); clusters whose members were grouped without per-pair scoring carry `[]` (see the example). |
 | `holes` | list&lt;object&gt; | Anti-unification parameters — see below. |
 | `scope` | string | `'single'` \| `'multi'` — trailing since 1.4 (`'multi'` when members span ≥2 distinct repos). |
@@ -146,7 +210,8 @@ the other.
 | `hole_coverage` | float\|null | 0..1 fraction of the template inside hole subtrees; null without an AST — trailing since 1.5. |
 | `re_expressed` | bool | The operator's `max_hole_coverage` stance is exceeded (default `1.0`: never) — trailing since 1.5. |
 | `hole_fragment` | object\|null | `{stmt_start, stmt_length, code, truncated}` longest hole-free statement run; non-null only when `re_expressed` — trailing since 1.5. |
-| `placement` | object | `{shape, rationale, same_host, lca_namespace, host_packages}` extraction-site advice — trailing since 1.6. `shape` is one of `'move'` \| `'expression_function'` \| `'data_table'` \| `'defaulted_function'` \| `'parameterized_function'`; `host_packages` is a sorted package list only when members span ≥2 scan roots with readable composer manifests, else null with the reason folded into `rationale` (conservative mode). |
+| `placement` | object | `{shape, rationale, same_host, lca_namespace, host_packages}` extraction-site advice — trailing since 1.6 (`JsonSchemaSpec::placementShape()`). UNARMED runs keep exactly these five keys: `shape` is one of `'move'` \| `'expression_function'` \| `'data_table'` \| `'defaulted_function'` \| `'parameterized_function'`; `host_packages` is a sorted package list only when members span ≥2 scan roots with readable composer manifests, else null with the reason folded into `rationale` (conservative mode). An idiom-mining-ARMED run (ReportStage arms every run carrying helper-adoption census rows) grows two armed-only host forms — `'trait'` (same-host trait pull-up) and `'base_class'` (sibling same-named method pull-up) — and two CONDITIONAL keys: `canonical` (`{label, file, line, inline_copies, is_member}`, when the item-3.2 canonical-copy probe hits) and `lca_directory` (when armed and the ladder needs the LCA fallback). Unarmed payloads never carry any of them. |
+| `scope_ladder` | string \| ABSENT | **CONDITIONAL** — present ONLY on scope_labels-armed runs (item 5.1 ladder leg): `'intra-file'` \| `'intra-package'` \| `'cross-package'` \| `'cross-repo'`, the coarsest true rung from the members' file/package/repo labels. Unarmed payloads never grow this key (demand-armed posture — no version event). |
 
 ### `signature` — one line, always
 
@@ -358,10 +423,17 @@ The wire event the once-S37 lane proposed has landed: the E2 emit
 in `JsonReporter::build()`) puts `summary.scan_notes`,
 `summary.parse_failures` and `summary.clusters_replayed` — plus
 `summary.blocks_oversized` and `summary.ml_status` — on every report body,
-serve results included. It followed the MINOR rules above: trailing
-summary keys only, no existing cluster- or summary-shape field changed,
+serve results included; and the same bump grew the `config` echo with
+`max_hole_coverage`, `score_mode`, `scope` and `window_oversized` (the
+three knobs once-S55 parked for the owner-opened window, plus the
+item-1.2 extraction posture) — all nine keys are now tabled above, not
+just narrated here. It followed the MINOR rules above: trailing keys in
+the two blocks only, no existing cluster- or summary-shape field changed,
 old consumers unharmed. Continue to ignore unknown trailing keys, always
-— that posture is precisely what made the bump cheap.
+— that posture is precisely what made the bump cheap. Separately from
+this version event, the demand-armed CONDITIONAL blocks (armed-key tables
+above) ride 1.8 without a bump under the `JsonSchemaSpec` carve-out:
+unarmed payloads never grow those keys, so no default byte moves.
 
 ## Plugin features that map to fields
 
