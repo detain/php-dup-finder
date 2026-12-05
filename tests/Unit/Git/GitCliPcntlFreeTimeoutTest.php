@@ -41,7 +41,10 @@ use PHPUnit\Framework\TestCase;
  * firing needs a pcntl-less PHP binary — CI emulation is a REPORT ROW
  * (workflows are outside this step's locks).
  *
- * Pins (hermetic `php` children, git-free, per the DeadlineTest venue law):
+ * Pins (hermetic children named exactly `git` on a test-scoped PATH —
+ * the roster-S25 guard made the transport git-only, so the fixture-binary
+ * shape replaced the old raw `php -r` argv while keeping these children
+ * git-free by construction, per the DeadlineTest venue law):
  *  1. source belt — comment-stripped: zero bare SIG* constants, zero
  *     'pcntl'/'posix_kill' tokens in live code, all four watchdog arms numeric;
  *  2. emulated-host behavior — a well-behaved child completes (code 0) AND a
@@ -227,6 +230,16 @@ final class GitCliPcntlFreeTimeoutTest extends TestCase
         $deadline = var_export(self::INNER_DEADLINE_SECONDS, true);
         $sleeper = (string) self::SLEEPER_MICROSECONDS;
         $grammar = 'git timed out after ' . self::INNER_DEADLINE_SECONDS . 's';
+        // roster-S25 (roster-048): the transport refuses any argv[0] that is
+        // not 'git', so both legs drive the real venue with a fixture binary
+        // named exactly 'git' (shebang + PHP_BINARY) on this child's PATH.
+        // The pin's subject — kill legs on a pcntl-less host shape — is
+        // untouched; a real git stays uninvoked on this host.
+        $fakeEcho = var_export('#!' . PHP_BINARY . "\n<?php\n echo 'hi';\n", true);
+        $fakeSleep = var_export(
+            '#!' . PHP_BINARY . "\n<?php\n usleep(" . self::SLEEPER_MICROSECONDS . ");\n",
+            true
+        );
 
         return strtr(<<<'PHP'
 <?php
@@ -246,9 +259,17 @@ foreach (['pcntl_signal_dispatch', 'pcntl_fork', 'pcntl_waitpid', 'pcntl_alarm']
 }
 echo "EMULATED_OK\n";
 
+$gb = __DIR__ . '/gb';
+if (!is_dir($gb) && !mkdir($gb, 0o777, true)) {
+    $fail('cannot create fixture bin dir');
+}
+putenv('PATH=' . $gb);
+
 // Leg A — control: a well-behaved child completes normally here too.
+file_put_contents($gb . '/git', <FAKE_ECHO>);
+chmod($gb . '/git', 0o755);
 try {
-    [$out, $err, $code] = Phpdup\Git\GitCli::run(['php', '-r', 'echo "hi";'], 8.0);
+    [$out, $err, $code] = Phpdup\Git\GitCli::run(['git', '--s24-a'], 8.0);
 } catch (\Throwable $e) {
     $fail('completion leg: ' . get_class($e) . ': ' . $e->getMessage());
 }
@@ -261,9 +282,11 @@ echo "COMPLETE_OK\n";
 // MUST answer the code-124 taxonomy with its exact grammar, no Error
 // surfacing, and return promptly (the numeric KILL reaps; a skipped kill
 // parks proc_close on the sleeper until it finishes sleeping).
+file_put_contents($gb . '/git', <FAKE_SLEEP>);
+chmod($gb . '/git', 0o755);
 $t0 = microtime(true);
 try {
-    [$out, $err, $code] = Phpdup\Git\GitCli::run(['php', '-r', "usleep(<SLEEPER>);"], <DEADLINE>);
+    [$out, $err, $code] = Phpdup\Git\GitCli::run(['git', '--s24-b'], <DEADLINE>);
 } catch (\Throwable $e) {
     $fail('deadline leg: ' . get_class($e) . ': ' . $e->getMessage());
 }
@@ -288,6 +311,8 @@ PHP
                 '<SLEEPER>' => $sleeper,
                 '<DEADLINE>' => $deadline,
                 '<GRAMMAR>' => $grammar,
+                '<FAKE_ECHO>' => $fakeEcho,
+                '<FAKE_SLEEP>' => $fakeSleep,
             ]
         );
     }
@@ -298,6 +323,14 @@ PHP
             return;
         }
         foreach (glob($dir . '/*') ?: [] as $file) {
+            if (is_dir($file)) {
+                // the child's fixture-bin dir (roster-S25 shape) rides one level deep
+                foreach (glob($file . '/*') ?: [] as $nested) {
+                    @unlink($nested);
+                }
+                @rmdir($file);
+                continue;
+            }
             @unlink($file);
         }
         @rmdir($dir);

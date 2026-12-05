@@ -17,10 +17,15 @@ use PHPUnit\Framework\TestCase;
  * DEADLINE … must degrade to the honest unmeasurable posture, never
  * hang', class docblock — re-derived on current numbering at the
  * 'On top of that transport' paragraph). These pins run through the
- * real venue (GitCli::run over `php -r` children — no git dependency, so
- * they hold on hosts where git is absent) and prove BOTH watchdog arms
- * fire mid-stream, plus the three-way error taxonomy stays honest:
- * 127 = could not launch, 124 = ran too long, 141 = talked too much.
+ * real venue (GitCli::run's public entry end-to-end) over fixture
+ * children — no real-git dependency, so they hold on hosts where git
+ * is absent. roster-S25 (roster-048) made the transport git-only, so
+ * the stall/stream children are now fixtures named exactly 'git' on a
+ * test-scoped PATH (see runFakeGit) instead of `php -r` argv: same
+ * public-entry coverage, guard-compliant argv. They prove BOTH
+ * watchdog arms fire mid-stream, plus the three-way error taxonomy
+ * stays honest: 127 = could not launch, 124 = ran too long,
+ * 141 = talked too much.
  */
 final class GitCliDeadlineTest extends TestCase
 {
@@ -60,7 +65,7 @@ final class GitCliDeadlineTest extends TestCase
             . ' }';
 
         $start = microtime(true);
-        [$stdout, $stderr, $code] = GitCli::run(['php', '-r', $script], 0.5);
+        [$stdout, $stderr, $code] = self::runFakeGit($script, 0.5);
         $elapsed = microtime(true) - $start;
 
         self::assertSame(GitCli::CODE_TIMEOUT, $code,
@@ -95,7 +100,7 @@ final class GitCliDeadlineTest extends TestCase
         $script = 'for ($i = 0; $i < 2048; $i++) { echo str_repeat("x", 65536); }';
 
         $start = microtime(true);
-        [$stdout, $stderr, $code] = GitCli::run(['php', '-r', $script], 10.0);
+        [$stdout, $stderr, $code] = self::runFakeGit($script, 10.0);
         $elapsed = microtime(true) - $start;
 
         self::assertSame(GitCli::CODE_OUTPUT_LIMIT, $code,
@@ -126,7 +131,7 @@ final class GitCliDeadlineTest extends TestCase
             'the cap arm carries its own number (the SIGPIPE idiom: 128+13, '
             . 'a child writing into a pipe its reader closed)');
 
-        [, $spawnStderr, $spawnCode] = self::runQuietly(['definitely-not-a-real-binary-xyz']);
+        [, $spawnStderr, $spawnCode] = self::runWithoutGitOnPath();
         self::assertSame(GitCli::CODE_NO_LAUNCH, $spawnCode,
             'a child that cannot launch stays 127 — not folded into either kill arm');
         self::assertStringContainsString('could not launch', $spawnStderr);
@@ -153,11 +158,63 @@ final class GitCliDeadlineTest extends TestCase
     {
         $script = 'echo str_repeat("x", ' . self::STEADY_TOTAL_BYTES . ');';
 
-        [$stdout, $stderr, $code] = GitCli::run(['php', '-r', $script], 5.0);
+        [$stdout, $stderr, $code] = self::runFakeGit($script, 5.0);
 
         self::assertSame(0, $code, 'a child done in << deadline returns its own exit code: ' . $stderr);
         self::assertSame(self::STEADY_TOTAL_BYTES, strlen($stdout),
             'the full stream is handed back untouched');
+    }
+
+    /**
+     * roster-S25 (roster-048) harness shape: the transport is git-only now,
+     * so the stall/stream children ride a fixture binary named exactly
+     * 'git' (shebang + PHP_BINARY) through a test-scoped PATH swap, driven
+     * end-to-end through the real public entry GitCli::run — the pins keep
+     * their git-free host promise (a real git is never invoked here).
+     *
+     * @param string $body PHP source the fake git executes as its program
+     * @return array{0: string, 1: string, 2: int}
+     */
+    private static function runFakeGit(string $body, float $timeoutSeconds): array
+    {
+        $dir = sys_get_temp_dir() . '/phpdup_s25d_' . uniqid('gb', true);
+        mkdir($dir, 0o777, true);
+        $git = $dir . '/git';
+        file_put_contents($git, '#!' . PHP_BINARY . "\n<?php\n" . $body . "\n");
+        chmod($git, 0755);
+
+        $oldPath = getenv('PATH');
+        putenv('PATH=' . $dir);
+        try {
+            return GitCli::run(['git', '--roster-s25-fixture'], $timeoutSeconds);
+        } finally {
+            putenv('PATH=' . $oldPath);
+            @unlink($git);
+            @rmdir($dir);
+        }
+    }
+
+    /**
+     * The 127 spawn-failure arm under the guard: argv stays git-first (the
+     * guard passes) but NO launchable 'git' binary exists on a test-scoped
+     * PATH, so the execvp/posix_spawn leg still answers the documented
+     * launch-failure shape behaviourally.
+     *
+     * @return array{0: string, 1: string, 2: int}
+     */
+    private static function runWithoutGitOnPath(): array
+    {
+        $dir = sys_get_temp_dir() . '/phpdup_s25d_' . uniqid('empty', true);
+        mkdir($dir, 0o777, true);
+
+        $oldPath = getenv('PATH');
+        putenv('PATH=' . $dir);
+        try {
+            return self::runQuietly(['git', '--version']);
+        } finally {
+            putenv('PATH=' . $oldPath);
+            @rmdir($dir);
+        }
     }
 
     /**

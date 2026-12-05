@@ -100,7 +100,15 @@ final class GitCli
     private const SIGNAL_KILL = 9;
 
     /**
-     * Run one git command by argv (no shell). argv[0] must be 'git'.
+     * Run one git command by argv (no shell). argv[0] MUST be 'git'.
+     *
+     * roster-S25 (roster-048): the invariant this docblock always claimed
+     * is now ENFORCED — any other argv[0] is refused with CODE_NO_LAUNCH
+     * and the exact grammar 'GitCli only runs git' before a scratch file,
+     * an environment scrub or a child process is touched. The guard is a
+     * prepend: git-first argv behaves byte-identically to before (a
+     * future configurable binary must become an explicit documented API,
+     * not a widened guard).
      *
      * The child gets a SCRUBBED copy of the parent environment: every
      * `GIT_*` variable is stripped (r1-M1). An inherited GIT_DIR /
@@ -116,6 +124,11 @@ final class GitCli
      */
     public static function run(array $argv, float $timeoutSeconds = self::TIMEOUT_SECONDS): array
     {
+        // roster-S25 (roster-048): entry guard — beats ALL other work.
+        if (($argv[0] ?? '') !== 'git') {
+            return ['', 'GitCli only runs git', self::CODE_NO_LAUNCH];
+        }
+
         $errPath = tempnam(sys_get_temp_dir(), 'phpdup-git-stderr-');
         if ($errPath === false) {
             return ['', 'could not create a scratch file for git stderr', self::CODE_NO_LAUNCH];
