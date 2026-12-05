@@ -526,4 +526,45 @@ final class DeclaredTwinAnalyzerTest extends TestCase
         $this->assertStringEndsWith('/beta.php', (string) $row['target_file']);
         $this->assertSame('drifted', $row['verdict']);
     }
+
+    /**
+     * output-S11 fix M2 (mutation pin): the pre-gate runs on the WHOLE raw
+     * file, so a lone non-UTF-8 byte before the first stem (classic latin-1
+     * mojibake: 0xE9 inside a string literal) aborts the /iu scan with
+     * PREG_BAD_UTF8_ERROR — preg_match returns false, and the bare `=== 1`
+     * posture read that abort as "no vocabulary", silently dropping the
+     * clean ASCII claim that follows: a row the un-gated parent minted on
+     * both read paths (rows=1 legacy + rows=1 store pre-fix, rows=0 + rows=0
+     * post-fold-fix, r2-probe-reproduced). The gate now FAILS OPEN on that
+     * error; the claim regex still decides per comment token on clean byte
+     * slices. Reverting the fail-open arm reddens exactly this test.
+     */
+    public function testMalformedUtf8BeforeCleanClaimKeepsItsRowOnBothReadPaths(): void
+    {
+        // "caf\xE9" is latin-1 é — invalid UTF-8 on line 2, BEFORE the first
+        // harvest stem; the docblock claim on line 4 is plain valid ASCII.
+        file_put_contents($this->tmp . '/mu.php', "<?php\n\$label = \"caf\xE9\";\n/**\n * Keeps in sync with beta.php\n */\nfunction report_mu(): int\n{\n    return 7;\n}\n");
+
+        $index = new BlockIndex();
+        $index->add($this->block('mu.php', 'report_mu', self::FAR));
+        $index->add($this->block('beta.php', 'report_beta', self::NEAR_B));
+
+        $rowsLegacy = (new DeclaredTwinAnalyzer($index))->analyze([]);
+        $store = new SourceTextStore([$this->tmp]);
+        $rowsStore = (new DeclaredTwinAnalyzer($index, store: $store))->analyze([]);
+
+        $this->assertSame($rowsLegacy, $rowsStore,
+            'the store path must mint the identical row on a malformed-UTF-8 file');
+        $this->assertCount(1, $rowsLegacy,
+            'a gate abort on the invalid head byte must not drop the clean claim (output-S11 M2)');
+
+        $row = $this->rowFor($rowsLegacy, 'mu.php');
+        $this->assertNotNull($row);
+        $this->assertSame('claim', $row['kind']);
+        $this->assertSame('keeps in sync with', $row['keyword']);
+        $this->assertSame('beta.php', $row['reference']);
+        $this->assertSame(4, $row['line']);
+        $this->assertStringEndsWith('/beta.php', (string) $row['target_file']);
+        $this->assertSame('drifted', $row['verdict']);
+    }
 }

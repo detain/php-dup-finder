@@ -46,7 +46,9 @@ use Phpdup\Util\Num;
  * the raw file text is first searched with the stem-only {@see
  * self::CLAIM_PRE_GATE} regex — the same PCRE2 /iu folding engine the
  * claim regex runs on — for the harvest stems; a file that names no
- * claim word anywhere never reaches token_get_all. The read rides the per-run SourceTextStore
+ * claim word anywhere never reaches token_get_all (one exception, in the
+ * FP direction: a malformed-UTF-8 file whose gate aborts fails open —
+ * see {@see self::mightCarryVocabulary()}). The read rides the per-run SourceTextStore
  * when the stage wires one — single-read law shared with every other
  * report surface, confinement and skip-note posture included — while
  * library callers without a store keep the legacy direct read. Claims
@@ -354,15 +356,29 @@ final class DeclaredTwinAnalyzer
     /**
      * The vocabulary pre-gate (output-S11): does the raw text carry any
      * harvest stem? CLAIM_PRE_GATE is caseless PCRE2 — the same folding
-     * engine as the claim regex — so every pattern alternative's stem is
-     * matched on the same bytes the regex would match it on, folds and
-     * all (a Kelvin-spelled U+212A 'keeps' head fires the 'keep' stem
-     * exactly as it fires the claim pattern). A miss here is a
-     * guaranteed miss there, and skipping the lex can never drop a row.
+     * engine as the claim regex — so on a VALID-UTF-8 subject every
+     * pattern alternative's stem is matched on the same bytes the regex
+     * would match it on, folds and all (a Kelvin-spelled U+212A 'keeps'
+     * head fires the 'keep' stem exactly as it fires the claim pattern):
+     * a DEFINITE miss there can never drop a row. But the subject here is
+     * the whole raw file, and real corpora carry mojibake — a lone latin-1
+     * 0xE9 before the first stem aborts the /iu scan with
+     * PREG_BAD_UTF8_ERROR (preg_match answers false), and an abort says
+     * nothing about the text's vocabulary. The contract is therefore
+     * MATCH ADMITS, GATE-ERROR ADMITS, DEFINITE MISS REFUSES: invalid
+     * UTF-8 files fail open and pay one extra lex (the FP direction the
+     * design already admits), while the claim regex — run per comment
+     * token on clean byte slices, unaffected by the whole-file abort —
+     * decides the row there.
      */
     private static function mightCarryVocabulary(string $code): bool
     {
-        return preg_match(self::CLAIM_PRE_GATE, $code) === 1;
+        if (preg_match(self::CLAIM_PRE_GATE, $code) === 1) {
+            return true;
+        }
+        // Fail-open arm (M2): a BAD_UTF8 abort is not a vocabulary
+        // verdict — admit and let the per-comment claim pass decide.
+        return preg_last_error() === PREG_BAD_UTF8_ERROR;
     }
 
     /**
