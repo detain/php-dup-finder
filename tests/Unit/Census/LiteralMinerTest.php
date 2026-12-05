@@ -216,4 +216,88 @@ final class LiteralMinerTest extends TestCase
         self::assertCount(LiteralMiner::MAX_ROWS_PER_FILE, self::rowsOf($php),
             'per-file cap, head kept by key order (disclosed)');
     }
+
+    // ---- roster-S01 (fixes roster-001/-013): clip boundary discipline ----
+
+    public function testMultibyteStraddleBacksOffToLastCompleteSequence(): void
+    {
+        // 131 bytes: the cut budget SAMPLE_MAX_BYTES-1 = 119 lands on the
+        // é's continuation byte. The historic raw substr left a dangling
+        // lead byte there, so the worker's JSON_THROW_ON_ERROR payload
+        // encode threw and the catch-all discarded the WHOLE file.
+        $raw  = str_repeat('a', 118) . "\xC3\xA9" . str_repeat('x', 10);
+        $rows = self::rowsOf("<?php \$v = '" . $raw . "';");
+        $sample = null;
+        foreach ($rows as $row) {
+            if ($row[0] === 'string' && $row[1] === sha1($raw)) {
+                $sample = $row[2];
+            }
+        }
+        self::assertNotNull($sample, 'the straddling literal is still censused');
+        self::assertSame(str_repeat('a', 118) . "\u{2026}", $sample,
+            'valid-straddle backs off to the LAST COMPLETE UTF-8 sequence before appending "…"');
+        self::assertTrue(mb_check_encoding($sample, 'UTF-8'), 'the sample is JSON-encodable');
+        self::assertLessThanOrEqual(LiteralMiner::SAMPLE_MAX_BYTES + 2, strlen($sample),
+            'cap arithmetic incl. the 3-byte ellipsis unchanged (budget was 119 + 3)');
+        json_encode($rows, JSON_THROW_ON_ERROR); // the encode leg that used to throw
+    }
+
+    public function testAlreadyInvalidInputStaysByteCutNotFixed(): void
+    {
+        // The other direction (roster-001 law): truncation must NOT
+        // launder garbage — an already-invalid input keeps the exact raw
+        // byte-cut it always got (the census belt refuses such rows).
+        $raw    = str_repeat("\xFF", 130);
+        $rows   = self::rowsOf("<?php \$v = '" . $raw . "';");
+        $sample = null;
+        foreach ($rows as $row) {
+            if ($row[0] === 'string' && $row[1] === sha1($raw)) {
+                $sample = $row[2];
+            }
+        }
+        self::assertNotNull($sample);
+        self::assertSame(str_repeat("\xFF", 119) . "\u{2026}", $sample,
+            'invalid-in stays byte-cut — identical to the historic clip');
+        self::assertFalse(mb_check_encoding($sample, 'UTF-8'),
+            'invalidity is never silently "fixed" by truncation');
+    }
+
+    public function testControlBytesScrubbedViaTheSharedVenue(): void
+    {
+        // ESC/NUL/CR/LF ride ControlText::substitute's ONE grammar
+        // (U+FFFD each); the tab keeps the visible '\t' spelling both
+        // census clips agree on. No raw forge byte survives a sample.
+        $raw    = "m\rn\no\tpq\x1Br\x00st"; // 13 bytes: clears STRING_MIN_LEN
+        $rows   = self::rowsOf("<?php \$v = '" . $raw . "';");
+        $sample = null;
+        foreach ($rows as $row) {
+            if ($row[0] === 'string' && $row[1] === sha1($raw)) {
+                $sample = $row[2];
+            }
+        }
+        self::assertNotNull($sample);
+        self::assertSame("m\u{FFFD}n\u{FFFD}o\\tpq\u{FFFD}r\u{FFFD}st", $sample,
+            'forge bytes substituted by the venue, tab spelled \\t, nothing else moved');
+        self::assertTrue(mb_check_encoding($sample, 'UTF-8'));
+    }
+
+    public function testScalarTextCap40LegBacksOffCleanly(): void
+    {
+        // The array bucket embeds per-entry scalarText() clips (cap 40):
+        // a 41-byte value whose budget-39 cut lands mid-é must leave the
+        // whole row sample UTF-8-clean.
+        $value  = str_repeat('b', 38) . "\xC3\xA9" . 'c'; // 41 bytes
+        $rows   = self::rowsOf("<?php \$m = ['alpha' => '" . $value . "', 'beta' => 'y', 'gamma' => 'z'];");
+        $sample = null;
+        foreach ($rows as $row) {
+            if ($row[0] === 'array') {
+                $sample = $row[2];
+            }
+        }
+        self::assertNotNull($sample, 'the 3-entry array is censused');
+        self::assertTrue(mb_check_encoding($sample, 'UTF-8'), 'the cap-40 leg yields an encodable sample');
+        self::assertStringContainsString(str_repeat('b', 38) . "\u{2026}", $sample,
+            'inner back-off: 38 b + ellipsis, no dangling lead byte');
+        json_encode($rows, JSON_THROW_ON_ERROR);
+    }
 }

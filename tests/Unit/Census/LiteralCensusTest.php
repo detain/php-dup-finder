@@ -207,4 +207,35 @@ final class LiteralCensusTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $census->recordFileJson('x.php', json_encode([['string', 'h', 's', '', 1]]));
     }
+
+    // ---- roster-S01 belt (fixes roster-001/-013): the miner clip keeps
+    // samples UTF-8-clean and control-free; forged/corrupted wire is
+    // refused here with the guard block's own idiom. ----
+
+    public function testSampleBeltRefusesForgeBytes(): void
+    {
+        $census = new LiteralCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('literal sample must be UTF-8-clean and control-free');
+        $census->recordFile('a.php', [['string', sha1('x'), "esc\x1Baped copy", '', 1, [2]]]);
+    }
+
+    public function testSampleBeltRefusesInvalidUtf8(): void
+    {
+        $census = new LiteralCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('literal sample must be UTF-8-clean and control-free');
+        $census->recordFile('a.php', [['string', sha1('x'), "dangling\xC3", '', 1, [2]]]);
+    }
+
+    public function testSampleBeltKeepsCleanMultibyteSamples(): void
+    {
+        // Non-vacuity: the guard must not redden ordinary é — a clean
+        // multibyte sample records and aggregates exactly like ASCII.
+        $census = new LiteralCensus();
+        $sample = 'café_' . str_repeat('x', 10);
+        $census->recordFile('a.php', [['string', 'h1', $sample, '', 1, [2]]]);
+        $census->recordFile('b.php', [['string', 'h1', $sample, '', 2, [7]]]);
+        self::assertSame(3, $census->sitesOf('string', 'h1'));
+    }
 }

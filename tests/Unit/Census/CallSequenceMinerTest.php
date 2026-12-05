@@ -174,4 +174,46 @@ final class CallSequenceMinerTest extends TestCase
         self::assertSame([], self::mine([['stmts' => []]]));
         self::assertSame([], self::mine([]));
     }
+
+    // ---- roster-S01 (fixes roster-001/-013): token clip discipline ----
+
+    public function testTokenStraddleBacksOffToLastCompleteSequence(): void
+    {
+        // 85 bytes: the budget TOKEN_MAX_BYTES-1 = 79 cut lands on the
+        // é's continuation byte — valid-straddle must back off, never
+        // mint a dangling lead byte into the JSON wire payload.
+        $raw     = str_repeat('c', 78) . "\xC3\xA9" . str_repeat('d', 5);
+        $records = self::mine(self::source("<?php wide('" . $raw . "');"));
+        $token   = $records[0]['args'][0][0];
+        self::assertSame(str_repeat('c', 78) . "\u{2026}", $token,
+            'back-off to the last complete sequence before "…"');
+        self::assertTrue(mb_check_encoding($token, 'UTF-8'));
+        self::assertLessThanOrEqual(CallSequenceMiner::TOKEN_MAX_BYTES + 2, strlen($token),
+            'cap arithmetic incl. the ellipsis unchanged');
+        json_encode($records, JSON_THROW_ON_ERROR); // the encode leg that used to throw
+    }
+
+    public function testInvalidTokenStaysByteCutNotFixed(): void
+    {
+        $raw     = str_repeat("\xFF", 100);
+        $records = self::mine(self::source("<?php wide('" . $raw . "');"));
+        $token   = $records[0]['args'][0][0];
+        self::assertSame(str_repeat("\xFF", 79) . "\u{2026}", $token,
+            'invalid-in keeps the historic raw byte-cut');
+        self::assertFalse(mb_check_encoding($token, 'UTF-8'),
+            'already-invalid input is never "fixed by truncation"');
+    }
+
+    public function testControlBytesScrubbedInTokens(): void
+    {
+        // roster-013: the calls flavor used to emit RAW \r\n ESC NUL
+        // bytes into tokens. Same venue grammar as the literal flavor,
+        // and the tab agrees on the '\t' spelling.
+        $raw     = "m\rn\no\tpq\x1Br\x00st";
+        $records = self::mine(self::source("<?php wide('" . $raw . "');"));
+        $token   = $records[0]['args'][0][0];
+        self::assertSame("m\u{FFFD}n\u{FFFD}o\\tpq\u{FFFD}r\u{FFFD}st", $token,
+            'no raw ESC/NUL/CR/LF byte in any emitted token');
+        self::assertTrue(mb_check_encoding($token, 'UTF-8'));
+    }
 }

@@ -5,6 +5,8 @@ namespace Phpdup\Census;
 
 use PhpParser\Node;
 use Phpdup\Normalization\SqlTableExtractor;
+use Phpdup\Util\ControlText;
+use Phpdup\Util\TextTruncator;
 
 /**
  * Literal/constant census miner (item 3.3): the doc's five buckets,
@@ -66,7 +68,9 @@ use Phpdup\Normalization\SqlTableExtractor;
  * ('const', NAME-hash, 'decl') row and a ('const', NAME-hash, 'use')
  * row; the master census merges roles across files.
  * Per-file row count caps at MAX_ROWS_PER_FILE (combined key-asc,
- * tail dropped, disclosed).
+ * tail dropped, disclosed). Every sample leaves clip() UTF-8-clean and
+ * control-free (roster-S01): the wire is JSON-safe by construction, not
+ * by luck at the cap boundary.
  */
 final class LiteralMiner
 {
@@ -311,9 +315,33 @@ final class LiteralMiner
         return null;
     }
 
+    /**
+     * Display clip (roster-S01, fixes roster-001/-013): the shared scrub
+     * grammar. Forge bytes go through the ONE venue
+     * {@see ControlText::substitute()} (no second substitution grammar),
+     * tabs take the visible '\t' spelling both census clips agree on,
+     * and a byte-budget overflow backs off to the LAST COMPLETE UTF-8
+     * sequence through the promotion venue {@see TextTruncator::cap()}
+     * before appending "…" — the historic raw substr could sever a
+     * multi-byte literal at the cap, and the dangling lead byte made the
+     * worker's JSON_THROW_ON_ERROR payload encode throw, dropping the
+     * WHOLE file at the catch-all (silent detection loss). Input that is
+     * ALREADY invalid stays a raw byte-cut: truncation never launders
+     * garbage, and the census recordFile guards refuse such payloads.
+     * The cap arithmetic (cut budget $cap-1 plus the 3-byte ellipsis,
+     * total <= $cap+2) is unchanged.
+     */
     private static function clip(string $v, int $cap = self::SAMPLE_MAX_BYTES): string
     {
-        $v = str_replace(["\r", "\n", "\t"], ['\r', '\n', '\t'], $v);
-        return strlen($v) <= $cap ? $v : substr($v, 0, $cap - 1) . "\u{2026}";
+        $v = str_replace("\t", "\\t", ControlText::substitute($v));
+        if (strlen($v) <= $cap) {
+            return $v;
+        }
+        // Line arm unbounded: after substitution no raw LF byte can
+        // survive, so only the byte budget ever cuts — and it cuts at a
+        // UTF-8-complete boundary (ASCII input rides byte-identical to
+        // the historic substr).
+        [$body] = TextTruncator::cap($v, PHP_INT_MAX, $cap - 1);
+        return $body . "\u{2026}";
     }
 }

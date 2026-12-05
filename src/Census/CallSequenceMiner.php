@@ -6,6 +6,8 @@ namespace Phpdup\Census;
 use PhpParser\Node;
 use PhpParser\NodeFinder;
 use Phpdup\Semantic\CallGraph;
+use Phpdup\Util\ControlText;
+use Phpdup\Util\TextTruncator;
 
 /**
  * Ordered callee-name capture for the call-sequence census (item 3.5
@@ -47,7 +49,9 @@ use Phpdup\Semantic\CallGraph;
  *     args:  list<list<string>>,      // per-call constant-arg tokens
  *     firstLine: int, lastLine: int } // the list's span (context only)
  * Caps: MAX_CALLS_PER_LIST ordered calls, MAX_ARG_TOKENS_PER_CALL
- * tokens per call, TOKEN_MAX_BYTES per token (truncated),
+ * tokens per call, TOKEN_MAX_BYTES per token (truncated at a UTF-8-
+ * complete boundary and scrubbed control-free, roster-S01 — the wire is
+ * JSON-safe by construction),
  * MAX_LISTS_PER_FILE lists per file (document order, tail dropped).
  */
 final class CallSequenceMiner
@@ -195,10 +199,29 @@ final class CallSequenceMiner
         return null;
     }
 
+    /**
+     * Display clip (roster-S01, fixes roster-001/-013): the SAME shared
+     * scrub grammar as LiteralMiner::clip — forge bytes through the ONE
+     * venue {@see ControlText::substitute()}, tabs spelled '\t' exactly
+     * as the literal flavor does (both clips agree), and a byte-budget
+     * overflow backs off to the LAST COMPLETE UTF-8 sequence through
+     * {@see TextTruncator::cap()} before appending "…". The historic raw
+     * substr severed multi-byte arguments at the cap, and the dangling
+     * lead byte threw at the worker's JSON_THROW_ON_ERROR payload
+     * encode — the catch-all then discarded the whole file (silent
+     * detection loss). Already-invalid input stays a raw byte-cut;
+     * truncation never launders garbage. Cap arithmetic (budget
+     * TOKEN_MAX_BYTES-1 plus the 3-byte ellipsis) unchanged.
+     */
     private static function clip(string $v): string
     {
-        return strlen($v) <= self::TOKEN_MAX_BYTES
-            ? $v
-            : substr($v, 0, self::TOKEN_MAX_BYTES - 1) . "\u{2026}";
+        $v = str_replace("\t", "\\t", ControlText::substitute($v));
+        if (strlen($v) <= self::TOKEN_MAX_BYTES) {
+            return $v;
+        }
+        // Line arm unbounded: after substitution no raw LF byte can
+        // survive, so only the byte budget ever cuts.
+        [$body] = TextTruncator::cap($v, PHP_INT_MAX, self::TOKEN_MAX_BYTES - 1);
+        return $body . "\u{2026}";
     }
 }

@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Phpdup\Census;
 
+use Phpdup\Util\ControlText;
+
 /**
  * Cross-file call-protocol census (item 3.5): aggregates the ordered
  * callee-name lists captured per file by {@see CallSequenceMiner}
@@ -146,6 +148,12 @@ final class CallSequenceCensus
             if (!is_string($name) || $name === '' || !is_int($lines[$i])) {
                 throw new \InvalidArgumentException('calls record names/lines must be string/int in ' . $file);
             }
+            // roster-S01 belt (fixes roster-001/-013): names ride the
+            // window-key spine (a forge byte there would collide the
+            // "\0"-joined keys) — the same refusal grammar as tokens.
+            if (ControlText::containsForgeBytes($name) || !mb_check_encoding($name, 'UTF-8')) {
+                throw new \InvalidArgumentException('calls record names must be UTF-8-clean and control-free in ' . $file);
+            }
             $argRow = $args[$i];
             if (!is_array($argRow)) {
                 throw new \InvalidArgumentException('calls record args must be lists in ' . $file);
@@ -158,6 +166,13 @@ final class CallSequenceCensus
                 // flow through and this refusal stays meaningful.
                 if (!is_string($token) || $token === '') {
                     throw new \InvalidArgumentException('calls record arg tokens must be non-empty strings in ' . $file);
+                }
+                // roster-S01 belt (fixes roster-001/-013): the miner
+                // clip keeps tokens UTF-8-clean and control-free; a
+                // payload that carries otherwise is forged wire —
+                // refused with the guard block's own idiom.
+                if (ControlText::containsForgeBytes($token) || !mb_check_encoding($token, 'UTF-8')) {
+                    throw new \InvalidArgumentException('calls record arg tokens must be UTF-8-clean and control-free in ' . $file);
                 }
                 $tokens[] = $token;
             }

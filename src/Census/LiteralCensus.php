@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Phpdup\Census;
 
+use Phpdup\Util\ControlText;
+
 /**
  * Cross-file literal/constant census (item 3.3, master side): ingests
  * the per-file pre-aggregated rows from {@see LiteralMiner} (wire
@@ -106,6 +108,14 @@ final class LiteralCensus
             [$kind, $hash, $sample, $role, $count, $lines] = $entry;
             if ($kind === '' || $hash === '' || $count < 1) {
                 throw new \InvalidArgumentException('literal row needs kind/hash/count>=1 in ' . $file);
+            }
+            // roster-S01 belt (fixes roster-001/-013): the miner clip
+            // leaves every sample UTF-8-clean and control-free, so a
+            // payload that carries a forge byte or invalid UTF-8 here
+            // is forged or corrupted wire — refused with the shape
+            // guards' own idiom.
+            if (ControlText::containsForgeBytes($sample) || !mb_check_encoding($sample, 'UTF-8')) {
+                throw new \InvalidArgumentException('literal sample must be UTF-8-clean and control-free in ' . $file);
             }
             $key = $kind . "\0" . $hash;
             if (!isset($this->byKey[$key])) {

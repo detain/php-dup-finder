@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Phpdup\Census;
 
+use Phpdup\Util\ControlText;
+
 /**
  * Cross-file idiom census (item 3.1, part 2: "count hashes first;
  * keep locations only for hashes seen at least twice").
@@ -132,6 +134,19 @@ final class SubtreeCensus
             if ($exact === '' || $count < 1) {
                 throw new \InvalidArgumentException('idiom site row needs a key and count>=1 in ' . $file);
             }
+            // roster-S01 belt (fixes roster-001/-013): the census strings
+            // are hash keys and type labels — a forge byte or invalid
+            // UTF-8 here can only be forged/corrupted wire. The idiom
+            // group keys join with "\0" downstream, so this refusal also
+            // seals the key-spine against boundary collisions.
+            if (
+                ControlText::containsForgeBytes($exact . $abstract . $rootType)
+                || !mb_check_encoding($exact, 'UTF-8')
+                || !mb_check_encoding($abstract, 'UTF-8')
+                || !mb_check_encoding($rootType, 'UTF-8')
+            ) {
+                throw new \InvalidArgumentException('idiom site row strings must be UTF-8-clean and control-free in ' . $file);
+            }
             if (count($lines) > self::MAX_WIRE_LINES) {
                 throw new \InvalidArgumentException(sprintf(
                     'idiom site row carries %d sample lines, wire cap is %d in %s',
@@ -183,6 +198,15 @@ final class SubtreeCensus
             [$child, $parent, $count] = $entry;
             if ($child === '' || $parent === '' || $count < 1) {
                 throw new \InvalidArgumentException('idiom edge row needs keys and count>=1 in ' . $file);
+            }
+            // roster-S01 belt: edge endpoints live in the same key space
+            // as the site rows — the same refusal grammar applies.
+            if (
+                ControlText::containsForgeBytes($child . $parent)
+                || !mb_check_encoding($child, 'UTF-8')
+                || !mb_check_encoding($parent, 'UTF-8')
+            ) {
+                throw new \InvalidArgumentException('idiom edge row strings must be UTF-8-clean and control-free in ' . $file);
             }
             $this->edges[$parent][$child] = ($this->edges[$parent][$child] ?? 0) + $count;
         }

@@ -293,4 +293,48 @@ final class SubtreeCensusTest extends TestCase
         self::assertSame(4, $census->sitesTotal());
         self::assertSame(2, $census->hashCount());
     }
+
+    // ---- roster-S01 belt (fixes roster-001/-013): idiom site/edge
+    // strings are hash keys and type labels — a forge byte or invalid
+    // UTF-8 on the wire is forged/corrupted payload, refused here. ----
+
+    public function testSiteRowBeltRefusesForgeBytes(): void
+    {
+        $census = new SubtreeCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('idiom site row strings must be UTF-8-clean and control-free');
+        $census->recordFile('a.php', self::payload([["k\x1Bey", 'a1', 12, 'Expr_x', 1, [40]]]));
+    }
+
+    public function testSiteRowBeltRefusesInvalidUtf8Abstract(): void
+    {
+        $census = new SubtreeCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('idiom site row strings must be UTF-8-clean and control-free');
+        $census->recordFile('a.php', self::payload([['k1', "a\u{FFFD}\xC3", 12, 'Expr_x', 1, [40]]]));
+    }
+
+    public function testEdgeRowBeltRefusesForgeBytes(): void
+    {
+        $census = new SubtreeCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('idiom edge row strings must be UTF-8-clean and control-free');
+        $census->recordFile('a.php', self::payload(
+            [['k', 'a', 5, 'Stmt_If', 1, [1]]],
+            [['k', "par\u{FFFD}\x00ent", 2]],
+        ));
+    }
+
+    public function testBeltsKeepCleanMultibyteKeys(): void
+    {
+        // Non-vacuity: valid multibyte strings pass (the refusal is
+        // targeted at forge bytes and invalid sequences, not at >1-byte
+        // codepoints).
+        $census = new SubtreeCensus();
+        $census->recordFile('a.php', self::payload(
+            [['ké1', 'àb1', 12, 'Êxpr_é', 2, [40]]],
+            [['ké1', "pàrenté", 1]],
+        ));
+        self::assertSame(2, $census->sitesOf('ké1'));
+    }
 }

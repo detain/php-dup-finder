@@ -248,4 +248,57 @@ final class CallSequenceCensusTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $census->recordFileJson('x.php', json_encode([['names' => ['a'], 'lines' => [1, 2], 'args' => [[]]]]));
     }
+
+    // ---- roster-S01 belt (fixes roster-001/-013): names ride the
+    // "\0"-joined window-key spine and tokens are the wire samples —
+    // forge bytes / invalid UTF-8 refused with the guard block's idiom. ----
+
+    public function testTokenBeltRefusesForgeBytes(): void
+    {
+        $census = new CallSequenceCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('calls record arg tokens must be UTF-8-clean and control-free');
+        $census->recordFile('a.php', [[
+            'names' => ['a', 'b'], 'lines' => [1, 2],
+            'args'  => [["esc\x1Baped"], []], 'firstLine' => 1, 'lastLine' => 2,
+        ]]);
+    }
+
+    public function testTokenBeltRefusesInvalidUtf8(): void
+    {
+        $census = new CallSequenceCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('calls record arg tokens must be UTF-8-clean and control-free');
+        $census->recordFile('a.php', [[
+            'names' => ['a', 'b'], 'lines' => [1, 2],
+            'args'  => [["dangling\xC3"], []], 'firstLine' => 1, 'lastLine' => 2,
+        ]]);
+    }
+
+    public function testNameBeltRefusesForgeBytes(): void
+    {
+        $census = new CallSequenceCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('calls record names must be UTF-8-clean and control-free');
+        $census->recordFile('a.php', [[
+            'names' => ["nu\x00lled", 'b'], 'lines' => [1, 2],
+            'args'  => [[], []], 'firstLine' => 1, 'lastLine' => 2,
+        ]]);
+    }
+
+    public function testBeltsKeepCleanMultibyteTokensAndNames(): void
+    {
+        // Non-vacuity: a clean é name and ellipsis token ride through —
+        // the guard refuses garbage, never the fixed clip's own output.
+        $census = new CallSequenceCensus();
+        $census->recordFile('a.php', [[
+            'names' => ['café', 'b'], 'lines' => [1, 2],
+            'args'  => [["trunc\u{2026}"], []], 'firstLine' => 1, 'lastLine' => 2,
+        ]]);
+        $census->recordFile('b.php', [[
+            'names' => ['café', 'b'], 'lines' => [5, 6],
+            'args'  => [[], ["trunc\u{2026}"]], 'firstLine' => 5, 'lastLine' => 6,
+        ]]);
+        self::assertSame(2, $census->sitesOf("café\0b"), 'the multibyte name joins the key spine intact');
+    }
 }
