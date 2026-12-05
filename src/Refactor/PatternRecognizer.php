@@ -45,6 +45,10 @@ use Phpdup\Clustering\Cluster;
  * bare spl_object_id ints, because Block::$ast is public-mutable and
  * a lazy reload can re-attach a different tree (see the property
  * docblock for why identity keying makes that structurally safe).
+ * The struct also carries the lower-cased call-name rosters
+ * (output-S18): fixed-vocabulary detectors scan THOSE with
+ * str_contains/str_starts_with, so every lower-casing happens once
+ * inside the collected walk, never per detector call.
  *
  * Full tag inventory, matching what tag() emits:
  *
@@ -130,6 +134,15 @@ final class PatternRecognizer
 
     /** Actual collectFacts walks computed since the window opened. */
     private static int $factsWalkCount = 0;
+
+    /**
+     * Shortest literal-SQL verb in the fixed vocabularies the detectors
+     * scan (SELECT).  A string shorter than this can carry no SQL verb
+     * at all, so both literal scans — the builder arm's regex pair and
+     * the anchored query check — skip it outright (output-S18 length
+     * guard: kill the regex tax on short literals that can never match).
+     */
+    private const MIN_SQL_LITERAL_LEN = 6;
 
     /**
      * Constructing the recognizer opens a fresh memo window.  Every
@@ -297,21 +310,19 @@ final class PatternRecognizer
     {
         foreach ($facts as $f) {
             if ($f === null) continue;
+            // The old /(query|prepare|exec|fetch)/i per-name regex (output-027):
+            // a SUBSTRING scan by design — executeQuery and a qualified
+            // \DBAL\prepare carry a keyword without being one. The
+            // lower-cased rosters ride the memoized facts (output-S18),
+            // and str_contains over ASCII keywords replicates PCRE's /i
+            // substring match byte-for-byte. Do NOT word-boundary this.
             $hasQueryCall = false;
-            foreach ($f->methodCalls as $mc) {
-                if ($mc->name instanceof Node\Identifier
-                    && preg_match('/(query|prepare|exec|fetch)/i', $mc->name->name) === 1
-                ) {
-                    $hasQueryCall = true; break;
-                }
+            foreach ($f->lowerMethodNames as $name) {
+                if (self::nameCarriesSqlVerb($name)) { $hasQueryCall = true; break; }
             }
             if (!$hasQueryCall) {
-                foreach ($f->funcCalls as $fc) {
-                    if ($fc->name instanceof Node\Name
-                        && preg_match('/(query|prepare|exec|fetch)/i', $fc->name->toString()) === 1
-                    ) {
-                        $hasQueryCall = true; break;
-                    }
+                foreach ($f->lowerFuncNames as $name) {
+                    if (self::nameCarriesSqlVerb($name)) { $hasQueryCall = true; break; }
                 }
             }
             if ($f->hasConcat && $hasQueryCall) return true;
@@ -319,13 +330,33 @@ final class PatternRecognizer
             // Second arm: a literal holding an actual SQL statement —
             // an uppercase verb plus a FROM/INTO <table> token. A bare
             // keyword anywhere in a string is English prose, not SQL
-            // ("loaded from cache" used to qualify; output-021).
+            // ("loaded from cache" used to qualify; output-021). These
+            // two regexes test real character classes (\b, \s+, \w*) so
+            // they stay — but a literal shorter than the shortest verb
+            // can never match either, and the length guard skips it
+            // without compiling anything (output-S18).
             foreach ($f->strings as $value) {
+                if (strlen($value) < self::MIN_SQL_LITERAL_LEN) continue;
                 if (preg_match('/\b(SELECT|INSERT|UPDATE|DELETE)\b/', $value)
                     && preg_match('/\b(FROM|INTO)\s+[A-Za-z_]\w*/', $value)) {
                     return true;
                 }
             }
+        }
+        return false;
+    }
+
+    /**
+     * Fixed-vocabulary half of the old isSqlBuilder regex: does one
+     * already-lower-cased call name contain a persistence keyword as a
+     * substring? Same four keywords, same anywhere-in-name semantics —
+     * only the regex engine left (output-S18).
+     */
+    private static function nameCarriesSqlVerb(string $lowerName): bool
+    {
+        static $keywords = ['query', 'prepare', 'exec', 'fetch'];
+        foreach ($keywords as $keyword) {
+            if (str_contains($lowerName, $keyword)) return true;
         }
         return false;
     }
@@ -593,19 +624,52 @@ final class PatternRecognizer
      * SQL query: any string literal in the body that looks like SQL.
      * (Stronger than isSqlBuilder; doesn't require concat or prepare.)
      *
+     * The old `'/^\s*(SELECT|INSERT|UPDATE|DELETE|REPLACE)\b/i'` per-
+     * literal regex (output-027) is gone, replaced by the isHttpCall
+     * str_starts_with idiom over a fixed lower-cased vocabulary — with
+     * the regex's two guards replicated exactly:
+     *  - `^\s*`  : whitespace is skipped with PCRE's own ASCII \s byte
+     *    class (space, \t, \n, \r, \v, \f — deliberately NOT \0, which
+     *    ltrim would also consume);
+     *  - `\b`    : the byte after the verb must not continue an
+     *    identifier (SELECTED / DELETES stay prose, "SELECT" at EOS
+     *    still matches);
+     * and the length guard skips every literal shorter than the shortest
+     * verb, which can never match. Only the 8-byte head (longest verb
+     * REPLACE + boundary byte) is lower-cased, never the whole literal.
+     *
      * @param array<int,?MemberFacts> $facts
      */
     private function isSqlQuery(Cluster $cluster, array $facts): bool
     {
+        static $verbs = ['select', 'insert', 'update', 'delete', 'replace'];
         foreach ($facts as $f) {
             if ($f === null) continue;
             foreach ($f->strings as $value) {
-                if (preg_match('/^\s*(SELECT|INSERT|UPDATE|DELETE|REPLACE)\b/i', $value)) {
-                    return true;
+                if (strlen($value) < self::MIN_SQL_LITERAL_LEN) continue;
+                $head = strtolower(substr($value, strspn($value, " \t\n\r\x0B\x0C"), 8));
+                foreach ($verbs as $verb) {
+                    if (!str_starts_with($head, $verb)) continue;
+                    $next = substr($head, strlen($verb), 1);
+                    if ($next === '' || !self::continuesIdentifier($next)) return true;
                 }
             }
         }
         return false;
+    }
+
+    /**
+     * Can $byte continue an identifier? This is the old regex's trailing
+     * \b guard: word bytes are [A-Za-z0-9_] and the head slice is already
+     * lower-cased, so A–Z cannot appear. PCRE in its default ASCII mode
+     * likewise treats bytes >= 0x80 as non-word, which this test matches
+     * exactly.
+     */
+    private static function continuesIdentifier(string $byte): bool
+    {
+        return ($byte >= 'a' && $byte <= 'z')
+            || ($byte >= '0' && $byte <= '9')
+            || $byte === '_';
     }
 
     /**
@@ -693,6 +757,10 @@ final class PatternRecognizer
      */
     private function isErrorHandler(Cluster $cluster, array $facts): bool
     {
+        // The old /^(log|error|warn|info|debug)$/i whole-name regex is a
+        // fixed vocabulary in/out check — in_array over the lower-cased
+        // name replicates it exactly on ASCII (output-S18).
+        static $logVerbs = ['log', 'error', 'warn', 'info', 'debug'];
         foreach ($facts as $f) {
             if ($f === null) continue;
             foreach ($f->tries as $tryStmt) {
@@ -703,7 +771,7 @@ final class PatternRecognizer
                             && ($s->expr instanceof Node\Expr\Throw_
                                 || ($s->expr instanceof Node\Expr\MethodCall
                                     && $s->expr->name instanceof Node\Identifier
-                                    && preg_match('/^(log|error|warn|info|debug)$/i', $s->expr->name->name))
+                                    && in_array(strtolower($s->expr->name->name), $logVerbs, true))
                                 )
                         ) {
                             return true;
@@ -747,7 +815,12 @@ final class PatternRecognizer
         static $verbs = ['bind', 'set', 'register', 'singleton', 'instance', 'extend', 'autowire'];
         foreach ($cluster->members as $i => $m) {
             $name = strtolower((string)$m->name);
-            if (!preg_match('/^(register|boot|configure)/', $name)) {
+            // The old /^(register|boot|configure)/ prefix-alternation is
+            // a fixed vocabulary too — same str_starts_with idiom as
+            // isHttpCall (output-S18).
+            if (!(str_starts_with($name, 'register')
+                || str_starts_with($name, 'boot')
+                || str_starts_with($name, 'configure'))) {
                 continue;
             }
             $f = $facts[$i];
@@ -898,6 +971,7 @@ final class PatternRecognizer
 
         $ifs = []; $switches = []; $matches = []; $foreaches = []; $tries = [];
         $methodCalls = []; $funcCalls = []; $staticCalls = []; $strings = [];
+        $lowerMethodNames = []; $lowerFuncNames = [];
         $hasConcat = false; $hasDbOpAttribute = false;
 
         foreach ($nodes as $n) {
@@ -907,8 +981,19 @@ final class PatternRecognizer
             elseif ($n instanceof Node\Expr\Match_)     $matches[] = $n;
             elseif ($n instanceof Node\Stmt\Foreach_)   $foreaches[] = $n;
             elseif ($n instanceof Node\Stmt\TryCatch)   $tries[] = $n;
-            elseif ($n instanceof Node\Expr\MethodCall) $methodCalls[] = $n;
-            elseif ($n instanceof Node\Expr\FuncCall)   $funcCalls[] = $n;
+            elseif ($n instanceof Node\Expr\MethodCall) {
+                $methodCalls[] = $n;
+                // Rosters mirror the detectors' own filters exactly
+                // (Identifier method names, Name function names) so a
+                // roster scan and the old node scan agree verdict-for-
+                // verdict — output-S18's lowercasing lives HERE, once
+                // per AST inside the memoized facts, not per call site.
+                if ($n->name instanceof Node\Identifier) $lowerMethodNames[] = strtolower($n->name->name);
+            }
+            elseif ($n instanceof Node\Expr\FuncCall) {
+                $funcCalls[] = $n;
+                if ($n->name instanceof Node\Name) $lowerFuncNames[] = strtolower($n->name->toString());
+            }
             elseif ($n instanceof Node\Expr\StaticCall) $staticCalls[] = $n;
             elseif ($n instanceof Node\Scalar\String_)  $strings[] = $n->value;
             elseif ($n instanceof Node\Expr\BinaryOp\Concat) $hasConcat = true;
@@ -918,6 +1003,7 @@ final class PatternRecognizer
             $ifs, $switches, $matches, $foreaches, $tries,
             $methodCalls, $funcCalls, $staticCalls, $strings,
             $hasConcat, $hasDbOpAttribute,
+            $lowerMethodNames, $lowerFuncNames,
         );
     }
 
@@ -974,6 +1060,14 @@ final class MemberFacts
      * @param list<string>               $strings  String_ literal values (interpolation parts are
      *                                              Node\InterpolatedStringPart in v5, NOT String_ —
      *                                              same exclusion the old findInstanceOf had)
+     * @param list<string>               $lowerMethodNames lower-cased names of every Identifier-named
+     *                                              method call, document order — built once per AST in
+     *                                              computeFacts so the fixed-vocabulary detectors scan
+     *                                              stored bytes instead of re-lowering or regexing per
+     *                                              name (output-S18)
+     * @param list<string>               $lowerFuncNames   lower-cased full names of every Name-named
+     *                                              function call, document order; qualified names keep
+     *                                              their separators (\DBAL\prepare → "dbal\prepare")
      */
     public function __construct(
         public readonly array $ifs = [],
@@ -987,6 +1081,8 @@ final class MemberFacts
         public readonly array $strings = [],
         public readonly bool $hasConcat = false,
         public readonly bool $hasDbOpAttribute = false,
+        public readonly array $lowerMethodNames = [],
+        public readonly array $lowerFuncNames = [],
     ) {
     }
 
@@ -994,15 +1090,15 @@ final class MemberFacts
      * Lower-cased names of every Identifier-named method call, in
      * document order — the name list SolidAnalyzer's SRP scan consumed
      * from a hand-rolled collect-then-scan traversal before output-042.
+     * Since output-S18 this is a plain accessor over the roster the walk
+     * already stored: the returned list is value-identical to the old
+     * per-call computation (same nodes, same filter, same order), just
+     * never recomputed.
      *
      * @return list<string>
      */
     public function methodNames(): array
     {
-        $names = [];
-        foreach ($this->methodCalls as $mc) {
-            if ($mc->name instanceof Node\Identifier) $names[] = strtolower($mc->name->name);
-        }
-        return $names;
+        return $this->lowerMethodNames;
     }
 }

@@ -666,6 +666,148 @@ final class PatternRecognizerTest extends TestCase
         $this->assertSame(['two'], $factsNew->strings, 'the live reload walks its own bytes');
     }
 
+    // ---------------------------------------------------------------
+    // output-S18: fixed vocabularies as str_contains/str_starts_with +
+    // length-skip on the literal SQL scans (php-dup-finder-output-027)
+    // ---------------------------------------------------------------
+
+    public function testSqlBuilderTagsViaLowercasedSubstringRosters(): void
+    {
+        // The acceptance provider set for the substring arms: executeQuery
+        // (Identifier name, verb at the tail), executed (verb INSIDE the
+        // name — the substring-not-word-boundary law stays), and a
+        // qualified \DBAL\Prepare function call (verb behind a namespace
+        // separator). All must still tag sql-builder after the regex died.
+        foreach ([
+            'executeQuery' => '<?php function f($db, $p) { return $db->executeQuery("id = " . $p); }',
+            'executed'     => '<?php function f($db, $p) { return $db->executed("id = " . $p); }',
+            'DBAL\Prepare' => '<?php function g($p) { return \DBAL\Prepare("id = " . $p); }',
+        ] as $label => $code) {
+            $blocks  = $this->blocksFromCode($code);
+            $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
+            (new PatternRecognizer())->tag($cluster);
+            $this->assertContains('sql-builder', $cluster->patternTags,
+                "substring-arm name '{$label}' must still tag without the per-name regex");
+        }
+    }
+
+    public function testSqlBuilderRejectsNamesCarryingNoVerbKeyword(): void
+    {
+        // Provider mirror: concat present, every call name verb-free, the
+        // only literal shorter than the length guard — both arms silent.
+        $blocks  = $this->blocksFromCode('<?php function f($db, $p) { return $db->retrieveAll("id = " . $p)->run(); }');
+        $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
+        (new PatternRecognizer())->tag($cluster);
+        $this->assertNotContains('sql-builder', $cluster->patternTags);
+    }
+
+    public function testSqlBuilderLiteralArmTagsPureUppercaseStatementWithoutVerbCall(): void
+    {
+        // Pure second-arm pin: the call names carry NO keyword and there
+        // is NO concat, so only the (still-regexed) literal scan can tag —
+        // proving the length guard did not disable the character-class
+        // arms for 6-byte-plus candidates.
+        $blocks  = $this->blocksFromCode('<?php function all($conn) { return $conn->retrieve("SELECT id FROM users"); }');
+        $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
+        (new PatternRecognizer())->tag($cluster);
+        $this->assertContains('sql-builder', $cluster->patternTags);
+    }
+
+    public function testSqlBuilderLengthGuardKeepsEveryVerdictAtTheBoundary(): void
+    {
+        // The guard must be a no-op on verdicts: "SELECT" is EXACTLY at
+        // the 6-byte floor (regexes run, FROM/INTO table absent → no
+        // sql-builder; but the anchored query scan matches it — old
+        // behaviour at end-of-string). The rest are below the floor and
+        // were never matchable by either regex anyway.
+        $blocks  = $this->blocksFromCode('<?php function v() { return ["SELECT", "INTO a", "from", "selec"]; }');
+        $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
+        (new PatternRecognizer())->tag($cluster);
+        $this->assertNotContains('sql-builder', $cluster->patternTags);
+        $this->assertContains('sql-query', $cluster->patternTags,
+            '"SELECT" at the length floor still tags the anchored scan (guard must not eat verdicts)');
+    }
+
+    public function testSqlQueryTagsAnchoredVerbAcrossCaseAndWhitespaceClass(): void
+    {
+        // Faithful replacement of /^\s*(...)\b/i: PCRE's ASCII \s byte
+        // class (space, \t, \n, \r, \v, \f) and case-insensitive leading
+        // verb, with end-of-string acting as the word boundary.
+        foreach ([
+            'full \\s class + lowercase' => '<?php function f() { return " \t\n\r\x0B select id"; }',
+            'form feed is \\s'           => '<?php function f() { return "\x0C SELECT 1"; }',
+            'verb at end-of-string'     => '<?php function f() { return "REPLACE"; }',
+        ] as $label => $code) {
+            $blocks  = $this->blocksFromCode($code);
+            $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
+            (new PatternRecognizer())->tag($cluster);
+            $this->assertContains('sql-query', $cluster->patternTags,
+                "anchored verb must still tag via the str idiom ({$label})");
+        }
+    }
+
+    public function testSqlQueryKeepsTheWordBoundaryGuard(): void
+    {
+        // Anti-vacuity for the \b replacement: a naive str_starts_with
+        // without the identifier-byte guard would over-tag all three.
+        // "DELETES FROM t" is the hardest case — prose verb + a real
+        // FROM clause, yet the anchored scan only ever saw DELETE\b.
+        foreach ([
+            'SELECTED_BY'   => '<?php function f() { return "SELECTED_BY"; }',
+            'DELETES FROM t'=> '<?php function f() { return "DELETES FROM t"; }',
+            'deleteX'       => '<?php function f() { return "deleteX"; }',
+        ] as $label => $code) {
+            $blocks  = $this->blocksFromCode($code);
+            $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
+            (new PatternRecognizer())->tag($cluster);
+            $this->assertNotContains('sql-query', $cluster->patternTags,
+                "verb glued to an identifier byte must NOT tag ({$label})");
+        }
+    }
+
+    public function testSqlQueryRejectsNulLeadOutsideTheWhitespaceClass(): void
+    {
+        // NUL is NOT in PCRE's \s, so the old ^\s* could never skip it —
+        // and an implementation using plain ltrim (whose default class
+        // DOES include NUL) would over-tag here. The strspn set matches
+        // the regex byte for byte.
+        $blocks  = $this->blocksFromCode('<?php function f() { return "\0 SELECT x"; }');
+        $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
+        (new PatternRecognizer())->tag($cluster);
+        $this->assertNotContains('sql-query', $cluster->patternTags);
+    }
+
+    public function testFactsCarryPrecomputedLowercasedNameRostersInsideTheMemo(): void
+    {
+        // The output-S18 location law: lowercasing lives in the facts
+        // pipeline (computeFacts, one pass per AST) — not per detector
+        // call. Rosters mirror the detectors' filters exactly: dynamic
+        // ($dyn) call names never enter them, qualified function names
+        // keep their separators, document order is preserved.
+        $code  = '<?php function f($db, $o, $dyn) { $db->ExecuteQuery("x"); \DBAL\Prepare("y"); $o->$dyn->Chained(); }';
+        $stmts = (new AstParser())->parseCode($code);
+
+        PatternRecognizer::beginRun();
+        $facts = PatternRecognizer::collectFacts($stmts[0]);
+        $this->assertSame(1, PatternRecognizer::factWalks(),
+            'one walk computed every roster the detectors will read');
+        $this->assertSame(['executequery', 'chained'], $facts->lowerMethodNames);
+        $this->assertSame(['dbal\prepare'], $facts->lowerFuncNames);
+        // methodNames() is now the accessor over the stored roster —
+        // value-identical to the old per-call hand-rolled computation.
+        $this->assertSame($facts->lowerMethodNames, $facts->methodNames());
+    }
+
+    public function testHttpCallIdiomStillDrivesTheVocabularyPrefixScan(): void
+    {
+        // The model idiom this step copies stays green on both arms
+        // (verb MethodCall and curl_ FuncCall prefixes).
+        $blocks  = $this->blocksFromCode('<?php function f($c) { return $c->post("https://api.example/v1"); }');
+        $cluster = new Cluster('TEST', [$blocks[0], $blocks[0]], 1.0, false);
+        (new PatternRecognizer())->tag($cluster);
+        $this->assertContains('http-call', $cluster->patternTags);
+    }
+
     private function blockWithDbCall(string $funcName, string $table): Block
     {
         $syntheticCall = new FuncCall(
