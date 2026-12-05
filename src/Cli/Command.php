@@ -744,7 +744,7 @@ HELP;
             // (every "TypeError" hit in tests/ asserts its ABSENCE), so
             // translating the class loses no debuggability: the friendly
             // line still carries PHP's full ctor message verbatim.
-            $output->writeln('<error>phpdup: ' . $e->getMessage() . '</error>');
+            $output->writeln('<error>phpdup: ' . self::escapeMarkup($e->getMessage()) . '</error>');
             return ['code' => 2];
         }
 
@@ -756,8 +756,12 @@ HELP;
         if ($config->debugLog !== null) {
             $debugLogError = DebugLogger::admissionProbe($config->debugLog);
             if ($debugLogError !== null) {
+                // shell-S09: the path is argv bytes (escape at the sink); the
+                // OS reason is admissionProbe's stripped fopen diagnostic —
+                // bounded system vocabulary, kept raw so its (N) grammar stays
+                // byte-identical (see impl table adjudication).
                 $output->writeln('<error>phpdup: --debug-log path is not writable: '
-                    . $config->debugLog . ' (' . $debugLogError . ')</error>');
+                    . self::escapeMarkup($config->debugLog) . ' (' . $debugLogError . ')</error>');
                 return ['code' => 2];
             }
         }
@@ -870,7 +874,7 @@ HELP;
                 // shell-S27 \TypeError class arm; in practice nothing can
                 // newly fail here — the inputs differ only in the key this
                 // block just consumed.
-                $output->writeln('<error>phpdup: ' . $e->getMessage() . '</error>');
+                $output->writeln('<error>phpdup: ' . self::escapeMarkup($e->getMessage()) . '</error>');
                 return ['code' => 2];
             }
         }
@@ -1639,7 +1643,7 @@ HELP;
                 // '…id.. Valid keys: …' seam and listing the keys twice.
                 $output->writeln(sprintf(
                     '<error>phpdup: --sort %s.</error>',
-                    $e->getMessage(),
+                    self::escapeMarkup($e->getMessage()),
                 ));
                 return null;
             }
@@ -1727,7 +1731,7 @@ HELP;
 
         if ($profileName === 'auto') {
             $profileName = (new ProjectProfileDetector())->detect($paths);
-            $output->writeln("<info>phpdup</info> profile auto-detect: {$profileName}");
+            $output->writeln("<info>phpdup</info> profile auto-detect: " . self::escapeMarkup($profileName));
         } elseif (!in_array($profileName, $registry->listAvailable(), true)) {
             throw new \RuntimeException(sprintf(
                 '--profile must be one of %s|auto',
@@ -1997,7 +2001,7 @@ HELP;
                 ? ConfigLoader::coerceRuntimeFloat('min_safety', $input->getOption('min-safety'), 0.0, 1.0)
                 : 0.0;
         } catch (\InvalidArgumentException $e) {
-            $output->writeln('<error>phpdup: ' . $e->getMessage() . '</error>');
+            $output->writeln('<error>phpdup: ' . self::escapeMarkup($e->getMessage()) . '</error>');
             return null;
         }
 
@@ -2503,7 +2507,7 @@ HELP;
             // are both true (mission contract rc2 + advice + file written).
             if ($config->baselineOutFile !== null) {
                 $baselineStore->writeBaseline($state->clusters, $config->baselineOutFile, $mergedDispositions);
-                $output->writeln("<info>phpdup</info> baseline written to {$config->baselineOutFile}");
+                $output->writeln("<info>phpdup</info> baseline written to " . self::escapeMarkup($config->baselineOutFile));
                 return ['exit' => $priorRefused ? 2 : 0, 'state' => $state];
             }
 
@@ -2512,7 +2516,7 @@ HELP;
                 if (!is_file($config->baselineFile)) {
                     // First run: write baseline and exit 0
                     $baselineStore->writeBaseline($state->clusters, $config->baselineFile, $mergedDispositions);
-                    $output->writeln("<info>phpdup</info> baseline created at {$config->baselineFile}");
+                    $output->writeln("<info>phpdup</info> baseline created at " . self::escapeMarkup($config->baselineFile));
                     return ['exit' => 0, 'state' => $state];
                 }
 
@@ -3011,10 +3015,13 @@ HELP;
                 // device): shell-S06 keeps this out of the not-found arm so
                 // the refusal says WHAT it is — and the door never opens a
                 // FIFO, which would block on fopen().
-                $output->writeln("<error>phpdup: config file could not be read (not a regular file): {$configFile}</error>");
+                // shell-S09 (php-dup-finder-shell-038): every --config echo below carries
+                // argv path bytes — escape at the sink, never upstream, so the
+                // loader still reads the raw path.
+                $output->writeln("<error>phpdup: config file could not be read (not a regular file): " . self::escapeMarkup($configFile) . "</error>");
                 return 2;
             }
-            $output->writeln("<error>phpdup: config file not found: {$configFile}</error>");
+            $output->writeln("<error>phpdup: config file not found: " . self::escapeMarkup($configFile) . "</error>");
             return 2;
         }
         // shell-S06 (php-dup-finder-shell-007): the ONE bounded, loud decode
@@ -3025,7 +3032,7 @@ HELP;
         // composed refusal is byte-identical in shape to load()'s own.
         $payload = ConfigLoader::decodeConfigFile($configFile);
         if (is_string($payload)) {
-            $output->writeln('<error>phpdup: config file ' . $payload . ': ' . $configFile . '</error>');
+            $output->writeln('<error>phpdup: config file ' . self::escapeMarkup($payload) . ': ' . self::escapeMarkup($configFile) . '</error>');
             return 2;
         }
 
@@ -3045,11 +3052,11 @@ HELP;
         try {
             $this->doorConfigLoader()->admit($payload, source: $configFile, discoverPerDirectory: false);
         } catch (\RuntimeException | \InvalidArgumentException | \TypeError $e) {
-            $output->writeln('<error>phpdup: ' . $e->getMessage() . '</error>');
+            $output->writeln('<error>phpdup: ' . self::escapeMarkup($e->getMessage()) . '</error>');
             return 2;
         }
 
-        $output->writeln("<info>phpdup</info> config OK: {$configFile}");
+        $output->writeln("<info>phpdup</info> config OK: " . self::escapeMarkup($configFile));
         return 0;
     }
 }

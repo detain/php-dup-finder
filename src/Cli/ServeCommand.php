@@ -8,6 +8,7 @@ use Phpdup\Server\AnalysisWorker;
 use Phpdup\Server\Application;
 use SugarCraft\Core\Util\Proc\BoundedShutdown;
 use Symfony\Component\Console\Command\Command as SymfonyCommand;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -662,7 +663,10 @@ final class ServeCommand extends SymfonyCommand
 
         $error = $this->validateConfig($bindPublic, $token, $host, $serveWorkersRaw, $trustedProxyRaw, $portRaw);
         if ($error !== null) {
-            $output->writeln("<error>phpdup serve: {$error}</error>");
+            // shell-S09 (php-dup-finder-shell-038): the refusal sentences echo
+            // the typed argv values back — escape at the sink (S35 keeps the
+            // raw string for the logic; the display never mints markup).
+            $output->writeln("<error>phpdup serve: " . OutputFormatter::escape($error) . "</error>");
             return 1;
         }
         // Only validated digits reach the cast: '0' means auto, '1'+ explicit;
@@ -679,7 +683,7 @@ final class ServeCommand extends SymfonyCommand
         // adoption that would expose job results to another user.
         $prepared = $this->prepareResultsDir();
         if ($prepared === null) {
-            $output->writeln('<error>phpdup serve: ' . $this->resultsDirRefusal . '</error>');
+            $output->writeln('<error>phpdup serve: ' . OutputFormatter::escape($this->resultsDirRefusal) . '</error>');
             return 1;
         }
         $this->resultDir = $prepared;
@@ -702,7 +706,8 @@ final class ServeCommand extends SymfonyCommand
         // and gets named even behind --token — the notice keys on posture.
         $notice = self::tokenlessExposureNotice($token, $serveRoot);
         if ($notice !== '') {
-            $output->writeln("<comment>phpdup serve:</comment> {$notice}");
+            // shell-S09: the notice embeds the argv --serve-root path bytes.
+            $output->writeln("<comment>phpdup serve:</comment> " . OutputFormatter::escape($notice));
         }
 
         // Register shutdown handler to clean up worker process, socket and
@@ -836,10 +841,14 @@ final class ServeCommand extends SymfonyCommand
             $serverContext
         );
         if ($server === false) {
-            $output->writeln("<error>phpdup: bind failed: {$errstr}</error>");
+            // shell-S09 (php-dup-finder-shell-038): $errstr echoes the
+            // --host/--port argv bytes on getaddrinfo failure (proven:
+            // 'php_network_getaddresses: getaddrinfo for <host> failed')
+            // — untrusted markup escapes here, so it rides the escape.
+            $output->writeln("<error>phpdup: bind failed: " . OutputFormatter::escape($errstr) . "</error>");
             return 1;
         }
-        $output->writeln("<info>phpdup serve</info> listening on {$address}");
+        $output->writeln("<info>phpdup serve</info> listening on " . OutputFormatter::escape($address));
 
         // Accept until the underlying socket goes away (the loop condition
         // really can become false during iteration, which also keeps

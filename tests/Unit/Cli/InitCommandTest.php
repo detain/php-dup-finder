@@ -257,11 +257,35 @@ JSON;
         self::assertStringContainsString('@unlink($tmpPath)', $source);
     }
 
+    public function testBracketBearingProfileValueReachesTheTerminalAsLiteralBytes(): void
+    {
+        // shell-S09 (php-dup-finder-shell-038): the --profile argv value is
+        // untrusted bytes; on the decorated formatter channel a markup
+        // payload must render as its literal, never as a style instruction.
+        // Pre-escape the '</error>' inside the value closed the error block
+        // early — Symfony swallowed it, so the literal 'evil</error>name'
+        // never appeared in the display (true regression pin). Post-escape
+        // the value arrives verbatim and nothing throws.
+        $dir     = $this->makeScratchDir();
+        $profile = 'evil</error>name';
+
+        [$exit, $display] = $this->runInit($dir, ['--profile' => $profile], ['decorated' => true]);
+
+        self::assertSame(1, $exit, 'an unknown profile still fails loudly');
+        self::assertStringContainsString(
+            $profile,
+            $display,
+            'the profile value must reach the terminal as literal bytes',
+        );
+        self::assertStringContainsString('unknown profile', $display);
+    }
+
     /**
      * @param array<string, mixed> $options
+     * @param array<string, mixed> $executeOptions
      * @return array{0: int, 1: string}
      */
-    private function runInit(string $dir, array $options = []): array
+    private function runInit(string $dir, array $options = [], array $executeOptions = []): array
     {
         $app = new Application('phpdup', '0.1.0');
         $app->setAutoExit(false);
@@ -271,7 +295,7 @@ JSON;
         $previous = getcwd();
         chdir($dir);
         try {
-            $exit = $tester->execute($options);
+            $exit = $tester->execute($options, $executeOptions);
         } finally {
             if ($previous !== false) {
                 chdir($previous);

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Cli;
 
 use Symfony\Component\Console\Command\Command as SymfonyCommand;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
@@ -521,7 +522,14 @@ HELP
         if ($prerelease) {
             return $this->failed(
                 $io,
-                "Release metadata names {$tagName} as a pre-release; this client installs stable releases"
+                // shell-S09 (php-dup-finder-shell-038): tag_name/published_at are
+                // remote metadata bytes — every display leg below escapes AT the
+                // interpolation, never upstream: the gate still compares, binds
+                // and hashes the RAW tag (escape() is applied only to what the
+                // formatter is about to render). Ints (HTTP status, retry-after),
+                // class constants, regex-validated 64-hex digests and the code-
+                // literal smoke reasons stay raw — they carry no markup channel.
+                "Release metadata names " . OutputFormatter::escape($tagName) . " as a pre-release; this client installs stable releases"
                 . ' only. The stable-only release endpoint never offers pre-releases, so a reply that does'
                 . ' is an upstream anomaly and is refused — no flag re-enables it.'
             );
@@ -538,24 +546,24 @@ HELP
         $comparison     = $this->compareTagToRunning($tagName, $currentVersion);
         if ($comparison === self::TARGET_OLDER) {
             $io->error([
-                "Refusing to downgrade: the release tagged {$tagName} is older than the running {$currentVersion}.",
+                "Refusing to downgrade: the release tagged " . OutputFormatter::escape($tagName) . " is older than the running {$currentVersion}.",
                 '  self:update only moves forward. To install an older build deliberately,',
-                "  fetch it by hand (gh release download {$tagName}) and check the bytes",
+                "  fetch it by hand (gh release download " . OutputFormatter::escape($tagName) . ") and check the bytes",
                 '  with the offline --verify-* mode (docs/RELEASE.md).',
             ]);
             return 2;
         }
         if ($comparison === self::TARGET_SAME) {
             $io->success([
-                "Already up to date: the latest release is {$tagName}, matching the running {$currentVersion}.",
+                "Already up to date: the latest release is " . OutputFormatter::escape($tagName) . ", matching the running {$currentVersion}.",
                 '  Nothing was downloaded or replaced.',
             ]);
             return 0;
         }
 
         $io->text([
-            "  Latest tag:  <fg=green>{$tagName}</>",
-            '  Published:  ' . $publishedAt,
+            "  Latest tag:  <fg=green>" . OutputFormatter::escape($tagName) . "</>",
+            '  Published:  ' . OutputFormatter::escape($publishedAt),
         ]);
 
         // -----------------------------------------------------------------
@@ -579,7 +587,7 @@ HELP
         if ($pharUrl === null) {
             return $this->failed(
                 $io,
-                "Asset <fg=yellow>" . self::PHAR_ASSET_NAME . "</> not found in release {$tagName}. " .
+                "Asset <fg=yellow>" . self::PHAR_ASSET_NAME . "</> not found in release " . OutputFormatter::escape($tagName) . ". " .
                 'Release assets are attached by the release workflow ' .
                 '(.github/workflows/release.yml, triggered on a v* tag push) — see docs/RELEASE.md. ' .
                 'A tag published outside that workflow carries no assets.',
@@ -609,7 +617,7 @@ HELP
             if ($doorRefusal !== null) {
                 return $this->failed(
                     $io,
-                    "Asset <fg=yellow>{$assetName}</> {$doorRefusal} Nothing was fetched or written.",
+                    "Asset <fg=yellow>{$assetName}</> " . OutputFormatter::escape($doorRefusal) . " Nothing was fetched or written.",
                 );
             }
         }
@@ -696,7 +704,7 @@ HELP
         // -----------------------------------------------------------------
         // 3. Download phar to a temp file
         // -----------------------------------------------------------------
-        $io->section("Downloading {$tagName}…");
+        $io->section("Downloading " . OutputFormatter::escape($tagName) . "…");
         // once-S38 (php-dup-finder-once-062) / shell-S38 (php-dup-finder-shell-039):
         // --out used to download straight onto the final path — downloadFile's
         // fopen('wb') truncated a user-owned target BEFORE any signature or
@@ -843,13 +851,13 @@ HELP
                 // byte-intact. The refusal below is the user-facing signal —
                 // the raw PHP warning the old inline leg @-suppressed can no
                 // longer surface (the venue captures diagnostics itself).
-                return $this->failed($io, "Could not move downloaded phar to: {$outPath}");
+                return $this->failed($io, "Could not move downloaded phar to: " . OutputFormatter::escape($outPath));
             }
             if ($landing->modeRefused) {
                 $io->warning('The written file could not be made executable — fix its mode by hand before running it.');
             }
-            $io->success("phpdup {$tagName} written to: {$outPath}");
-            $io->text("  Run: <fg=yellow>{$outPath} --version</>  to verify.");
+            $io->success("phpdup " . OutputFormatter::escape($tagName) . " written to: " . OutputFormatter::escape($outPath));
+            $io->text("  Run: <fg=yellow>" . OutputFormatter::escape($outPath) . " --version</>  to verify.");
             return 0;
         }
 
@@ -863,7 +871,7 @@ HELP
         $backed = $this->publishStagedPhar($pharPath, $backupPath);
         if (!$backed->contentOk) {
             @unlink($tmpFile);
-            return $this->failed($io, "Could not back up the old phar to: {$backupPath}");
+            return $this->failed($io, "Could not back up the old phar to: " . OutputFormatter::escape($backupPath));
         }
 
         $installed = $this->publishStagedPhar($tmpFile, $pharPath);
@@ -912,7 +920,7 @@ HELP
             if (!$restored) {
                 $io->error([
                     "Could not restore old phar either.",
-                    "  Manual recovery: move {$backupPath} → {$pharPath}",
+                    "  Manual recovery: move " . OutputFormatter::escape($backupPath) . " → " . OutputFormatter::escape($pharPath),
                 ]);
             }
             return 1;
@@ -921,8 +929,8 @@ HELP
         @unlink($backupPath);
 
         $io->success([
-            "phpdup updated to {$tagName}",
-            "  New version:  <fg=yellow>{$tagName}</>",
+            "phpdup updated to " . OutputFormatter::escape($tagName),
+            "  New version:  <fg=yellow>" . OutputFormatter::escape($tagName) . "</>",
             '  Run: <fg=yellow>phpdup --version</>  to verify.',
         ]);
         $io->text('  Post-install check passed — the previous-phar backup was removed.');
@@ -955,15 +963,18 @@ HELP
         }
         foreach (['artifact' => $artifactPath, 'manifest' => $manifestPath, 'signature' => $signaturePath] as $label => $path) {
             if (!is_file($path) || !is_readable($path)) {
-                return $this->failed($io, "Offline verify: {$label} file is not readable: {$path}");
+                return $this->failed($io, "Offline verify: {$label} file is not readable: " . OutputFormatter::escape($path));
             }
         }
 
         $io->title('phpdup offline artifact verification');
         $io->text([
-            "  Artifact:   {$artifactPath}",
-            "  Manifest:   {$manifestPath}",
-            "  Signature:  {$signaturePath}",
+            // shell-S09: the offline trio arrives straight from argv — escape
+            // each at its display leg (the is_file/is_readable logic above ran
+            // on the raw bytes and stays untouched).
+            "  Artifact:   " . OutputFormatter::escape($artifactPath),
+            "  Manifest:   " . OutputFormatter::escape($manifestPath),
+            "  Signature:  " . OutputFormatter::escape($signaturePath),
         ]);
 
         if ($this->verificationKeyIsPlaceholder()) {
@@ -2139,7 +2150,7 @@ HELP
             return null;
         }
         if ($releaseTag === null) {
-            $io->text("  Manifest tag: {$tag}  (offline mode — not bound to a live release)");
+            $io->text("  Manifest tag: " . OutputFormatter::escape($tag) . "  (offline mode — not bound to a live release)");
         }
         $sha = $manifest['sha256'] ?? null;
         if (!is_string($sha) || !preg_match('/^[0-9a-f]{64}$/', $sha)) {

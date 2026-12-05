@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Cli;
 
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -83,15 +84,21 @@ HELP
         } else {
             $detector = new ProjectProfileDetector();
             $profileName = $detector->detectIn($cwd) ?? 'generic';
-            $output->writeln("<info>phpdup</info> auto-detected profile: " . strtoupper($profileName));
+            // shell-S09 (php-dup-finder-shell-038): untrusted path/marker bytes
+            // get no closer to the terminal than an OutputFormatter::escape.
+            // The AuditCommand discipline, applied to every output leg below:
+            // escape AT the sink, so the values keep their raw bytes for the
+            // logic that consumes them. Roster names pass through unchanged —
+            // the wrap is the invariant, not a reaction to a known payload.
+            $output->writeln("<info>phpdup</info> auto-detected profile: " . OutputFormatter::escape(strtoupper($profileName)));
         }
 
         $registry = ProfileRegistry::bundled();
         if (!in_array($profileName, $registry->listAvailable(), true)) {
             $output->writeln(sprintf(
                 '<error>phpdup init: unknown profile "%s" (available: %s)</error>',
-                $profileName,
-                implode('|', $registry->listAvailable()),
+                OutputFormatter::escape($profileName),
+                OutputFormatter::escape(implode('|', $registry->listAvailable())),
             ));
             return Command::FAILURE;
         }
@@ -103,7 +110,7 @@ HELP
             return Command::FAILURE;
         }
 
-        $output->writeln("<info>phpdup</info> config written: {$configFile}");
+        $output->writeln("<info>phpdup</info> config written: " . OutputFormatter::escape($configFile));
         return Command::SUCCESS;
     }
 
@@ -121,7 +128,7 @@ HELP
         // silently replace bytes the user never pointed the command at.
         // Refuse on the link itself, before anything opens or writes the path.
         if (is_link($path)) {
-            $output->writeln("<error>phpdup init: refusing to write through symlinked config path {$path}</error>");
+            $output->writeln("<error>phpdup init: refusing to write through symlinked config path " . OutputFormatter::escape($path) . "</error>");
             return false;
         }
 
@@ -186,7 +193,7 @@ HELP
         }
         if (!$published) {
             @unlink($tmpPath); // failed publish leaves nothing at the final path and no residue
-            $output->writeln("<error>phpdup init: failed to write {$path}</error>");
+            $output->writeln("<error>phpdup init: failed to write " . OutputFormatter::escape($path) . "</error>");
             return false;
         }
 

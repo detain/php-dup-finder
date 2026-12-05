@@ -5,6 +5,7 @@ namespace Phpdup\Cli;
 
 use Symfony\Component\Console\Command\CompleteCommand;
 use Symfony\Component\Console\Command\Command as SymfonyCommand;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
@@ -63,9 +64,13 @@ final class CompletionCommand extends SymfonyCommand
                     implode(', ', self::SUPPORTED_SHELLS),
                 ));
             } else {
+                // shell-S09 (php-dup-finder-shell-038): the shell name is argv
+                // bytes — escape AT the sink so markup can never be minted from
+                // a value like '--shell=<error>x'. The roster and $resource are
+                // filesystem-adjacent text and ride the same discipline.
                 $err->writeln(sprintf(
                     '<error>phpdup: shell "%s" not supported. Use one of: %s.</error>',
-                    $shell, implode(', ', self::SUPPORTED_SHELLS),
+                    OutputFormatter::escape($shell), implode(', ', self::SUPPORTED_SHELLS),
                 ));
             }
             return 2;
@@ -75,7 +80,8 @@ final class CompletionCommand extends SymfonyCommand
         $resource = $resourcesDir . '/completion.' . $shell;
         if (!is_file($resource)) {
             $err = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
-            $err->writeln("<error>phpdup: completion script for {$shell} not found at {$resource}.</error>");
+            $err->writeln("<error>phpdup: completion script for " . OutputFormatter::escape($shell)
+                . " not found at " . OutputFormatter::escape($resource) . ".</error>");
             return 1;
         }
 

@@ -1610,6 +1610,35 @@ final class UpdateCommandTest extends TestCase
         $this->assertStringContainsString('Published: unknown', $flat);
     }
 
+    public function testBracketBearingTagNameReachesDecoratedOutputAsLiteralBytes(): void
+    {
+        // shell-S09 (php-dup-finder-shell-038): release metadata is remote
+        // bytes; a tag carrying formatter markup must never edit the
+        // terminal's style state. Pre-escape, the '</error>' inside the
+        // value closed the error block early on the decorated channel —
+        // Symfony swallowed the brackets, so the literal tag never appeared
+        // (true regression pin). Post-escape every display leg (:565-style
+        // Latest tag line and the asset-not-found refusal) renders the tag
+        // verbatim, the wrapper stays intact, and nothing throws.
+        $command = $this->s99Command('v9.9.9-evil</error>tag', '0.0.0');
+
+        $output = new BufferedOutput();
+        $output->setDecorated(true);
+        $exit   = $command->run(new ArrayInput([]), $output);
+        $flat   = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit, 'still the pre-existing missing-asset refusal');
+        $this->assertStringContainsString(
+            'v9.9.9-evil</error>tag',
+            $flat,
+            'the remote tag must reach the terminal as literal bytes',
+        );
+        $this->assertStringContainsString('not found in release', $flat);
+        $this->assertStringContainsString('Latest tag', $flat, 'the display leg runs before the refusal');
+        $this->assertSame(0, $command->downloadCalls);
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+    }
+
     public function testDowngradeRefusalRunsOverTheRealLoopbackTransport(): void
     {
         // The same gate observed through the REAL fetchJson + REAL
