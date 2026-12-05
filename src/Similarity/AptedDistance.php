@@ -487,10 +487,15 @@ final class AptedDistance
         // per key-root call), so per-row lazy saturation can never read
         // a stale cell from a previous call — the hazard the
         // shared-scratch alternative would have to defend. The
-        // `max(0, …)` calls in the base loops assert non-negativity for
-        // psalm — both expressions are mathematically ≥ 0 (iL is the
-        // leftmost-leaf index of $i, and $r/$c start at 1) but psalm
-        // can't prove it from the loop bounds alone.
+        // `max(0, …)` witnesses — in the base loops and (since once-S83,
+        // at the source of the last five baseline InvalidArrayOffset
+        // entries, retiring psalm-baseline.xml) on the band loop's
+        // $abs_i/$abs_j definitions — assert non-negativity for psalm:
+        // both expressions are mathematically ≥ 0 (iL/jL are leftmost-leaf
+        // indices, and $r/$c start at 1) but psalm can't prove it from
+        // the loop bounds alone. max(0, …) is a runtime no-op here; it
+        // only narrows the inferred offset to int<0, max>, which is what
+        // the list-shaped $L1/$L2/$LL1/$LL2 reads demand.
         /** @var array<int, int> $fd0 cell (r, 0) for every row (base column) */
         $fd0 = [0];
         /** @var array<int, array<int, int>> $band row r → packed cells for its band window */
@@ -539,7 +544,7 @@ final class AptedDistance
         // read of it saturates).
         $observedMin = $cap;
         for ($r = 1; $r < $rows; $r++) {
-            $abs_i = $iL + $r - 1;
+            $abs_i = max(0, $iL + $r - 1);
             $costA_r = $costA[$r];
             $cLo = $r - $budget;
             if ($cLo < 1) {
@@ -571,7 +576,7 @@ final class AptedDistance
             $tdRow =& $treedist[$abs_i];   // null until this row's first write
             $rowMin = $cap;
             for ($c = $cLo; $c <= $cHi; $c++) {
-                $abs_j = $jL + $c - 1;
+                $abs_j = max(0, $jL + $c - 1);
                 $costB_c = $costB[$c];
 
                 $del = ($above[$c - $loA] ?? $cap) + $costA_r;
