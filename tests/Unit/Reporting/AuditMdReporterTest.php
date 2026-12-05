@@ -304,8 +304,8 @@ final class AuditMdReporterTest extends TestCase
     {
         $lit = new LiteralCensus();
         $lh = hash('sha256', "'pay'");
-        $lit->recordFile($this->tmp . '/A.php', [['string', $lh, "'pay'", 'arg', 2, [4, 9]]]);
-        $lit->recordFile($this->tmp . '/B.php', [['string', $lh, "'pay'", '', 1, [6]]]);
+        $lit->recordFile($this->tmp . '/A.php', [['string', $lh, "'pay'", 'arg', 2, [4, 9], 5]]);
+        $lit->recordFile($this->tmp . '/B.php', [['string', $lh, "'pay'", '', 1, [6], 5]]);
         $md = (new AuditMdReporter($this->quietStore()))->build($this->report([], literalCensus: $lit));
         $this->assertStringContainsString('| string | 1 | 3 |', $md, 'bucket totals: one entry, three sites');
         $this->assertStringContainsString("`'pay'`", $md, 'sample renders as inline code');
@@ -317,8 +317,8 @@ final class AuditMdReporterTest extends TestCase
     {
         $lit = new LiteralCensus();
         $lh = hash('sha256', 'forging');
-        $lit->recordFile($this->tmp . '/A.php', [['string', $lh, '``x``', 'arg', 2, [1]]]);
-        $lit->recordFile($this->tmp . '/B.php', [['string', $lh, '``x``', 'arg', 1, [1]]]);
+        $lit->recordFile($this->tmp . '/A.php', [['string', $lh, '``x``', 'arg', 2, [1], 5]]);
+        $lit->recordFile($this->tmp . '/B.php', [['string', $lh, '``x``', 'arg', 1, [1], 5]]);
         $md = (new AuditMdReporter($this->quietStore()))->build($this->report([], literalCensus: $lit));
         $this->assertStringContainsString('``` ``x`` ```', $md, 'backtick run fences one longer');
     }

@@ -17,16 +17,24 @@ use Phpdup\Census\LiteralMiner;
  */
 final class LiteralCensusTest extends TestCase
 {
-    /** @param list<array{0:string,1:string,2:string,3:string,4:int,5:list<int>}> $rows */
+    /** @param list<array{0:string,1:string,2:string,3:string,4:int,5:list<int>,6:int}> $rows */
     private static function record(LiteralCensus $census, string $file, array $rows): void
     {
         $census->recordFileJson($file, json_encode($rows, JSON_THROW_ON_ERROR));
     }
 
-    private static function row(string $kind, string $sample, string $role = '', int $count = 1, array $lines = [2]): array
+    /**
+     * Wire row (roster-S12 shape): the raw length defaults to the
+     * sample's own length (an un-clipped sample IS the identity); tests
+     * that exercise the clip pass an explicit $rawLen to model a long
+     * literal behind a short clip.
+     *
+     * @return array{0:string,1:string,2:string,3:string,4:int,5:list<int>,6:int}
+     */
+    private static function row(string $kind, string $sample, string $role = '', int $count = 1, array $lines = [2], ?int $rawLen = null): array
     {
         $hash = $kind === 'const' ? sha1("NAME\1" . $sample) : sha1($kind . "\1" . $sample);
-        return [$kind, $hash, $sample, $role, $count, $lines];
+        return [$kind, $hash, $sample, $role, $count, $lines, $rawLen ?? strlen($sample)];
     }
 
     public function testSupportGateAndNumberFileRule(): void
@@ -85,9 +93,9 @@ final class LiteralCensusTest extends TestCase
     public function testSampleConflictUnderSameKeyRefusesLoudly(): void
     {
         $census = new LiteralCensus();
-        self::record($census, 'a.php', [['string', sha1('shared-key'), 'first-reading', '', 1, [2]]]);
+        self::record($census, 'a.php', [['string', sha1('shared-key'), 'first-reading', '', 1, [2], 13]]);
         self::expectException(\LogicException::class);
-        self::record($census, 'b.php', [['string', sha1('shared-key'), 'other-reading', '', 1, [3]]]);
+        self::record($census, 'b.php', [['string', sha1('shared-key'), 'other-reading', '', 1, [3], 13]]);
     }
 
     public function testTwoPassLocationsAndCapEviction(): void
@@ -210,6 +218,182 @@ final class LiteralCensusTest extends TestCase
         $census->recordFileJson('x.php', json_encode([['string', 'h', 's', '', 1]]));
     }
 
+    // ---- roster-S12 (fixes roster-037): FAMILY_MAX_LEN made REAL.
+    // The wire carries the RAW literal length beside the clipped
+    // sample; family membership and the length band gate on it, so two
+    // long literals sharing a clip can no longer fold on length
+    // differences the sample cannot see. ----
+
+    public function testStaleSixFieldRowIsRefusedByTheShapeDoorAlone(): void
+    {
+        // Arity is the wire version: a perfectly-typed pre-roster-S12
+        // six-field row must halt at the door — ingesting it would
+        // rebuild the clip-only (dead-gate) family state. Non-vacuity:
+        // the same row GROWN to seven fields is accepted (below), so
+        // only the missing version field reddens this pin; reverting
+        // the door's arity check lets the stale row in silently and
+        // this test fails.
+        $census = new LiteralCensus();
+        try {
+            $census->recordFile('old.php', [['string', sha1('stale'), 'stale_sample', '', 1, [2]]]);
+            self::fail('the door must refuse a stale pre-roster-S12 row');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('stale pre-roster-S12', $e->getMessage());
+        }
+        self::assertSame(0, $census->sitesTotal(), 'refused before any bucket write');
+        $census->recordFile('new.php', [['string', sha1('stale'), 'stale_sample', '', 1, [2], 12]]);
+        self::assertSame(1, $census->sitesTotal(), 'the versioned shape of the same content is legal');
+    }
+
+    public function testRawLengthFieldIsTypeAndRangeGuarded(): void
+    {
+        $census = new LiteralCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('malformed literal row');
+        $census->recordFile('x.php', [['string', 'h', 's', '', 1, [2], '12']]);
+    }
+
+    public function testNegativeRawLengthIsCorruptedWire(): void
+    {
+        // strlen cannot mint a negative; one on the wire is corruption
+        // and the family arithmetic must never see it.
+        $census = new LiteralCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('malformed literal row');
+        $census->recordFile('x.php', [['string', 'h', 's', '', 1, [2], -1]]);
+    }
+
+    public function testRawLengthConflictUnderSameKeyRefusesLoudly(): void
+    {
+        // The miner's determinism law (hash covers identity, so rawLen
+        // is a per-key constant) enforced at the door: identical sample
+        // and identical hash cannot disagree about the raw length.
+        $census = new LiteralCensus();
+        self::record($census, 'a.php', [self::row('string', 'clip_witness', '', 1, [2], 14)]);
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('conflicting samples or raw lengths');
+        self::record($census, 'b.php', [self::row('string', 'clip_witness', '', 1, [3], 200)]);
+    }
+
+    public function testClipIdenticalLongLiteralsNeverFoldAcrossRawLengths(): void
+    {
+        // THE roster-037 boundary: two literals whose 120-byte clips are
+        // BYTE-IDENTICAL (they share the first 119 bytes; the differing
+        // tails live past the clip) with raw lengths 130 and 200. The
+        // miner gives them distinct hashes (it hashes the full raw
+        // value), so they ARE two census entries — and the witness
+        // distance is 0. A gate or band that measures the clip folds
+        // them into a false "long-literal family". Raw band: 200-130 =
+        // 70 > max(2, ceil(0.2*200)) = 40, so the pair must part.
+        // Mutation statement: banding on strlen($sample) (0 <= 25 passes
+        // the band, lev 0 folds) reddens this pin; so does deleting the
+        // band outright.
+        $census = new LiteralCensus();
+        self::record($census, 'a.php', [self::rawRow(130, 'k', 0)]);
+        self::record($census, 'b.php', [self::rawRow(200, 'k', 1)]);
+        self::assertTrue($census->familiesComputed());
+        self::assertSame([], $census->families(), 'equal clips are not a family when raw lengths differ beyond the band');
+    }
+
+    public function testFAMILY_MAX_LENMembershipGateRidesTheRawLength(): void
+    {
+        // The membership arm the clip could never reach: raw 300 and 320
+        // sit beyond FAMILY_MAX_LEN and must take NO part in the pass —
+        // their byte-identical witnesses would band (20 <= 64) and fold
+        // (lev 0) the instant the gate regressed to measuring the
+        // 122-byte clip (both under 255, so the clip-based mutant admits
+        // both). Reverting the gate to strlen($sample) reddens this pin;
+        // so does deleting it.
+        $census = new LiteralCensus();
+        self::record($census, 'a.php', [self::rawRow(300, 'm', 0)]);
+        self::record($census, 'b.php', [self::rawRow(320, 'm', 1)]);
+        self::assertSame([], $census->families(), 'both raw lengths are beyond the bound: excluded as claimed');
+    }
+
+    public function testMembershipGateBoundaryIsInclusiveAt255(): void
+    {
+        // Boundary discipline: > FAMILY_MAX_LEN excludes, == stays in.
+        // 255/256 share their whole clip (tails past byte 119), so the
+        // oversized half is the ONLY reason there is no family — with
+        // the gate deleted the raw band is 1 <= 52 and lev 0 folds them,
+        // reddening this arm. The accept-side arm below (254/255) proves
+        // the gate never false-excludes at the boundary.
+        $census = new LiteralCensus();
+        self::record($census, 'a.php', [self::rawRow(255, 'b', 0)]);
+        self::record($census, 'b.php', [self::rawRow(256, 'b', 1)]);
+        self::assertSame([], $census->families(), 'the 256-byte raw is excluded; a lone 255 survivor is no family');
+
+        $in = new LiteralCensus();
+        self::record($in, 'a.php', [self::rawRow(254, 'b', 0)]);
+        self::record($in, 'b.php', [self::rawRow(255, 'b', 1)]);
+        self::assertCount(1, $in->families(), 'both sides at-or-under the bound take part (band 1, lev 0)');
+    }
+
+    public function testEqualRawLengthsBeyondTheClipStillFold(): void
+    {
+        // Companion (non-vacuity of the exclusion pins): the gate is an
+        // exclusion, not a ban on long literals folding with each other
+        // — differing INSIDE the clip window at equal raw length is the
+        // doc's drifting copy. Mutating membership to "exclude every
+        // clipped entry" reddens this pin.
+        $census = new LiteralCensus();
+        self::record($census, 'a.php', [self::rawRow(150, 'd', 0, tailInside: true)]);
+        self::record($census, 'b.php', [self::rawRow(150, 'd', 1, tailInside: true)]);
+        $families = $census->families();
+        self::assertCount(1, $families);
+        self::assertSame(2, $families[0]['sites']);
+        self::assertCount(2, $families[0]['members'], 'the drift is visible in the witnesses');
+    }
+
+    /**
+     * A miner-faithful string-bucket row for a RAW literal of exactly
+     * $rawLen bytes: identity = 118 fill bytes plus a tail (seeded) that
+     * sits INSIDE the clip window when $tailInside, and past it
+     * otherwise — so the caller controls whether the two witnesses are
+     * byte-identical. Hash and sample follow the miner's real recipe
+     * (sha1 of the raw value; clip = first 119 bytes + the ellipsis).
+     *
+     * @return array{0:string,1:string,2:string,3:string,4:int,5:list<int>,6:int}
+     */
+    private static function rawRow(int $rawLen, string $fill, int $seed, bool $tailInside = false): array
+    {
+        $tail = chr(ord('a') + $seed);
+        $raw  = $tailInside
+            ? str_repeat($fill, 117) . $tail . str_repeat($fill, $rawLen - 118)
+            : str_repeat($fill, $rawLen - 1) . $tail;
+        return ['string', sha1($raw), substr($raw, 0, 119) . "\u{2026}", '', 1, [2], strlen($raw)];
+    }
+
+    public function testMinerCarriesRawLengthBesideTheClip(): void
+    {
+        // The contract leg at the producer: a 200-byte literal emits a
+        // row of exactly WIRE_ROW_ARITY fields whose raw length rides
+        // beside the clipped sample; re-bumping the same key cannot move
+        // it (per-key constant law).
+        $raw  = str_repeat('z', 200);
+        $rows = self::rowsOfMiner("<?php \$v = '" . $raw . "'; \$w = '" . $raw . "';");
+        $row  = null;
+        foreach ($rows as $r) {
+            if ($r[0] === 'string' && $r[1] === sha1($raw)) {
+                $row = $r;
+            }
+        }
+        self::assertNotNull($row, 'the long literal is censused');
+        self::assertCount(LiteralMiner::WIRE_ROW_ARITY, $row);
+        self::assertSame(200, $row[6], 'the wire carries the raw length');
+        self::assertLessThanOrEqual(LiteralMiner::SAMPLE_MAX_BYTES + 2, strlen($row[2]), 'the sample stays clipped');
+        self::assertSame(2, $row[4]);
+    }
+
+    /** @return list<array{0:string,1:string,2:string,3:string,4:int,5:list<int>,6:int}> */
+    private static function rowsOfMiner(string $php): array
+    {
+        $parser = (new \PhpParser\ParserFactory())->createForHostVersion();
+        $ast    = $parser->parse($php);
+        self::assertIsArray($ast);
+        return (new LiteralMiner())->mineFile(array_values($ast));
+    }
+
     // ---- roster-S01 belt (fixes roster-001/-013): the miner clip keeps
     // samples UTF-8-clean and control-free; forged/corrupted wire is
     // refused here with the guard block's own idiom. ----
@@ -219,7 +403,7 @@ final class LiteralCensusTest extends TestCase
         $census = new LiteralCensus();
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('literal sample must be UTF-8-clean and control-free');
-        $census->recordFile('a.php', [['string', sha1('x'), "esc\x1Baped copy", '', 1, [2]]]);
+        $census->recordFile('a.php', [['string', sha1('x'), "esc\x1Baped copy", '', 1, [2], 13]]);
     }
 
     public function testSampleBeltRefusesInvalidUtf8(): void
@@ -227,7 +411,7 @@ final class LiteralCensusTest extends TestCase
         $census = new LiteralCensus();
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('literal sample must be UTF-8-clean and control-free');
-        $census->recordFile('a.php', [['string', sha1('x'), "dangling\xC3", '', 1, [2]]]);
+        $census->recordFile('a.php', [['string', sha1('x'), "dangling\xC3", '', 1, [2], 9]]);
     }
 
     public function testSampleBeltKeepsCleanMultibyteSamples(): void
@@ -236,8 +420,8 @@ final class LiteralCensusTest extends TestCase
         // multibyte sample records and aggregates exactly like ASCII.
         $census = new LiteralCensus();
         $sample = 'café_' . str_repeat('x', 10);
-        $census->recordFile('a.php', [['string', 'h1', $sample, '', 1, [2]]]);
-        $census->recordFile('b.php', [['string', 'h1', $sample, '', 2, [7]]]);
+        $census->recordFile('a.php', [['string', 'h1', $sample, '', 1, [2], strlen($sample)]]);
+        $census->recordFile('b.php', [['string', 'h1', $sample, '', 2, [7], strlen($sample)]]);
         self::assertSame(3, $census->sitesOf('string', 'h1'));
     }
 
@@ -306,7 +490,7 @@ final class LiteralCensusTest extends TestCase
         $this->expectExceptionMessage(
             sprintf('literal row kind %s is not a census bucket in x.php', $kind),
         );
-        $census->recordFile('x.php', [[$kind, sha1($kind . 'ghost'), 'ghost_sample', '', 1, [2]]]);
+        $census->recordFile('x.php', [[$kind, sha1($kind . 'ghost'), 'ghost_sample', '', 1, [2], 12]]);
     }
 
     public function testEmptyKindKeepsTheLegacyRefusalGrammar(): void
@@ -316,7 +500,7 @@ final class LiteralCensusTest extends TestCase
         $census = new LiteralCensus();
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('literal row needs kind/hash/count>=1');
-        $census->recordFile('x.php', [['', 'h', 's', '', 1, [2]]]);
+        $census->recordFile('x.php', [['', 'h', 's', '', 1, [2], 1]]);
     }
 
     public function testUnknownKindLeavesNoBucketStateBehind(): void
@@ -324,7 +508,7 @@ final class LiteralCensusTest extends TestCase
         $census = new LiteralCensus();
         self::record($census, 'a.php', [self::row('string', 'keeper_literal', '', 2, [2])]);
         try {
-            $census->recordFile('b.php', [['ghost', sha1('ghost'), 'ghost', '', 1, [2]]]);
+            $census->recordFile('b.php', [['ghost', sha1('ghost'), 'ghost', '', 1, [2], 5]]);
             self::fail('the boundary must refuse an unlisted kind');
         } catch (\InvalidArgumentException $e) {
             self::assertStringContainsString('not a census bucket', $e->getMessage());
@@ -363,7 +547,7 @@ final class LiteralCensusTest extends TestCase
         // the list it is built from.
         foreach (LiteralCensus::BUCKETS as $i => $bucket) {
             $probe = new LiteralCensus();
-            $probe->recordFile('p.php', [[$bucket, 'h' . $i, 'sample_' . $i, '', 1, [2]]]);
+            $probe->recordFile('p.php', [[$bucket, 'h' . $i, 'sample_' . $i, '', 1, [2], 9]]);
             self::assertSame(1, $probe->bucketTotals()[$bucket]['entries'], "$bucket is a listed bucket");
         }
     }

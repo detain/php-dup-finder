@@ -9,7 +9,11 @@ use Phpdup\Util\ControlText;
  * Cross-file literal/constant census (item 3.3, master side): ingests
  * the per-file pre-aggregated rows from {@see LiteralMiner} (wire
  * shape documented there; a scalar JSON string over the mined-row
- * channel) and answers with the ledger the doc asks for — repeated
+ * channel). The row arity is the wire version: the door below admits
+ * only {@see LiteralMiner::WIRE_ROW_ARITY}-field rows, so a stale
+ * pre-roster-S12 six-field row (no raw length) is refused by the shape
+ * door alone and can never warm-trust across a producer/census version
+ * swap. The census answers with the ledger the doc asks for — repeated
  * strings, order-insensitive array tables, numbers by position,
  * interpolated-SQL skeletons, and class-const/enum-case decl+use
  * tallies — plus the edit-distance FAMILY view over string entries
@@ -75,14 +79,24 @@ final class LiteralCensus
     /** Family pass skipped above this many distinct string entries. */
     public const FAMILY_MAX_DISTINCT = 400;
 
-    /** PHP levenshtein bound (bytes); longer samples take no part. */
+    /**
+     * Upper bound (bytes) for family-pass membership — measured on the
+     * RAW literal length the wire carries (roster-S12, fixes
+     * roster-037). Gating it on the display sample was unreachable:
+     * samples clip at {@see LiteralMiner::SAMPLE_MAX_BYTES}, so the
+     * historic `strlen($sample) > 255` test never fired, two literals
+     * with identical clips folded regardless of their true lengths, and
+     * long-literal exclusion silently never applied. The value rides the
+     * PHP levenshtein bound unchanged; what changed is that it now
+     * excludes what it always claimed to.
+     */
     public const FAMILY_MAX_LEN = 255;
 
     /** Family members listed per family. */
     public const FAMILY_MEMBER_CAP = 10;
 
     /**
-     * @var array<string, array{kind:string,hash:string,sample:string,sites:int}> key => counters
+     * @var array<string, array{kind:string,hash:string,sample:string,rawLen:int,sites:int}> key => counters
      */
     private array $byKey = [];
 
@@ -121,19 +135,38 @@ final class LiteralCensus
     }
 
     /**
-     * @param list<array{0?: mixed, 1?: mixed, 2?: mixed, 3?: mixed, 4?: mixed, 5?: mixed}> $rows
+     * @param list<array{0?: mixed, 1?: mixed, 2?: mixed, 3?: mixed, 4?: mixed, 5?: mixed, 6?: mixed}> $rows
      */
     public function recordFile(string $file, array $rows): void
     {
         foreach ($rows as $entry) {
+            // roster-S12 (fixes roster-037): the wire grew a seventh
+            // positional, the RAW literal length. Row arity is the wire
+            // version, and this door is its guard: a six-field row
+            // predates rawLen, and ingesting one would rebuild the
+            // clip-only (unreachable-gate) family state from bytes the
+            // version can no longer prove complete — refused loudly,
+            // never trusted. Literal rows persist in no on-disk store
+            // (they ride the live worker channel and the in-memory
+            // SequenceIndex pass-through only), so no cache epoch
+            // carries them across versions; this shape door is the one
+            // discriminator on a mixed-version wire.
+            if (is_array($entry) && count($entry) === LiteralMiner::WIRE_ROW_ARITY - 1) {
+                throw new \InvalidArgumentException(sprintf(
+                    'stale pre-roster-S12 literal row (no raw length, wire arity is %d) in %s',
+                    LiteralMiner::WIRE_ROW_ARITY,
+                    $file,
+                ));
+            }
             if (
-                !is_array($entry) || count($entry) !== 6
+                !is_array($entry) || count($entry) !== LiteralMiner::WIRE_ROW_ARITY
                 || !is_string($entry[0]) || !is_string($entry[1]) || !is_string($entry[2])
                 || !is_string($entry[3]) || !is_int($entry[4]) || !is_array($entry[5])
+                || !is_int($entry[6]) || $entry[6] < 0
             ) {
                 throw new \InvalidArgumentException('malformed literal row in ' . $file);
             }
-            [$kind, $hash, $sample, $role, $count, $lines] = $entry;
+            [$kind, $hash, $sample, $role, $count, $lines, $rawLen] = $entry;
             if ($kind === '' || $hash === '' || $count < 1) {
                 throw new \InvalidArgumentException('literal row needs kind/hash/count>=1 in ' . $file);
             }
@@ -174,14 +207,16 @@ final class LiteralCensus
             }
             $key = $kind . "\0" . $hash;
             if (!isset($this->byKey[$key])) {
-                $this->byKey[$key]    = ['kind' => $kind, 'hash' => $hash, 'sample' => $sample, 'sites' => 0];
+                $this->byKey[$key]    = ['kind' => $kind, 'hash' => $hash, 'sample' => $sample, 'rawLen' => $rawLen, 'sites' => 0];
                 $this->rolesByKey[$key] = [];
                 $this->pending[$key]  = null;
-            } elseif ($this->byKey[$key]['sample'] !== $sample) {
-                // Fail Fast: an entry hash is content; content cannot
-                // change between files (fold bug or corrupted payload).
+            } elseif ($this->byKey[$key]['sample'] !== $sample || $this->byKey[$key]['rawLen'] !== $rawLen) {
+                // Fail Fast: an entry hash is content; content (and its
+                // raw byte length — the same content measures the same
+                // length in every file) cannot change between files
+                // (fold bug or corrupted payload).
                 throw new \LogicException(sprintf(
-                    'literal hash %s:%s carried conflicting samples — census determinism broken',
+                    'literal hash %s:%s carried conflicting samples or raw lengths — census determinism broken',
                     $kind,
                     substr($hash, 0, 12),
                 ));
@@ -277,8 +312,15 @@ final class LiteralCensus
      * union-find merges in that order too, families sort by total sites
      * desc then first member asc. Bounded two ways: the pass is SKIPPED
      * (familiesEmpty() === with computed=false) above
-     * {@see FAMILY_MAX_DISTINCT} distinct string entries, and samples
-     * longer than PHP's levenshtein bound take no part.
+     * {@see FAMILY_MAX_DISTINCT} distinct string entries, and entries
+     * whose RAW literal is longer than {@see FAMILY_MAX_LEN} take no
+     * part (roster-S12: the gate rides the wire's raw length, not the
+     * display clip — membership exclusion and the length band below
+     * both measure raw, so two literals that merely share a clipped
+     * prefix cannot fold on invisible length differences). The edit
+     * distance itself runs on the clipped witnesses: the raw content
+     * never rides the wire (disclosed approximation — the clip is the
+     * only shared bytes available).
      *
      * @return list<array{members:list<string>,sites:int,files:int}>
      */
@@ -317,20 +359,27 @@ final class LiteralCensus
 
         $n = count($keys);
         for ($i = 0; $i < $n; $i++) {
-            $va = $this->byKey[$keys[$i]]['sample'];
-            if (strlen($va) > self::FAMILY_MAX_LEN) {
-                continue;
+            $va    = $this->byKey[$keys[$i]]['sample'];
+            $rawA  = $this->byKey[$keys[$i]]['rawLen'];
+            if ($rawA > self::FAMILY_MAX_LEN) {
+                continue; // raw literal beyond the bound: excluded (roster-S12)
             }
             for ($j = $i + 1; $j < $n; $j++) {
-                $vb = $this->byKey[$keys[$j]]['sample'];
-                if (strlen($vb) > self::FAMILY_MAX_LEN) {
-                    continue;
+                $vb    = $this->byKey[$keys[$j]]['sample'];
+                $rawB  = $this->byKey[$keys[$j]]['rawLen'];
+                if ($rawB > self::FAMILY_MAX_LEN) {
+                    continue; // the pair's other half is beyond the bound
                 }
-                $maxLen = max(strlen($va), strlen($vb));
-                $minLen = min(strlen($va), strlen($vb));
+                // The band measures the RAW lengths (roster-S12): two
+                // literals sharing a clip can still differ wildly, and
+                // sample-based banding was blind to exactly that.
+                $maxLen = max($rawA, $rawB);
+                $minLen = min($rawA, $rawB);
                 if ($maxLen - $minLen > max(2, (int) ceil(0.2 * $maxLen))) {
                     continue; // outside the length band: can't be close
                 }
+                // Distance rides the clipped witnesses: the closest the
+                // wire lets us read (see the law note above).
                 $distance = levenshtein($va, $vb);
                 if ($distance <= max(2, (int) floor(0.2 * $minLen))) {
                     $union($keys[$i], $keys[$j]);

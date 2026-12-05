@@ -66,7 +66,7 @@ final class SequenceIndexCallLiteralTest extends TestCase
             'firstLine' => 2, 'lastLine' => 3,
         ]]));
         $index->recordLiteralFile('a.php', json_encode([
-            ['string', sha1('str'), 'a_repeated_string', '', 2, [4, 8]],
+            ['string', sha1('str'), 'a_repeated_string', '', 2, [4, 8], 17],
         ]));
 
         $calls = $index->callCensus();

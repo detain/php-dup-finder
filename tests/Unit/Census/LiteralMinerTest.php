@@ -11,12 +11,15 @@ use Phpdup\Census\LiteralMiner;
  * Item 3.3 substrate (MINE-E): the whole-file literal census walk. The
  * miner reads the RAW parsed tree (normalization canonicalizes literals
  * away — the census must see the values), one stack-disciplined walk per
- * file, pre-aggregating rows [kind, hash, sample, role, count, lines]
- * keyed kind\0hash\0role (key-ascending, cap MAX_ROWS_PER_FILE).
+ * file, pre-aggregating rows [kind, hash, sample, role, count, lines,
+ * rawLen] keyed kind\0hash\0role (key-ascending, cap
+ * MAX_ROWS_PER_FILE). The raw length beside the clipped sample is the
+ * roster-S12 wire growth (fixes roster-037): it rides as a per-key
+ * constant because the group hash covers the full identity.
  */
 final class LiteralMinerTest extends TestCase
 {
-    /** @return list<array{0:string,1:string,2:string,3:string,4:int,5:list<int>}> */
+    /** @return list<array{0:string,1:string,2:string,3:string,4:int,5:list<int>,6:int}> */
     private static function rowsOf(string $php): array
     {
         $parser = (new ParserFactory())->createForHostVersion();
@@ -25,7 +28,7 @@ final class LiteralMinerTest extends TestCase
         return (new LiteralMiner())->mineFile(array_values($ast));
     }
 
-    /** @return array{0:string,1:string,2:string,3:string,4:int,5:list<int>}|null */
+    /** @return array{0:string,1:string,2:string,3:string,4:int,5:list<int>,6:int}|null */
     private static function find(array $rows, string $kind, string $sampleContains): ?array
     {
         foreach ($rows as $row) {
@@ -63,6 +66,8 @@ final class LiteralMinerTest extends TestCase
         self::assertNotNull($hit);
         self::assertSame(5, $hit[4], 'identical copies pre-aggregate per file');
         self::assertSame([2, 3, 4, 5], $hit[5], 'sample lines cap at ROW_CAP, first-seen order');
+        self::assertSame(strlen('https://cdn.example.com/x.js'), $hit[6],
+            'roster-S12: the raw length rides beside an un-clipped sample, equal to it');
     }
 
     public function testNumberBucketPositionalGrouping(): void
@@ -206,7 +211,7 @@ final class LiteralMinerTest extends TestCase
             PHP);
         $hash  = sha1("NAME\1STATUS_MAP");
         $byRole = [];
-        foreach ($rows as [$k, $h, $s, $r, $c, $l]) {
+        foreach ($rows as [$k, $h, $s, $r, $c, $l, $raw]) {
             if ($k === 'const' && $h === $hash) {
                 $byRole[$r] = [$s, $c];
             }
@@ -224,7 +229,7 @@ final class LiteralMinerTest extends TestCase
             PHP);
         $hash  = sha1("NAME\1PENDING");
         $found = [];
-        foreach ($rows as [$k, $h, $s, $r, $c, $l]) {
+        foreach ($rows as [$k, $h, $s, $r, $c, $l, $raw]) {
             if ($k === 'const' && $h === $hash) {
                 $found[$r] = $c;
             }
@@ -264,10 +269,12 @@ final class LiteralMinerTest extends TestCase
         // encode threw and the catch-all discarded the WHOLE file.
         $raw  = str_repeat('a', 118) . "\xC3\xA9" . str_repeat('x', 10);
         $rows = self::rowsOf("<?php \$v = '" . $raw . "';");
-        $sample = null;
+        $sample   = null;
+        $wireLen  = null;
         foreach ($rows as $row) {
             if ($row[0] === 'string' && $row[1] === sha1($raw)) {
-                $sample = $row[2];
+                $sample  = $row[2];
+                $wireLen = $row[6];
             }
         }
         self::assertNotNull($sample, 'the straddling literal is still censused');
@@ -276,6 +283,8 @@ final class LiteralMinerTest extends TestCase
         self::assertTrue(mb_check_encoding($sample, 'UTF-8'), 'the sample is JSON-encodable');
         self::assertLessThanOrEqual(LiteralMiner::SAMPLE_MAX_BYTES + 2, strlen($sample),
             'cap arithmetic incl. the 3-byte ellipsis unchanged (budget was 119 + 3)');
+        self::assertSame(strlen($raw), $wireLen,
+            'roster-S12: the straddling literal rides the wire with its true raw length beside the clip');
         json_encode($rows, JSON_THROW_ON_ERROR); // the encode leg that used to throw
     }
 

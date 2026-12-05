@@ -64,12 +64,21 @@ use Phpdup\Util\TextTruncator;
  *
  * Wire (scalar-only, SOCKETPAIR law): a list of per-file pre-
  * aggregated rows
- *   [kind, hash, sample, role, count, lines<=ROW_CAP]
+ *   [kind, hash, sample, role, count, lines<=ROW_CAP, rawLen]
  * where `hash` is the bucket-local group key (sha1 over the bucket
  * identity) and `role` is only non-empty for the 'const' bucket — the
  * accumulator keys include the role, so one file's STATUS_MAP emits a
  * ('const', NAME-hash, 'decl') row and a ('const', NAME-hash, 'use')
  * row; the master census merges roles across files.
+ * `rawLen` (roster-S12, fixes roster-037) is the byte length of the
+ * RAW identity text the clipped sample was cut from. It is a per-key
+ * constant: every bucket's hash covers the full identity (the SQL
+ * skeleton arm derives its 'VERB table' text from its own hash inputs),
+ * so any row re-bumping the same (kind, hash, role) carries the same
+ * length. The sample stays display-clipped at SAMPLE_MAX_BYTES — the
+ * census gates family membership and the length band on rawLen, which
+ * a clipped sample could never carry (255-byte floor above a 123-byte
+ * ceiling was the historic dead-gate bug).
  * Per-file row count caps at MAX_ROWS_PER_FILE (combined key-asc,
  * tail dropped, disclosed). Every sample leaves clip() UTF-8-clean and
  * control-free (roster-S01): the wire is JSON-safe by construction, not
@@ -93,14 +102,25 @@ final class LiteralMiner
     public const SAMPLE_MAX_BYTES = 120;
 
     /**
+     * Positional field count of one wire row (roster-S12): the arity IS
+     * the wire version — the census door refuses every row that does not
+     * carry it, so a stale pre-roster-S12 six-field row (no raw length)
+     * can never be trusted after a mid-run worker/census swap. Spelled
+     * exactly once, here in the miner (the MAX_WIRE_LINES derivation
+     * idiom from roster-S11): the census consumes this constant, never a
+     * second copy.
+     */
+    public const WIRE_ROW_ARITY = 7;
+
+    /**
      * Mine one file from its already-parsed raw statements.
      *
      * @param list<Node\Stmt> $stmts
-     * @return list<array{0: string, 1: string, 2: string, 3: string, 4: int, 5: list<int>}>
+     * @return list<array{0: string, 1: string, 2: string, 3: string, 4: int, 5: list<int>, 6: int}>
      */
     public function mineFile(array $stmts): array
     {
-        /** @var array<string, array{kind:string,hash:string,sample:string,role:string,count:int,lines:list<int>}> $acc */
+        /** @var array<string, array{kind:string,hash:string,sample:string,rawLen:int,role:string,count:int,lines:list<int>}> $acc */
         $acc = [];
         $this->walk($stmts, $acc);
         if ($acc === []) {
@@ -111,7 +131,7 @@ final class LiteralMiner
         $rows  = [];
         foreach (array_slice($order, 0, self::MAX_ROWS_PER_FILE) as $key) {
             $e      = $acc[$key];
-            $rows[] = [$e['kind'], $e['hash'], $e['sample'], $e['role'], $e['count'], $e['lines']];
+            $rows[] = [$e['kind'], $e['hash'], $e['sample'], $e['role'], $e['count'], $e['lines'], $e['rawLen']];
         }
         return $rows;
     }
@@ -124,7 +144,7 @@ final class LiteralMiner
      * context is carried — the reading class lives in the row locations.
      *
      * @param list<Node> $nodes
-     * @param array<string, array{kind:string,hash:string,sample:string,role:string,count:int,lines:list<int>}> $acc
+     * @param array<string, array{kind:string,hash:string,sample:string,rawLen:int,role:string,count:int,lines:list<int>}> $acc
      */
     private function walk(array $nodes, array &$acc): void
     {
@@ -153,7 +173,7 @@ final class LiteralMiner
     }
 
     /**
-     * @param array<string, array{kind:string,hash:string,sample:string,role:string,count:int,lines:list<int>}> $acc
+     * @param array<string, array{kind:string,hash:string,sample:string,rawLen:int,role:string,count:int,lines:list<int>}> $acc
      */
     private function observe(Node $node, ?Node $parent, array &$acc): void
     {
@@ -176,13 +196,13 @@ final class LiteralMiner
             } else {
                 $hash = 'skeleton' . "\1" . $skeleton;
             }
-            $this->bump($acc, 'skeleton', sha1($hash), self::clip($skeleton), '', $line);
+            $this->bump($acc, 'skeleton', sha1($hash), $skeleton, '', $line);
             return;
         }
 
         if ($node instanceof Node\Scalar\String_) {
             if (strlen($node->value) >= self::STRING_MIN_LEN) {
-                $this->bump($acc, 'string', sha1($node->value), self::clip($node->value), '', $line);
+                $this->bump($acc, 'string', sha1($node->value), $node->value, '', $line);
             }
             return;
         }
@@ -218,7 +238,7 @@ final class LiteralMiner
                 $sigs[] = self::arrayEntrySig($item);
             }
             sort($sigs); // ORDER-INSENSITIVE by construction (bullet 2)
-            $this->bump($acc, 'array', sha1(implode("\1", $sigs)), self::clip(implode(', ', array_slice($sigs, 0, 4))), '', $line);
+            $this->bump($acc, 'array', sha1(implode("\1", $sigs)), implode(', ', array_slice($sigs, 0, 4)), '', $line);
             return;
         }
 
@@ -227,13 +247,13 @@ final class LiteralMiner
                 // The group is the NAME (cross-class copies are the
                 // story); the sample states exactly that content — the
                 // writing class is readable from the row's locations.
-                $this->bump($acc, 'const', sha1('NAME' . "\1" . $const->name->toString()), self::clip($const->name->toString()), 'decl', $line);
+                $this->bump($acc, 'const', sha1('NAME' . "\1" . $const->name->toString()), $const->name->toString(), 'decl', $line);
             }
             return;
         }
 
         if ($node instanceof Node\Stmt\EnumCase) {
-            $this->bump($acc, 'const', sha1('NAME' . "\1" . $node->name->toString()), self::clip($node->name->toString()), 'enum_case', $line);
+            $this->bump($acc, 'const', sha1('NAME' . "\1" . $node->name->toString()), $node->name->toString(), 'enum_case', $line);
             return;
         }
 
@@ -255,7 +275,7 @@ final class LiteralMiner
             if (strtolower($node->name->toString()) !== 'class') {
                 // Group key = NAME alone (cross-class copies are the point);
                 // the sample states the same content as the key promises.
-                $this->bump($acc, 'const', sha1('NAME' . "\1" . $node->name->toString()), self::clip($node->name->toString()), 'use', $line);
+                $this->bump($acc, 'const', sha1('NAME' . "\1" . $node->name->toString()), $node->name->toString(), 'use', $line);
             }
             return;
         }
@@ -266,13 +286,26 @@ final class LiteralMiner
      * constant and fetches it contributes two bounded rows under one
      * group hash, and the master keeps the roles apart.
      *
-     * @param array<string, array{kind:string,hash:string,sample:string,role:string,count:int,lines:list<int>}> $acc
+     * The bucket's RAW identity text enters here and is clipped ONCE
+     * into the display sample (roster-S01 venue preserved); the raw
+     * byte length rides beside it (roster-S12) because the clip is lossy
+     * by design and the census family gates need the pre-clip measure.
+     *
+     * @param array<string, array{kind:string,hash:string,sample:string,rawLen:int,role:string,count:int,lines:list<int>}> $acc
      */
-    private function bump(array &$acc, string $kind, string $hash, string $sample, string $role, int $line): void
+    private function bump(array &$acc, string $kind, string $hash, string $identity, string $role, int $line): void
     {
         $key = $kind . "\0" . $hash . "\0" . $role;
         if (!isset($acc[$key])) {
-            $acc[$key] = ['kind' => $kind, 'hash' => $hash, 'sample' => $sample, 'role' => $role, 'count' => 0, 'lines' => []];
+            $acc[$key] = [
+                'kind'    => $kind,
+                'hash'    => $hash,
+                'sample'  => self::clip($identity),
+                'rawLen'  => strlen($identity),
+                'role'    => $role,
+                'count'   => 0,
+                'lines'   => [],
+            ];
         }
         $acc[$key]['count']++;
         if (count($acc[$key]['lines']) < self::ROW_CAP) {

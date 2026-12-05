@@ -44,7 +44,7 @@ final class JsonReporterCallLiteralTest extends TestCase
         foreach ($perFile as $file => $rows) {
             $payload = array_map(static fn (array $r): array => [
                 $r['kind'], sha1($r['kind'] . "\1" . $r['value']), $r['value'], '', $r['count'] ?? 1,
-                $r['lines'] ?? [3],
+                $r['lines'] ?? [3], strlen($r['value']),
             ], $rows);
             $census->recordFileJson($file, json_encode($payload));
         }
