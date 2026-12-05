@@ -5,6 +5,7 @@ namespace Phpdup\Reporting;
 
 use Phpdup\Clustering\Cluster;
 use Phpdup\Cli\Config;
+use Phpdup\Git\ClusterHistory;
 use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\HoleCoverage;
 use Phpdup\Refactor\PlacementAdvisor;
@@ -156,7 +157,7 @@ final class CliReporter
         }
 
         for ($i = 0; $i < $shown; $i++) {
-            $this->renderCluster($i + 1, $clusters[$i], $report->config, $advisor, $theme, $width, $decorated, $out);
+            $this->renderCluster($i + 1, $clusters[$i], $report->config, $advisor, $theme, $width, $decorated, $out, $report->clusterHistory);
         }
 
         $this->renderTrailer($report, $clusterCount, $duplicated, $totalImpact, $theme, $out);
@@ -460,7 +461,7 @@ final class CliReporter
             ->render());
     }
 
-    private function renderCluster(int $num, Cluster $c, Config $config, PlacementAdvisor $advisor, Theme $theme, int $width, bool $decorated, OutputInterface $out): void
+    private function renderCluster(int $num, Cluster $c, Config $config, PlacementAdvisor $advisor, Theme $theme, int $width, bool $decorated, OutputInterface $out, ?ClusterHistory $history = null): void
     {
         $out->writeln('');
         $headLabel = sprintf(
@@ -482,6 +483,27 @@ final class CliReporter
             );
         }
         $out->writeln($memberTable->render());
+
+        // once-S190: ownership visibility — only ever present on runs
+        // armed with `--history` (the sidecar is null otherwise), and it
+        // rides the same scrub law as the member table: git metadata is
+        // bytes from the scanned repository, so forging control characters
+        // never reach the terminal raw. The wording states exactly what
+        // the data is — the last COMMIT's author for the member's span —
+        // never a provenance claim.
+        $ownership = $history->ownership[$c->id] ?? [];
+        if ($ownership !== []) {
+            $cap = 'ownership — last committed author per member (git blame)';
+            $out->writeln('');
+            $out->writeln('  ' . ($decorated ? $theme->muted->render($cap) : $cap));
+            foreach ($ownership as $own) {
+                $detail = $own['author'] === null
+                    ? 'no committed authorship yet'
+                    : self::scrub($own['author']) . ($own['date'] === null ? '' : ' — ' . $own['date']);
+                $line = self::scrub($own['file']) . '  ' . $detail;
+                $out->writeln('    ' . ($decorated ? $theme->muted->render($line) : $line));
+            }
+        }
 
         if ($c->signature !== null) {
             $out->writeln('');

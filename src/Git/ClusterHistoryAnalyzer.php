@@ -78,7 +78,7 @@ final class ClusterHistoryAnalyzer
     /** @var array<string, string> root -> HEAD sha */
     private array $headByRoot = [];
 
-    /** @var array<string, array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool}> cluster id -> facts */
+    /** @var array<string, array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null, author: string|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool}> cluster id -> facts */
     private array $clusterFacts = [];
 
     /** r1-C1 latch: correlate() ran at all (even over zero candidates). */
@@ -127,11 +127,34 @@ final class ClusterHistoryAnalyzer
             $rows    = array_slice($rows, 0, self::MAX_ROWS);
         }
 
+        // once-S190 (fork A): the ownership sidecar for human surfaces.
+        // Built ONLY over the kept rows (same MAX_ROWS law as $rows) and
+        // keyed by the cluster id the row already carries. Rows with no
+        // member detail (unmeasurable buckets) contribute nothing — the
+        // renderers answer by omitting the section, which is honest.
+        $ownership = [];
+        foreach ($rows as $row) {
+            $facts = $this->clusterFacts[$row['cluster']] ?? null;
+            if ($facts === null || $facts['members'] === []) {
+                continue;
+            }
+            $perFile = [];
+            foreach ($facts['members'] as $member) {
+                $perFile[] = [
+                    'file'   => $member['file'],
+                    'author' => $member['author'],
+                    'date'   => $member['last'] === null ? null : $this->formatDate($member['last']['time']),
+                ];
+            }
+            $ownership[$row['cluster']] = $perFile;
+        }
+
         return new ClusterHistory(
             rows:         $rows,
             windowMonths: $this->windowMonths,
             omitted:      $omitted,
             notes:        $this->notes(),
+            ownership:    $ownership,
         );
     }
 
@@ -266,7 +289,7 @@ final class ClusterHistoryAnalyzer
     // ------------------------------------------------------------------
 
     /**
-     * @return array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool}
+     * @return array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null, author: string|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool}
      */
     private function analyzeCluster(Cluster $cluster): array
     {
@@ -325,10 +348,21 @@ final class ClusterHistoryAnalyzer
                     }
                 }
             }
+            // once-S190: capture the last-commit author from metadata the
+            // BlameIndex already parsed (the commit() accessor existed
+            // with zero consumers — this is the leg that made the fetched
+            // bytes visible). Facts-internal only: buildRow keeps it OUT
+            // of the payload rows; correlate() hands it to the human
+            // surfaces via the ClusterHistory->ownership sidecar.
+            $author = null;
+            if ($blame !== null && $last !== null) {
+                $author = $blame->commit($last['sha'])['author'] ?? null;
+            }
             $members[] = [
-                'file' => $rel,
-                'last' => $last,
-                'lone' => $this->loneCommit($log, $rel, $aliasByRel, $shas),
+                'file'   => $rel,
+                'last'   => $last,
+                'lone'   => $this->loneCommit($log, $rel, $aliasByRel, $shas),
+                'author' => $author,
             ];
             $memberTimes[] = $last['time'] ?? null;
         }
@@ -357,7 +391,7 @@ final class ClusterHistoryAnalyzer
      * without the log leg, which is exactly right: the fix word lives in
      * commit subjects, lone-ness in file sets.
      *
-     * @param array{members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: mixed}>, activity: bool} $facts
+     * @param array{members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: mixed, author: string|null}>, activity: bool} $facts
      * @param list<int|null> $memberTimes
      * @return array{verdict: string, reason: string|null}
      */
@@ -402,7 +436,7 @@ final class ClusterHistoryAnalyzer
     }
 
     /**
-     * @return array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool}
+     * @return array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null, author: string|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool}
      */
     private function unmeasurable(string $reason): array
     {
@@ -705,7 +739,7 @@ final class ClusterHistoryAnalyzer
     }
 
     /**
-     * @param array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool} $facts
+     * @param array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null, author: string|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool} $facts
      * @return array{cluster: string, verdict: string, reason: string|null, members: list<array{file: string, last_sha: string|null, last_date: string|null, lone: array{sha: string, date: string, subject: string, fix: bool}|null}>, co_change: list<array{a: string, b: string, times: int}>}
      */
     private function buildRow(Cluster $cluster, array $facts): array
@@ -714,6 +748,12 @@ final class ClusterHistoryAnalyzer
         foreach ($facts['members'] as $member) {
             $lone = is_array($member['lone']) ? $member['lone'] : null;
             $last = is_array($member['last']) ? $member['last'] : null;
+            // NOTE (once-S190): $member['author'] is deliberately NOT
+            // picked here — the emitted member shape is the frozen
+            // JsonSchemaSpec::historyRowTypeName contract (author in rows
+            // would widen what is EMITTED = schema version event). The
+            // authorship rides the ClusterHistory->ownership sidecar
+            // instead, for human-facing renderers only.
             $members[] = [
                 'file'      => $member['file'],
                 'last_sha'  => $last === null ? null : substr($last['sha'], 0, self::SHA_ABBREV),
@@ -791,7 +831,7 @@ final class ClusterHistoryAnalyzer
     }
 
     /**
-     * @param array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool} $facts
+     * @param array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null, author: string|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool} $facts
      * @return array{file: string, lone: array{sha: string, time: int, subject: string, fix: bool}}|null
      */
     private function fixLoneOf(array $facts): ?array
@@ -810,7 +850,7 @@ final class ClusterHistoryAnalyzer
     }
 
     /**
-     * @param array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool} $facts
+     * @param array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null, author: string|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool} $facts
      * @return array{file: string, lone: array{sha: string, time: int, subject: string, fix: bool}}|null
      */
     private function anyLoneOf(array $facts): ?array

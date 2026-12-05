@@ -650,6 +650,17 @@ final class HtmlReporter
 </div>
 </section>
 
+<?php if ($report->clusterHistory !== null && ($report->clusterHistory->ownership[$c->id] ?? []) !== []): ?>
+<section><h2>Ownership</h2>
+<p class="meta">Last committed author per member file, as recorded by the containing repository (git blame) — commit attribution, not provenance.</p>
+<ul class="ownership">
+<?php foreach ($report->clusterHistory->ownership[$c->id] as $own): ?>
+  <li><code><?= self::esc($own['file']) ?></code> — <?php if ($own['author'] === null): ?><em>no committed authorship yet</em><?php else: ?><?= self::esc($own['author']) ?><?php if ($own['date'] !== null): ?> <span class="meta">(<?= self::esc($own['date']) ?>)</span><?php endif; ?><?php endif; ?></li>
+<?php endforeach; ?>
+</ul>
+</section>
+<?php endif; ?>
+
 <?php if (count($c->members) >= 2): ?>
 <?php $d0 = $sources[0] ?? null; $d1 = $sources[1] ?? null; ?>
 <section><h2>Diff: member 1 vs member 2</h2>
