@@ -572,6 +572,83 @@ final class BlameIndex
     }
 
     /**
+     * Does this index COMPLETELY answer every requested window? True iff
+     * every line of every window sits inside a run, and every run
+     * intersecting a window carries either git's null sha (an uncommitted
+     * line is a complete answer) or a sha that resolves in the commit map.
+     *
+     * roster-S41: this is the timeout-salvage proof gate. A 124 capture is
+     * only usable when nothing is missing — and what makes the question
+     * decidable is the proven-length seal in parse() (roster-S38): stored
+     * counts are headers-backed, so a stream truncated mid-run narrates
+     * fewer lines than its windows need and this walk finds the gap
+     * instead of laundering a stale slice. Gaps between the arms' windows
+     * are NOT missing: the scoped capture never promised those lines.
+     *
+     * @param list<array{start: int, end: int}> $windows
+     */
+    public function coversWindows(array $windows): bool
+    {
+        if ($windows === []) {
+            return false; // nothing was asked, so nothing was answered
+        }
+        /** @var list<array{start: int, end: int}> $ordered */
+        $ordered = [];
+        foreach ($windows as $window) {
+            if (
+                !is_array($window) || !isset($window['start'], $window['end'])
+                || !is_int($window['start']) || !is_int($window['end'])
+                || $window['start'] < 1 || $window['start'] > $window['end']
+            ) {
+                return false;
+            }
+            $ordered[] = ['start' => $window['start'], 'end' => $window['end']];
+        }
+        usort($ordered, static fn (array $a, array $b): int => $a['start'] <=> $b['start']);
+
+        $runs = $this->runs;
+        usort($runs, static function (array $a, array $b): int {
+            $sa = isset($a['start']) && is_int($a['start']) ? $a['start'] : PHP_INT_MAX;
+            $sb = isset($b['start']) && is_int($b['start']) ? $b['start'] : PHP_INT_MAX;
+            return $sa <=> $sb;
+        });
+
+        foreach ($ordered as $window) {
+            $pos  = $window['start'];
+            $stop = $window['end'];
+            foreach ($runs as $run) {
+                if (
+                    !is_array($run) || !isset($run['start'], $run['count'])
+                    || !is_int($run['start']) || !is_int($run['count']) || $run['count'] < 1
+                ) {
+                    return false; // a malformed run proves nothing
+                }
+                $end = $run['start'] + $run['count'] - 1;
+                if ($end < $pos && $run['start'] <= $stop) {
+                    continue; // fully behind the uncovered frontier
+                }
+                if ($run['start'] > $stop) {
+                    break; // sorted starts: the window is behind us
+                }
+                if (!array_key_exists('sha', $run)) {
+                    return false; // a run with no sha field proves nothing
+                }
+                $sha = $run['sha'];
+                if ($sha !== null && !(is_string($sha) && isset($this->commits[$sha]))) {
+                    return false; // dangling reference inside the window
+                }
+                if ($run['start'] <= $pos) {
+                    $pos = max($pos, $end + 1);
+                }
+            }
+            if ($pos <= $stop) {
+                return false; // an unnarrated line: the capture is incomplete
+            }
+        }
+        return true;
+    }
+
+    /**
      * Commit metadata, or null for an unknown sha.
      *
      * @return array{author: string, time: int, msg: string}|null

@@ -113,6 +113,18 @@ final class ClusterHistoryAnalyzer
     /** r1-C1 latch: correlate() ran at all (even over zero candidates). */
     private bool $correlated = false;
 
+    /**
+     * roster-S41: does this git accept several `-L` windows in one blame?
+     * null = not yet observed; the version floor pre-answers false for old
+     * gits, and the first run whose multi-range argv is IMMEDIATELY refused
+     * (empty stdout, real error code) latches false for the rest of the
+     * instance. Set true only after a multi-window capture succeeds.
+     */
+    private ?bool $blameMultiRange = null;
+
+    /** roster-S41: `git --version` stdout, captured by probeGit(). */
+    private string $gitVersionOut = '';
+
     public function __construct(Config $config)
     {
         $this->cache         = new HistoryCache($config->cacheDir);
@@ -376,6 +388,15 @@ final class ClusterHistoryAnalyzer
         if (count($spansByFile) < 2) {
             return $this->unmeasurable('unresolvable_files');
         }
+        // roster-S41: the blame scope is the merged envelope of a file's
+        // member spans (overlaps AND adjacent spans fuse into one arm);
+        // every consulted line answer — lastTouch, commitsInRange, the
+        // loneCommit shas — rides inside these arms, never outside them.
+        /** @var array<string, list<array{start: int, end: int}>> $armsByFile */
+        $armsByFile = [];
+        foreach ($spansByFile as $abs => $spans) {
+            $armsByFile[$abs] = self::mergeSpans($spans);
+        }
 
         /** @var array<string, string> $relByFile */
         $relByFile   = [];
@@ -391,7 +412,7 @@ final class ClusterHistoryAnalyzer
                 return $this->unmeasurable('cross_repository_cluster');
             }
             $root = $repo['root'];
-            $blame = $this->blameFor($abs);
+            $blame = $this->blameFor($abs, $armsByFile[$abs]);
             if ($blame === null) {
                 return $this->unmeasurable($this->issueBuckets[$abs] ?? 'history_unparseable');
             }
@@ -415,7 +436,7 @@ final class ClusterHistoryAnalyzer
         /** @var list<int|null> $memberTimes */
         $memberTimes = [];
         foreach ($spansByFile as $abs => $spans) {
-            $blame = $this->blameFor($abs);
+            $blame = $this->blameFor($abs, $armsByFile[$abs]);
             $rel   = $relByFile[$abs];
             $last  = null;
             $shas  = [];
@@ -540,7 +561,7 @@ final class ClusterHistoryAnalyzer
         if ($this->gitAvailable !== null) {
             return;
         }
-        [, , $code] = GitCli::run(['git', '--version']);
+        [$this->gitVersionOut, , $code] = GitCli::run(['git', '--version']);
         $this->gitAvailable = $code === 0;
     }
 
@@ -586,8 +607,21 @@ final class ClusterHistoryAnalyzer
      * failure this method must not launder into a cacheable verdict) the
      * cache is bypassed in BOTH directions: git answers fresh and nothing
      * unverifiable is ever stored.
+     *
+     * roster-S41 (fixes roster-010): the capture is SCOPED to the file's
+     * member arms — one `-L` per arm when this git accepts several, else
+     * the single envelope window — and the cache key grows the sha256 of
+     * that window spelling as its third leg, so a run map only ever
+     * replays for the exact envelope it was captured under. Rename
+     * aliases stay answerable under scoping: porcelain prints a commit's
+     * metadata block at its FIRST occurrence, and the consulted shas'
+     * first occurrences ride inside their own windows (the
+     * `previous`/`filename` header-riding law, pinned by
+     * ClusterHistoryScopedBlameTest against a real git mv).
+     *
+     * @param list<array{start: int, end: int}> $arms merged member spans
      */
-    private function blameFor(string $absFile): ?BlameIndex
+    private function blameFor(string $absFile, array $arms): ?BlameIndex
     {
         if (array_key_exists($absFile, $this->blameByFile)) {
             return $this->blameByFile[$absFile];
@@ -606,38 +640,249 @@ final class ClusterHistoryAnalyzer
                 $this->blameByFile[$absFile]  = null;
                 return null;
             }
-            $key     = $this->cache->blameKey($repo['head'], $absFile);
             $content = self::worktreeHash($absFile);
-            $cached  = $content === null ? null : $this->cache->loadBlame($key, $repo['head'], $rel, $content);
-            if ($cached !== null) {
-                $result = $cached;
-            } else {
-                [$stdout, , $code] = GitCli::run([
-                    'git', '-C', $repo['root'], 'blame', '--porcelain', '--', $rel,
-                ]);
-                if ($code === 0) {
-                    $parsed = BlameIndex::parse($stdout);
-                    if ($parsed !== null) {
-                        $result = $parsed;
-                        if ($content !== null) {
-                            // roster-S38: the run map is stored compactly;
-                            // the in-process memo below holds the same
-                            // compact index (the plan's :67/:496 cites are
-                            // stale — blameByFile is the :77/:584 memo).
-                            $this->cache->storeBlame($key, $repo['head'], $rel, $content, $parsed->runs, $parsed->commits, $parsed->previousPaths);
-                        }
-                    } else {
-                        $this->issueBuckets[$absFile] = 'history_unparseable';
-                    }
-                } elseif ($code === GitCli::CODE_TIMEOUT) {
-                    $this->issueBuckets[$absFile] = 'git_timeout';
-                } else {
-                    $this->issueBuckets[$absFile] = 'untracked_files';
+            $windows = $this->blameWindows($arms);
+            $key     = $this->cache->blameKey($repo['head'], $absFile, self::scopeDigest($windows));
+            if ($content !== null) {
+                $cached = $this->cache->loadBlame($key, $repo['head'], $rel, $content);
+                if ($cached !== null) {
+                    // Warm leg, roster-S41's whole point: the scoped run
+                    // map replays and the O(file) blame walk is never
+                    // re-paid — no spawn at all on this path.
+                    $this->blameByFile[$absFile] = $cached;
+                    return $cached;
                 }
+            }
+            [$stdout, $code] = $this->runScopedBlame($repo['root'], $rel, $windows);
+            if (count($windows) > 1 && $this->isImmediateRejection($stdout, $code)) {
+                // This git refuses more than one -L despite the version
+                // floor's promise: latch to envelope-only and re-ask the
+                // whole window in one range, under the envelope's own
+                // key (which may itself already be warm). Nothing was
+                // consumed of the rejected stream, so the retry is just
+                // the cheap leg.
+                $this->blameMultiRange = false;
+                $windows               = [self::envelope($arms)];
+                $key = $this->cache->blameKey($repo['head'], $absFile, self::scopeDigest($windows));
+                if ($content !== null) {
+                    $cached = $this->cache->loadBlame($key, $repo['head'], $rel, $content);
+                    if ($cached !== null) {
+                        $this->blameByFile[$absFile] = $cached;
+                        return $cached;
+                    }
+                }
+                [$stdout, $code] = $this->runScopedBlame($repo['root'], $rel, $windows);
+            }
+            if ($code === 0) {
+                $parsed = BlameIndex::parse($stdout);
+                if ($parsed !== null) {
+                    $result = $parsed;
+                    if (count($windows) > 1) {
+                        $this->blameMultiRange = true;
+                    }
+                    if ($content !== null) {
+                        // roster-S38: the run map is stored compactly;
+                        // the in-process memo below holds the same
+                        // compact index (the plan's :67/:496 cites are
+                        // stale — blameByFile is the memo). roster-S41:
+                        // stored under the scoped key — the payload's
+                        // runs answer for exactly these windows.
+                        $this->cache->storeBlame($key, $repo['head'], $rel, $content, $parsed->runs, $parsed->commits, $parsed->previousPaths);
+                    }
+                } else {
+                    $this->issueBuckets[$absFile] = 'history_unparseable';
+                }
+            } elseif ($code === GitCli::CODE_TIMEOUT) {
+                // roster-S41 salvage, the LOUD decision: the scoped ask
+                // covers 20-150x less walk than the whole file, so a 124
+                // here mostly means a stream cut AFTER its windows were
+                // fully narrated. roster-S26 (6682664) welded GitCli to
+                // hand back that partial stdout and never reclassify;
+                // coversWindows() decides whether the slice is the whole
+                // answer. A salvaged index is memoed but NEVER stored:
+                // the disk door's job is certifying complete captures,
+                // and an entry that rode a timeout would assert a
+                // lineage it does not have.
+                $salvaged = self::salvageScopedBlame($stdout, $windows);
+                if ($salvaged !== null) {
+                    $result = $salvaged;
+                } else {
+                    $this->issueBuckets[$absFile] = 'git_timeout';
+                }
+            } else {
+                $this->issueBuckets[$absFile] = 'untracked_files';
             }
         }
         $this->blameByFile[$absFile] = $result;
         return $result;
+    }
+
+    /**
+     * Merge member spans into blame arms: overlapping AND adjacent spans
+     * (end + 1 == next start) fuse, so the window list is ascending,
+     * disjoint, and stable — the same member set always spells the same
+     * envelope digest.
+     *
+     * @param list<array{start: int, end: int}> $spans
+     *
+     * @return list<array{start: int, end: int}>
+     */
+    private static function mergeSpans(array $spans): array
+    {
+        usort($spans, static function (array $a, array $b): int {
+            if ($a['start'] !== $b['start']) {
+                return $a['start'] < $b['start'] ? -1 : 1;
+            }
+            if ($a['end'] !== $b['end']) {
+                return $a['end'] < $b['end'] ? -1 : 1;
+            }
+            return 0;
+        });
+        /** @var list<array{start: int, end: int}> $arms */
+        $arms = [];
+        foreach ($spans as $span) {
+            $last = count($arms) - 1;
+            if ($last >= 0 && $span['start'] <= $arms[$last]['end'] + 1) {
+                if ($span['end'] > $arms[$last]['end']) {
+                    $arms[$last]['end'] = $span['end'];
+                }
+                continue;
+            }
+            $arms[] = ['start' => $span['start'], 'end' => $span['end']];
+        }
+        return $arms;
+    }
+
+    /**
+     * The -L windows for one file's arms: one window per arm on a git that
+     * took several at least once (or promises to by version floor), else
+     * the whole envelope in one range — always the correct answer, never
+     * wider than the envelope, never a partial slice of it.
+     *
+     * @param list<array{start: int, end: int}> $arms
+     *
+     * @return list<array{start: int, end: int}>
+     */
+    private function blameWindows(array $arms): array
+    {
+        if (count($arms) > 1 && $this->blameMultiAllowed()) {
+            return $arms;
+        }
+        return [self::envelope($arms)];
+    }
+
+    /**
+     * The one range covering every arm (roster-S41): arms are merged
+     * ascending, so the envelope is first.start..max end — computed by
+     * walk, never by a negative-capable count offset.
+     *
+     * @param list<array{start: int, end: int}> $arms
+     *
+     * @return array{start: int, end: int}
+     */
+    private static function envelope(array $arms): array
+    {
+        $envelope = $arms[0];
+        foreach ($arms as $arm) {
+            if ($arm['end'] > $envelope['end']) {
+                $envelope = ['start' => $envelope['start'], 'end' => $arm['end']];
+            }
+        }
+        return $envelope;
+    }
+
+    /**
+     * Does this git accept multiple -L ranges? The floor is an ECONOMIC
+     * choice only: multi-range blame landed in git 1.8.4 (the Sunshine
+     * series of 2013), so 2.0.0 is pre-answer-yes on anything modern and
+     * pre-answer-envelope on anything older — never a wrong answer, just
+     * the cheap leg skipped. An unparseable version string means envelope.
+     * The load-bearing decider stays the empirical immediate-rejection arm
+     * in blameFor(), which latches false on the first refused argv.
+     */
+    private function blameMultiAllowed(): bool
+    {
+        if ($this->blameMultiRange !== null) {
+            return $this->blameMultiRange;
+        }
+        if (preg_match('/version (\d+)\.(\d+)/', $this->gitVersionOut, $m) === 1) {
+            $this->blameMultiRange = (int) $m[1] * 100 + (int) $m[2] >= 200;
+            return $this->blameMultiRange;
+        }
+        return false;
+    }
+
+    /**
+     * The blame argv, one -L per window, absolute line numbers throughout
+     * (multi-range porcelain prints each window with its real end-of-file
+     * positions, ascending — probed on git 2.43.0, and the parse domain
+     * was already {1,int32} per roster-S38).
+     *
+     * @param list<array{start: int, end: int}> $windows
+     *
+     * @return array{0: string, 1: int}
+     */
+    private function runScopedBlame(string $root, string $rel, array $windows): array
+    {
+        $argv = ['git', '-C', $root, 'blame', '--porcelain'];
+        foreach ($windows as $window) {
+            $argv[] = '-L';
+            $argv[] = $window['start'] . ',' . $window['end'];
+        }
+        $argv[] = '--';
+        $argv[] = $rel;
+        [$stdout, , $code] = GitCli::run($argv);
+        return [$stdout, $code];
+    }
+
+    /**
+     * A command the binary refused BEFORE printing: zero stdout and a
+     * real error code. Timeout (124), the output-cap refusal (141) and
+     * the no-launch sentinel (127) are transport verdicts GitCli already
+     * owns — none of them is "this argv shape is unsupported".
+     */
+    private static function isImmediateRejection(string $stdout, int $code): bool
+    {
+        return $stdout === '' && $code !== 0
+            && !in_array($code, [GitCli::CODE_TIMEOUT, GitCli::CODE_OUTPUT_LIMIT, GitCli::CODE_NO_LAUNCH], true);
+    }
+
+    /**
+     * The key's third leg (roster-S41): sha256 over the exact window
+     * spelling, so the envelope digest moves whenever any member span
+     * moves the scope — the invalidation pin for contract item 3.
+     *
+     * @param list<array{start: int, end: int}> $windows
+     */
+    private static function scopeDigest(array $windows): string
+    {
+        $parts = [];
+        foreach ($windows as $window) {
+            $parts[] = $window['start'] . ',' . $window['end'];
+        }
+        return hash('sha256', implode('|', $parts));
+    }
+
+    /**
+     * The 124 salvage gate (roster-S41): parse what arrived and hand back
+     * an index ONLY if it completely answers the windows. The proven-length
+     * seal in parse() is what makes this decidable — a stream cut mid-run
+     * narrates fewer lines than the run declared, so the coverage walk
+     * finds the gap and refuses. Static and side-effect free so the test
+     * can drive the exact strings through the reflection door.
+     *
+     * @param list<array{start: int, end: int}> $windows
+     */
+    private static function salvageScopedBlame(string $stdout, array $windows): ?BlameIndex
+    {
+        if ($stdout === '') {
+            return null;
+        }
+        $parsed = BlameIndex::parse($stdout);
+        if ($parsed === null) {
+            return null;
+        }
+        return $parsed->coversWindows($windows) ? $parsed : null;
     }
 
     /**

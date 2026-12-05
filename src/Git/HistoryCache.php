@@ -111,6 +111,22 @@ use Phpdup\Util\Json;
  *    touches a stranger-writable dir, never eats the entry it just
  *    published, and a throw anywhere in it is swallowed: the cache is an
  *    optimisation, never an error.
+ *
+ * roster-S41 (fixes roster-010) — the blame key gains its THIRD leg:
+ *  - the analyzer now blames under `-L` windows (the merged envelope of a
+ *    cluster's member spans), so a run map must answer only for the window
+ *    it was captured under. The mint is head8 + path digest + optional
+ *    '-' + sha256 of the window spelling — the three-key shape. A
+ *    scopeless two-leg key stays byte-identical to the pre-S41 domain:
+ *    every legacy caller, legacy name and legacy payload replays exactly
+ *    as before (the scope leg compares '' to ''), so this widens the
+ *    mint, it replaces nothing.
+ *  - STORE-AND-VERIFY COMPOSES: the roster-S35 content binding keeps full
+ *    force (worktree bytes at capture); the new scope leg adds a
+ *    dimension, never subtracts from the defense-in-depth — an entry
+ *    mislabelled, copied under a foreign envelope name, or replayed after
+ *    the member spans moved is an ordinary silent miss, not a stale-slice
+ *    answer. Both key shapes stay attributable to the growth seam.
  */
 final class HistoryCache
 {
@@ -146,10 +162,13 @@ final class HistoryCache
     /**
      * The blame filename domain as blameKey() mints it: substr(head,0,8)
      * (git hex is lowercase at both object widths) + '-' + the 64-hex
-     * sha256 path digest. Re-derived at tip, NOT the plan's stale
-     * '{8}-{40,64}' cite: the digest leg is hash('sha256'), always 64.
+     * sha256 path digest, plus roster-S41's optional third '-<64-hex>'
+     * scope leg (sha256 of the blame window spelling). Re-derived at tip,
+     * NOT the plan's stale '{8}-{40,64}' cite: the digest legs are
+     * hash('sha256'), always 64. A scopeless key stays in-domain — the
+     * fence's job is the filename domain, and pre-S41 names live in it.
      */
-    private const BLAME_KEY_SHAPE = '/^[0-9a-f]{8}-[0-9a-f]{64}$/';
+    private const BLAME_KEY_SHAPE = '/^[0-9a-f]{8}-[0-9a-f]{64}(-[0-9a-f]{64})?$/';
 
     /**
      * The log filename domain as logKey() mints it: substr(head,0,8) +
@@ -290,9 +309,39 @@ final class HistoryCache
         return false;
     }
 
-    public function blameKey(string $headSha, string $absPath): string
+    /**
+     * The blame filename mint: head8 + the sha256 path digest + roster-
+     * S41's optional envelope-scope leg (three-key shape).
+     *
+     * @param string $scopeDigest roster-S41: sha256 of the blame-window
+     *                            spelling ('start,end|start,end…') when the
+     *                            capture is scoped, '' for a whole-file
+     *                            capture. '' mints the exact pre-S41 name —
+     *                            the two-argument key is byte-identical to
+     *                            the legacy form (the roster-S41 downstream
+     *                            pin in HistoryCacheContentBindingTest).
+     *                            A non-empty digest must be 64-hex: the
+     *                            mint fails fast on a malformed scope,
+     *                            never laundered into a domain key.
+     */
+    public function blameKey(string $headSha, string $absPath, string $scopeDigest = ''): string
     {
-        return substr($headSha, 0, 8) . '-' . hash('sha256', $absPath);
+        if ($scopeDigest !== '' && preg_match('/^[0-9a-f]{64}$/', $scopeDigest) !== 1) {
+            throw new \InvalidArgumentException('blame scope digest outside the mint domain: ' . $scopeDigest);
+        }
+        $key = substr($headSha, 0, 8) . '-' . hash('sha256', $absPath);
+        return $scopeDigest === '' ? $key : $key . '-' . $scopeDigest;
+    }
+
+    /**
+     * The scope leg of a minted key, roster-S41: '' for a legacy (path-
+     * only) key, the window digest otherwise. The domain is fence-checked
+     * upstream, so this is a plain split, never a second validation.
+     */
+    private static function scopeFromKey(string $key): string
+    {
+        $parts = explode('-', $key);
+        return $parts[2] ?? '';
     }
 
     public function logKey(string $headSha, int $sinceDay): string
@@ -330,6 +379,15 @@ final class HistoryCache
             || ($decoded['head'] ?? null) !== $headSha
             || ($decoded['rel'] ?? null) !== $relPath
             || ($decoded['content'] ?? null) !== $contentSha1
+            // roster-S41 scope leg: a run map answers only for the blame
+            // window it was captured under — an entry minted at a whole-
+            // file capture never replays under an envelope key, and a
+            // scoped capture never replays whole-file (the forged- or
+            // stale-slice lie). Pre-scope payloads carry '' and replay
+            // under scopeless keys exactly as before; the roster-S35
+            // content verification above stays fully intact — this leg
+            // COMPOSES with it, it replaces nothing.
+            || ($decoded['scope'] ?? '') !== self::scopeFromKey($key)
             || !isset($decoded['runs']) || !is_array($decoded['runs'])
             || !isset($decoded['commits']) || !is_array($decoded['commits'])
             || !isset($decoded['previous']) || !is_array($decoded['previous'])
@@ -422,6 +480,11 @@ final class HistoryCache
             'head'     => $headSha,
             'rel'      => $relPath,
             'content'  => $contentSha1,
+            // roster-S41: the window the capture actually covers, in key
+            // form ('' = whole file). The load door re-checks it against
+            // the requesting key so a scoped run map can never be read
+            // back as a whole-file answer (or vice versa).
+            'scope'    => self::scopeFromKey($key),
             'runs'     => $runs,
             'commits'  => $commits,
             'previous' => $previous,
@@ -723,7 +786,7 @@ final class HistoryCache
             /** @var array<string, list<string>> $files head8 -> minted entry names */
             $files = [];
             foreach ($entries as $entry) {
-                if (preg_match('/^([0-9a-f]{8})-[0-9a-f]{64}\.json$/', $entry, $m) !== 1) {
+                if (preg_match('/^([0-9a-f]{8})-[0-9a-f]{64}(?:-[0-9a-f]{64})?\.json$/', $entry, $m) !== 1) {
                     continue; // litter, tmp, and unattributable names are not this seam's business
                 }
                 $full = $dir . '/' . $entry;
