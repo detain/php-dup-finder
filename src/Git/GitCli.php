@@ -332,7 +332,14 @@ final class GitCli
         if ($code !== 0) {
             return null;
         }
+        // roster-S31: object-format is repo-global — a sha1 repo prints a
+        // 40-hex HEAD, a sha256 repo prints 64. Git hex is fixed-width per
+        // repository, so the single bounded quantifier {40,64} is the one
+        // consistent form across the Git family's parse sites (an
+        // alternation would encode two regex shapes per site to guard
+        // widths git can never print). Refusing 64-hex here is what
+        // bucketed sha256 users into 'no_repository'.
         $sha = trim($stdout);
-        return preg_match('/^[0-9a-f]{40}$/', $sha) === 1 ? $sha : null;
+        return preg_match('/^[0-9a-f]{40,64}$/', $sha) === 1 ? $sha : null;
     }
 }

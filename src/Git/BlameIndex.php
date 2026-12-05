@@ -16,7 +16,10 @@ namespace Phpdup\Git;
  *
  * Two honest wrinkles the analyzer downstream must respect:
  *  - lines whose commit is all-zero sha are NOT COMMITTED YET (working
- *    tree edits); they map to null and contribute no date;
+ *    tree edits); they map to null and contribute no date. The null sha is
+ *    all-zero at the repo's hash width — 40-hex in a sha1 repo, 64-hex in
+ *    a sha256 one (roster-S31) — so the test is a value question, never a
+ *    40-char literal;
  *  - `previous <sha> <path>` headers name the parent path of a boundary
  *    commit, and a `filename <path>` header names the path the content
  *    lived under at its blamed commit — together the rename aliases the
@@ -27,7 +30,20 @@ namespace Phpdup\Git;
  */
 final class BlameIndex
 {
-    private const ZERO_SHA = '0000000000000000000000000000000000000000';
+    /**
+     * git's null sha — the uncommitted working-tree marker — is all-zero
+     * at the REPOSITORY's hash width: 40-hex in sha1 repos, 64-hex in
+     * sha256 ones (roster-S31). The header regex has already proven the
+     * byte shape, so what remains is pure value identity: every digit is
+     * a zero. A 40-char literal comparison (the historic ZERO_SHA
+     * constant) would let a 64-zero header ride in as a phantom commit
+     * named 'Not Committed Yet' — polluting dates verdicts with the
+     * working tree's own clock.
+     */
+    private static function isNullSha(string $sha): bool
+    {
+        return $sha !== '' && strspn($sha, '0') === strlen($sha);
+    }
 
     /**
      * @param array<int, string|null> $lineSha final line number -> commit sha (null = uncommitted)
@@ -83,7 +99,7 @@ final class BlameIndex
                 if ($curSha === null || $curLine === null) {
                     return null; // content without a header — not porcelain
                 }
-                if ($curSha === self::ZERO_SHA) {
+                if (self::isNullSha($curSha)) {
                     $lineSha[$curLine] = null;
                 } else {
                     $lineSha[$curLine] = $curSha;
@@ -109,7 +125,9 @@ final class BlameIndex
             // Header line: "<sha> <orig> <final> [<count>]"; the count (and
             // the metadata block) rides only a commit's FIRST occurrence,
             // repeats are 3-field. Boundary commits may carry a "^" prefix.
-            if (preg_match('/^\^?([0-9a-f]{40}) (\d+) (\d+)(?: (\d+))?$/', $raw, $m) === 1) {
+            // roster-S31: {40,64} hex — git hex is fixed-width per repo
+            // (object-format is repo-global), one consistent form per site.
+            if (preg_match('/^\^?([0-9a-f]{40,64}) (\d+) (\d+)(?: (\d+))?$/', $raw, $m) === 1) {
                 $curSha       = $m[1];
                 $curLine      = (int)$m[3];
                 $seenAnything = true;
@@ -135,7 +153,8 @@ final class BlameIndex
                 $pendingSummary = $m[1];
                 continue;
             }
-            if (preg_match('/^previous [0-9a-f]{40} (.+)$/', $raw, $m) === 1) {
+            // roster-S31: same {40,64} hex law as the header site above.
+            if (preg_match('/^previous [0-9a-f]{40,64} (.+)$/', $raw, $m) === 1) {
                 $prevPaths[$m[1]] = true;
                 continue;
             }

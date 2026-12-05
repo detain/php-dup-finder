@@ -731,7 +731,11 @@ final class ClusterHistoryAnalyzer
             }
             $lines  = explode("\n", $chunk);
             $header = array_shift($lines);
-            if (!is_string($header) || preg_match('/^([0-9a-f]{40}) (\d+) (.*)$/', $header, $m) !== 1) {
+            // roster-S31 widens only the hex field ({40,64}) — sha256-object
+            // repos print 64-hex %H; object-format is repo-global so a
+            // stream never mixes widths. Everything else is the untouched
+            // roster-S30 law: one bad header condemns the whole stream.
+            if (!is_string($header) || preg_match('/^([0-9a-f]{40,64}) (\d+) (.*)$/', $header, $m) !== 1) {
                 return null; // selective loss was the roster-027 failure mode: one bad header condemns the stream, never the neighbours
             }
             $files = [];
