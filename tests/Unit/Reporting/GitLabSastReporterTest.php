@@ -15,11 +15,14 @@ use Phpdup\Util\LineRange;
 
 final class GitLabSastReporterTest extends TestCase
 {
-    /** Epoch 1779700000 == 2026-05-25T09:06:40Z (fixed test clock). */
+    /** Epoch 1779700000 == 2026-05-25T09:06:40 (fixed test clock). */
     private const CLOCK = 1_779_700_000.0;
 
-    /** output-S04 shape, widened by once-S59 for the honest fractional tail. */
-    private const RFC3339Z = '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/';
+    /**
+     * once-S02 (once-007): the 15.0.7 schema date_time pattern — naive
+     * UTC, seconds only; no 'Z' designator, no fractional tail.
+     */
+    private const SCHEMA_DATE_TIME = '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/';
 
     public function testEmptyReportProducesValidSkeleton(): void
     {
@@ -33,80 +36,98 @@ final class GitLabSastReporterTest extends TestCase
     }
 
     /**
-     * once-S59: build() never reads the clock. A synthetic Report without
-     * pipeline metadata omits the timestamp fields honestly — so two runs
-     * over the identical Report are byte-identical (the old
-     * gmdate()-per-build path silently violated this across second
-     * boundaries and fabricated a start==end "instant scan" lie besides).
+     * once-S02: with a measured window present the build path never reads
+     * the clock, so two builds over the identical Report are byte-identical
+     * (the window-less fallback DOES read time() once — that required-keys
+     * convention is pinned separately below).
      */
-    public function testTwoBuildsOfIdenticalSyntheticReportAreByteIdentical(): void
+    public function testTwoBuildsOfIdenticalWindowedReportAreByteIdentical(): void
     {
         $reporter = new GitLabSastReporter();
         // output-S56b: hand-built synthetic clusters replace the sql
-        // fixture pipeline; still no pipeline metadata, so no window.
-        $report   = new Report(2, 5, 0, $this->syntheticClusters(), Config::defaults([]));
+        // fixture pipeline; the window is set directly (no pipeline).
+        $report   = new Report(2, 5, 0, $this->syntheticClusters(), Config::defaults([]),
+            scanWindow: new ScanWindow(self::CLOCK, self::CLOCK + 2.5));
 
         $first  = (string) json_encode($reporter->build($report), JSON_PRETTY_PRINT);
         $second = (string) json_encode($reporter->build($report), JSON_PRETTY_PRINT);
 
         $this->assertNotSame('', $first, 'payload sanity — a false json_encode must not vacuate the equality');
-        $this->assertSame($first, $second, 'same Report in, same bytes out (no wall clock in the build path)');
-    }
-
-    public function testTimestampsOmittedWhenReportCarriesNoPipelineMetadata(): void
-    {
-        $payload = (new GitLabSastReporter())->build(
-            new Report(0, 0, 0, [], Config::defaults([])),
-        );
-
-        $this->assertArrayNotHasKey('start_time', $payload['scan'],
-            'no measured window must mean no timestamp — never a fabricated clock read');
-        $this->assertArrayNotHasKey('end_time', $payload['scan']);
+        $this->assertSame($first, $second, 'same Report in, same bytes out (window present: no wall clock in the build path)');
     }
 
     /**
-     * output-S04 carried forward: when a window IS present the timestamps
-     * stay RFC3339 UTC with the explicit 'Z' designator (naive gmdate
-     * output is rejected by strict date-time validators). Values derive
-     * from the fixed test clock, proving determinism end-to-end.
+     * once-S02 (once-008): the schema marks start_time/end_time REQUIRED,
+     * so a window-less Report still emits BOTH keys via the documented
+     * time() fallback — present, schema-shaped, and backed by one shared
+     * clock read (identical legs, never a fabricated non-zero span).
      */
-    public function testScanTimestampsCarryRfc3339UtcDesignator(): void
+    public function testWindowlessReportStillEmitsRequiredTimestampPair(): void
+    {
+        $before  = time();
+        $payload = (new GitLabSastReporter())->build(
+            new Report(0, 0, 0, [], Config::defaults([])),
+        );
+        $after = time();
+
+        $this->assertArrayHasKey('start_time', $payload['scan'],
+            'the schema requires the pair — a window-less run must still carry it');
+        $this->assertArrayHasKey('end_time', $payload['scan']);
+        $this->assertMatchesRegularExpression(self::SCHEMA_DATE_TIME, (string) $payload['scan']['start_time']);
+        $this->assertMatchesRegularExpression(self::SCHEMA_DATE_TIME, (string) $payload['scan']['end_time']);
+        $this->assertSame($payload['scan']['start_time'], $payload['scan']['end_time'],
+            'one fallback clock read backs both legs — presence without an implied duration');
+
+        $emitted = (int) strtotime((string) $payload['scan']['start_time'] . ' UTC');
+        $this->assertGreaterThanOrEqual($before, $emitted, 'fallback is the generation instant, not a stale constant');
+        $this->assertLessThanOrEqual($after, $emitted);
+    }
+
+    /**
+     * once-S02 (once-007): when a window IS present the timestamps match
+     * the schema's naive-UTC seconds-only pattern. Values derive from the
+     * fixed test clock, proving determinism end-to-end, and the 2.5s tail
+     * floor-ed to `:42` proves whole-second truncation (never rounding
+     * an instant into a later second).
+     */
+    public function testScanTimestampsMatchSchemaDateTimeForm(): void
     {
         $report  = $this->reportWithWindow(new ScanWindow(self::CLOCK, self::CLOCK + 2.5));
         $payload = (new GitLabSastReporter())->build($report);
 
-        $this->assertSame('2026-05-25T09:06:40Z', $payload['scan']['start_time']);
-        $this->assertSame('2026-05-25T09:06:42.5Z', $payload['scan']['end_time']);
-        $this->assertMatchesRegularExpression(self::RFC3339Z, (string) $payload['scan']['start_time']);
-        $this->assertMatchesRegularExpression(self::RFC3339Z, (string) $payload['scan']['end_time']);
+        $this->assertSame('2026-05-25T09:06:40', $payload['scan']['start_time']);
+        $this->assertSame('2026-05-25T09:06:42', $payload['scan']['end_time']);
+        $this->assertMatchesRegularExpression(self::SCHEMA_DATE_TIME, (string) $payload['scan']['start_time']);
+        $this->assertMatchesRegularExpression(self::SCHEMA_DATE_TIME, (string) $payload['scan']['end_time']);
     }
 
     /**
-     * once-S59 acceptance: start == end only when the duration is truly
-     * zero. Sub-second durations must survive formatting (the old pair of
-     * gmdate() calls both collapsed to one naive second either way).
+     * once-S02 (once-007) at whole-second resolution: a >=1s window prints
+     * distinct seconds; anything shorter — zero or 1µs — prints equal legs
+     * because the schema pattern admits no fraction (the once-S59 µs-
+     * survival arms tested precision the validator rejects; retired as a
+     * disclosed loss).
      */
-    public function testStartEqualsEndOnlyForZeroDurationWindow(): void
+    public function testSubSecondWindowsCollapseToEqualSeconds(): void
     {
         $zero = (new GitLabSastReporter())->build(
             $this->reportWithWindow(new ScanWindow(self::CLOCK, self::CLOCK)),
         );
-        $this->assertSame('2026-05-25T09:06:40Z', $zero['scan']['start_time']);
+        $this->assertSame('2026-05-25T09:06:40', $zero['scan']['start_time']);
         $this->assertSame($zero['scan']['start_time'], $zero['scan']['end_time'],
-            'a truly zero-duration window is the one case start == end');
+            'a truly zero-duration window is the one case start == end by measurement');
 
         $micro = (new GitLabSastReporter())->build(
             $this->reportWithWindow(new ScanWindow(self::CLOCK, self::CLOCK + 0.000_001)),
         );
-        $this->assertSame('2026-05-25T09:06:40.000001Z', $micro['scan']['end_time']);
-        $this->assertNotSame($micro['scan']['start_time'], $micro['scan']['end_time'],
-            'even a 1µs scan must not print as a zero-length one');
+        $this->assertSame($micro['scan']['start_time'], $micro['scan']['end_time'],
+            'sub-second detail is schema-inexpressible: both instants floor into the same second');
 
-        $half = (new GitLabSastReporter())->build(
-            $this->reportWithWindow(new ScanWindow(self::CLOCK, self::CLOCK + 0.5)),
+        $span = (new GitLabSastReporter())->build(
+            $this->reportWithWindow(new ScanWindow(self::CLOCK, self::CLOCK + 2.5)),
         );
-        $this->assertSame('2026-05-25T09:06:40.5Z', $half['scan']['end_time'],
-            'shortest fractional form: trailing zeros trimmed');
+        $this->assertNotSame($span['scan']['start_time'], $span['scan']['end_time'],
+            'a >=1s window still prints distinct seconds (2.5s spans :40 into :42)');
     }
 
     public function testRejectsWindowEndingBeforeItStarted(): void
@@ -121,8 +142,8 @@ final class GitLabSastReporterTest extends TestCase
      * tests/Integration/GitLabSastSinkTest.php — unit reporter tests build
      * synthetic Reports, they do not run the Pipeline. The windowed-payload
      * legs above stay rooted on a synthetic Report with Report::scanWindow
-     * set directly, so the RFC3339/start!=end behavior split across the two
-     * suites loses nothing.
+     * set directly, so the schema-form/timestamp-pair behavior split across
+     * the two suites loses nothing.
      */
     private function reportWithWindow(?ScanWindow $window): Report
     {

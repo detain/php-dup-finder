@@ -23,6 +23,13 @@ final class GitLabSastReporter
 
     public const SCHEMA_VERSION = '15.0.7';
 
+    /**
+     * gmdate() form of the 15.0.7 schema's `date_time` pattern
+     * (`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$`): naive UTC, seconds only —
+     * no offset designator, no fraction (once-S02 / once-007).
+     */
+    private const DATE_TIME_FORMAT = 'Y-m-d\TH:i:s';
+
     public function writeTo(Report $report, string $file): void
     {
         $this->writeFile($file, Json::encode($this->build($report), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
@@ -49,20 +56,25 @@ final class GitLabSastReporter
             'status'    => 'success',
         ];
 
-        // once-S59: the timestamps are the scan's own measured metadata
-        // (recorded by the pipeline, never read here). Two builds over the
-        // same Report are byte-identical, and a real run always shows
-        // end_time > start_time — microseconds survive formatting, so the
-        // two are equal only for a truly zero-duration window. A Report
-        // without pipeline metadata (library API, hand-built) carries no
-        // window: the fields are then omitted honestly, not fabricated
-        // from a build-time clock.
+        // once-S02 (once-007 + once-008): the 15.0.7 schema marks
+        // scan.start_time/end_time REQUIRED and its date_time pattern is
+        // naive UTC at whole-second precision. The RFC3339 'Z' designator
+        // and fractional tail once-S59 emitted made GitLab's validator drop
+        // the whole report, and omitting the pair on a window-less Report
+        // was a structural violation besides.
         //
-        // RFC3339 UTC with the explicit 'Z' designator (output-S04): naive
-        // 'gmdate(...)' output reads like UTC but strict date-time
-        // validators reject a timestamp without an offset.
+        // With a measured window the pair is that window's endpoints, each
+        // floor-ed to its own second (an instant never prints as a later
+        // second than it is). Without one (library API, hand-built Report)
+        // BOTH keys still emit, backed by ONE shared time() read: the
+        // once-008 fallback convention — required keys present and
+        // schema-shaped, with start == end instead of a fabricated span.
         $window = $report->scanWindow;
-        if ($window !== null) {
+        if ($window === null) {
+            $emitted = gmdate(self::DATE_TIME_FORMAT, time());
+            $scan['start_time'] = $emitted;
+            $scan['end_time']   = $emitted;
+        } else {
             $scan['start_time'] = self::formatTimestamp($window->startedAt);
             $scan['end_time']   = self::formatTimestamp($window->endedAt);
         }
@@ -75,28 +87,15 @@ final class GitLabSastReporter
     }
 
     /**
-     * Epoch seconds (UTC, float) → RFC3339 'Z' timestamp using the shortest
-     * fractional form that keeps the instant exact (whole seconds print with
-     * no fraction at all). Microsecond resolution is what preserves the
-     * once-S59 guarantee that start == end only for a genuinely zero-length
-     * window.
+     * Epoch seconds (UTC, float) → the schema's `date_time` form: naive
+     * UTC clock, whole seconds only. Sub-second detail is deliberately
+     * lost — the 15.0.7 pattern admits neither a fraction nor an offset
+     * designator (once-007), and the floor keeps every instant inside its
+     * own second.
      */
     private static function formatTimestamp(float $epoch): string
     {
-        $secs  = (int) floor($epoch);
-        $micro = (int) round(($epoch - $secs) * 1_000_000);
-        if ($micro >= 1_000_000) { // 0.9999996-type float edges round up
-            $secs++;
-            $micro = 0;
-        }
-
-        $clock = gmdate('Y-m-d\TH:i:s\Z', $secs);
-        if ($micro === 0) {
-            return $clock;
-        }
-
-        // 'Z' sits after the fraction per RFC3339: strip it, splice.
-        return substr($clock, 0, -1) . rtrim(sprintf('.%06d', $micro), '0') . 'Z';
+        return gmdate(self::DATE_TIME_FORMAT, (int) floor($epoch));
     }
 
     /** @return list<array<string, mixed>> */
