@@ -75,7 +75,12 @@ final class MlPairConfigWiringTest extends TestCase
             $config  = self::config(['mlPairUrl' => "http://127.0.0.1:$port", 'mlPairAllowPrivate' => true]);
             $stage   = new ClusterStage(exactOnly: false);
             new \ReflectionClass($stage); // existence guard for the property reads below
-            $clusterer = (new \ReflectionMethod(ClusterStage::class, 'buildClusterer'))->invoke($stage, $config);
+            // shell-S19 (php-dup-finder-shell-020): the run-status carrier
+            // moved from the ClusterStage instance property
+            // mlPairClientForRun onto the run's PipelineState
+            // ($state->mlPairClient) — pass the state to buildClusterer.
+            $state = new PipelineState($config);
+            $clusterer = (new \ReflectionMethod(ClusterStage::class, 'buildClusterer'))->invoke($stage, $config, null, $state);
 
             $client = (new \ReflectionProperty(Clusterer::class, 'mlPairClient'))->getValue($clusterer);
             self::assertInstanceOf(MlPairClient::class, $client, 'buildClusterer must carry the master-side client');
@@ -84,9 +89,9 @@ final class MlPairConfigWiringTest extends TestCase
                 'ml_pair_allow_private:true must reach the serial client (once-024: it never did)',
             );
 
-            // The run-status carrier (ClusterStage:mlPairClientForRun feeds
+            // The run-status carrier (shell-S19: $state->mlPairClient feeds
             // summary.ml_status) must be the SAME instance the scorer uses.
-            $carried = (new \ReflectionProperty(ClusterStage::class, 'mlPairClientForRun'))->getValue($stage);
+            $carried = $state->mlPairClient;
             self::assertSame($client, $carried);
 
             $a = $this->makeBlock('<?php function f() { return 1; }', 'f');

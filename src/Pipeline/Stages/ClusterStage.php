@@ -167,9 +167,6 @@ final class ClusterStage implements CooperativeStageInterface
 
     private readonly ProgressListener $listener;
 
-    /** BuildClusterer's hoisted master-side ML client (item 1.2-era carrier for summary.ml_status). */
-    private ?\Phpdup\Ml\MlPairClient $mlPairClientForRun = null;
-
     public function __construct(
         private readonly bool $exactOnly,
         private readonly int $maxMemoryMb = 0,
@@ -278,7 +275,7 @@ final class ClusterStage implements CooperativeStageInterface
             $symbols = new \Phpdup\Index\SymbolIndex();
             $symbols->build($index);
         }
-        $clusterer = $this->buildClusterer($config, $symbols);
+        $clusterer = $this->buildClusterer($config, $symbols, $state);
 
         if (!$this->exactOnly) {
             // Generate candidate pairs with progress reporting
@@ -365,13 +362,28 @@ final class ClusterStage implements CooperativeStageInterface
         }
     }
 
-    private function buildClusterer(\Phpdup\Cli\Config $config, ?\Phpdup\Index\SymbolIndex $symbols = null): Clusterer
+    /**
+     * @param \Phpdup\Cli\Config              $config  run configuration
+     * @param \Phpdup\Index\SymbolIndex|null  $symbols forced-symbol index (item 3.4)
+     * @param PipelineState|null              $state   per-run state; when given (the
+     *                                                 production path from iter()), the
+     *                                                 master-side ML client is written
+     *                                                 onto $state->mlPairClient so
+     *                                                 formClusters() can read the
+     *                                                 connection status after clustering.
+     */
+    private function buildClusterer(\Phpdup\Cli\Config $config, ?\Phpdup\Index\SymbolIndex $symbols = null, ?PipelineState $state = null): Clusterer
     {
-        // once-S70 design (surface at 1.8): the client is hoisted to a
-        // property so run() can read connectionStatus() after clustering —
-        // summary.ml_status reports the MASTER-side client (worker-side
-        // dials in the fork zone never cross back over the scalar row
-        // wire; the field's semantics are honestly that narrow).
+        // once-S70 design (surface at 1.8): summary.ml_status reports the
+        // MASTER-side client (worker-side dials in the fork zone never
+        // cross back over the scalar row wire; the field's semantics are
+        // honestly that narrow). shell-S19 (php-dup-finder-shell-020):
+        // the client rides the run's PipelineState instead of a
+        // stage-instance property — per-run connection state belongs
+        // with the per-run state, so a stage object held across runs
+        // cannot leak one run's client into another's status read. The
+        // optional $state param keeps the reflection callers that build
+        // a bare Clusterer (no run) working unchanged.
         $mlPairClient = $config->mlPairUrl !== ''
             // once-S08 (once-024): the opt-in flag was admitted at the
             // Config door but never reached this client, so an explicitly
@@ -382,7 +394,9 @@ final class ClusterStage implements CooperativeStageInterface
                 allowPrivate: $config->mlPairAllowPrivate,
             )
             : null;
-        $this->mlPairClientForRun = $mlPairClient;
+        if ($state !== null) {
+            $state->mlPairClient = $mlPairClient;
+        }
         return new Clusterer(
             similarity: new JaccardSimilarity(),
             tree: new TreeEditDistance(new EditCostModel($config->tedWeights), $config->fingerprintIdsUnnumbered()),
@@ -758,7 +772,8 @@ final class ClusterStage implements CooperativeStageInterface
         // 1.8 carrier: what the master's ML machinery ended the run as
         // (off/idle/reachable/unreachable), null when no client was wired
         // (no ml_pair_url, or a cluster-cache replay that never scored).
-        $state->mlConnectionStatus = $this->mlPairClientForRun?->connectionStatus();
+        // shell-S19: the client rides $state (no stage-instance carrier).
+        $state->mlConnectionStatus = $state->mlPairClient?->connectionStatus();
         $state->timings['cluster'] = microtime(true) - $tCluster;
         $state->currentTask = sprintf('Built %d clusters', count($state->clusters));
 

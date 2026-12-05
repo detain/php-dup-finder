@@ -50,6 +50,70 @@ final class ClusterStageTest extends TestCase
     }
 
     /**
+     * shell-S19 (php-dup-finder-shell-020): the master-side ML pair client
+     * is PER-RUN state and rides the run's PipelineState
+     * ($state->mlPairClient — carrier for summary.ml_status), never the
+     * stage instance. One ClusterStage constructed once and run twice:
+     * the run wiring ml_pair_url carries its (never-dialled, so 'idle')
+     * client on ITS OWN state; the following run without the wiring sees
+     * null on both fields, and the first run's state keeps its own
+     * client untouched. The stage must hold no per-run property at all.
+     *
+     * exactOnly posture: buildClusterer()/formClusters() both run, pair
+     * scoring never starts, so the .invalid-shaped URL is never dialled
+     * (zero network; the URL passes the shape-only Config door with the
+     * loopback opt-in off, once-076).
+     */
+    public function testMlPairClientRidesTheRunStateNotTheStageInstance(): void
+    {
+        $fixture = __DIR__ . '/../../../Fixtures/sql';
+        $stage   = new ClusterStage(exactOnly: true, useClusterCache: false);
+
+        $state1 = new PipelineState(
+            Config::defaults([$fixture])
+                ->withOverrides(['ml_pair_url' => 'http://shell-s19-pin.invalid/score']),
+        );
+        (new ScanningStage())->run($state1, new NullOutput());
+        (new PreprocessStage(useCache: false))->run($state1, new NullOutput());
+        $stage->run($state1, new NullOutput());
+
+        $this->assertInstanceOf(
+            \Phpdup\Ml\MlPairClient::class,
+            $state1->mlPairClient,
+            'run 1: the wired client must ride its own PipelineState',
+        );
+        $this->assertSame(
+            'idle',
+            $state1->mlConnectionStatus,
+            'run 1: ml_status derives from the run-carried client (built, never dialled)',
+        );
+
+        $state2 = new PipelineState(Config::defaults([$fixture]));
+        (new ScanningStage())->run($state2, new NullOutput());
+        (new PreprocessStage(useCache: false))->run($state2, new NullOutput());
+        $stage->run($state2, new NullOutput());
+
+        $this->assertNull(
+            $state2->mlPairClient,
+            'run 2 (no ml_pair_url): the stage must not hand run 1\'s client to the new state',
+        );
+        $this->assertNull(
+            $state2->mlConnectionStatus,
+            'run 2: no client wired means ml_status stays null, not the previous run\'s verdict',
+        );
+        $this->assertInstanceOf(
+            \Phpdup\Ml\MlPairClient::class,
+            $state1->mlPairClient,
+            'run 1\'s state keeps its own client (per-state carriage, no aliasing)',
+        );
+
+        $this->assertFalse(
+            property_exists(ClusterStage::class, 'mlPairClientForRun'),
+            'the per-run carrier must no longer exist as stage-instance state (shell-S19)',
+        );
+    }
+
+    /**
      * ui-grammar: the cohort headline totals via the shared phrase —
      * a single-file cohort reads "1 file total", a two-file cohort keeps
      * "2 files total". All legs run the real expandToCloneCohort path.

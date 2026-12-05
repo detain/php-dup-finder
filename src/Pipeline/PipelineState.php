@@ -8,6 +8,7 @@ use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
 use Phpdup\Index\BlockIndex;
 use Phpdup\Index\SequenceIndex;
+use Phpdup\Ml\MlPairClient;
 use Phpdup\Reporting\Report;
 use SugarCraft\Async\CancellationSource;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -125,6 +126,19 @@ final class PipelineState
      * means "the master's client never dialled", nothing more.
      */
     public ?string $mlConnectionStatus = null;
+
+    /**
+     * shell-S19 (php-dup-finder-shell-020): the MASTER-side ML pair client
+     * wired for THIS run (the instance ClusterStage's Clusterer scores
+     * with), written by ClusterStage::buildClusterer() onto the run's
+     * state; formClusters() ends the run by deriving
+     * $mlConnectionStatus from it. Null when no client was wired (no
+     * ml_pair_url), and a cluster-cache replay that never reached
+     * buildClusterer leaves it untouched. Previously a ClusterStage
+     * instance property — per-run connection state does not belong on
+     * the stage object, which can outlive (or be reused across) runs.
+     */
+    public ?MlPairClient $mlPairClient = null;
 
     /** Total candidate pairs queued for scoring (Clustering stage). */
     public int $candidatePairs = 0;
