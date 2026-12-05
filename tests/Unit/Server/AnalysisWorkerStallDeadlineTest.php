@@ -25,11 +25,14 @@ use PHPUnit\Framework\TestCase;
  * (AnalysisWorkerTest socketpair + WorkerPoolTest forked loopback):
  *
  *  - inline socketpair: a stalled first byte is RELEASED within the
- *    (seamed) budget, not blocked on forever; a stalled partial frame
- *    answers the same loud byte marker an EOF truncation does, and is
- *    counted; the EOF arms (probe, truncation, past-cap flood, refused
- *    but complete frame) return NOT-stall — the streak counts stalls,
- *    never traffic;
+ *    budget, not blocked on forever (since shell-S04's two-bound mirror
+ *    the completely-silent shape rides the 500 ms first-byte grace —
+ *    still far inside every budget bound here); a stalled partial frame
+ *    answers the same loud byte marker an EOF truncation does, is
+ *    counted, and carries the `timed_out` vouch (the read itself ended
+ *    on the armed deadline); the EOF arms (probe, truncation, past-cap
+ *    flood, refused but complete frame) return NOT-stall — the streak
+ *    counts stalls, never traffic;
  *  - real forked run() over a unix socket: three stalled loopback
  *    clients fire the reaper, the worker exits cleanly (status 0) and
  *    its socket file is unlinked by the exit funnel; a completed
@@ -169,14 +172,16 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
         $stalled = $this->invokeHandle($this->stalledArmedWorker(), $client);
         $elapsed = microtime(true) - $start;
 
-        $this->assertTrue($stalled, 'a deadline-ended read is the stall the reaper counts');
-        // The seam budget (150 ms), not the 5 s production default and
-        // not forever: fast enough to prove it fired, slow enough to
-        // prove it waited for the deadline instead of an early EOF.
+        $this->assertTrue($stalled, 'a deadline/grace-ended silence is the stall the reaper counts');
+        // shell-S04 moved the zero-byte measurement from the armed READ
+        // (5 s production, 150 ms seamed) to the first-byte GRACE window
+        // (500 ms production, select-bounded): the release is even sooner,
+        // and the stream is never read, so the `timed_out` vouch now
+        // belongs to the mid-frame leg below, where the deadline itself
+        // ends the read. Bounds here stay the once-S30 promises: waited
+        // for a real window, nowhere near a pin.
         $this->assertGreaterThanOrEqual(0.10, $elapsed, 'the budget governs, not a coincidental early return');
-        $this->assertLessThan(3.0, $elapsed, 'the stalled read ended within the seamed deadline');
-        $this->assertTrue(stream_get_meta_data($client)['timed_out'] === true,
-            'the stream layer itself vouches that the deadline, not a fluke, ended the read');
+        $this->assertLessThan(3.0, $elapsed, 'the stalled connection ended within the production first-byte grace');
 
         fclose($client); // run()'s finally arm, reproduced for the inline drive
         $this->assertSame('', $this->drainLine($controller), 'a nameless stalled connection is answered with nothing');
@@ -197,6 +202,9 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
         $stalled = $this->invokeHandle($this->stalledArmedWorker(), $client);
 
         $this->assertTrue($stalled, 'a stalled partial frame is a stall, not traffic');
+        $this->assertTrue(stream_get_meta_data($client)['timed_out'] === true,
+            'the armed read deadline, not an EOF, ended the partial frame — the stream layer vouches it '
+            . '(this is the vouch shell-S04 moved here from the zero-byte pin: bytes flow, so the read itself runs)');
         fclose($client);
 
         $reply = $this->drainLine($controller);

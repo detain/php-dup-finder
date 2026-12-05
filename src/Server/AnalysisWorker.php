@@ -106,7 +106,14 @@ use Symfony\Component\Console\Output\NullOutput;
  * every arriving chunk, so a slow-but-live dispatcher is never cut off
  * mid-frame while a silent one is released within the budget the Framing
  * contract promises ("serve always answers within budget" restored on
- * this channel). A read ending on the deadline rather than on the peer's
+ * this channel). Since shell-S04 (php-dup-finder-shell-002) the worker
+ * mirrors the serve tier's full TWO-BOUND posture: while no byte at all
+ * has arrived the connection rides a short first-byte grace
+ * ({@see self::CLIENT_FIRST_BYTE_TIMEOUT_MS}, the mirror of the serve
+ * layer's constant), so a silent slow-loris hold costs the serial loop
+ * 500 ms, not one read budget; the first arriving byte hands over to the
+ * per-read window, which still restarts on every later chunk. A read
+ * ending on the deadline rather than on the peer's
  * EOF is a STALL: the connection closes and the streak counts it. Once
  * {@see self::CONSECUTIVE_TIMEOUT_LIMIT} stalls land back to back with no
  * completed dispatch between them, the reaper ends the loop through the
@@ -212,6 +219,27 @@ final class AnalysisWorker
     public const CLIENT_READ_TIMEOUT_MS = 5_000;
 
     /**
+     * First-byte grace (milliseconds) armed on every accepted client
+     * (shell-S04, php-dup-finder-shell-002 — the worker leg of the serve
+     * tier's two-bound posture).
+     *
+     * The mirror of {@see \Phpdup\Cli\ServeCommand::CLIENT_FIRST_BYTE_TIMEOUT_MS}
+     * (f40/shell-S04 refined by once-S43), completed on this channel:
+     * while NO byte has arrived the connection rides THIS short window —
+     * a half-open slow-loris client (connected, silent) is released after
+     * 500 ms instead of holding the serial accept loop for one full
+     * {@see self::CLIENT_READ_TIMEOUT_MS} budget per stalled connection.
+     * The first byte that does arrive hands the connection to the per-read
+     * deadline below (which restarts on every arriving chunk), so a
+     * slow-but-live dispatcher is still never cut off mid-frame. 500 ms is
+     * the same immune posture the serve tier chose: far below what a
+     * healthz-shape probe budget can tolerate, far above the post-connect
+     * first byte of Application's dispatcher (exchangeAck writes the whole
+     * RUN frame in one leg).
+     */
+    public const CLIENT_FIRST_BYTE_TIMEOUT_MS = 500;
+
+    /**
      * Consecutive stalled clients that trip the reaper (once-S30).
      *
      * One stall is traffic: the deadline releases the connection inside
@@ -313,6 +341,17 @@ final class AnalysisWorker
      * pattern: production never installs it.
      */
     public ?int $clientReadTimeoutMs = null;
+
+    /**
+     * Test seam for the accepted-client FIRST-BYTE grace in milliseconds
+     * (shell-S04): null rides {@see self::CLIENT_FIRST_BYTE_TIMEOUT_MS};
+     * an integer arms a real sub-second window so the grace pins exercise
+     * the actual socket layer within milliseconds. Mirrors the serve
+     * layer's own {@see \Phpdup\Cli\ServeCommand::$firstByteTimeoutMs}
+     * seam and the {@see $clientReadTimeoutMs} pattern: production never
+     * installs it.
+     */
+    public ?int $clientFirstByteTimeoutMs = null;
 
     /** Parent pid captured at run() start; null = unresolvable (check disabled). */
     private ?int $spawnParentPid = null;
@@ -536,6 +575,24 @@ final class AnalysisWorker
     }
 
     /**
+     * Resolve the first-byte grace for this worker (shell-S04): the seam
+     * value when installed, else the production window. A non-positive
+     * seam is a programming error named at the use site, mirroring the
+     * read-deadline posture above — validation lives HERE, at the seam
+     * read, not scattered into the two call sites (select window and
+     * arithmetic) that consume the parts.
+     */
+    private function firstByteDeadlineMs(): int
+    {
+        $ms = $this->clientFirstByteTimeoutMs ?? self::CLIENT_FIRST_BYTE_TIMEOUT_MS;
+        if ($ms < 1) {
+            throw new \InvalidArgumentException('clientFirstByteTimeoutMs must be a positive millisecond count');
+        }
+
+        return $ms;
+    }
+
+    /**
      * True when the last read on `$client` ended because the deadline
      * fired (once-S30). An EOF close raises `eof`, NOT `timed_out`, so
      * the probe and refuse legs keep their historic traffic posture.
@@ -652,8 +709,10 @@ final class AnalysisWorker
      * line instead of a dead worker.
      *
      * @param resource $client
-     * @return bool true ONLY when the frame read ended on the deadline
-     *              (the once-S30 stall signal run()'s reaper counts);
+     * @return bool true ONLY when the frame read ended on the deadline,
+     *              or (shell-S04) the first-byte grace expired with zero
+     *              bytes on the wire — the same silent release, the same
+     *              once-S30 stall signal run()'s reaper counts;
      *              completed frames, every refusal arm, silent probes and
      *              the crash path all return false — the streak counts
      *              stalls, never traffic.
@@ -692,6 +751,33 @@ final class AnalysisWorker
             // depend on its caller — whoever drives handleClient gets
             // the same per-read budget on the frame read.
             $this->applyReadDeadline($client);
+            // shell-S04 (php-dup-finder-shell-002): the serve tier's
+            // two-bound posture, mirrored on this channel. While NO byte
+            // has arrived the connection rides the short first-byte grace
+            // — a stream_select window (the wait takes its OWN seconds +
+            // microseconds bound, never a read-side timeout: unlike
+            // stream_socket_recvfrom, select provably cannot outlive its
+            // budget on a silent open peer). A grace expiry is released
+            // exactly like readLineBounded's stalled-empty leg already
+            // drops it — silently, connection closed by run()'s finally,
+            // no frame written — and with the same stall verdict the
+            // once-S30 reaper counts. The first byte that arrives hands
+            // the connection to the inter-chunk budget armed above; that
+            // budget restarts on every arriving chunk, so a slow-but-live
+            // dispatcher is still never cut off mid-frame. A select ERROR
+            // (false, not 0 — EINTR from stop(), a transport anomaly)
+            // falls through to the armed read: the once-S30 single-bound
+            // posture as the fail-open degrade, exactly as the orphan
+            // watchdog degrades without ext-posix. An EOF-carrying peer
+            // is readable (select says so), so the silent-probe legs —
+            // half-closed or fully closed — keep their historic answers.
+            $graceMs = $this->firstByteDeadlineMs();
+            $graceReaders = [$client];
+            $graceWrite = null;
+            $graceExcept = null;
+            if (@stream_select($graceReaders, $graceWrite, $graceExcept, intdiv($graceMs, 1000), ($graceMs % 1000) * 1000) === 0) {
+                return true;
+            }
             $frame      = Framing::readLineBounded($client, $this->maxRequestBytes);
             $buffer     = $frame['bytes'];
             $terminated = $frame['terminated'];
