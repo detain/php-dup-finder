@@ -1865,7 +1865,7 @@ final class ConfigLoader
         // whether the run pays the ladder census and grows
         // summary.scope_counts / scope_ladder / member package keys.
         'scope_labels'             => ['bool', null, null],
-        'scorer'                   => ['enum', ['default', 'ir'], null],
+        'scorer'                   => ['enum', ['default', 'ir', 'behavioural'], null],
         // 'numbered' keeps every legacy byte stable; 'un-numbered' is
         // the item 1.1 (§5a) drift-tolerant mode. The third planned
         // value 'realnames' is NOT admitted until 1.1-follow-up ships

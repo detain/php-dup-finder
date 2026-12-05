@@ -35,11 +35,12 @@ use Phpdup\Util\LineRange;
  *       spelling appears nowhere in it (neither as a constant nor as a
  *       quoted tier string) — the plan's acceptance grep, pinned.
  *   (4) LIVE EMISSIONS: each reachable non-network tier lane (exact-hash,
- *       jaccard, jaccard-unverified, containment, ir) is driven through
- *       score() in-process and its edge tier is round-tripped through
- *       MatchTier::from(). The ml lane is network-bound (the client is
- *       constructed lazily inside the child, no in-process double), so it
- *       is covered by arms (1)/(2) plus the seam arms (5)/(6) below.
+ *       jaccard, jaccard-unverified, containment, ir, behavioural) is
+ *       driven through score() in-process and its edge tier is
+ *       round-tripped through MatchTier::from(). The ml lane is
+ *       network-bound (the client is constructed lazily inside the child,
+ *       no in-process double), so it is covered by arms (1)/(2) plus the
+ *       seam arms (5)/(6) below.
  *   (5) SEAM ACCEPTS: self::edge() is the ONLY emitter — every vocabulary
  *       member passes through it unchanged.
  *   (6) SEAM REFUSES LOUD: a tier outside the vocabulary raises ValueError
@@ -92,6 +93,7 @@ final class PairScoreWorkerTierBeltTest extends TestCase
         bool $optionalBlocks = false,
         bool $irScoring = false,
         int $maxTedSize = 100000,
+        bool $behaviouralScoring = false,
     ): PairScoreWorker {
         return new PairScoreWorker(
             index: $this->indexOf($blocks),
@@ -103,6 +105,7 @@ final class PairScoreWorkerTierBeltTest extends TestCase
             irScoring: $irScoring,
             irThreshold: 0.85,
             maxTedSize: $maxTedSize,
+            behaviouralScoring: $behaviouralScoring,
         );
     }
 
@@ -280,6 +283,68 @@ final class PairScoreWorkerTierBeltTest extends TestCase
         $edges = $this->worker([$a, $b], irScoring: true)->score([['I-A', 'I-B']]);
         $this->assertCount(1, $edges);
         $this->assertSame(MatchTier::Ir->value, $edges[0][3]);
+    }
+
+    public function testBehaviouralLaneEmitsVocabularyTier(): void
+    {
+        // once-S162 arm (4) leg: the fork engine's Tier-4 lane mints the
+        // enum-spelled tier. The pair is the full-chain type-4 witness
+        // (shared spine, if/else vs ternary tail): bag Jaccard 0.641
+        // rejects it on every structural lens (TED never runs below the
+        // 0.8 gate; containment/IR unarmed) while the behavioural score
+        // — measured through the shipped classes — lands at 0.952,
+        // far above the internal 0.85 gate. Same pair the serial engine
+        // test claims: identical score here is the serial↔fork parity pin.
+        [$a, $b] = $this->behaviouralPair();
+
+        $armed = $this->worker([$a, $b], behaviouralScoring: true)->score([['FB-A', 'FB-B']]);
+        $this->assertCount(1, $armed, 'the armed fork arm must accept the behaviourally-equal pair');
+        $this->assertSame(MatchTier::Behavioural->value, $armed[0][3]);
+        $this->assertSame(PairScoreWorker::TIER_BEHAVIOURAL, $armed[0][3]);
+        $this->assertEqualsWithDelta(0.9523809523809524, $armed[0][2], 1e-9,
+            'engine parity: the fork lane must reproduce the serial score');
+
+        // Arm-inertness: the SAME pair scores nothing without the knob —
+        // default-path candidates never reach the Tier-4 scorer.
+        [$c, $d] = $this->behaviouralPair();
+        $this->assertCount(0, $this->worker([$c, $d])->score([['FB-A', 'FB-B']]),
+            'unarmed fork runs must not mint behavioural edges');
+    }
+
+    /**
+     * The type-4 witness through the production preprocessing chain:
+     * parse → extract → aggressive-normalize (canonical initialized —
+     * the Tier-4 arm consumes it exactly as the APTED lane consumes it).
+     *
+     * @return array{0: Block, 1: Block}
+     */
+    private function behaviouralPair(): array
+    {
+        $spine = "    \$x1 = \$a + 1;\n    \$x2 = \$b + 2;\n    \$x3 = \$x1 * \$x2;\n"
+            . "    \$x4 = abs((int) \$x3);\n    \$x5 = \$x4 % 7;\n    \$x6 = \$x5 - 1;\n";
+        $if = "<?php\nfunction maxif(\$a, \$b) {\n" . $spine
+            . "    if (\$a > \$b) { \$m = \$x6 + \$a; } else { \$m = \$x6 + \$b; }\n    return \$m;\n}\n";
+        $tern = "<?php\nfunction maxter(\$a, \$b) {\n" . $spine
+            . "    \$m = \$x6 + (\$a < \$b ? \$b : \$a);\n    return \$m;\n}\n";
+
+        $blocks = [];
+        foreach ([['FB-A', $if], ['FB-B', $tern]] as [$id, $code]) {
+            $stmts = (new AstParser())->parseCode($code);
+            $this->assertNotNull($stmts);
+            $block = (new BlockExtractor(minSize: 1, maxSize: 100000))->extract("{$id}.php", $stmts)[0];
+            (new Normalizer('aggressive'))->normalize($block);
+            $block->structuralHash = (new SubtreeHasher())->hash($block->canonical);
+            $block->id             = $id;
+            $block->ngramBag       = (new NgramFingerprint(5))->fingerprint($block->canonical);
+            $blocks[]              = $block;
+        }
+
+        $jac = (new \Phpdup\Similarity\JaccardSimilarity())->similarity($blocks[0]->ngramBag, $blocks[1]->ngramBag);
+        $this->assertNotSame($blocks[0]->structuralHash, $blocks[1]->structuralHash,
+            'builder sanity: the pair must not be an exact clone');
+        $this->assertLessThan(0.8, $jac,
+            "builder sanity: the pair must reach the Tier-4 arm via structural rejection (measured 0.641, got {$jac})");
+        return $blocks;
     }
 
     // ------------------------------------------------------------------

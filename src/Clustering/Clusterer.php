@@ -13,6 +13,8 @@ use Phpdup\Index\SymbolIndex;
 use Phpdup\Ml\BatchPairScorer;
 use Phpdup\Ml\PairScorer;
 use Phpdup\Reporting\FindingId;
+use Phpdup\Semantic\ControlFlowGraph;
+use Phpdup\Similarity\BehaviouralSimilarity;
 use Phpdup\Similarity\ContainmentSimilarity;
 use Phpdup\Similarity\JaccardSimilarity;
 use Phpdup\Similarity\TreeEditDistance;
@@ -31,7 +33,7 @@ use Symfony\Component\Console\Output\OutputInterface;
  *      bounded tree-edit-distance: confirming above treeThreshold it
  *      becomes a 'jaccard'-tier edge weighted min(jac, ted); refuted,
  *      it is no longer dead (engine-S15) — the genuinely different
- *      IR / ML lenses still weigh it, while the bag-subset
+ *      IR / behavioural / ML lenses still weigh it, while the bag-subset
  *      containment arm stays reserved for Jaccard-rejected pairs
  *      (a tree refutation must not be reversed by the same bag
  *      evidence that gated the pair in). Survivors become
@@ -47,6 +49,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 final class Clusterer
 {
     private readonly ContainmentSimilarity $containment;
+    private readonly BehaviouralSimilarity $behavioural;
 
     /**
      * @param list<string> $scanRoots configured scan roots for id minting (ClusterStage passes Config::$paths)
@@ -147,7 +150,8 @@ final class Clusterer
         // Default ON; the config-only escape key candidate_mass_filter
         // restores the pre-F3 enumeration. The filter
         // is INERT whenever a non-bag lens could still mint an edge for a
-        // killed pair — IR scoring or the ML sidecar (§3's bound is about
+        // killed pair — IR scoring, the behavioural tier or the ML sidecar
+        // (§3's bound is about
         // the ngram bags only) — and guard-injected pairs bypass it (R-4:
         // pairs the numbered lane alone proposes enter untested; the
         // injection dedup uses the RAW base list, so a bound-killed base
@@ -192,6 +196,20 @@ final class Clusterer
         // fixture scale. Trailing param (§5f posture): every existing
         // construction is untouched.
         private readonly int $mlBatchChunk = self::DEFAULT_ML_BATCH_CHUNK,
+        // Tier-4 opt-in (once-S162, owner ruling 2026-12-03 arm b): when
+        // true, a pair the structural/IR lenses rejected is judged by
+        // {@see BehaviouralSimilarity} over the canonical ASTs, with the
+        // {@see ControlFlowGraph} shape band armed. Same cascade seat as
+        // the IR tier (option 5) above, and the twin of PairScoreWorker's
+        // arming flag — BOTH engines emit MatchTier::Behavioural edges
+        // weighted by the score. The threshold is an internal default
+        // with NO user-facing flag per the plan's [OWNER] direction
+        // (the $maxTedCost precedent): a `--scorer=behavioural` run is
+        // the entire opt-in. Default OFF: unarmed runs are byte-
+        // identical (§5f trailing-param posture — every existing
+        // construction untouched).
+        private readonly bool $behaviouralScoring = false,
+        private readonly float $behaviouralThreshold = self::DEFAULT_BEHAVIOURAL_THRESHOLD,
     ) {
         if ($this->minSplitSize < 2) {
             throw new \InvalidArgumentException(sprintf(
@@ -217,7 +235,25 @@ final class Clusterer
                 $this->mlBatchChunk,
             ));
         }
+        // Fail-loud only when armed: the parameter is dead weight in an
+        // unarmed run, and an unarmed construction must stay byte-for-byte
+        // the historical object (§5f inertness).
+        if ($this->behaviouralScoring
+            && (!is_finite($this->behaviouralThreshold)
+                || $this->behaviouralThreshold < 0.0
+                || $this->behaviouralThreshold > 1.0)) {
+            throw new \InvalidArgumentException(sprintf(
+                'behaviouralThreshold must be a finite value in [0, 1] (behavioural scores live in [0, 1]) when behaviouralScoring is armed; got %s.',
+                var_export($this->behaviouralThreshold, true),
+            ));
+        }
         $this->containment = new ContainmentSimilarity();
+        // The CFG shape band rides armed Tier-4 runs alone: an unarmed
+        // construction keeps the plain four-band scorer (the catalog-test
+        // object) and the scoring arm below never executes it.
+        $this->behavioural = new BehaviouralSimilarity(
+            cfg: $this->behaviouralScoring ? new ControlFlowGraph() : null,
+        );
     }
 
     /**
@@ -310,6 +346,23 @@ final class Clusterer
 
     /** Sentinel for {@see $maxTedCost} meaning "no aggregate cap". */
     public const UNLIMITED_TED_COST = PHP_INT_MAX;
+
+    /**
+     * Tier-4 (behavioural) acceptance floor — once-S162, owner ruling
+     * 2026-12-03 arm b. Internal default with NO CLI flag and NO config
+     * key per the plan's [OWNER] direction (the engine-S10 maxTedCost
+     * precedent): arming a run is `--scorer=behavioural`, full stop.
+     *
+     * 0.85 mirrors the strict opt-in posture of the IR tier's internal
+     * default (type-4 false-positive risk is materially higher than the
+     * structural tiers' — the retired S31a ledger's warning, honoured by
+     * the arming gate + this floor). The two scoring engines default to
+     * this one constant (PairScoreWorker::score() mirrors
+     * Clusterer::scorePairsSerially()); the library seam {@see
+     * $behaviouralThreshold} accepts any finite [0, 1] value, validated
+     * fail-loud in the constructor when armed.
+     */
+    public const DEFAULT_BEHAVIOURAL_THRESHOLD = 0.85;
 
     /**
      * Safety budget on total candidate-pair output of
@@ -503,13 +556,15 @@ final class Clusterer
         }
 
         // F3 pre-test arming (item 0.5): the bound speaks about the ngram
-        // bags only. The IR tier ($irBag token species) and the ML sidecar
+        // bags only. The IR tier ($irBag token species), the behavioural
+        // tier (canonical-AST dataflow overlap) and the ML sidecar
         // (external features) can mint an edge for a pair the bag bound
-        // kills — with either configured the filter stays INERT (byte-
+        // kills — with any of them configured the filter stays INERT (byte-
         // identical pre-F3 enumeration). Guard-injected pairs bypass it too
         // (the §5a R-4 law below); the kill test applies to base candidates.
         $massFilterArmed = $this->candidateMassFilter
             && !$this->irScoring
+            && !$this->behaviouralScoring
             && $this->mlPairClient === null;
         $filterKills = 0;
         // Census basis: a kill is one PRE-DEDUP candidate touch, so the kept
@@ -1635,6 +1690,29 @@ final class Clusterer
                 $irSim = $this->similarity->similarity($a->irBag, $b->irBag);
                 if ($irSim >= $this->irThreshold) {
                     $edges[] = [$aId, $bId, $irSim, MatchTier::Ir->value];
+                    continue;
+                }
+            }
+            // Tier-4 opt-in (once-S162, owner ruling 2026-12-03 arm b):
+            // a pair the structural/IR lenses rejected is judged by
+            // behavioural overlap over the CANONICAL ASTs (dataflow /
+            // DB-tag / side-effect / CFG bands — the type-4 dimension the
+            // bags cannot see). The edge weight is the behavioural score
+            // so the Ranker distinguishes strong from marginal matches —
+            // same tier semantics as the IR arm above.
+            // Tier-4 behavioural lens (once-S162): last structural
+            // reject before the ML buffer. The isset() posture mirrors
+            // the IR arm's lift-failure skip — a block whose canonical
+            // was never normalized carries no behavioural evidence;
+            // skipping keeps the default disqualification semantics
+            // (synthetic test shapes used to die at the bag gate with
+            // zero downstream contact; the arm must not add a fatal
+            // where there was silence). Production blocks always ride
+            // a normalized canonical.
+            if ($this->behaviouralScoring && isset($a->canonical, $b->canonical)) {
+                $behSim = $this->behavioural->similarity($a->canonical, $b->canonical);
+                if ($behSim >= $this->behaviouralThreshold) {
+                    $edges[] = [$aId, $bId, $behSim, MatchTier::Behavioural->value];
                     continue;
                 }
             }

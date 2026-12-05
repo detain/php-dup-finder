@@ -179,7 +179,14 @@ final class Config
         // 'ir' = IR-tier fallback enabled, lifting both blocks via
         // {@see \Phpdup\Ir\IrLifter} and producing a token-bag for
         // Jaccard scoring after the AST-level Jaccard has rejected.
-        // Off by default; CLI: `--scorer=ir`.
+        // 'behavioural' = Tier-4 opt-in (once-S162, owner ruling
+        // 2026-12-03 arm b): after the structural lenses (and the IR
+        // tier, when armed) reject a pair, {@see
+        // \Phpdup\Similarity\BehaviouralSimilarity} scores the two
+        // canonical ASTs behaviourally (dataflow + DB-op tags +
+        // side-effects + CFG shape band); pairs at or above the tier's
+        // internal threshold form edges weighted by that similarity.
+        // Off by default; CLI: `--scorer=behavioural`.
         public readonly string $scorer = 'default',
         // IR-tier Jaccard threshold (option 5). Pairs whose IR token
         // multiset Jaccard meets-or-exceeds this score are emitted
@@ -668,8 +675,8 @@ final class Config
                 "ted_weights must be one of " . implode('|', \Phpdup\Similarity\EditCostModel::MODELS)
             );
         }
-        if (!in_array($scorer, ['default', 'ir'], true)) {
-            throw new \InvalidArgumentException("scorer must be one of default|ir, got: $scorer");
+        if (!in_array($scorer, ['default', 'ir', 'behavioural'], true)) {
+            throw new \InvalidArgumentException("scorer must be one of default|ir|behavioural, got: $scorer");
         }
         if (!in_array($fingerprintIdMode, self::FINGERPRINT_ID_MODES, true)) {
             throw new \InvalidArgumentException(

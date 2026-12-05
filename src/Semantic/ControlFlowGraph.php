@@ -18,11 +18,14 @@ use PhpParser\Node;
  * contribute their control-flow constructs to the parent block's
  * summary.
  *
- * Status: NOT WIRED (engine-S31a catalog ledger, row 2). Despite older
- * prose, {@see \Phpdup\Similarity\BehaviouralSimilarity} does not use
- * this class — it scores via DataflowSummarizer and DbOperationTagger.
- * Kept as the cheap CFG-shape primitive for a future type-4 tier; the
- * full CFG-edit computation is research-grade and out of scope here.
+ * Status: WIRED as the Tier-4 shape band (once-S162, owner ruling
+ * 2026-12-03 arm b). {@see \Phpdup\Similarity\BehaviouralSimilarity}
+ * consumes this counter vector ONLY when a graph is injected — which
+ * happens exclusively on `--scorer=behavioural` runs — so unarmed
+ * scorer values, the S31a catalog tests and every default pipeline
+ * path never construct or consult it. The full CFG-edit computation
+ * remains research-grade and out of scope; this stays the cheap
+ * shape primitive.
  */
 final class ControlFlowGraph
 {

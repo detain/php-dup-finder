@@ -53,4 +53,11 @@ enum MatchTier: string
     case Containment = 'containment';
     case Ir = 'ir';
     case Ml = 'ml';
+    // Tier-4 opt-in (once-S162, owner ruling 2026-12-03 arm b): the pair
+    // was admitted by BehaviouralSimilarity's dataflow/DB/CFG overlap on a
+    // `--scorer=behavioural` run. Emitted by BOTH engines —
+    // Clusterer::scorePairsSerially() and PairScoreWorker::score() — and
+    // mirrored by PairScoreWorker::TIER_BEHAVIOURAL (dual-vocabulary drift
+    // trap — pinned by equality in the tier belt test).
+    case Behavioural = 'behavioural';
 }

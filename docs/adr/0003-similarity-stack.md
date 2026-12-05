@@ -11,6 +11,11 @@ story is rewritten to the cascade both engines run today, the
 size-delta pre-filter gets its unit-cost proviso (DA-14), and a
 cost-ceilings section documents the aggregate APTED budget
 (engine-S10) and the first-wins tier vocabulary (engine-S15).)
+**Amended**: 2026-12-05 (once-S162, owner ruling 2026-12-03 arm b: the
+planned type-4 tier ships as the `--scorer=behavioural` opt-in; the
+tier vocabulary grows the `behavioural` value; the erratum's "until a
+flag ships" path-forward is realized — under the scorer knob's value
+set, not its own long option.)
 
 ## Context
 
@@ -27,11 +32,14 @@ Three tiers, run in increasing cost order with early rejection:
 ```
 Tier 1: Jaccard over n-gram bag       (cheap; rejects most pairs)
 Tier 2: Tree-edit distance (APTED)    (expensive; only on Jaccard hits)
-Tier 3: Containment                   (type-3 fallback; the only wired tier-3 scorer)
-Planned: Behavioural                  (type-4 — NOT wired, see Tier-3 fallbacks)
+Tier 3: Containment                   (type-3 fallback; the only always-on tier-3 scorer)
+Opt-in: Behavioural                   (type-4 — WIRED behind --scorer=behavioural, once-S162; see Tier-3 fallbacks)
 ```
 
-Each tier's threshold is configurable. The cascade, as shipped in
+Tiers 1–3 carry configurable thresholds; the opt-in behavioural tier
+is gated by its own internal constant instead (see below), and the
+"Each tier's threshold is configurable" claim of the original decision
+holds for the always-on stack only. The cascade, as shipped in
 BOTH scoring engines (verified 2026-11-22 against
 `Clusterer::scorePairsSerially` and `PairScoreWorker::score`):
 
@@ -45,7 +53,9 @@ BOTH scoring engines (verified 2026-11-22 against
   lens that FOUND the match (first-wins policy, engine-S15). No
   engine mints a `ted` tier: the `MatchTier::Ted` enum case is
   deleted and the vocabulary is exactly `exact-hash | jaccard |
-  jaccard-unverified | containment | ir | ml` (pinned by
+  jaccard-unverified | containment | ir | ml | behavioural` (the
+  last value minted only when `--scorer=behavioural` arms the tier;
+  pinned by
   `TedSizeGateTest::testTierVocabularyMintsNoPhantomTier`).
 - Pairs tier 2 REFUTES do NOT fall through to `ContainmentSimilarity`
   — that was the old prose, and it was wrong twice over (it named the
@@ -62,9 +72,12 @@ BOTH scoring engines (verified 2026-11-22 against
 (The former prose named a CLI long-option flag for the behavioural
 leg — no such flag exists and never shipped; the engine-S31c catalog
 close-out corrected the claim, and the once-S32 erratum below records
-its removal from this document's text. Optional IR-tier and ML-pair
-scorers exist behind `--scorer=ir` / `--ml-pair-url`; they extend the
-cascade rather than the three tiers of this decision.)
+its removal from this document's text. The 2026-12-05 amendment
+realizes the tier under the existing scorer knob's value set instead:
+`--scorer=behavioural` (root config key `scorer`), never a new long
+option. Optional IR-tier, behavioural-tier and ML-pair scorers exist
+behind `--scorer=ir` / `--scorer=behavioural` / `--ml-pair-url`; they
+extend the cascade rather than the three tiers of this decision.)
 
 ## Tier-1 pre-filters
 
@@ -137,12 +150,45 @@ Two budget gates bound the expensive leg (engine-S10 era, verified
   a near-subset of the other. LIVE: this is the only tier-3 scorer
   the Clusterer instantiates.
 - `BehaviouralSimilarity` — for type-4 (behavioural) clusters.
-  Combines var/call/return Jaccard + a side-effect-flag match over
-  the `DataflowSummarizer` summary. PLANNED, NOT WIRED: the CLI flag
-  the old prose gated it behind does not exist (see the dated
-  erratum), and the Clusterer never instantiates it. The class is
-  kept, tested, and honest per the engine-S31a catalog ledger
-  (rows 3 and 16).
+  WIRED as the Tier-4 opt-in (once-S162, owner ruling 2026-12-03
+  arm b): armed with `--scorer=behavioural`, both scoring engines run
+  it as the cascade's last structural reject — after the tier lenses
+  (and the IR arm) refuse a pair, the two canonical ASTs are scored
+  on var/call/return Jaccard + DB-op tags + the side-effect flag + a
+  `ControlFlowGraph` counter-shape band (the CFG is constructed only
+  when armed; unarmed runs and the class's own catalog tests score
+  byte-identically to the pre-wiring formula). Accepted pairs mint
+  `behavioural` edges weighted by the behavioural similarity.
+  - **Threshold**: `Clusterer::DEFAULT_BEHAVIOURAL_THRESHOLD` = 0.85,
+    one public constant shared by both engines — deliberately no CLI
+    flag and no config key (the engine-S10 internal-constant
+    precedent), so the "each tier's threshold is configurable" claim
+    is scoped to the always-on stack above.
+  - **Budget (acceptance 3, verified against the counting legs)**:
+    the tier is placement-inert under `--candidate-budget`.
+    `Clusterer::generateCandidatePairs` counts each pair at yield
+    (`$yieldCount++` on both the forced and natural legs, throwing
+    `CandidateBudgetException::exceeded` past the cap) strictly
+    UPSTREAM of every scoring arm; the behavioural arm consumes the
+    already-counted pair stream and mints no pairs of its own, so
+    tier pairs ride the budget like every other candidate source —
+    the cap never needs a tier-specific amendment.
+  - **Engine parity**: wired on BOTH legs (serial
+    `Clusterer::scorePairsSerially` and fork `PairScoreWorker::score`);
+    it inherits the fork's documented twin gap unchanged — pairs the
+    fork refutes on the TED budget `continue` past every downstream
+    arm, `ir` included, behavioural now named alongside them.
+  - **Mass-filter posture**: arming the tier disables the F3
+    candidate mass bound (same escape the IR and ML lenses take — a
+    bag-light type-4 pair is exactly what the bound kills).
+  - **Report-gate visibility (measured at the wiring tip)**: a type-4 clone
+    shares few textual lines, so its cluster can land under the default
+    `--min-impact 20` report gate and never reach a payload even though the
+    edge was minted — hunting behaviourals means lowering that gate. The
+    tier itself stays budget-neutral upstream: acceptance 3 above is about
+    pair generation, untouched by this report-stage posture.
+  The class stays dual-use: the engine-S31a catalog tests keep pinning
+  the unarmed formula.
 
 ## Normalization beneath the stack
 
@@ -220,3 +266,18 @@ banding) and `BloomCandidateIndex` into candidate generation as a
 second pair door behind the n-gram inverted index — the scoring tiers
 above are unchanged, `ExternalSort` stays unwired, and flag-off runs
 produce a byte-identical candidate stream.
+
+## Amendment 2026-12-05 — behavioural tier wired (once-S162, owner ruling 2026-12-03 arm b)
+
+On 2026-12-05 the planned type-4 tier shipped as the
+`--scorer=behavioural` opt-in (root config key `scorer` gains the
+value; no new long option — the scorer knob is the flag family this
+decision already owns). `BehaviouralSimilarity` and its injected
+`ControlFlowGraph` shape band are now live on both scoring engines,
+gated to armed runs; the `MatchTier` vocabulary gains `behavioural`;
+the tier threshold is the internal constant
+`Clusterer::DEFAULT_BEHAVIOURAL_THRESHOLD` (0.85); and the candidate
+budget covers tier pairs by placement — pairs are counted at yield,
+upstream of the arm (full law in Tier-3 fallbacks above). Default
+runs never construct either class: unarmed output is byte-identical,
+goldens hold.

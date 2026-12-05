@@ -510,9 +510,10 @@ final class TedSizeGateTest extends TestCase
         $values = array_map(static fn (MatchTier $t): string => $t->value, MatchTier::cases());
 
         $this->assertSame(
-            ['exact-hash', 'jaccard', 'jaccard-unverified', 'containment', 'ir', 'ml'],
+            ['exact-hash', 'jaccard', 'jaccard-unverified', 'containment', 'ir', 'ml', 'behavioural'],
             $values,
-            "the enum must be exactly the mintable tier set — 'ted' was a phantom (engine-056)",
+            "the enum must be exactly the mintable tier set — 'ted' was a phantom (engine-056); "
+            . "'behavioural' is the minted-only-when-armed Tier-4 value (once-S162)",
         );
         $this->assertNotContains('ted', $values);
         foreach (MatchTier::cases() as $case) {

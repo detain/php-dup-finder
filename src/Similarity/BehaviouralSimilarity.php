@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Similarity;
 
 use PhpParser\Node;
+use Phpdup\Semantic\ControlFlowGraph;
 use Phpdup\Semantic\DataflowSummarizer;
 use Phpdup\Semantic\DbOperationTagger;
 
@@ -26,6 +27,16 @@ use Phpdup\Semantic\DbOperationTagger;
  *     library/extension swaps so an Eloquent two-read/one-write
  *     function clusters with the equivalent PDO two-read/one-write
  *     function regardless of call-name overlap.
+ *   - **CFG shape L1 closeness (weight 1 — only when a
+ *     {@see ControlFlowGraph} is injected)**: compares the blocks'
+ *     control-flow counter vectors (branches / loops / returns /
+ *     throws / catches) as 1 − Σ|Δ| ÷ Σ(a+b), so a foreach-versus-
+ *     while rewrite of the same shape scores 1.0 on the band while
+ *     structurally dissimilar control intensity pulls the pair
+ *     apart. Same band-local empty law as the bags: vectors with
+ *     no control flow on BOTH sides carry no evidence and are
+ *     skipped; one-sided structure scores zero on the band and
+ *     penalises the pair.
  *
  * The total is normalised to [0, 1] under a BAND-LOCAL EMPTY
  * CONVENTION (engine-015): a bag band whose two inputs are BOTH
@@ -41,20 +52,20 @@ use Phpdup\Semantic\DbOperationTagger;
  * a boolean comparison, not a bag: once any bag carries evidence
  * it always contributes its weight.
  *
- * Status: NOT WIRED into the pipeline (engine-S31a catalog ledger,
- * row 3). The Clusterer's live tier-3 fallback is
- * {@see ContainmentSimilarity} only; there is no type-4 flag in
- * src/Cli, and the docs/adr/0003 tier routing that places this
- * scorer behind `--type4` describes a planned tier, not current
- * behaviour. False-positive risk is materially higher than for
- * type-1/2/3, so any future wiring must sit behind an explicit
- * opt-in flag (product call — see the S31a ledger + once-S79).
+ * Status: WIRED as the Tier-4 opt-in (once-S162, owner ruling
+ * 2026-12-03 arm b). The pipeline only reaches this scorer when the
+ * run is armed with `--scorer=behavioural`; the {@see ControlFlowGraph}
+ * band rides that arming alone, so default runs never construct it
+ * and the default tier stack stays exactly as docs/adr/0003 describes
+ * it. The class itself stays dual-use: the S31a catalog tests pin
+ * the unarmed four-band formula byte-identically.
  */
 final class BehaviouralSimilarity
 {
     public function __construct(
         private readonly DataflowSummarizer $summarizer = new DataflowSummarizer(),
         private readonly DbOperationTagger $dbTagger = new DbOperationTagger(),
+        private readonly ?ControlFlowGraph $cfg = null,
     ) {
     }
 
@@ -89,6 +100,25 @@ final class BehaviouralSimilarity
             $weight += 2.0;
         }
 
+        // CFG-shape band (once-S162): rides the injected graph alone.
+        // Unarmed instances skip the band entirely, so every pinned
+        // four-band value in the S31a catalog tests holds byte-for-
+        // byte. Band-local empty law: control flow on neither side
+        // is no evidence; one-sided structure scores 0.0 on the band.
+        if ($this->cfg !== null) {
+            $shapeA = $this->cfg->summarize($a);
+            $shapeB = $this->cfg->summarize($b);
+            $spread = array_sum($shapeA) + array_sum($shapeB);
+            if ($spread > 0) {
+                $delta = 0;
+                foreach ($shapeA as $key => $count) {
+                    $delta += abs($count - $shapeB[$key]);
+                }
+                $evidence += 1.0 - $delta / $spread;
+                $weight += 1.0;
+            }
+        }
+
         // Written law (engine-015): no evidence in any bag band is
         // no behavioural claim at all — 0.0, not the side-effect
         // flags' trivial agreement on two empty blocks.
@@ -101,8 +131,9 @@ final class BehaviouralSimilarity
         $evidence += $sa['sideEffects'] === $sb['sideEffects'] ? 1.0 : 0.0;
         $weight += 1.0;
 
-        // Maximum live weight is 1 + 2 + 2 + 2 + 1 = 8; every band
-        // skipped so far is simply absent from this normalisation.
+        // Maximum live weight is 1 + 2 + 2 + 2 + 1 = 8, or 9 with the
+        // CFG band armed; every band skipped so far is simply absent
+        // from this normalisation.
         return $evidence / $weight;
     }
 

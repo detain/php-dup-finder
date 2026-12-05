@@ -509,6 +509,11 @@ final class ClusterStage implements CooperativeStageInterface
             // (false = stream byte-identical; Clusterer builds both tier
             // indexes itself when armed — no stage-side construction).
             lshTier:                  $config->lshTier,
+            // Tier-4 opt-in (once-S162, owner ruling 2026-12-03 arm b):
+            // armed by the scorer value alone; the threshold rides the
+            // internal default (Clusterer::DEFAULT_BEHAVIOURAL_THRESHOLD
+            // — no config key, no CLI flag, per the plan direction).
+            behaviouralScoring:       $config->scorer === 'behavioural',
         );
     }
 
@@ -669,6 +674,12 @@ final class ClusterStage implements CooperativeStageInterface
                 // buildClusterer (above) could admit a loopback sidecar, so
                 // parallel scoring silently idled where serial scored.
                 mlPairAllowPrivate: $config->mlPairAllowPrivate,
+                // Tier-4 opt-in (once-S162, owner ruling 2026-12-03 arm b):
+                // same twin law as the IR arm above — the fork scorer the
+                // CLI always uses must arm exactly where the serial
+                // Clusterer arms, or behavioural edges fork with the lane.
+                // Threshold rides the internal default (no config key).
+                behaviouralScoring: $config->scorer === 'behavioural',
             );
 
             if ($useParallel) {

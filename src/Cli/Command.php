@@ -344,11 +344,15 @@ class Command extends SymfonyCommand
                 candidate budget, and the normal scoring pass at its real similarity (evidence,
                 never a forced edge). Off by default: neither index is built and the candidate
                 stream is byte-identical. Root-only knob (phpdup.json key lsh_tier).')
-            ->addOption('scorer', null, InputOption::VALUE_REQUIRED, 'Scoring tier set: default | ir (default: ' . $defaults->scorer . '). "ir" enables the IR-tier fallback — when AST
+            ->addOption('scorer', null, InputOption::VALUE_REQUIRED, 'Scoring tier set: default | ir | behavioural (default: ' . $defaults->scorer . '). "ir" enables the IR-tier fallback — when AST
                 Jaccard / TED / containment all reject a pair, lift both blocks to the canonical IR
                 (Phpdup\\Ir\\IrLifter) and Jaccard their token bags. Pairs at or above --ir-threshold
-                form edges weighted by the IR similarity. When the flag is absent the config-file /
-                built-in scorer applies.')
+                form edges weighted by the IR similarity. "behavioural" enables the Tier-4 opt-in —
+                after the structural lenses (and the IR tier, when armed) reject a pair, score both
+                canonical ASTs behaviourally (Phpdup\\Similarity\\BehaviouralSimilarity: dataflow
+                variable/call/return overlap, DB-op tags, side-effect flag, CFG shape band). Pairs
+                at or above the tier threshold form edges weighted by the behavioural similarity.
+                When the flag is absent the config-file / built-in scorer applies.')
             ->addOption('ir-threshold', null, InputOption::VALUE_REQUIRED, 'IR-tier multiset-Jaccard threshold (0..1). Pairs at or above this score form edges (default: ' . number_format($defaults->irThreshold, 2) . ').')
             ->addOption('ml-pair-url', null, InputOption::VALUE_REQUIRED, 'External pair-similarity ML sidecar URL. Empty = disabled. When set, a final tier runs
                 after the structural-hash, AST Jaccard + TED, containment, and IR tiers have
@@ -1534,8 +1538,8 @@ HELP;
         $scorerOpt = $input->getOption('scorer');
         if ($scorerOpt !== null) {
             $scorerOpt = strtolower((string)$scorerOpt);
-            if (!in_array($scorerOpt, ['default', 'ir'], true)) {
-                $output->writeln('<error>phpdup: --scorer must be one of default|ir</error>');
+            if (!in_array($scorerOpt, ['default', 'ir', 'behavioural'], true)) {
+                $output->writeln('<error>phpdup: --scorer must be one of default|ir|behavioural</error>');
                 return null;
             }
             $overrides['scorer'] = $scorerOpt;

@@ -319,9 +319,9 @@
         },
         "scorer": {
             "type": "string",
-            "enum": ["default", "ir"],
+            "enum": ["default", "ir", "behavioural"],
             "default": "default",
-            "description": "Scoring tier set. 'default' = stock AST-tier scoring (Jaccard + TED + containment). 'ir' = also enable the IR-tier fallback after AST tiers reject: lift both blocks to canonical IR (Phpdup\\Ir\\IrLifter) and Jaccard their token bags. Pairs at or above ir_threshold form edges. CLI: --scorer. ROOT CONFIG ONLY: a per-directory .phpdup.json carrying this key fails the load (the tier ladder is a pair-level stance chosen once per run; the per-directory admission was inert) (once-S67, php-dup-finder-once-077: admitted-but-inert keys are a lie the loader no longer tells)."
+            "description": "Scoring tier set. 'default' = stock AST-tier scoring (Jaccard + TED + containment). 'ir' = also enable the IR-tier fallback after AST tiers reject: lift both blocks to canonical IR (Phpdup\\Ir\\IrLifter) and Jaccard their token bags. Pairs at or above ir_threshold form edges. 'behavioural' = also enable the Tier-4 opt-in (once-S162) after the structural lenses reject a pair: score both canonical ASTs with BehaviouralSimilarity (dataflow variable/call/return overlap, DB-op tags, side-effect flag, CFG shape band); pairs at or above the tier's internal threshold (0.85, Clusterer::DEFAULT_BEHAVIOURAL_THRESHOLD — deliberately not a config key and not a CLI flag, the engine-S10 internal-constant precedent) form edges weighted by the behavioural similarity. The tier judges the SAME budget-counted candidate stream — it mints no new pairs, so --candidate-budget covers it without amendment. CLI: --scorer. ROOT CONFIG ONLY: a per-directory .phpdup.json carrying this key fails the load (the tier ladder is a pair-level stance chosen once per run; the per-directory admission was inert) (once-S67, php-dup-finder-once-077: admitted-but-inert keys are a lie the loader no longer tells)."
         },
         "ir_threshold": {
             "type": "number",

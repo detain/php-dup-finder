@@ -7,6 +7,8 @@ use Phpdup\Clustering\Clusterer;
 use Phpdup\Clustering\MatchTier;
 use Phpdup\Index\BlockIndex;
 use Phpdup\Ml\MlPairClient;
+use Phpdup\Semantic\ControlFlowGraph;
+use Phpdup\Similarity\BehaviouralSimilarity;
 use Phpdup\Similarity\ContainmentSimilarity;
 use Phpdup\Similarity\EditCostModel;
 use Phpdup\Similarity\JaccardSimilarity;
@@ -18,7 +20,8 @@ use Phpdup\Similarity\TreeEditDistance;
  * Each fork-child inherits the parent's BlockIndex via copy-on-write
  * memory (no serialization), processes its assigned chunk of (a_id,
  * b_id) candidate pairs through Jaccard + bounded TED (and the type-3
- * containment fallback when enabled), and emits the surviving edges
+ * containment fallback when enabled, then the IR / behavioural / ML
+ * last-chance lenses when armed), and emits the surviving edges
  * back to the master via the WorkerPool framing channel. The master
  * combines edges and runs union-find serially.
  *
@@ -62,6 +65,10 @@ final class PairScoreWorker
     public const TIER_CONTAINMENT = 'containment';
     public const TIER_IR = 'ir';
     public const TIER_ML = 'ml';
+    // Tier-4 opt-in (once-S162): spelled IDENTICALLY to
+    // \Phpdup\Clustering\MatchTier::Behavioural->value — the two
+    // vocabularies are pinned equal as SETS by the tier belt test.
+    public const TIER_BEHAVIOURAL = 'behavioural';
 
     // -----------------------------------------------------------------
     // once-S45 (php-dup-finder-once-111): rate-limit backoff bounds.
@@ -187,6 +194,14 @@ final class PairScoreWorker
         // ALWAYS uses (fork pool and in-process twin). Plain int → safe
         // under the Socketpair Law.
         private readonly int $maxTedCost = Clusterer::DEFAULT_MAX_TED_COST,
+        // Tier-4 opt-in (once-S162, owner ruling 2026-12-03 arm b) — MUST
+        // mirror the serial Clusterer's behaviouralScoring wiring
+        // (ClusterStage threads the same Config value into both; without it
+        // the fork lane — the scorer the CLI always uses — would silently
+        // drop behavioural edges the serial twin mints). Plain bool + plain
+        // float → safe under the Socketpair Law.
+        private readonly bool $behaviouralScoring = false,
+        private readonly float $behaviouralThreshold = Clusterer::DEFAULT_BEHAVIOURAL_THRESHOLD,
     ) {
         if ($this->maxTedSize < 1) {
             throw new \InvalidArgumentException(sprintf(
@@ -205,6 +220,17 @@ final class PairScoreWorker
                 'Unknown tedWeights model for the fork-zone scorer: %s (known: %s).',
                 $this->tedWeights,
                 implode(', ', EditCostModel::MODELS),
+            ));
+        }
+        // Fail-loud only when armed (the serial Clusterer's twin law):
+        // an unarmed construction is byte-for-byte the historical object.
+        if ($this->behaviouralScoring
+            && (!is_finite($this->behaviouralThreshold)
+                || $this->behaviouralThreshold < 0.0
+                || $this->behaviouralThreshold > 1.0)) {
+            throw new \InvalidArgumentException(sprintf(
+                'behaviouralThreshold must be a finite value in [0, 1] (behavioural scores live in [0, 1]) when behaviouralScoring is armed; got %s.',
+                var_export($this->behaviouralThreshold, true),
             ));
         }
     }
@@ -232,6 +258,11 @@ final class PairScoreWorker
         )) : null;
         $ted         = new TreeEditDistance(new EditCostModel($this->tedWeights), $this->unnumbered);
         $containment = new ContainmentSimilarity();
+        // Tier-4 opt-in (once-S162): the CFG shape band rides armed runs
+        // alone; an unarmed worker never constructs either object.
+        $behavioural = $this->behaviouralScoring
+            ? new BehaviouralSimilarity(cfg: new ControlFlowGraph())
+            : null;
         $edges       = [];
         // Collect ML candidates for batch scoring (avoids per-pair HTTP latency).
         $mlCandidates = []; // list<array{0: Block, 1: Block, 2: string, 3: string}>
@@ -302,6 +333,23 @@ final class PairScoreWorker
                 $irSim = $jaccard->similarity($a->irBag, $b->irBag);
                 if ($irSim >= $this->irThreshold) {
                     $edges[] = self::edge($aId, $bId, $irSim, self::TIER_IR);
+                    continue;
+                }
+            }
+            // Tier-4 opt-in (once-S162, owner ruling 2026-12-03 arm b):
+            // mirrors the serial Clusterer::scorePairsSerially() arm
+            // byte-for-byte — a pair the structural/IR lenses rejected is
+            // judged by behavioural overlap over the CANONICAL ASTs, the
+            // edge weight being the behavioural score. Constructed once
+            // per score() call beside the other locals; unarmed runs pay
+            // nothing (the null never executes). isset() mirrors the
+            // serial arm's lift-failure skip (IR precedent): a synthetic
+            // block without a normalized canonical carries no behavioural
+            // evidence — skip, never fatal.
+            if ($behavioural !== null && isset($a->canonical, $b->canonical)) {
+                $behSim = $behavioural->similarity($a->canonical, $b->canonical);
+                if ($behSim >= $this->behaviouralThreshold) {
+                    $edges[] = self::edge($aId, $bId, $behSim, self::TIER_BEHAVIOURAL);
                     continue;
                 }
             }
