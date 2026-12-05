@@ -393,6 +393,117 @@ final class ScanningStageTest extends TestCase
         );
     }
 
+    // ── shell-S10 — php-dup-finder-shell-045: control-byte arm under the ──
+    // ── escape at the named sinks (discovery line; diff-base/scanError). ──
+
+    /** The finding's crafted byte classes: OSC title-hijack, NUL, BEL, DEL, U+202E. */
+    private const S10_CRAFT = "\x1b]0;pwn\x07\u{202E}m<info>q";
+
+    public function testS10DebugDiscoveryLineNeverEmitsLiveOsc(): void
+    {
+        $dir = $this->scratchDir('s10dbg');
+        // Same 100-candidate posture as the S34 pin: the one emitted
+        // discovery line is guaranteed to carry the crafted bytes.
+        for ($k = 0; $k < 100; $k++) {
+            $name = $dir . '/k' . $k . self::S10_CRAFT . '.php';
+            $this->assertNotFalse(file_put_contents($name, "<?php\nfunction k{$k}() { return 1; }\n"));
+        }
+
+        // The formatter pass-through paths, both postures. The discovery
+        // line itself carries NO inline tag, so a decorated capture holds
+        // zero SGR material — raw ESC absence is assertable in BOTH modes.
+        foreach ([false, true] as $decorated) {
+            $config = Config::defaults([$dir]);
+            $state  = new PipelineState($config);
+            $buf    = new BufferedOutput(BufferedOutput::VERBOSITY_DEBUG, $decorated);
+            (new ScanningStage())->run($state, $buf);
+            $display = str_replace("\r", '', $buf->fetch());
+
+            $this->assertStringContainsString('discovered file', $display, "decorated=" . var_export($decorated, true));
+            $this->assertStringNotContainsString("\x07", $display, 'no raw BEL may reach the capture');
+            $this->assertStringNotContainsString("\x1b]", $display, 'no OSC introducer may reach the capture');
+            $this->assertStringNotContainsString("\u{202E}", $display, 'no raw bidi override may reach the capture');
+            $this->assertStringContainsString("\u{FFFD}", $display, 'the ESC must arrive as the frozen substitute marker');
+            $this->assertStringContainsString('U+202E', $display, 'the Cf byte must arrive as the visible marker');
+            $this->assertStringContainsString('<info>', $display, 'markup bytes keep the escape round-trip');
+            if ($decorated) {
+                // The decorated run paints SGR on the stage's OWN tagged
+                // summary lines; the discovery line itself carries no tag,
+                // so its own bytes must be ESC-free even under decoration.
+                $found = false;
+                foreach (explode("\n", $display) as $line) {
+                    if (str_contains($line, 'discovered file')) {
+                        $found = true;
+                        $this->assertStringNotContainsString("\x1b", $line, 'tag-free discovery line: zero raw ESC');
+                    }
+                }
+                $this->assertTrue($found, 'decorated capture held no discovery line');
+            } else {
+                $this->assertStringNotContainsString("\x1b", $display, 'the plain render carries no SGR at all, so zero raw ESC');
+            }
+        }
+    }
+
+    public function testS10ScanErrorRenderNeverEmitsLiveOsc(): void
+    {
+        $dir = $this->scratchDir('p' . "\x1b]0;pwn\x07" . "\u{202E}" . 'dir');
+        $this->assertNotFalse(file_put_contents($dir . '/seen.php', "<?php\nfunction seen() { return 1; }\n"));
+
+        // Not a git repo: the probe fails and scanError embeds the RAW
+        // crafted directory path (the :2392 sink under test). The <error>
+        // tag itself paints SGR — which legitimately contains ESC — so the
+        // decorated leg asserts the hijack-specific shapes (ESC-]-BEL OSC
+        // frame, raw BEL, raw U+202E) rather than bare ESC.
+        foreach ([false, true] as $decorated) {
+            $config = Config::defaults([$dir])->withOverrides(['diff_base' => 'HEAD~1']);
+            $output = new BufferedOutput(BufferedOutput::VERBOSITY_NORMAL, $decorated);
+            $code   = $this->driveDispatch(
+                $config,
+                static fn (): Pipeline => new Pipeline([new ScanningStage()]),
+                $output,
+            );
+            $display = str_replace("\r", '', $output->fetch());
+
+            $this->assertSame(2, $code, 'rendered display was: ' . var_export($display, true));
+            $this->assertStringContainsString('--diff-base git diff failed in', $display);
+            $this->assertStringNotContainsString("\x07", $display, 'the crafted BEL may never reach the terminal');
+            $this->assertStringNotContainsString("\x1b]", $display, 'no OSC introducer may survive the sweep');
+            $this->assertStringNotContainsString("\u{202E}", $display, 'no raw bidi override may reach the capture');
+            $this->assertStringContainsString("\u{FFFD}", $display, 'the ESC arrives substituted');
+            $this->assertStringContainsString('U+202E', $display, 'the Cf byte arrives marked');
+            if (!$decorated) {
+                $this->assertStringNotContainsString("\x1b", $display, 'the plain render carries no SGR, so zero raw ESC');
+            }
+        }
+    }
+
+    public function testS10UnmatchedDisclosureScrubsCraftedPaths(): void
+    {
+        $repo = $this->makeRepo([
+            ['hp3.php', "<?php\nfunction hp3() { return 3; }\n"],
+            ['gone' . "\u{202E}" . "m.php", "<?php\nfunction gone() { return 9; }\n"],
+        ]);
+        // git quotes C0-bearing pathnames on --name-only even with
+        // core.quotePath=false, so the ESC-crafted leg would be a vacuous
+        // pin here; the RAW bytes git does emit verbatim are the UTF-8 Cf
+        // class — that is the crafted channel this sink test drives.
+        unlink($repo . '/gone' . "\u{202E}" . 'm.php');
+
+        $tester = $this->commandTester();
+        $tester->execute(
+            ['paths' => [$repo], '--diff-base' => 'HEAD~1'],
+            ['capture_stderr_separately' => true],
+        );
+        $display = $tester->getErrorOutput() . $tester->getDisplay();
+
+        $this->assertStringContainsString('no longer on disk', $display, 'the unmatched disclosure arm must fire: ' . var_export($display, true));
+        $this->assertStringNotContainsString("\x1b", $display, 'no raw ESC through the disclosure');
+        $this->assertStringNotContainsString("\x07", $display, 'no raw BEL through the disclosure');
+        $this->assertStringNotContainsString("\u{202E}", $display, 'the raw bidi override from git stdout must render marked');
+        $this->assertStringContainsString('U+202E', $display, 'the marker form proves the sweep arm ran on the disclosed path');
+    }
+
+
     public function testS34ScanErrorRenderEscapesMarkupBytes(): void
     {
         $dir  = $this->scratchDir('pump-<error>wn');

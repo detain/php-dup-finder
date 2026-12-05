@@ -32,6 +32,7 @@ use Phpdup\Reporting\BaselineFilter;
 use Phpdup\Reporting\BaselineStore;
 use Phpdup\Reporting\ReportWriteException;
 use Phpdup\Scanning\FileScanner;
+use Phpdup\Util\ControlText;
 use Phpdup\Util\CountPhrase;
 use Phpdup\Util\Markup;
 use Phpdup\Parallel\WorkerPool;
@@ -828,7 +829,12 @@ HELP;
                 // embeds the probed directory name and git's raw stderr —
                 // untrusted bytes, markup-escaped before they touch the
                 // <error> line.
-                $output->writeln('<error>' . Markup::escape($cohort['error']) . '</error>');
+                // shell-S10 (php-dup-finder-shell-045): display sweep
+                // (forge/control/Cf bytes -> visible text) rides INSIDE
+                // the escape; composition order is adjudicated once on
+                // ControlText::displayable(), at every diff-base/scanError
+                // echo in this file.
+                $output->writeln('<error>' . Markup::escape(ControlText::displayable($cohort['error'])) . '</error>');
                 return ['code' => 2];
             }
             if ($cohort['paths'] === []) {
@@ -840,7 +846,9 @@ HELP;
                 $output->writeln(sprintf(
                     '<error>phpdup: --diff-base %s: no changed files match the named scan %s; refusing the unscoped full scan%s</error>',
                     // shell-S34: the refusal echoes the raw argv ref.
-                    Markup::escape($config->diffBase),
+                    // shell-S10: display sweep inside the escape (see the
+                    // cohort-error arm for the composition ruling).
+                    Markup::escape(ControlText::displayable($config->diffBase)),
                     CountPhrase::noun(count($config->paths), 'root'),
                     $cohort['unmatched'] === []
                         ? ''
@@ -853,11 +861,13 @@ HELP;
             // shell-S34: the count echo carries the raw ref twice.
             // once-S21a: cohort is non-empty here, so '1 changed file' is
             // reachable and must agree with its noun.
+            // shell-S10: both ref interpolations ride the display sweep
+            // inside the escape (raw argv bytes, control class included).
             $output->writeln(sprintf(
                 "<info>phpdup</info> diff-base %s: %s from git diff --name-only %s..HEAD",
-                Markup::escape($config->diffBase),
+                Markup::escape(ControlText::displayable($config->diffBase)),
                 CountPhrase::phrase(count($diffCohort), 'changed file'),
-                Markup::escape($config->diffBase),
+                Markup::escape(ControlText::displayable($config->diffBase)),
             ));
             if ($cohort['unmatched'] !== []) {
                 // XP-03's "report unmatched" leg: changed-but-gone paths
@@ -870,7 +880,9 @@ HELP;
                     CountPhrase::phrase($gone, 'changed path'),
                     CountPhrase::noun(count($config->paths), 'root'),
                     $gone === 1 ? 'is' : 'are',
-                    implode(', ', array_map(static fn (string $p): string => Markup::escape($p), $cohort['unmatched'])),
+                    // shell-S10: the disclosed paths are raw git output
+                    // bytes (core.quotePath=false) — sweep inside escape.
+                    implode(', ', array_map(static fn (string $p): string => Markup::escape(ControlText::displayable($p)), $cohort['unmatched'])),
                 ));
             }
             // Re-load with an explicit null so BOTH sources of diff_base
@@ -2389,7 +2401,11 @@ HELP;
             // finding's exact Command sink (old :667-669). Escape at the
             // render; the composed string itself (and its substring pins)
             // stays untouched.
-            $output->writeln('<error>' . Markup::escape($state->scanError) . '</error>');
+            // shell-S10 (php-dup-finder-shell-045): the embedded probed
+            // path is raw filesystem bytes — display sweep inside the
+            // escape, so an ESC ]0;…BEL-named directory renders as visible
+            // text instead of hijacking the terminal title.
+            $output->writeln('<error>' . Markup::escape(ControlText::displayable($state->scanError)) . '</error>');
             return ['exit' => 2, 'state' => $state];
         }
 

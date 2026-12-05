@@ -184,4 +184,62 @@ final class ControlText
             $text,
         ) === 1;
     }
+
+    /**
+     * Octal-visible arm (shell-S10 / php-dup-finder-shell-045): the
+     * FileScanner::scrubControl() semantics hoisted to this shared home —
+     * every C0 control byte and DEL shown in addcslashes escaped form
+     * (mnemonic `\a` for BEL, `\177` for DEL, octal `\001`-style for the
+     * rest), every other byte passed through untouched (printable ASCII
+     * and UTF-8 multibyte sequences alike).
+     *
+     * Deliberately WIDER than {@see self::FORGE_BYTES}: inside
+     * {@see self::displayable()} the four forge bytes have already become
+     * {@see self::SUBSTITUTE} by the time this arm runs; this arm exists
+     * for the rest of the class. The BEL that closes an OSC title-hijack
+     * survives a forge-only sweep — and a lone BEL still drives the
+     * terminal — while TAB, which the note-channel seed also escapes,
+     * keeps an echoed name from reflowing a status line.
+     */
+    public static function visibleControlBytes(string $text): string
+    {
+        return addcslashes($text, "\x00..\x1F\x7F");
+    }
+
+    /**
+     * The display sweep between raw bytes and a console sink (shell-S10 /
+     * php-dup-finder-shell-045): substitute the forge bytes, show the rest
+     * of the C0+DEL class in octal, then mark the invisible-format
+     * characters — every crafted byte of filesystem or argv text arrives
+     * as VISIBLE text, never as a live terminal drive (the ESC ]0;…BEL
+     * title-hijack, NUL, and U+202E the finding names).
+     *
+     * The call-site contract is ONE composition:
+     * `Markup::escape(ControlText::displayable($bytes))` — the display
+     * arms inside, the formatter escape LAST at the sink. Composition
+     * order, adjudicated (the reverse order fails twice over):
+     *
+     *  - markInvisibleFormatting emits `<U+XXXX>` markers, which contain
+     *    the formatter's OWN significant character. Only an escape running
+     *    after the sweep wraps that `<` into `\<`; escaping first and
+     *    marking after would hand the formatter live markup minted BY the
+     *    sanitizer — the scrubber itself becomes the injection.
+     *  - OutputFormatter::escape's trailing-backslash limb deliberately
+     *    emits raw NUL padding (the formatter restores it to `\` after
+     *    tag parsing). Any substitute-class arm running AFTER escape would
+     *    treat that contract-NUL as a forge byte and replace it, silently
+     *    killing the round-trip guarantee the whole markup choke stands on.
+     *  - It is also the order the program already ruled at its one
+     *    both-arms venue: CliReporter::scrub() substitutes first and
+     *    escapes last ("escaping LAST means the substitute output is never
+     *    re-escaped"). displayable() is that venue's inner half, widened
+     *    to the full control class and the Cf tier, so every future sink
+     *    gets both arms from one door instead of re-deriving them.
+     */
+    public static function displayable(string $bytes): string
+    {
+        return self::markInvisibleFormatting(
+            self::visibleControlBytes(self::substitute($bytes)),
+        );
+    }
 }

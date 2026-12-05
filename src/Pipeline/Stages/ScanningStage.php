@@ -11,6 +11,7 @@ use Phpdup\Pipeline\ProgressListener;
 use Phpdup\Pipeline\Stage;
 use Phpdup\Scanning\FileScanner;
 use Phpdup\Text\LangProfiles;
+use Phpdup\Util\ControlText;
 use Phpdup\Util\Markup;
 use Phpdup\Util\MemoryDebug;
 use Phpdup\Util\PathCanonical;
@@ -176,7 +177,12 @@ final class ScanningStage implements CooperativeStageInterface
                     // literal text instead of steering the formatter (the
                     // OutputInterface::escape convention this step makes
                     // law for path bytes).
-                    $msg = sprintf('scanning: discovered file %s [%s]', Markup::escape($path), MemoryDebug::getMemoryUsage());
+                    // shell-S10 (php-dup-finder-shell-045): the formatter
+                    // arm only binds `<`/`>` — a crafted ESC ]0;…BEL name
+                    // sailed through it as a live OSC title-hijack. The
+                    // display sweep runs INSIDE the escape (composition
+                    // order adjudicated on ControlText::displayable()).
+                    $msg = sprintf('scanning: discovered file %s [%s]', Markup::escape(ControlText::displayable($path)), MemoryDebug::getMemoryUsage());
                     $output->writeln($msg);
                     $state->pushDebugMessage($msg);
                 }
@@ -234,11 +240,14 @@ final class ScanningStage implements CooperativeStageInterface
             // shell-S34 (php-dup-finder-shell-025): the ref is a raw argv
             // value — SEC's repro fed it `<error>`-shaped bytes and the
             // formatter swallowed them mid-line. Escape at the echo.
+            // shell-S10 (php-dup-finder-shell-045): the same argv byte
+            // stream can carry control/Cf bytes too — display sweep
+            // inside the escape at both ref interpolations.
             $output->writeln(sprintf(
                 "<info>phpdup</info> diff-base %s: %d changed file(s) from git diff --name-only %s..HEAD",
-                Markup::escape($config->diffBase),
+                Markup::escape(ControlText::displayable($config->diffBase)),
                 count($diffBaseFiles),
-                Markup::escape($config->diffBase),
+                Markup::escape(ControlText::displayable($config->diffBase)),
             ));
         }
 
