@@ -219,7 +219,12 @@ final class Application
         // Trust-boundary keys: plugin class loaders, cache/output/dangerous
         // write targets, the suppression register (shell-S22 family).
         'normalization', 'cache_dir', 'report', 'baseline', 'baseline_out',
-        'diff_base', 'apply', 'accepted', 'debug_log',
+        'diff_base', 'apply', 'apply_dir', 'accepted', 'debug_log',
+        // once-S199 (php-dup-finder-once-227): apply_dir joins the family
+        // beside 'apply' — a job payload must never relocate the server's
+        // write root. The mechanical roster law above (≡ KNOWN_KEYS ∖
+        // {paths}) demanded the same change in the same commit: the flag
+        // and file key stay fully functional off-wire.
         // Scan-shape and admission-posture keys (root/CLI/override-chosen).
         'exclude', 'exclude_reset', 'kinds', 'honor_gitignore',
         'low_memory', 'optional_blocks',

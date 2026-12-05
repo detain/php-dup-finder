@@ -258,6 +258,28 @@ final class Config
         // S27 a file value could raw-crash the ctor (no leg) and, when it
         // survived, nothing read it — the mode was flag-only.
         public readonly bool $apply = false,
+        // once-S199 (php-dup-finder-once-227): where the apply-posture
+        // artifacts land. Null keeps the historical './refactored' — the
+        // ONLY way to move them is an operator naming --apply-dir (or
+        // root "apply_dir"), so an unset run stays byte-identical
+        // (opt-in-only law; the shell-S28/S25 shadowing pins freeze the
+        // literal for every unnamed posture). The value is absolutized
+        // against the launch working directory at the Command seam exactly
+        // like the literal it replaces (the S52 redirect hazard is
+        // unchanged: one decision, taken before the pipeline is built, and
+        // the extractor re-absolutizes idempotently). Every confinement
+        // door rides the NAMED root: the S52/S05 per-component link walk
+        // and rooted lexical containment in ApplyExtractor, the S29 leaf-
+        // symlink refusal and the S88 cross-run collision gate in Command —
+        // the confinement becomes root-parameterized, never optional. A
+        // blank or forging-byte-bearing path is refused HERE, at
+        // construction (the S09/S10 boundary doctrine, b72e8c2/d08a52f:
+        // crafted argv/file bytes never reach a path echo, an apply-summary
+        // row or a refusal line). Root config only (refused per-directory:
+        // where the artifacts land is a run posture, same family as 'apply'
+        // itself); the serve wire refuses it like every other write-target
+        // key (Application::REFUSED_PAYLOAD_KEYS, once-S99 totality law).
+        public readonly ?string $applyDir = null,
         // Safety cap on candidate pairs emitted by Clusterer::generateCandidatePairs()
         // (--candidate-budget N). 0 = unlimited — the fail-fast generation guard is
         // opted out entirely. Default mirrors Clusterer::MAX_CANDIDATE_PAIRS
@@ -790,6 +812,30 @@ final class Config
             // an operator stance, and it must halt the run at load time.
             throw new \InvalidArgumentException("max_file_size must be >= 1 (0 or negative would refuse every scanned file)");
         }
+        if ($applyDir !== null) {
+            if (trim($applyDir) === '') {
+                // once-S199: a blank/whitespace apply directory is a typo,
+                // never a posture — the honest silence for the default is
+                // an ABSENT key (null), not the empty string.
+                throw new \InvalidArgumentException(
+                    "apply_dir must not be blank (a whitespace-only apply directory is a typo, never a posture — omit the key to keep ./refactored)"
+                );
+            }
+            // once-S199: the S09/S10 boundary doctrine — the same family
+            // grammar ControlText::reject speaks at the audit-path and
+            // member-file venues, carried by the parts so the Config lead
+            // is NOT doubled (Command's exit-2 door prints 'phpdup: ' +
+            // this message; reject's own 'phpdup: ' belongs to direct-echo
+            // catchers like AuditCommand).
+            $forgeByte = \Phpdup\Util\ControlText::firstForgeByte($applyDir);
+            if ($forgeByte !== null) {
+                throw new \InvalidArgumentException(sprintf(
+                    'Config refused to embed the apply directory path containing a %s: %s — such a value forges stream lines in the generated artifact (apply summary row, refusal echo, patch header). Rename the directory or pass a clean path.',
+                    \Phpdup\Util\ControlText::forgeByteName($forgeByte),
+                    \Phpdup\Util\ControlText::visible($applyDir),
+                ));
+            }
+        }
     }
 
     /**
@@ -1061,6 +1107,10 @@ final class Config
             baselineOutFile:                 isset($overrides['baseline_out']) ? (string)$overrides['baseline_out'] : $this->baselineOutFile,
             diffBase:                        isset($overrides['diff_base']) ? (string)$overrides['diff_base'] : $this->diffBase,
             apply:                           isset($overrides['apply']) ? (bool)$overrides['apply'] : $this->apply,
+            // once-S199: sibling of the apply leg above (root-only key, so
+            // per-directory payloads never carry it; this arm keeps the
+            // programmatic/CLI-dict shape identical to 'apply').
+            applyDir:                        isset($overrides['apply_dir']) ? (string)$overrides['apply_dir'] : $this->applyDir,
             candidateBudget:                 isset($overrides['candidate_budget']) ? $overrides['candidate_budget'] : $this->candidateBudget,
             // Item 5.1: report-level knobs, copied — never replaced —
             // per-directory. A scope filter or score stance is a fact
@@ -1219,6 +1269,7 @@ final class Config
             baselineOutFile:                $this->baselineOutFile,
             diffBase:                       $this->diffBase,
             apply:                          $this->apply,
+            applyDir:                       $this->applyDir,
             candidateBudget:                $this->candidateBudget,
             candidateMassFilter:            $this->candidateMassFilter,
             scope:                          $this->scope,

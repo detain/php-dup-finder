@@ -240,7 +240,7 @@ final class ConfigLoader
             'ir_threshold', 'ml_pair_threshold', 'llm_max_findings', 'debug_log',
             'low_memory', 'fail_on_impact', 'max_clusters',
             'optional_blocks_containment',
-            'baseline', 'baseline_out', 'diff_base', 'apply',
+            'baseline', 'baseline_out', 'diff_base', 'apply', 'apply_dir',
             'candidate_mass_filter',
             'history', 'history_window_months',
             // shell-S45: the scan-admission ceiling. Flat numeric like
@@ -325,6 +325,10 @@ final class ConfigLoader
             'baseline_out' => $base->baselineOutFile,
             'diff_base' => $base->diffBase,
             'apply' => $base->apply,
+            // once-S199: the apply-directory key rides the flat resolver
+            // like its bool sibling (root-only, nes door below, Config ctor
+            // owns the blank/control-byte screens shared with CLI overrides).
+            'apply_dir' => $base->applyDir,
             'candidate_mass_filter' => $base->candidateMassFilter,
             'history' => $base->history,
             'history_window_months' => $base->historyWindowMonths,
@@ -516,6 +520,7 @@ final class ConfigLoader
             baselineOutFile:               $flat['baseline_out'],
             diffBase:                      $flat['diff_base'],
             apply:                         $flat['apply'],
+            applyDir:                      $flat['apply_dir'],
             candidateBudget:               $flat['candidate_budget'],
             scope:                         $flat['scope'],
             scoreMode:                     $flat['score_mode'],
@@ -1616,6 +1621,10 @@ final class ConfigLoader
         'baseline',
         'baseline_out',
         'diff_base', 'apply',
+        // once-S199 (php-dup-finder-once-227): apply-artifact root — the
+        // path sibling of 'apply' (nes door below; blank/control-byte
+        // screens ride the shared Config ctor).
+        'apply_dir',
         'accepted',
         'drift_flags',
         'history',
@@ -1679,7 +1688,11 @@ final class ConfigLoader
         'max_df', 'cache_dir', 'parallelism', 'workers', 'incremental',
         'lazy_ast', 'sort', 'ted_weights', 'optional_blocks', 'report',
         'normalization', 'scorer', 'ir_threshold', 'ml_pair_url',
-        'ml_pair_threshold', 'apply', 'fail_on_impact', 'max_clusters',
+        // once-S199: 'apply_dir' joins the 'apply' family here — where the
+        // artifacts land is a RUN posture, not a directory-local tuning; a
+        // per-directory file naming an apply root would silently relocate
+        // the whole run's write target through discovery.
+        'ml_pair_threshold', 'apply', 'apply_dir', 'fail_on_impact', 'max_clusters',
         'candidate_budget', 'candidate_mass_filter', 'window_oversized',
         'honor_gitignore',
         'idiom_mining',
@@ -1905,6 +1918,14 @@ final class ConfigLoader
         'baseline_out'             => ['nes', null, null],
         'debug_log'                => ['nes', null, null],
         'diff_base'                => ['nes', null, null],
+        // once-S199 (php-dup-finder-once-227): the apply-root is a path
+        // key, so it rides the same nes door as the baseline/debug paths
+        // (int/bool/array/nul shapes refuse exit-2 at the file door). The
+        // deeper screens — blank-inside and forging bytes — live in the
+        // shared Config ctor, because the CLI-override lane reaches
+        // withOverrides() WITHOUT validate(); the file door and the
+        // programmatic door therefore refuse the identical payloads.
+        'apply_dir'                => ['nes', null, null],
     ];
 
     /**
@@ -1993,7 +2014,7 @@ final class ConfigLoader
         $this->admitDbSymbols($data, $where);
         $this->admitNormalization($data, $where);
         $this->admitReport($data, $where);
-        $this->admitDoors($data, $where, 'debug_log', 'diff_base');
+        $this->admitDoors($data, $where, 'debug_log', 'apply_dir');
 
         // once-S41 (fixes once-107): NO SILENT NO-OPS on the config-only
         // producer legs. Every arming route that builds a Config is loud

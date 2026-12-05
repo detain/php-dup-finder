@@ -386,6 +386,7 @@ class Command extends SymfonyCommand
             ->addOption('diff', null, InputOption::VALUE_REQUIRED, 'Write per-cluster unified diffs into DIR')
             ->addOption('patch', null, InputOption::VALUE_REQUIRED, 'Write a single cumulative patch file containing every cluster diff')
             ->addOption('apply', null, InputOption::VALUE_NONE, 'Write a cumulative apply.diff containing all cluster refactor patches')
+            ->addOption('apply-dir', null, InputOption::VALUE_REQUIRED, 'With an apply posture (--apply or config "apply": true): write the apply artifacts under DIR instead of ./refactored (apply.diff in the preview posture; Refactored/ + backup/ + _autoload.php + apply-summary.md under --dry-run=false). A relative DIR is absolutized against the directory the command is LAUNCHED from, once, before the pipeline is built; scan roots never re-anchor it. Every apply confinement door rides the named root: an existing SYMBOLIC-LINK DIR refuses in both postures (exit 3), a REAL apply into an existing NON-EMPTY DIR refuses before any analysis runs (exit 3; a root already holding an earlier real apply refuses too, via the cross-run collision gate), the PREVIEW posture is exempt on purpose because its apply.diff is an always-overwritten named artifact written atomically. An absolute DIR outside the project is honored — the confinement is root-parameterized, never optional. Inert without an apply posture. Config-file equivalent: root "apply_dir": "DIR" (the flag outranks the file).')
             ->addOption('dry-run', null, InputOption::VALUE_OPTIONAL, 'With --apply: preview the refactor patch instead of rewriting member files. Bare --dry-run or the default (true) keeps the preview posture (refactored/apply.diff, sources untouched); --dry-run=false runs the real apply path (member files rewritten, refactored/apply-summary.md lands instead). A value outside the boolean shapes true|false|1|0|yes|no|on|off is rejected with exit 2. Inert without an apply posture (--apply or config "apply": true).', true)
             ->addOption('baseline', null, InputOption::VALUE_REQUIRED, 'CI baseline file. If file exists: compare and exit 4 if new clusters found. If file does not exist: write baseline and exit 0 (first-run auto-baseline).')
             ->addOption('baseline-out', null, InputOption::VALUE_REQUIRED, 'Write current clusters as a baseline snapshot to FILE (overwrites existing).')
@@ -497,7 +498,7 @@ Options grouped by category:
 {$item}--graphviz, --plantuml,
 {$item}--refactor-patch, --refactor-tests,
 {$item}--evidence-packs, --audit-md,
-{$item}--diff, --patch, --apply, --dry-run, --limit, --sort, --stats,
+{$item}--diff, --patch, --apply, --apply-dir, --dry-run, --limit, --sort, --stats,
 {$item}--summary-only, --clusters, --scope, --scope-labels, --pager, --debug-log, --history
 
 {$head}<comment>CI / Baseline</comment>
@@ -921,6 +922,10 @@ HELP;
             $output,
             $autoTuneExactOnly,
             applyMode: $pipelineConfig->apply,
+            // once-S199: same one-truth fold for the apply ROOT — the flag
+            // and the root file key are already arbitrated inside the
+            // Config by the time the reportArgs sink is parsed.
+            configuredApplyDir: $pipelineConfig->applyDir,
         );
         if ($runtimeOptions === null) {
             // shell-S24 (php-dup-finder-shell-013/014): parseRuntimeOptions
@@ -1092,6 +1097,68 @@ HELP;
                 $output->writeln('<comment>phpdup: move the earlier generation aside — its backup/ holds the '
                     . 'originals it replaced — or re-run from a tree whose ./refactored is free. '
                     . 'No analysis was run and no file was written.</comment>');
+                return ['code' => 3];
+            }
+        }
+
+        // once-S199 (php-dup-finder-once-227): NAMED-ROOT OVERWRITE-SAFETY
+        // GATE — the armed root's third pre-flight, and the ONLY one that
+        // fires for a user-named directory. Until S199 every apply landed
+        // in the CWD-fixed ./refactored, a window the operator created by
+        // the posture itself; --apply-dir lets an operator point the real
+        // apply at an EXISTING tree, and a tree that already holds foreign
+        // bytes is not ours to merge into. The apply window lands
+        // Refactored/ + backup/ + _autoload.php + apply-summary.md BESIDE
+        // whatever is there, and the member rewrites back up their own
+        // paths — an already-present generated artifact name would be
+        // silently overwritten, and no notice-and-merge is honest when a
+        // collision destroys bytes. So a REAL apply into an existing NON-
+        // EMPTY named root refuses BEFORE any analysis or byte, exit `3`
+        // riding the once-S04 safety-gate family (the S29 symlink gate and
+        // the S88 cross-run gate stand ahead of it: an S88-marked phpdup
+        // tree still answers with S88's more specific diagnosis; this gate
+        // names what S88 cannot — foreign occupancy). A MISSING or EMPTY
+        // named root is admitted (creating it is the documented first-
+        // apply move). The gate fires ONLY for a user-NAMED root
+        // ($pipelineConfig->applyDir !== null): an unnamed run keeps today
+        // byte-for-byte, the S199 opt-in-only law, and the PREVIEW posture
+        // stays exempt on purpose like under S88 (apply.diff is the always-
+        // overwritten named artifact, written atomically). An existing
+        // directory whose contents cannot be listed fails CLOSED — when
+        // emptiness is undecidable the answer is refuse, the same posture
+        // the S04 cleanliness law takes toward an undecided work tree.
+        if ($pipelineConfig->applyDir !== null
+            && is_string($applyRoot) && $applyRoot !== '' && is_dir($applyRoot)
+            && $pipelineOpts['reportArgs']['applyDryRun'] === false) {
+            $existing = @scandir($applyRoot);
+            if ($existing === false) {
+                $output->writeln('<error>phpdup: real apply refused — the --apply-dir target '
+                    . Markup::escape($applyRoot) . ' exists but its contents cannot be read</error>');
+                $output->writeln('<comment>phpdup: overwrite safety cannot decide whether the directory is '
+                    . 'empty, and an undecided emptiness is a refusal, never a merge. No analysis was run '
+                    . 'and no file was written.</comment>');
+                return ['code' => 3];
+            }
+            $foreign = array_values(array_diff($existing, ['.', '..', '.']));
+            if ($foreign !== []) {
+                $output->writeln('<error>phpdup: real apply refused — the --apply-dir target '
+                    . Markup::escape($applyRoot) . ' already exists and is not empty</error>');
+                foreach (array_slice($foreign, 0, 8) as $entry) {
+                    // once-S10 doctrine inside the S199 gate: filesystem
+                    // entry bytes go through the control-boundary screen
+                    // BEFORE markup escaping, so a crafted name can neither
+                    // forge lines nor slip ANSI through.
+                    $output->writeln('  <error>' . Markup::escape(ControlText::displayable($entry)) . '</error>');
+                }
+                if (count($foreign) > 8) {
+                    $output->writeln('  <error>… and ' . (count($foreign) - 8) . ' more</error>');
+                }
+                $output->writeln('<comment>phpdup: the apply window writes Refactored/, backup/, '
+                    . Markup::escape(\Phpdup\Refactor\ApplyExtractor::bootstrapStubPath($applyRoot))
+                    . ' and apply-summary.md beside whatever is already there, and a generated artifact '
+                    . 'whose name is already present would be silently overwritten. Point --apply-dir at a '
+                    . 'new or empty directory, or clear this one first. No analysis was run and no file '
+                    . 'was written.</comment>');
                 return ['code' => 3];
             }
         }
@@ -1507,6 +1574,13 @@ HELP;
             'baseline'                    => $input->getOption('baseline'),
             'baseline_out'                => $input->getOption('baseline-out'),
             'diff_base'                   => $input->getOption('diff-base'),
+            // once-S199: the path sibling of the apply posture (VALUE_REQUIRED,
+            // so null when absent joins the array_filter's exclusion; the
+            // Config-side fold happens in withOverrides like every other key —
+            // shell-S27 one-truth doctrine: by the time parseRuntimeOptions
+            // reads the flag for the reportArgs sink, the file/flag order is
+            // already resolved into $pipelineConfig->applyDir).
+            'apply_dir'                   => $input->getOption('apply-dir'),
             'scope'                       => $input->getOption('scope'),
         ], fn($v) => $v !== null);
 
@@ -1990,11 +2064,16 @@ HELP;
      *         execute() always passes it; the null default keeps the legacy
      *         pre-S27 reflection callers (CliDefaultShadowingTest's door
      *         pins) reading the raw flag alone. No production path sees it.
+     * @param string|null $configuredApplyDir once-S199: the resolved apply
+     *         root from the Config (flag-or-file, same one-truth doctrine as
+     *         $applyMode — execute() always passes it; null from the legacy
+     *         reflection pins makes the raw --apply-dir flag the only truth
+     *         for those calls).
      * @return array{useCache: bool, exactOnly: bool, showStats: bool, limit: int, cliVerbosity: string, maxMemoryMb: int, stopAfter: Stage|null, watchMode: bool, tuiMode: bool, themeName: string, reportArgs: array<string, mixed>}|null
      *         null = invalid option value (the specific `phpdup:` error line
      *         has been emitted; the caller answers with exit 2, shell-S24)
      */
-    private function parseRuntimeOptions(InputInterface $input, OutputInterface $output, bool $autoTuneExactOnly, ?bool $applyMode = null): ?array
+    private function parseRuntimeOptions(InputInterface $input, OutputInterface $output, bool $autoTuneExactOnly, ?bool $applyMode = null, ?string $configuredApplyDir = null): ?array
     {
         // --no-cache silences the per-file disk caches for this run, READS AND
         // WRITES alike: the per-file IndexStore is not built (PreprocessStage
@@ -2135,6 +2214,23 @@ HELP;
             return null;
         }
 
+        // once-S199 (php-dup-finder-once-227): the apply root stops being
+        // CWD-fixed. Resolution order mirrors the apply POSTURE exactly:
+        // execute() passes the Config-folded value ($configuredApplyDir —
+        // flag-or-file already arbitrated by withOverrides, shell-S27 one-
+        // truth doctrine); the raw option is the pre-S199 reflection-
+        // caller fallback. When NEITHER names a directory the historical
+        // literal 'refactored' is emitted — byte-identically to every
+        // frozen CliDefaultShadowingTest pin (opt-in-only: the GONE
+        // invariant for unnamed runs is that this line's OUTPUT for no
+        // --apply-dir is exactly what it was before the flag existed).
+        // An empty-string option value falls through to the literal (a
+        // crafted '' never reaches the absolutize seam as a root; the file
+        // lane's '' refuses at the nes door, the CLI-dict lane's at Config).
+        $applyDirNamed = $configuredApplyDir
+            ?? (is_string($input->getOption('apply-dir')) && $input->getOption('apply-dir') !== ''
+                ? $input->getOption('apply-dir')
+                : null);
         $reportArgs = [
             'limit'          => $limit,
             'showStats'      => $showStats,
@@ -2147,7 +2243,9 @@ HELP;
             // shell-S27 (php-dup-finder-shell-053): apply mode rides the
             // Config-folded flag OR file value (execute() always passes
             // $applyMode; the ?? keeps pre-S27 reflection callers honest).
-            'applyDir'       => ($applyMode ?? (bool)$input->getOption('apply')) ? 'refactored' : null,
+            // once-S199: the ROOT beside the posture — $applyDirNamed when
+            // an operator named one, else the frozen './refactored' literal.
+            'applyDir'       => ($applyMode ?? (bool)$input->getOption('apply')) ? ($applyDirNamed ?? 'refactored') : null,
             // shell-S28 (php-dup-finder-shell-039): the F1a hardcode was the
             // defect — --dry-run was registered but never read. The value now
             // flows from the option through the boolean door above; the

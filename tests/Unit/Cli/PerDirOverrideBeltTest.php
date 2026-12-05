@@ -256,6 +256,10 @@ final class PerDirOverrideBeltTest extends TestCase
             'ml_pair_url'           => 'https://belt.invalid',
             'ml_pair_threshold'     => 0.9,
             'apply'                 => true,
+            // once-S199 (php-dup-finder-once-227): root-valid nes value —
+            // the per-directory refusal must be the NAME gate speaking, so
+            // the payload carries a shape the root door would admit.
+            'apply_dir'             => '/belt/apply-output',
             'fail_on_impact'        => 11,
             'max_clusters'          => 12,
             'candidate_budget'      => 777,
@@ -328,7 +332,7 @@ final class PerDirOverrideBeltTest extends TestCase
         self::assertIsArray($refused);
 
         $covered = array_merge(self::ADMITTED_PARENTS, $refused, self::LEGACY_REFUSED);
-        self::assertCount(65, $known, 'the root-config universe is 65 keys (57 + item 6.4 themes + item 5.1 scope_labels + item 8.2 llm_url, llm_model, llm_max_findings, llm_allow_private + once-S163 lsh_tier + shell-S45 max_file_size)');
+        self::assertCount(66, $known, 'the root-config universe is 66 keys (57 + item 6.4 themes + item 5.1 scope_labels + item 8.2 llm_url, llm_model, llm_max_findings, llm_allow_private + once-S163 lsh_tier + shell-S45 max_file_size + once-S199 apply_dir)');
         self::assertCount(count($covered), $known, 'no key may be counted twice across the three sides');
         sort($known);
         sort($covered);
@@ -338,7 +342,7 @@ final class PerDirOverrideBeltTest extends TestCase
             'every KNOWN_KEYS member must be admitted-parent, refused, or legacy-refused (once-S67 totality)',
         );
 
-        self::assertCount(45, $refused, 'the refused roster is exactly 45 keys (27 + item 3.1 idiom_mining + item 4.1 drift_flags + item 3.4 symbols_forced + item 3.2 helper_adoption + item 4.2 history, history_window_months + item 3.5 call_sequence + item 3.3 literal_census + item 2.2 corpus_rollups + item 6.4 themes + item 5.1 scope_labels + item 8.2 llm_url, llm_model, llm_max_findings, llm_allow_private + once-S70 db_symbols + once-S163 lsh_tier + shell-S45 max_file_size)');
+        self::assertCount(46, $refused, 'the refused roster is exactly 46 keys (27 + item 3.1 idiom_mining + item 4.1 drift_flags + item 3.4 symbols_forced + item 3.2 helper_adoption + item 4.2 history, history_window_months + item 3.5 call_sequence + item 3.3 literal_census + item 2.2 corpus_rollups + item 6.4 themes + item 5.1 scope_labels + item 8.2 llm_url, llm_model, llm_max_findings, llm_allow_private + once-S70 db_symbols + once-S163 lsh_tier + shell-S45 max_file_size + once-S199 apply_dir)');
         self::assertEmpty(array_intersect(self::ADMITTED_PARENTS, $refused));
         self::assertEmpty(array_intersect(self::ADMITTED_PARENTS, self::LEGACY_REFUSED));
         self::assertEmpty(array_intersect($refused, self::LEGACY_REFUSED));
