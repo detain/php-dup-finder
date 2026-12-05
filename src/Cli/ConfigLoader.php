@@ -2158,5 +2158,85 @@ final class ConfigLoader
                 throw new \RuntimeException("diff_base must be a non-empty string$where");
             }
         }
+
+        // once-S41 (fixes once-107): NO SILENT NO-OPS on the config-only
+        // producer legs. Every arming route that builds a Config is loud
+        // by construction — the Config ctor invariants refuse an armed-
+        // without-precondition census-chain combination with a named
+        // reason (exit 2), the per-directory discovery walk refuses the
+        // whole family ("not a per-directory key"), and the serve wire
+        // refuses it through REFUSED_PAYLOAD_KEYS (once-S99 totality
+        // belt). The one door that never reaches construction is the
+        // --validate-config probe, which stamped "config OK" on files
+        // whose armed knobs could never run. The matrix below closes
+        // that gap: derived from the REAL mount conditions at this tip —
+        // PreprocessStage's idiomDemand/helperDemand/callDemand legs
+        // behind the Config invariants, the windowing gate inside
+        // BlockExtractor, ReportStage's unconditional corpus_rollups/
+        // themes mounts (themes degrades honestly without call_sequence,
+        // disclosed in basis.call_census), and the fragment-precondition-
+        // free literal_census arm — the census-chain keys warn; the four
+        // knobs with NO knob-level precondition are effective whenever
+        // armed and therefore never earn a note (plan-erratum: the
+        // rollup/themes/census family answers to no second key at this
+        // tip). Warnings ride the shared addLoadNote venue (the shell-
+        // S27 shadow / workers-ceiling grammar: one "phpdup: warning:"
+        // line per key per payload on STDERR, collected in loadNotes()
+        // regardless), never a second message shape. This is warn-only:
+        // the keys stay admitted (roster equality — Config::withOverrides
+        // posture, the per-directory refusal roster and the payload
+        // roster are untouched), the Config ctor keeps owning the hard
+        // door byte-unchanged, and only combinations the FILE ITSELF
+        // proves are flagged (a root idiom_mining arm with no kinds key
+        // may be rescued by --kinds, so absence warns nothing).
+        if (($data['helper_adoption'] ?? null) === true
+            && ($data['idiom_mining'] ?? null) !== true) {
+            $this->addLoadNote(
+                'helper_adoption is armed without idiom_mining: the adoption ledger re-queries '
+                . 'the mined idiom census (§5c one-miner law) — the load refuses this '
+                . 'combination (exit 2). Set "idiom_mining": true as well, or leave '
+                . 'helper_adoption off.'
+            );
+        }
+        if (($data['call_sequence'] ?? null) === true
+            && ($data['idiom_mining'] ?? null) !== true) {
+            $this->addLoadNote(
+                'call_sequence is armed without idiom_mining: the ordered-callee flavor rides '
+                . 'the same fragment-gated capture and armed-run store posture as the idiom '
+                . 'census (§5c one-walker law) — the load refuses this combination (exit 2). '
+                . 'Set "idiom_mining": true as well, or leave call_sequence off.'
+            );
+        }
+        if (self::armsIdomWithoutFragment($data)) {
+            $this->addLoadNote(
+                'idiom_mining is armed but this file\'s "kinds" roster excludes "fragment": '
+                . 'the miner enumerates the fragment-gated statement-list capture, so the '
+                . 'census would be a quiet zero — the load refuses this combination (exit 2). '
+                . 'Add "fragment" to kinds (a --kinds roster overriding the file rescues '
+                . 'it), or leave idiom_mining off.'
+            );
+        }
+    }
+
+    /**
+     * once-S41 warn-matrix row 3, isolated for clarity: true exactly when
+     * the payload itself proves the idom fragment precondition is dead —
+     * `idiom_mining` armed AND a `kinds` roster present that excludes
+     * `fragment`. Absent `kinds` answers false on purpose: the rescue may
+     * arrive from `--kinds` above the file, and the matrix only ever
+     * states what the validated payload certifies (same evidence bar as
+     * the helper/call rows, which read their whole precondition from one
+     * file).
+     *
+     * @param array<array-key,mixed> $data
+     */
+    private static function armsIdomWithoutFragment(array $data): bool
+    {
+        if (($data['idiom_mining'] ?? null) !== true) {
+            return false;
+        }
+        $kinds = $data['kinds'] ?? null;
+        return is_array($kinds)
+            && !\in_array(\Phpdup\Extraction\BlockExtractor::FRAGMENT_KIND, $kinds, true);
     }
 }

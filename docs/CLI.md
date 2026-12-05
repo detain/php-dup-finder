@@ -1132,6 +1132,17 @@ JSON-Schema 2020-12 validator. `bin/phpdup analyze --config phpdup.json
 --validate-config` runs an equivalent validator at load time and exits
 with the offending field path on the first violation.
 
+The producer-leg knobs `window_oversized`, `idiom_mining`, `helper_adoption`,
+`call_sequence`, `literal_census`, `corpus_rollups` and `themes` are
+deliberately CONFIG-ONLY — no CLI flag exists for them; phpdup.json speaks. An
+armed knob that lacks its precondition is never a silent no-op: the census
+chain (`idiom_mining` without `fragment` in `kinds`, `helper_adoption` or
+`call_sequence` without `idiom_mining`) is refused at load (exit 2), and
+`--validate-config` pre-announces every such combination the file itself
+proves with one `phpdup: warning:` line per key on STDERR (the verdict stays
+`config OK` — warn, never refuse). The other four knobs carry no knob-level
+precondition at this tip and are effective whenever armed.
+
 ### Field reference
 
 | Field                                  | Type             | Default          | Constraints                                                              |
