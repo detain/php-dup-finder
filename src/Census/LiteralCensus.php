@@ -57,8 +57,14 @@ final class LiteralCensus
     /** Default per-entry location-sample cap. */
     public const DEFAULT_SAMPLE_CAP = 10;
 
-    /** Wire bound on the per-file sample-line list (miner's ROW_CAP). */
-    public const MAX_WIRE_LINES = 4;
+    /**
+     * Wire bound on the per-file sample-line list — DERIVED from the
+     * miner's sealing cap {@see LiteralMiner::ROW_CAP} (roster-S11,
+     * fixes roster-043: the number is spelled exactly once, in the
+     * miner). A longer row is malformed at the boundary regardless of
+     * which producer emitted it (the roster-S09 ingest door below).
+     */
+    public const MAX_WIRE_LINES = LiteralMiner::ROW_CAP;
 
     /** A bucket entry reports once seen at this many sites. */
     public const MIN_SITES = 2;

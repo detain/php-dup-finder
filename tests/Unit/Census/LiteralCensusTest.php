@@ -6,6 +6,7 @@ namespace Phpdup\Tests\Unit\Census;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Census\LiteralCensus;
+use Phpdup\Census\LiteralMiner;
 
 /**
  * Item 3.3 census (MINE-E): cross-file aggregation of the per-file
@@ -258,6 +259,21 @@ final class LiteralCensusTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('wire cap is 4');
         $census->recordFile('b.php', [self::row('string', 'over_row', '', 6, [1, 2, 3, 4, 5])]);
+    }
+
+    public function testWireCapMatchesMinerRowCap(): void
+    {
+        // roster-S11 (fixes roster-043): MAX_WIRE_LINES derives from
+        // LiteralMiner::ROW_CAP — one contract, no second copy. This
+        // pin reddens if the derivation is ever reverted to a literal
+        // that drifts from the miner's sealing cap; a miner-cap edit
+        // itself reddens the 'wire cap is 4' message arm above (the
+        // boundary contract the doc's wire shape advertises).
+        self::assertSame(
+            LiteralMiner::ROW_CAP,
+            LiteralCensus::MAX_WIRE_LINES,
+            'miner sealing cap and census wire cap are one contract',
+        );
     }
 
     // ---- roster-S10 (fixes roster-038): BUCKETS is the ONE kind

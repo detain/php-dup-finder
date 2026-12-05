@@ -50,13 +50,14 @@ final class SubtreeCensus
     public const DEFAULT_SAMPLE_CAP = 10;
 
     /**
-     * Wire bound on the sample-line list of one site row — the
-     * CONTRACT FOR CONSUMERS shape `lines[≤4]`, matching the miner's
-     * sealing cap {@see SubtreeMiner::DEFAULT_ROW_CAP}. A longer row
-     * is malformed at the boundary regardless of which producer
-     * emitted it.
+     * Wire bound on the sample-line list of one site row — DERIVED
+     * from the miner's sealing cap {@see SubtreeMiner::DEFAULT_ROW_CAP}
+     * (roster-S11, fixes roster-043: the number is spelled exactly
+     * once, in the miner). The CONTRACT FOR CONSUMERS shape
+     * `lines[≤rowCap]` is documented there. A longer row is malformed
+     * at the boundary regardless of which producer emitted it.
      */
-    public const MAX_WIRE_LINES = 4;
+    public const MAX_WIRE_LINES = SubtreeMiner::DEFAULT_ROW_CAP;
 
     /**
      * @var array<string, array{
@@ -75,7 +76,7 @@ final class SubtreeCensus
     /**
      * @var array<string, array<string, list<int>>> exact => file => wire
      *      sample lines (arrival order, at most {@see self::MAX_WIRE_LINES}
-     *      per site row — the miner's ROW_CAP sealing)
+     *      per site row — the miner's sealing cap)
      */
     private array $fileLinesByExact = [];
 
