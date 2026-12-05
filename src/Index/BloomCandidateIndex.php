@@ -19,10 +19,12 @@ use Phpdup\Extraction\Block;
  * corpora (n < ~1000 blocks).  For production use on large corpora
  * this would require LSH/banding to achieve sub-quadratic lookup.
  *
- * This class is currently **not wired** to any production code path
- * (it is defined but never instantiated in the pipeline) — the
- * engine-S31a ledger dispositioned it KEEP as already honestly
- * documented (catalog row 9; engine-S31b verified the claims fresh).
+ * This class is wired as an opt-in second candidate door by the
+ * --lsh-tier flag (once-S163 / owner ruling 2b; was **not wired** —
+ * the engine-S31a ledger had dispositioned it KEEP as already honestly
+ * documented, catalog row 9; engine-S31b verified the claims fresh).
+ * When the flag is absent this class is never instantiated and the
+ * candidate stream is byte-identical to the pre-wiring behaviour.
  *
  * BloomFilter contract compliance (folded from the engine-S30
  * one-truth note here at the caller, per its advisory NIT): filters

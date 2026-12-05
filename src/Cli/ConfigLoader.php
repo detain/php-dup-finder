@@ -159,6 +159,10 @@ final class ConfigLoader
             'honor_gitignore',
             'idiom_mining',
             'symbols_forced',
+            // once-S163: the candidate pair space is global (pairs span
+            // directories) — one tier decision per run, same class as
+            // symbols_forced. Refused per-directory on discovery.
+            'lsh_tier',
             'helper_adoption',
             'call_sequence',
             'literal_census',
@@ -229,6 +233,7 @@ final class ConfigLoader
             'honor_gitignore' => $base->honorGitignore,
             'idiom_mining' => $base->idiomMining,
             'symbols_forced' => $base->symbolsForced,
+            'lsh_tier' => $base->lshTier,
             'helper_adoption' => $base->helperAdoption,
             'call_sequence' => $base->callSequence,
             'literal_census' => $base->literalCensus,
@@ -472,6 +477,10 @@ final class ConfigLoader
             // The argv leg exists here (Command::configure's --symbols),
             // unlike the config-only idiom precedent.
             symbolsForced:                 $flat['symbols_forced'],
+            // once-S163: forced LSH candidate tier. Boolean, no coercion
+            // entry — rides the flat resolver like symbols_forced. The argv
+            // leg is Command::configure's --lsh-tier.
+            lshTier:                       $flat['lsh_tier'],
             // Item 3.2 adoption (MINE-D-2): root-only phpdup.json key,
             // no CLI leg (the census precondition chain — helper_adoption
             // requires idiom_mining — is a Config construction invariant,
@@ -972,9 +981,13 @@ final class ConfigLoader
         // ConfigLoader's own recorder.
         $gate = new \Phpdup\Scanning\FileScanner($excludeGlobs, warnOnSkip: false);
         foreach ($paths as $root) {
-            // Same yardstick as FileScanner::scan(): entries are matched
-            // relative to a '/'-trimmed root (a lone "/" root kept whole).
-            $root = strlen($root) > 1 ? rtrim($root, '/') : $root;
+            // Same yardstick as FileScanner::scan(): ONE shared
+            // FileScanner::normalizeRoot() strips a trailing '/' and keeps a
+            // lone "/" root whole — this line used to hand-roll the guard
+            // while citing a rule FileScanner did not itself follow
+            // (shell-S30 / php-dup-finder-shell-031; the comment now names
+            // the call that makes it true of both sides).
+            $root = \Phpdup\Scanning\FileScanner::normalizeRoot($root);
             if (!is_dir($root)) {
                 continue;
             }
@@ -1422,6 +1435,7 @@ final class ConfigLoader
         'honor_gitignore',
         'idiom_mining',
         'symbols_forced',
+        'lsh_tier',
         'helper_adoption',
         // Item 3.5/3.3 (MINE-E): census-class demand knobs.
         'call_sequence',
@@ -1494,6 +1508,11 @@ final class ConfigLoader
         // directories, so a per-directory flip would arm the injection for
         // some subtrees only. Same refused family as idiom_mining.
         'symbols_forced',
+        // once-S163 (ruling 2b): one LSH tier decision per run — the
+        // candidate pair space is global, so a per-directory flip would arm
+        // the tier for some subtrees only. Same refused family as
+        // symbols_forced.
+        'lsh_tier',
         'helper_adoption',
         // Item 3.5 (MINE-E): one call-sequence ledger per run — sequences
         // span directories, so a per-directory flip would mint rows for
@@ -1768,6 +1787,14 @@ final class ConfigLoader
             // exist; flipping by typo trades a deterministic corpus for a
             // different one).
             throw new \RuntimeException("symbols_forced must be a boolean$where");
+        }
+        if (array_key_exists('lsh_tier', $data) && !is_bool($data['lsh_tier'])) {
+            // once-S163 (ruling 2b): same voice — a non-boolean must not
+            // silently flip whether the LSH/Bloom candidate tier opens the
+            // second pair door (an armed run changes which candidates enter
+            // scoring; flipping by typo trades a deterministic corpus for a
+            // different one).
+            throw new \RuntimeException("lsh_tier must be a boolean$where");
         }
         if (array_key_exists('helper_adoption', $data) && !is_bool($data['helper_adoption'])) {
             // Item 3.2 adoption (MINE-D-2): same voice — a non-boolean must

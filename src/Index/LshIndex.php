@@ -20,11 +20,14 @@ use Phpdup\Fingerprint\MinHashSignature;
  *   - You want approximate Jaccard similarity at lookup time
  *     (the bands are tuned to the cluster threshold).
  *
- * Status: NOT WIRED (engine-S31a catalog ledger, row 7). The live
- * candidate generator is {@see NgramInvertedIndex}; LSH banding over
- * {@see MinHashSignature} is the held-back sub-quadratic scaling
- * path, kept here as a tested building block, not a description of
- * current pipeline behaviour.
+ * Status: WIRED AS OPT-IN (--lsh-tier, once-S163 / owner ruling 2b;
+ * was NOT WIRED per the engine-S31a catalog ledger, row 7). The
+ * default candidate generator remains {@see NgramInvertedIndex}; when
+ * the flag arms, {@see \Phpdup\Clustering\Clusterer::generateCandidatePairs()}
+ * builds this band index over {@see MinHashSignature} alongside it and
+ * merges its candidates behind the base lane (bypassing the df/F3
+ * doors, riding the shared exactly-once map and the candidate budget).
+ * Flag off = never constructed, stream byte-identical.
  */
 final class LshIndex
 {

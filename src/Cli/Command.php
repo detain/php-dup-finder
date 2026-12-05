@@ -216,6 +216,14 @@ class Command extends SymfonyCommand
                 rides the existing architectural-findings surface (SymbolDuplication merged/shadow rows with the
                 measured similarities); the JSON summary shape is unchanged. Magic "__" names pair only
                 through the twin-class route. Off by default — the default report is untouched.')
+            ->addOption('lsh-tier', null, InputOption::VALUE_NONE, 'LSH candidate tier: after the n-gram inverted index (and the
+                R-4 guard lane) also build the MinHash band index (LshIndex) and the Bloom-filter
+                index (BloomCandidateIndex) over the same block set, and merge their candidate lists
+                into the pair stream. Opens a second door for pairs the df/F3 doors never admit —
+                every tier pair still rides fragment suppression, the shared exactly-once map, the
+                candidate budget, and the normal scoring pass at its real similarity (evidence,
+                never a forced edge). Off by default: neither index is built and the candidate
+                stream is byte-identical. Root-only knob (phpdup.json key lsh_tier).')
             ->addOption('scorer', null, InputOption::VALUE_REQUIRED, 'Scoring tier set: default | ir (default: ' . $defaults->scorer . '). "ir" enables the IR-tier fallback — when AST
                 Jaccard / TED / containment all reject a pair, lift both blocks to the canonical IR
                 (Phpdup\\Ir\\IrLifter) and Jaccard their token bags. Pairs at or above --ir-threshold
@@ -351,7 +359,7 @@ Options grouped by category:
 {$item}--min-impact, --min-safety, --fail-on-impact, --max-clusters,
 {$item}--score-mode, --max-hole-coverage,
 {$item}--exact-only, --kinds, --auto-tune,
-{$item}--ted-weights, --db-aware, --trinity-collapse, --honor-gitignore, --symbols,
+{$item}--ted-weights, --db-aware, --trinity-collapse, --honor-gitignore, --symbols, --lsh-tier,
 {$item}--scorer, --ir-threshold,
 {$item}--ml-pair-url, --ml-pair-threshold,
 {$item}--profile
@@ -1403,6 +1411,11 @@ HELP;
             // Rides the flat resolver like honor_gitignore;
             // root-only key, so a per-dir .phpdup.json cannot carry it.
             $overrides['symbols_forced'] = true;
+        }
+        if ($input->getOption('lsh-tier')) {
+            // Rides the flat resolver like symbols_forced;
+            // root-only key, so a per-dir .phpdup.json cannot carry it.
+            $overrides['lsh_tier'] = true;
         }
         if ($input->getOption('history')) {
             // Same posture (flat resolver, root-only key). The

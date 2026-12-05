@@ -139,6 +139,15 @@ final class ClusterStage implements CooperativeStageInterface
             // PARSER_VERSION bump; flipping invalidates warm .cluster
             // stores once).
             $config->symbolsForced,
+            // once-S163 (ruling 2b): --lsh-tier changes WHICH pairs enter
+            // scoring, so armed runs mint different cluster sets — the key
+            // must move with it (prophylactic binding, key-namespace change
+            // only, no PARSER_VERSION bump; flipping invalidates warm
+            // .cluster stores once — same voice as symbolsForced above).
+            // NOT bound into the pair-score batch key: per-pair verdicts
+            // are tier-invariant (the scorer sees the same live bags
+            // whichever door proposed the pair).
+            $config->lshTier,
         ]));
     }
 
@@ -453,6 +462,10 @@ final class ClusterStage implements CooperativeStageInterface
             // Item 3.4 (S4): forced-symbol injection (null = stream
             // unchanged; ClusterStage builds it when symbols_forced arms).
             forcedSymbols:            $symbols,
+            // once-S163 (ruling 2b): opt-in LSH/Bloom candidate tier
+            // (false = stream byte-identical; Clusterer builds both tier
+            // indexes itself when armed — no stage-side construction).
+            lshTier:                  $config->lshTier,
         );
     }
 

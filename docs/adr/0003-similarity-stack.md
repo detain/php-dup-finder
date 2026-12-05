@@ -211,3 +211,12 @@ policy, as `Normalizer` implements it today:
   into the Clusterer is an explicit product call and must sit
   behind its own opt-in flag (engine-S31a ledger row 3). Until a
   flag ships, this ADR — and no other tracked doc — may name one.
+
+## Amendment 2026-12-04 — LSH candidate tier wired (once-S163, owner ruling 2b)
+
+On 2026-12-04, under owner ruling 2b, the opt-in `--lsh-tier` flag
+(root config key `lsh_tier`) was shipped, wiring `LshIndex` (MinHash
+banding) and `BloomCandidateIndex` into candidate generation as a
+second pair door behind the n-gram inverted index — the scoring tiers
+above are unchanged, `ExternalSort` stays unwired, and flag-off runs
+produce a byte-identical candidate stream.

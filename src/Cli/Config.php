@@ -590,6 +590,31 @@ final class Config
         // per-directory: one scope census per run, never one per
         // subtree — same stance as corpus_rollups).
         public readonly bool $scopeLabels = false,
+        // once-S163 (owner ruling 2b, GAP-02): the held-back LSH candidate
+        // tier (engine-S31a catalog rows 7/9 — {@see \Phpdup\Index\LshIndex}
+        // + {@see \Phpdup\Index\BloomCandidateIndex}) is now WIRED as an
+        // opt-in second door into candidate generation (config-file key
+        // `lsh_tier`, JSON bool, CLI `--lsh-tier`). True: after the ngram
+        // inverted index (and the §5a R-4 guard lane) is built, the stage
+        // additionally builds the MinHash band index and the Bloom-filter
+        // index over the same BlockIndex and merges their candidate lists
+        // into each block's stream behind the base merge. Tier pairs bypass
+        // the df/F3 doors (they enter through a different door — the guard-
+        // injection precedent) but ride the fragment suppression, the
+        // canonical (lo, hi) key, the shared $seen exactly-once map and the
+        // $candidateBudget in the SAME loop, so the budget law holds by
+        // placement and scoring stays pair-for-pair ordinary evidence.
+        // False (default): neither index is constructed and the candidate
+        // stream is byte-identical to today's (zero golden/cache churn).
+        // Root config only (refused per-directory: candidate generation is a
+        // global pair space, same class as symbols_forced — pairs span
+        // directories, one tier decision per run). Bound into the cluster-
+        // cache config key (it changes WHICH pairs enter scoring — the
+        // symbolsForced precedent, prophylactic key-namespace binding, no
+        // PARSER_VERSION bump). NOT bound into the pair-score batch key:
+        // per-pair verdicts are tier-invariant (the scorer sees the same
+        // live bags whichever door proposed the pair).
+        public readonly bool $lshTier = false,
     ) {
         if (!in_array($normalizationMode, ['strict', 'default', 'aggressive'], true)) {
             throw new \InvalidArgumentException("Invalid normalization mode: $normalizationMode");
@@ -1056,6 +1081,10 @@ final class Config
             // (one scope census per run; refused at discovery in
             // ConfigLoader::discoverPerDirectoryOverrides()).
             scopeLabels:                     $this->scopeLabels,
+            // once-S163: root-only, copied — never replaced — per-directory
+            // (the candidate pair space is global; refused at discovery in
+            // ConfigLoader::discoverPerDirectoryOverrides()).
+            lshTier:                         $this->lshTier,
         );
     }
 

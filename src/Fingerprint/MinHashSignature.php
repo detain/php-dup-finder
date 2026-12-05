@@ -19,10 +19,13 @@ namespace Phpdup\Fingerprint;
  * recall/precision tradeoff: more bands = higher recall, fewer = more
  * precise.
  *
- * Status: NOT WIRED. Neither this class nor {@see \Phpdup\Index\LshIndex}
- * is on the production candidate path today (the live generator is
- * \Phpdup\Index\NgramInvertedIndex). Adjudicated keep-as-tested-
- * building-block by the engine-S31a catalog ledger.
+ * Status: WIRED AS OPT-IN (--lsh-tier, once-S163 / owner ruling 2b;
+ * was NOT WIRED). With the flag absent neither this class nor
+ * {@see \Phpdup\Index\LshIndex} is on the production candidate path
+ * (the live generator is \Phpdup\Index\NgramInvertedIndex, stream
+ * byte-identical). With the flag armed both join it as the second
+ * candidate door. Adjudicated keep-as-tested-building-block by the
+ * engine-S31a catalog ledger.
  */
 final class MinHashSignature
 {

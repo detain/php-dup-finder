@@ -6,6 +6,8 @@ namespace Phpdup\Clustering;
 use Phpdup\Clustering\MatchTier;
 use Phpdup\Extraction\Block;
 use Phpdup\Index\BlockIndex;
+use Phpdup\Index\BloomCandidateIndex;
+use Phpdup\Index\LshIndex;
 use Phpdup\Index\NgramInvertedIndex;
 use Phpdup\Index\SymbolIndex;
 use Phpdup\Ml\PairScorer;
@@ -164,6 +166,21 @@ final class Clusterer
         // the parameter is trailing so every existing construction is
         // untouched (§5f trailing-param posture).
         private readonly ?SymbolIndex $forcedSymbols = null,
+        // once-S163 (owner ruling 2b): opt-in LSH candidate tier. True:
+        // generateCandidatePairs() additionally builds the MinHash band
+        // index (LshIndex) and the Bloom-filter index (BloomCandidateIndex)
+        // over the same BlockIndex and merges their candidate lists into
+        // each block's stream AFTER the base df/F3 lane and the §5a R-4
+        // guard merge. Tier pairs bypass the df/F3 doors — they enter
+        // through a different door, the guard-injection precedent — but ride
+        // the SAME fragment suppression, canonical (lo,hi) key, shared
+        // $seen exactly-once map and $candidateBudget in the same loop, so
+        // the budget law holds by placement and the scorer judges every
+        // pair at its real similarity (evidence, never a forced edge).
+        // False (default): neither index is constructed; the stream is
+        // byte-identical (§5f trailing-param posture — every existing
+        // construction untouched).
+        private readonly bool $lshTier = false,
     ) {
         if ($this->minSplitSize < 2) {
             throw new \InvalidArgumentException(sprintf(
@@ -392,6 +409,26 @@ final class Clusterer
             $output->writeln(sprintf('ngram-index: enumerating candidate pairs for %d blocks', $totalBlocks));
         }
 
+        // once-S163 (owner ruling 2b): the opt-in second pair door. Both
+        // tier indexes iterate $index->all() in insertion order and return
+        // insertion-ordered candidate lists, so the merged stream stays
+        // deterministic; the pair-score batch key needs no binding (per-pair
+        // verdicts are tier-invariant — the scorer sees the same live bags
+        // whichever door proposed the pair). Construction happens ONLY when
+        // armed: the default run pays zero here, byte-identical.
+        $lsh = null;
+        $bloom = null;
+        $tierAdds = 0;
+        if ($this->lshTier) {
+            $lsh = new LshIndex();
+            $lsh->build($index);
+            $bloom = new BloomCandidateIndex();
+            $bloom->build($index);
+            if ($output !== null && $output->getVerbosity() >= OutputInterface::VERBOSITY_DEBUG) {
+                $output->writeln(sprintf('lsh-tier: MinHash band index + Bloom candidate index built for %d blocks [%s]', $totalBlocks, MemoryDebug::getMemoryUsage()));
+            }
+        }
+
         // F3 pre-test arming (item 0.5): the bound speaks about the ngram
         // bags only. The IR tier ($irBag token species) and the ML sidecar
         // (external features) can mint an edge for a pair the bag bound
@@ -532,6 +569,38 @@ final class Clusterer
                     }
                 }
             }
+            if ($lsh !== null && $bloom !== null) {
+                // once-S163 (owner ruling 2b): the tier lanes merge in
+                // BEHIND the base list and the guard lane, with the guard's
+                // own dedup discipline — the local exclusion basis is the
+                // RAW merged id set ($guardDedup carries the pre-kill base
+                // when the F3 bound is armed, so a bound-killed base twin
+                // is not resurrected through the tier door; outcome-equal
+                // per the R-4 comment above, and the shared $seen map keeps
+                // global exactly-once regardless). The appended ids then
+                // ride the SAME fragment suppression, canonical (lo,hi)
+                // split, $seen check and budget count as natural pairs —
+                // the budget law holds by placement, the tier never needs
+                // its own exceeded() voice.
+                $seenLocal = array_fill_keys($guardDedup, true);
+                foreach ($candidates as $cid) {
+                    $seenLocal[$cid] = true;
+                }
+                foreach ($lsh->candidatesFor($a) as $tid) {
+                    if (!isset($seenLocal[$tid])) {
+                        $seenLocal[$tid] = true;
+                        $candidates[] = $tid;
+                        $tierAdds++;
+                    }
+                }
+                foreach ($bloom->candidatesFor($a) as $tid) {
+                    if (!isset($seenLocal[$tid])) {
+                        $seenLocal[$tid] = true;
+                        $candidates[] = $tid;
+                        $tierAdds++;
+                    }
+                }
+            }
             // engine-043: $a->id is invariant across the candidate sweep and
             // the canonical (lo, hi) split is computed ONCE per pair — the
             // old loop ran strcmp three times per candidate (key + two
@@ -604,6 +673,12 @@ final class Clusterer
 
         if ($output !== null && $output->getVerbosity() >= OutputInterface::VERBOSITY_DEBUG) {
             $output->writeln(sprintf('ngram-index: enumeration complete, %d candidate pairs found [%s]', $yieldCount, MemoryDebug::getMemoryUsage()));
+            if ($this->lshTier) {
+                // once-S163 census line, mirroring the symbols injection
+                // voice: counts the tier-lane appends (global re-dedup by
+                // $seen happens downstream, same basis as the forced lane).
+                $output->writeln(sprintf('lsh-tier: injecting %d additional candidate pairs (MinHash bands + Bloom overlap)', $tierAdds));
+            }
             if ($massFilterArmed) {
                 $touches = $filterKeptTouches + $filterKills;
                 $output->writeln(sprintf(
