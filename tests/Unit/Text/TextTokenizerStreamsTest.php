@@ -455,7 +455,7 @@ ROWS
             $ft->lines(),
             'the line projection equals the raw-walk map, entry for entry',
         );
-        $this->assertSame(count($tokens), $ft->size(), 'the stream length is unchanged by the door');
+        $this->assertSame(count($tokens), count($ft->blanked()), 'the stream length is unchanged by the door (roster-S63: pin moved off the retired TextFileTokens::size())');
 
         $reflected = array_map(
             static fn (\ReflectionProperty $p): string => $p->getName(),

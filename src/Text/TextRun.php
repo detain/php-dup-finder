@@ -29,11 +29,6 @@ final class TextRun
         return $this->source->file;
     }
 
-    public function size(): int
-    {
-        return $this->end - $this->start;
-    }
-
     /** @return list<string> the blanked tokens of the run (fold payload) */
     public function blankedTokens(): array
     {

@@ -79,9 +79,4 @@ final class TextFileTokens
     {
         return $this->tokenLines;
     }
-
-    public function size(): int
-    {
-        return count($this->blankedStream);
-    }
 }
