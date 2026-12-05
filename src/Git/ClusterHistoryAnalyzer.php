@@ -33,6 +33,25 @@ use Phpdup\Util\ControlText;
  * analyzeCluster as a parameter, so a member present in C clusters pays
  * one syscall walk per path component, not C.
  *
+ * roster-S45 (fixes roster-030, owner ruling leg (a)): the blame leg
+ * bills against an analyzer-owned AGGREGATE WALL BUDGET — each repository
+ * root gets HISTORY_BUDGET_SECONDS of cold history work, starting at its
+ * first gated spawn. Exhaustion, and the first blame that dies on the
+ * deadline un-salvaged, CLOSE the root's budget; every remaining cold ask
+ * for that root then short-circuits through the EXISTING git_timeout
+ * latch (same bucket, same memo-null, same notes() census — never a
+ * forked note path), while the other roots keep their own budgets. Warm
+ * answers (in-process memo, disk cache) never bill and are never gated,
+ * so a default run never moves a verdict. The leg also gained a PUMP
+ * SEAM: correlate($clusters, $pump) calls $pump($ordinal) after every
+ * PUMP_EVERY analyzed clusters — the house YIELD shape, nullable default
+ * keeping every existing caller byte-identical (the stage-side wiring
+ * onto ReportStage's repaint rides roster-S55's pump pattern: report
+ * row). And resolveRepo's per-dir `rev-parse` became a path-prefix cache
+ * (gap-proven against nested repositories), so a dir-keyed spawn storm
+ * collapses to one spawn per root. No CLI knob: the ruling funds const
+ * budgets and keeps the six-edit-sites surface unused.
+ *
  * Per candidate cluster (>= 2 distinct member files) it answers the
  * doc's four questions:
  *  1. last-changed date per member        (one `blame --porcelain` per file, cached
@@ -80,6 +99,35 @@ final class ClusterHistoryAnalyzer
     public const MAX_COCHANGE = 16;
     public const SHA_ABBREV   = 12;
 
+    /**
+     * roster-S45 (fixes roster-030): the aggregate wall clock ONE
+     * repository root may spend on COLD history work per analyzer run,
+     * timed from that root's first gated spawn (per-root posture: other
+     * roots keep their own budgets).
+     *
+     * The number: 180 seconds — three minutes, honest arithmetic: at
+     * GitCli's 15s per-command deadline a budget is ~12 hard-wedged
+     * children per root. A healthy large repo finishes its whole blame/
+     * log pass in seconds (sugarcraft-scale corpora measure single-digit
+     * seconds), so three minutes sits orders of magnitude above any
+     * legitimate cold pass — while the pre-S45 posture had NO ceiling at
+     * all: one gigantic packed history or a wedged lock could freeze the
+     * serial correlate() leg for as long as it liked. Deliberately a
+     * const, not a knob (the 2026-12-03 ruling funds the budget, keeps
+     * the six-edit-sites CLI surface unused; exposing it is a follow-up
+     * report row).
+     */
+    private const HISTORY_BUDGET_SECONDS = 180.0;
+
+    /**
+     * roster-S45: analyzed clusters between two pump callbacks. The house
+     * YIELD_EVERY shape at the per-cluster grain — RefactorStage pumps a
+     * repaint every 4 clusters, and one history cluster costs at least
+     * one git spawn, so between pumps the freeze bound is a handful of
+     * children, never the whole candidate list.
+     */
+    private const PUMP_EVERY = 4;
+
     private readonly HistoryCache $cache;
     private readonly int $windowMonths;
     private readonly int $cutoffTime;
@@ -107,6 +155,30 @@ final class ClusterHistoryAnalyzer
 
     /** roster-S44 test witness: memo hits that skipped the walk (never read by a reporter). */
     private int $realpathMemoHits = 0;
+
+    /**
+     * roster-S45 (fixes roster-030): root -> that root's cold-history
+     * wall deadline in monotone seconds (hrtime), minted on the root's
+     * FIRST gated (cold) ask. 0.0 is the CLOSED sentinel — written by
+     * budget exhaustion and by the first-timeout feed in blameFor's 124
+     * arm — after which every remaining cold ask for that root
+     * short-circuits through the git_timeout latch without re-reading
+     * the clock. Instance-scoped like every other memo in this class
+     * (the S14 law): tests run several corpora per process and a static
+     * here would let one corpus freeze another's history.
+     *
+     * @var array<string, float>
+     */
+    private array $budgetDeadlineByRoot = [];
+
+    /** roster-S45 test witness: resolveRepo lookups answered by their exact dir key. */
+    private int $repoExactHits = 0;
+
+    /** roster-S45 test witness: resolveRepo lookups answered by a gap-proven path prefix, spawn skipped (never read by a reporter). */
+    private int $repoPrefixHits = 0;
+
+    /** roster-S45 test witness: resolveRepo lookups that had to pay a rev-parse spawn (never read by a reporter). */
+    private int $repoSpawns = 0;
 
     /** @var array<string, array<string, BlameIndex|null>> abs file -> scope digest -> parsed blame (null = that envelope unreadable; roster-S41 fix1 makes the memo's identity the same triple the disk door uses — C1) */
     private array $blameByFile = [];
@@ -220,9 +292,18 @@ final class ClusterHistoryAnalyzer
      * the clusters; results land in rows plus per-cluster facts that
      * annotateClusters() consumes.
      *
+     * roster-S45 (fixes roster-030): $pump, when given, is called after
+     * every PUMP_EVERY analyzed clusters with the ordinal of the last
+     * completed one — a monotone sequence (4, 8, 12, …) which IS the
+     * call-order witness; the stage-side closure that turns these beats
+     * into `yield` repaints rides roster-S55's pump pattern (ReportStage
+     * is not this lock; report row). The null default keeps EVERY
+     * existing caller byte-identical — one-argument calls run the exact
+     * pre-S45 loop, no closure, no observable.
+     *
      * @param list<Cluster> $clusters
      */
-    public function correlate(array $clusters): ClusterHistory
+    public function correlate(array $clusters, ?callable $pump = null): ClusterHistory
     {
         $this->correlated = true;
         // roster-S44 (fixes roster-054): the candidate pass is now the
@@ -258,12 +339,26 @@ final class ClusterHistoryAnalyzer
             $this->probeGit();
         }
 
-        $rows = [];
+        $rows     = [];
+        $analyzed = 0;
+        $sincePump = 0;
         foreach ($candidates as $candidate) {
             $cluster                          = $candidate['cluster'];
             $facts                            = $this->analyzeCluster($cluster, $candidate['spans']);
             $this->clusterFacts[$cluster->id] = $facts;
             $rows[]                           = $this->buildRow($cluster, $facts);
+            // roster-S45 pump seam — the house YIELD shape (++ / compare
+            // / reset). It beats per COMPLETED cluster, latched verdicts
+            // included: a budget-closed root still walks its candidate
+            // list, and the repaint cadence is exactly what the freeze
+            // fix is for.
+            $analyzed++;
+            if (++$sincePump >= self::PUMP_EVERY) {
+                $sincePump = 0;
+                if ($pump !== null) {
+                    $pump($analyzed);
+                }
+            }
         }
 
         $omitted = 0;
@@ -390,6 +485,20 @@ final class ClusterHistoryAnalyzer
     public function realpathMemoStats(): array
     {
         return ['walks' => $this->realpathWalks, 'hits' => $this->realpathMemoHits];
+    }
+
+    /**
+     * roster-S45 test witness (the realpathMemoStats precedent): how the
+     * path-prefix repo cache answered — exact-key hits, prefix hits that
+     * skipped a rev-parse spawn, and the spawns actually paid. Pinned by
+     * ClusterHistoryBudgetPumpTest; never wired into a reporter or a
+     * payload — an attribution surface, not product data.
+     *
+     * @return array{exact: int, prefix: int, spawn: int}
+     */
+    public function repoResolveStats(): array
+    {
+        return ['exact' => $this->repoExactHits, 'prefix' => $this->repoPrefixHits, 'spawn' => $this->repoSpawns];
     }
 
     /**
@@ -665,11 +774,29 @@ final class ClusterHistoryAnalyzer
     {
         $dir = dirname($absFile);
         if (array_key_exists($dir, $this->repoByDir)) {
+            // roster-S45: the exact-key law is unchanged — hits just
+            // count it (the S44 witness-counter precedent).
+            ++$this->repoExactHits;
             return $this->repoByDir[$dir];
         }
         $this->probeGit();
         $resolved = null;
         if ($this->gitAvailable === true) {
+            // roster-S45 (fixes roster-030): the dir-keyed spawn storm
+            // consults the PATH-PREFIX cache first — the deepest cached
+            // ancestor's answer holds for $dir exactly while no git
+            // boundary (.git directory or worktree gitfile) stands
+            // inside the gap. A NULL cached answer is never consulted
+            // downward (a repository may start BELOW a repo-less
+            // directory), and a boundary in the gap hands the question
+            // to git itself — the nested-repo dialect the S27 relOf
+            // guard exists for can never be laundered by the cache.
+            $prefix = $this->repoByPrefix($dir);
+            if ($prefix !== null) {
+                $this->repoByDir[$dir] = $prefix; // repeats ride the exact door
+                return $prefix;
+            }
+            ++$this->repoSpawns;
             $root = GitCli::findRepositoryRoot($dir);
             if ($root === null) {
                 $this->issueBuckets[$absFile] = 'no_repository';
@@ -678,9 +805,15 @@ final class ClusterHistoryAnalyzer
                 if ($head === null) {
                     $this->issueBuckets[$absFile] = 'no_repository';
                 } else {
-                    $this->headByRoot[$root]      = $head;
-                    $this->repoByDir[$dir]        = ['root' => $root, 'head' => $head];
-                    return $this->repoByDir[$dir];
+                    $this->headByRoot[$root] = $head;
+                    $answer                  = ['root' => $root, 'head' => $head];
+                    $this->repoByDir[$dir]   = $answer;
+                    // git's own law, no second spawn: a proven toplevel
+                    // answers for itself, so seeding the ROOT key gives
+                    // every other subtree of this repository a cached
+                    // ancestor to hit.
+                    $this->repoByDir[$root] ??= $answer;
+                    return $answer;
                 }
             }
         } else {
@@ -688,6 +821,93 @@ final class ClusterHistoryAnalyzer
         }
         $this->repoByDir[$dir] = null;
         return $resolved;
+    }
+
+    /**
+     * roster-S45: the deepest CACHED ancestor answer for $dir, gap-proven
+     * — null when no cached entry may answer (nothing cached on the
+     * ancestor chain, or a git boundary inside the gap of the deepest
+     * positive entry, in which case no shallower positive entry can
+     * answer either: it covers the same boundary).
+     *
+     * @return array{root: string, head: string}|null
+     */
+    private function repoByPrefix(string $dir): ?array
+    {
+        $probe = $dir;
+        while (($parent = dirname($probe)) !== $probe) {
+            $probe  = $parent;
+            $answer = $this->repoByDir[$probe] ?? null;
+            if ($answer === null) {
+                continue; // uncached, or the null-cache precedent — neither answers downward
+            }
+            if ($this->gapHasGitBoundary($probe, $dir)) {
+                return null; // a nested repository stands in the gap: git must price $dir itself
+            }
+            ++$this->repoPrefixHits;
+            return $answer;
+        }
+        return null;
+    }
+
+    /**
+     * roster-S45: any git boundary (.git directory OR worktree gitfile)
+     * on the chain from $dir UP TO — but EXCLUDING — $ancestor? Stat-only
+     * (no spawn, no realpath: the raw '/'-keyed discipline this cache has
+     * always used); a boundary means resolveRepo must spawn and let git
+     * adjudicate the nested repo. The tree is treated as static while
+     * correlate() works — the exact roster-S44 memo law this rides.
+     */
+    private function gapHasGitBoundary(string $ancestor, string $dir): bool
+    {
+        $cur = $dir;
+        while ($cur !== $ancestor && $cur !== '/' && $cur !== '.') {
+            if (is_dir($cur . '/.git') || is_file($cur . '/.git')) {
+                return true;
+            }
+            $parent = dirname($cur);
+            if ($parent === $cur) {
+                break;
+            }
+            $cur = $parent;
+        }
+        return false;
+    }
+
+    /**
+     * roster-S45 (fixes roster-030): does $root still have cold-history
+     * budget? The FIRST gated ask mints the root's deadline (the clock
+     * never runs on warm-only work); expiry LATCHES the root closed
+     * (0.0) so later asks short-circuit without clock arithmetic.
+     * Callers gate only COLD legs — an in-process memo or disk-cache hit
+     * never bills time, which is what keeps warm replays and default runs
+     * byte-identical against the pre-S45 posture.
+     */
+    private function historyBudgetAllows(string $root): bool
+    {
+        if (array_key_exists($root, $this->budgetDeadlineByRoot)) {
+            if ($this->budgetDeadlineByRoot[$root] <= 0.0) {
+                return false; // closed: exhaustion latch or first-timeout feed
+            }
+            if (\hrtime(true) / 1e9 >= $this->budgetDeadlineByRoot[$root]) {
+                $this->budgetDeadlineByRoot[$root] = 0.0; // exhaustion, latched once
+                return false;
+            }
+            return true;
+        }
+        $this->budgetDeadlineByRoot[$root] = \hrtime(true) / 1e9 + self::HISTORY_BUDGET_SECONDS;
+        return true;
+    }
+
+    /**
+     * roster-S45: the FIRST-TIMEOUT feed of the shared latch — a blame
+     * that died on GitCli's deadline un-salvaged closes the root's
+     * budget, so "give up fast" prices the ROOT, not just the file that
+     * happened to time out first.
+     */
+    private function exhaustHistoryBudget(string $root): void
+    {
+        $this->budgetDeadlineByRoot[$root] = 0.0;
     }
 
     /**
@@ -758,6 +978,20 @@ final class ClusterHistoryAnalyzer
                         return $cached;
                     }
                 }
+                if (!$this->historyBudgetAllows($repo['root'])) {
+                    // roster-S45 (fixes roster-030): budget exhaustion
+                    // feeds the EXISTING git_timeout latch verbatim —
+                    // same bucket, same null memo, same notes() census
+                    // as the 124 arm below, never a forked note path.
+                    // No stream was ever started, so there is nothing
+                    // to salvage: an exhausted root answers the honest
+                    // deadline bucket. The memo/disk doors ABOVE this
+                    // gate stay un-gated — a verified capture is not
+                    // the unbounded spend this budget prices.
+                    $this->issueBuckets[$absFile]               = 'git_timeout';
+                    $this->blameByFile[$absFile][$digest]       = null;
+                    return null;
+                }
                 [$stdout, $code] = $this->runScopedBlame($repo['root'], $rel, $windows ?? []);
                 if ($this->isImmediateRejection($stdout, $code)) {
                     if ($windows !== null && count($windows) > 1) {
@@ -819,6 +1053,12 @@ final class ClusterHistoryAnalyzer
                     }
                     $this->issueBuckets[$absFile] = 'git_timeout';
                     $this->blameByFile[$absFile][$digest] = null;
+                    // roster-S45: the first-timeout feed of the shared
+                    // latch — an un-salvaged deadline death CLOSES the
+                    // root's budget, so "give up fast" prices the ROOT,
+                    // not just the one file that happened to die first
+                    // (pre-S45 every later cold ask re-paid the 124).
+                    $this->exhaustHistoryBudget($repo['root']);
                     return null;
                 }
                 $this->issueBuckets[$absFile] = 'untracked_files';
@@ -1093,7 +1333,12 @@ final class ClusterHistoryAnalyzer
             $cached                  = $this->cache->loadLog($key, $head, $this->cutoffTime);
             if ($cached !== null) {
                 $records = $cached;
-            } else {
+            } elseif ($this->historyBudgetAllows($root)) {
+                // roster-S45: an un-budgeted root answers EXACTLY like
+                // the historic 124 leg below — logByRepo latches null
+                // (leg unavailable, dates-only law, never retried). No
+                // new verdict shape: the budget shares the timeout's
+                // own degradation posture on this leg.
                 [$stdout, , $code] = GitCli::run([
                     'git', '-C', $root,
                     '-c', 'core.quotePath=false',
