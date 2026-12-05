@@ -215,13 +215,31 @@ final class CallSequenceCensus
             $this->noteName($call['name'], $file, $call['line']);
         }
 
+        // roster-S07 (fixes roster-019): one name column per list. The
+        // per-occurrence work inside the window loop was an
+        // array_slice($flat) copy plus up to TWO array_map closure walks
+        // re-deriving what a single array_column already knows. Now the
+        // 'name' column is minted once per list, the window key is an
+        // implode over an array_slice of that STRING column, and the
+        // first-sighting names are recovered by exploding the key. The
+        // explode is exact BECAUSE of the guard block above: line 173's
+        // ControlText::containsForgeBytes($name) admission refusal (NUL is
+        // in FORGE_BYTES) makes 'no name contains the delimiter' enforced
+        // law, not a hope — the step's correctness rides that weld
+        // (roster-S06). Multi-byte, backslash-, quote- and slash-embedded
+        // names all survive the round trip: NUL is the only boundary.
+        // The arg-slot and location legs now index $flat directly (the
+        // per-window $slice copy is gone), so every stored value — key,
+        // first-sighting names, support counters, samples, edges — is the
+        // byte-identical output of the old shape; the existing pins hold.
+        $names = array_column($flat, 'name');
+
         // Window enumeration (contiguous, MIN_WINDOW..MAX_WINDOW).
         for ($k = self::MIN_WINDOW; $k <= self::MAX_WINDOW && $k <= $n; $k++) {
             for ($i = 0; $i + $k <= $n; $i++) {
-                $slice = array_slice($flat, $i, $k);
-                $key   = implode("\0", array_map(static fn(array $c): string => $c['name'], $slice));
+                $key = implode("\0", array_slice($names, $i, $k));
                 if (!isset($this->byKey[$key])) {
-                    $meta = ['names' => array_map(static fn(array $c): string => $c['name'], $slice), 'length' => $k, 'sites' => 0];
+                    $meta = ['names' => explode("\0", $key), 'length' => $k, 'sites' => 0];
                     $this->byKey[$key]      = $meta;
                     $this->argBySlot[$key]  = [];
                     $this->argNone[$key]    = [];
@@ -230,25 +248,26 @@ final class CallSequenceCensus
                 $this->byKey[$key]['sites']++;
                 $this->sitesTotal++;
                 $this->filesByKey[$key][$file] = true;
-                foreach ($slice as $j => $call) {
-                    if ($call['tokens'] === []) {
+                for ($j = 0; $j < $k; $j++) {
+                    $tokens = $flat[$i + $j]['tokens'];
+                    if ($tokens === []) {
                         $this->argNone[$key][$j] = ($this->argNone[$key][$j] ?? 0) + 1;
                         continue;
                     }
-                    foreach ($call['tokens'] as $token) {
+                    foreach ($tokens as $token) {
                         $this->argBySlot[$key][$j][$token] = ($this->argBySlot[$key][$j][$token] ?? 0) + 1;
                     }
                 }
-                $this->noteLocation($key, ['file' => $file, 'line' => $slice[0]['line']]);
+                $this->noteLocation($key, ['file' => $file, 'line' => $flat[$i]['line']]);
 
                 // Edges to the immediate extensions existing at this site.
                 if ($k < self::MAX_WINDOW) {
                     if ($i > 0) {
-                        $left = $flat[$i - 1]['name'] . "\0" . $key;
+                        $left = $names[$i - 1] . "\0" . $key;
                         $this->edges[$left][$key] = ($this->edges[$left][$key] ?? 0) + 1;
                     }
                     if ($i + $k < $n) {
-                        $right = $key . "\0" . $flat[$i + $k]['name'];
+                        $right = $key . "\0" . $names[$i + $k];
                         $this->edges[$right][$key] = ($this->edges[$right][$key] ?? 0) + 1;
                     }
                 }

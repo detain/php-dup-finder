@@ -414,4 +414,55 @@ final class CallSequenceCensusTest extends TestCase
             'args'  => [['k' => 'v'], []], 'firstLine' => 1, 'lastLine' => 2,
         ]]);
     }
+
+    // ---- roster-S07 belt (fixes roster-019): the first-sighting names are
+    // now recovered by exploding the "\0"-joined key, a reconstruction that
+    // is exact ONLY under roster-S06's admission refusal of NUL-bearing
+    // names (containsForgeBytes, src/Census/CallSequenceCensus.php:173).
+    // This pin ingests a name set exercising every exotic arm at once —
+    // backslash-qualified, multibyte, quote-and-slash-embedded, plain —
+    // across two identical files so every window length (k=2..4) reaches
+    // support. Rows must carry occurrence-order names (explode would put a
+    // split name in the wrong slot), every row's names must re-implode to
+    // the very key its counters live under (key-shape round-trip), and
+    // maximalRows must still suppress the nested family (both edge legs
+    // now read the minted $names column: $names[$i-1], $names[$i+k]). ----
+
+    public function testWindowKeyRoundTripsExoticNames(): void
+    {
+        $chain = ['\A\env', 'café', "it's/a", 'z'];
+        $census = new CallSequenceCensus();
+        foreach (['p1.php', 'p2.php'] as $f) {
+            $census->recordFileJson($f, self::record($chain, [1, 2, 3, 4], [[], [], [], []], 1, 4));
+        }
+
+        self::assertSame(6, $census->windowCount(), 'three pairs, two triples, one quad — contiguous only');
+
+        $rows = $census->rows();
+        self::assertCount(6, $rows);
+        // All tie at 2 sites/2 files, so the names-asc leg decides: array
+        // <=> compares count before elements, hence length bands (pairs,
+        // triples, quad) each in ascending order.
+        self::assertSame([
+            ['\A\env', 'café'],
+            ['café', "it's/a"],
+            ["it's/a", 'z'],
+            ['\A\env', 'café', "it's/a"],
+            ['café', "it's/a", 'z'],
+            ['\A\env', 'café', "it's/a", 'z'],
+        ], array_map(static fn(CallProtocolRow $r): array => $r->names, $rows),
+            'each row carries the window in occurrence order — explode would put a split name in the wrong slot');
+
+        foreach ($rows as $row) {
+            self::assertSame($row->sites, $census->sitesOf(implode("\0", $row->names)),
+                'the stored names re-implode to the key their counters live under (explode round-trip)');
+            self::assertSame($row->length, count($row->names), 'length matches the exploded slot count');
+        }
+
+        $full = $census->maximalRows();
+        self::assertCount(1, $full);
+        self::assertSame($chain, $full[0]->names, 'the 4-chain swallows its sub-windows via the extension edges');
+        self::assertSame(['p1.php:1', 'p2.php:1'], $full[0]->locations,
+            'window start line reads the same occurrence the key was minted from');
+    }
 }
