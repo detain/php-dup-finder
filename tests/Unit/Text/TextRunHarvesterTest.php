@@ -316,4 +316,140 @@ final class TextRunHarvesterTest extends TestCase
         // floor n === 2 must construct and run (a `$n <= 2` slip reddens here).
         $this->assertSame([], (new TextRunHarvester(2))->harvest([]));
     }
+
+    /**
+     * roster-S49 seam: sample() is private (only extendPair calls it, at
+     * MAX_SEEDS_PER_PAIR); reflection drives the map directly so the pins
+     * below are a census of the sampler, not of a whole harvest — the
+     * repo's private-seam idiom (cf. ExternalSortTest, FileWatcherTest).
+     *
+     * @param list<string> $keys
+     * @return list<string>
+     */
+    private function sampleSeeds(array $keys, int $cap): array
+    {
+        $seam = new \ReflectionMethod(TextRunHarvester::class, 'sample');
+        return $seam->invoke(new TextRunHarvester(), $keys, $cap);
+    }
+
+    /** @return list<string> position-addressable keys: value re-derives index */
+    private function keyedRange(int $c): array
+    {
+        $keys = [];
+        for ($i = 0; $i < $c; $i++) {
+            $keys[] = sprintf('k%05d', $i);
+        }
+        return $keys;
+    }
+
+    public function testCapPlusOneBandNeverExceedsCap(): void
+    {
+        // roster-S49 (fixes roster-056), the finding's own probe cells.
+        // Measured at HEAD 62e0f39 BEFORE the fix: c=41, 78, 80 and 120 each
+        // returned 41 entries at cap=40 — the old intdiv($c-1,$cap-1) step
+        // truncated to 1 across the cap < c <= 2*cap-1 band, the loop filled
+        // indices 0..cap-1, and the unconditional endpoint push appended
+        // index c-1 as entry cap+1 (c=79 deduped to 40 only by coincidence,
+        // step 2 landing the endpoint on an occupied index). Reverting the
+        // endpoint map reddens every assertCount here.
+        $cap = TextRunHarvester::MAX_SEEDS_PER_PAIR;
+        foreach ([41, 78, 80, 120] as $c) {
+            $keys  = $this->keyedRange($c);
+            $seeds = $this->sampleSeeds($keys, $cap);
+            $this->assertLessThanOrEqual($cap, count($seeds), "c={$c}: at most cap");
+            $this->assertCount($cap, $seeds, "c={$c}: exactly cap once c > cap");
+            $this->assertSame($keys[0], $seeds[0], "c={$c}: first included");
+            $this->assertSame($keys[$c - 1], $seeds[$cap - 1], "c={$c}: last included");
+        }
+    }
+
+    public function testBoundaryMatrixExactEntryCounts(): void
+    {
+        // Acceptance-1 boundary doors: count === min(c, cap) at c in {cap-1,
+        // cap, cap+1, 2*cap, 2*cap+1}. The old map over-ran past the named
+        // band too — at HEAD 62e0f39 c=159/160/161/240 each returned 41
+        // (step 4 never divides the endpoint in), so the two 2*cap cells are
+        // as load-bearing as cap+1. The c <= cap early-return stays
+        // exhaustive: below and on the cap the whole list rides through.
+        $cap      = TextRunHarvester::MAX_SEEDS_PER_PAIR;
+        $expected = [$cap - 1 => $cap - 1, $cap => $cap, $cap + 1 => $cap, 2 * $cap => $cap, 2 * $cap + 1 => $cap];
+        foreach ($expected as $c => $want) {
+            $keys  = $this->keyedRange($c);
+            $seeds = $this->sampleSeeds($keys, $cap);
+            $this->assertLessThanOrEqual($cap, count($seeds), "c={$c}: at most cap");
+            $this->assertCount($want, $seeds, "c={$c}: exact count");
+            $this->assertSame($keys[0], $seeds[0], "c={$c}: first");
+            $this->assertSame($keys[$c - 1], $seeds[count($seeds) - 1], "c={$c}: last");
+            if ($c <= $cap) {
+                $this->assertSame($keys, $seeds, "c={$c}: at-or-below cap is exhaustive");
+            }
+        }
+    }
+
+    public function testEndpointMapIsFloorNotRound(): void
+    {
+        // Exact index census at cap=4: a floor-vs-round slip keeps every
+        // COUNT pin green (round also emits 4 distinct indices) and reddens
+        // only these positions — e.g. c=5: floor(2*4/3)=2 takes index 2
+        // where round(2.67)=3 would take index 3; c=8/c=9 diverge at k=2/k=1.
+        // (c=7 is the even-step cell where floor === round — kept to show
+        // the map is exact, not shifted, at the divisible case.)
+        $cases = [
+            5 => [0, 1, 2, 4], // cap+1
+            6 => [0, 1, 3, 5],
+            7 => [0, 2, 4, 6], // 2*cap-1
+            8 => [0, 2, 4, 7], // 2*cap
+            9 => [0, 2, 5, 8], // 2*cap+1
+        ];
+        foreach ($cases as $c => $idx) {
+            $keys  = $this->keyedRange($c);
+            $seeds = $this->sampleSeeds($keys, 4);
+            $this->assertSame(
+                array_map(static fn (int $i): string => $keys[$i], $idx),
+                $seeds,
+                "c={$c}: exact floor-map positions",
+            );
+        }
+    }
+
+    public function testSampleSpreadMonotonicWithBoundedGaps(): void
+    {
+        // Spread, never clump: chosen indices strictly increase (the ksort
+        // retired because a strictly increasing map already emits sorted
+        // positions — this is that pin) and no gap exceeds
+        // ceil((c-1)/(cap-1)). The old map cleared the c=79 count pin yet
+        // clumped badly: at c=78 its indices ran 0..39 then jumped to 77,
+        // max gap 38 against a bound of 2.
+        $cap = TextRunHarvester::MAX_SEEDS_PER_PAIR;
+        foreach ([41, 78, 79, 80, 120, 160, 161, 240] as $c) {
+            $seeds = $this->sampleSeeds($this->keyedRange($c), $cap);
+            $prev  = -1;
+            $gap   = 0;
+            foreach ($seeds as $seed) {
+                $idx = (int) substr($seed, 1);
+                $this->assertGreaterThan($prev, $idx, "c={$c}: indices strictly increasing");
+                $gap  = max($gap, $idx - $prev);
+                $prev = $idx;
+            }
+            $this->assertLessThanOrEqual(
+                intdiv($c - 2, $cap - 1) + 1,
+                $gap,
+                "c={$c}: spread bound ceil((c-1)/(cap-1))",
+            );
+        }
+    }
+
+    public function testSampleDeterministicAndPositionOrdered(): void
+    {
+        // Notes acceptance: S50/S52 lean on sample() staying order-stable
+        // given the sorted key list. Same input twice => identical sequence;
+        // and the sequence follows INPUT POSITION, not value order — a
+        // lexicographically unsorted fixture ('p9' sorts AFTER 'p10') makes a
+        // value-reordering refactor observable right here, where every other
+        // pin uses padded keys the two orders cannot tell apart.
+        $keys  = ['p9', 'p10', 'p11', 'p12', 'p13'];
+        $first = $this->sampleSeeds($keys, 4);
+        $this->assertSame($first, $this->sampleSeeds($keys, 4), 'same input twice, identical sequence');
+        $this->assertSame(['p9', 'p10', 'p11', 'p13'], $first, 'positional map, input order preserved');
+    }
 }

@@ -266,8 +266,28 @@ final class TextRunHarvester
      * and last (a maximal run is reachable from any window inside it — the
      * sample is about spread, never about coverage of all windows).
      *
+     * roster-S49 (fixes roster-056): the "at most $cap" clause above is the
+     * bound extendPair() budgets its per-pair work against — at most
+     * MAX_SEEDS_PER_PAIR (40) seeds, each fanning into at most
+     * MAX_POSITION_MATCHES (64) position comparisons — and it was FALSE
+     * until this fix: the old intdiv($c-1,$cap-1) step truncated to 1 for
+     * every cap < c ≤ 2·cap−1, the loop filled indices 0..cap−1, and the
+     * unconditional endpoint push then appended index c−1 as entry cap+1
+     * (measured at HEAD 62e0f39: c=41/78/80/120 each returned 41 seeds at
+     * cap=40; c=79 happened to dedupe to 40). The over-run reached past the
+     * band too (c=160/161/240 all returned 41) and the same step truncation
+     * clumped the sample at the head of the list (c=78: max gap 38). The map
+     * is now inclusive-floor: idx(k) = (int) floor($k*($c-1)/($cap-1)) —
+     * strictly increasing for c > cap (successive difference ≥ 1, so the
+     * dedup-by-key stays a safety net, never a shrinker), idx(0) = 0 and
+     * idx(cap−1) = c−1 by construction (the endpoint push is gone), and the
+     * count is exactly cap whenever c > cap while c ≤ cap stays exhaustive:
+     * count === min(count($keys), $cap), pinned across the boundary matrix.
+     * ksort retired with the step: a strictly increasing map emits positions
+     * in sorted order already (pinned by the monotonic-index test).
+     *
      * @param list<string> $keys
-     * @return list<string>
+     * @return list<string> at most $cap entries, in input order, first and last included
      */
     private function sample(array $keys, int $cap): array
     {
@@ -278,14 +298,11 @@ final class TextRunHarvester
         if ($c <= $cap) {
             return $keys;
         }
-        $out   = [];
-        $step  = intdiv($c - 1, $cap - 1);
+        $out = [];
         for ($k = 0; $k < $cap; $k++) {
-            $idx  = min($c - 1, $k * $step);
+            $idx       = (int) floor($k * ($c - 1) / ($cap - 1));
             $out[$idx] = $keys[$idx];
         }
-        $out[$c - 1] = $keys[$c - 1];
-        ksort($out);
         return array_values($out);
     }
 
