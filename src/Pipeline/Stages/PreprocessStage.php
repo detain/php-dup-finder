@@ -46,6 +46,26 @@ final class PreprocessStage implements CooperativeStageInterface
      */
     private const FRAGMENT_MIN_SITES = 3;
 
+    /**
+     * roster-S54 (fixes roster-031, owner-ruled arm a): the text tier's
+     * size-admission gate, checked on the file's stat BEFORE it is read or
+     * tokenized — an oversized file never enters memory at all. Oversize
+     * lands honest: the file joins the no-blocks bucket ($skippedFiles,
+     * already the tier's zero-runs carrier) plus one scanNotes row naming
+     * the path and the cap, riding the tier's existing disclosure voice
+     * (notes() -> summary.scan_notes carrier — no new emission key, no
+     * schema event). The 8 MB threshold stands as the finding recommended:
+     * the measured 4.6 MB corpus case must still analyse (pinned), and
+     * the advertised corpora include minified bundles whose lex cost past
+     * this ceiling buys no clone signal. Deliberately a constant, not a
+     * config knob: this is the TOKEN tier's internal memory guard, a
+     * different gate than the scanner-tier --max-file-size ceiling
+     * (Config::$maxFileSize, consumed at ScanningStage.php:103 as
+     * maxFileBytes) which admits scanned files for PHP parsing — the two
+     * semantics must not be conflated.
+     */
+    private const MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024;
+
     private readonly ProgressListener $listener;
 
     /**
@@ -623,14 +643,44 @@ final class PreprocessStage implements CooperativeStageInterface
         // kind, assignCanonicalIds/RepoLabels/clusterer/reporters see plain
         // Blocks). Counter law joins the 0.6 census: every tier file lands
         // in exactly one bucket — a file whose runs made it past the floors
-        // counts as processed, one that yielded none as without-blocks, an
+        // counts as processed, one that yielded none as without-blocks, one
+        // refused by the MAX_TEXT_FILE_BYTES admission gate as
+        // without-blocks too (skippedFiles, named on the note channel), an
         // unreadable one as a parse error — so the balance law
         // scanned == reused + processed + no-blocks + errors keeps holding
-        // over the FULL scan including text files.
+        // over the FULL scan including text files. The one documented
+        // exception is the cancel-break: files never admitted land in no
+        // bucket — the partial-report-by-design shortfall the php tier
+        // already carries (shell-042 posture); the cancelledFiles counter
+        // that would close it is roster-031's routed leg, owned by the
+        // shell/pipeline group, NOT this step.
         if ($tokenTier && $textFiles !== []) {
             $factoryRuns = [];
             $sinceYield  = 0;
             foreach ($textFiles as $f) {
+                // roster-S54 leg 2: the cancellation poll is PER FILE —
+                // worst-case lag one file, not a whole YIELD_EVERY batch
+                // (the boundary check this replaces let a SIGINT admit up
+                // to 32 more multi-MB tokenizations after the cancel).
+                if ($state->isCancelled()) {
+                    break;
+                }
+                // roster-S54 leg 1 (fixes roster-031): size admission on
+                // the file's stat, BEFORE the read — an oversized file is
+                // never slurped. A false stat (vanished mid-scan) falls
+                // through to the read, which surfaces it honestly as the
+                // unreadable parse error it is.
+                $size = @filesize($f);
+                if ($size !== false && $size > self::MAX_TEXT_FILE_BYTES) {
+                    $state->skippedFiles++;
+                    $state->scanNotes[] = sprintf(
+                        'token tier: %s (%d bytes) exceeds the text-tier admission cap MAX_TEXT_FILE_BYTES = %d; skipped without analysis',
+                        $f,
+                        $size,
+                        self::MAX_TEXT_FILE_BYTES,
+                    );
+                    continue;
+                }
                 $src = @file_get_contents($f);
                 if ($src === false) {
                     $state->parseErrors++;
@@ -647,9 +697,6 @@ final class PreprocessStage implements CooperativeStageInterface
                 $factoryRuns[] = new TextFileTokens($f, $profile, TextTokenizer::tokenize($src, $profile));
                 if (++$sinceYield >= self::YIELD_EVERY) {
                     $sinceYield = 0;
-                    if ($state->isCancelled()) {
-                        break;
-                    }
                     yield Stage::Preprocessing;
                 }
             }
