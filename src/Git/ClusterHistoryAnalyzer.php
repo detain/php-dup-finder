@@ -595,6 +595,23 @@ final class ClusterHistoryAnalyzer
      * The ONE `git log -M --name-only --since` per repo, cache-backed.
      * null = log leg unavailable; callers degrade to dates-only law.
      *
+     * roster-S29 (fixes roster-021) — third site of the quotePath family,
+     * mirroring the FileScanner::resolveDiffCohort leg (once-S68) and the
+     * ScanningStage leg that shares it (once-139), never a fourth dialect:
+     *  • `-c core.quotePath=false` keeps non-ASCII paths as the raw bytes
+     *    that exist on disk, never octal-escaped quotes that could not
+     *    match — parseLog stores these lines verbatim and touches()
+     *    `in_array`s them against the real-path alias lists, so a quoted
+     *    `"s\303\274mmary.php"` never registers a twin: touchedOther
+     *    stayed false and the analyzer FABRICATED a lone verdict (plus
+     *    recent_lone_fix under a fix-shaped subject) on a commit that
+     *    really moved with its twin, while coChange undercounted.
+     *  • the honest boundary of the flag: git still quotes CONTROL bytes
+     *    (tab, `"`, `\`) under quotePath=false — this is an emission-side
+     *    cure for the non-ASCII family the finding raised, not a general
+     *    unquote parser (a decode leg would fight git's own quoting law
+     *    and the family's other homes have none).
+     *
      * @return list<array{sha: string, time: int, subject: string, files: list<string>}>|null
      */
     private function logFor(string $root): ?array
@@ -612,7 +629,9 @@ final class ClusterHistoryAnalyzer
                 $records = $cached;
             } else {
                 [$stdout, , $code] = GitCli::run([
-                    'git', '-C', $root, 'log', '-M', '--name-only',
+                    'git', '-C', $root,
+                    '-c', 'core.quotePath=false',
+                    'log', '-M', '--name-only',
                     '--since=@' . $this->cutoffTime,
                     '--format=%x1e%H %ct %s',
                     '--',
