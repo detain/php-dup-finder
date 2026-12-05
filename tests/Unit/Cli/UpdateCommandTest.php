@@ -2338,6 +2338,170 @@ final class UpdateCommandTest extends TestCase
         $this->assertSame(0, $command->downloadCalls, 'no asset of a refused release is fetched at all');
     }
 
+    // -- shell-S39: venue scheme front-gate (php-dup-finder-shell-040) ----
+
+    /**
+     * Scheme matrix on the REAL venue grammar (no fixture seam). Note the
+     * deliberate asymmetry beside the once-S44 door: 'HTTPS:// shapes are
+     * ADMITTED by the door (parse_url + strtolower) and REFUSED here —
+     * the venue law is the literal lowercase prefix, strictly.
+     *
+     * @return array<string, array{0: string, 1: ?string}> url => expected refusal sentence tail (null = admitted)
+     */
+    public static function venueSchemeMatrixCases(): array
+    {
+        return [
+            'https admitted'        => ['https://objects.githubusercontent.com/x/phpdup.phar', null],
+            'https with token'      => ['https://api.github.com/x?token=abc', null],
+            'plain http refused'    => ['http://objects.githubusercontent.com/x/phpdup.phar', 'scheme "http" given'],
+            'file read refused'     => ['file:///etc/shadow', 'scheme "file" given'],
+            'php stream refused'    => ['php://filter/read=convert.base64-encode/resource=x', 'scheme "php" given'],
+            'uppercase refused'     => ['HTTPS://objects.githubusercontent.com/x', 'scheme "HTTPS" given'],
+            'mixed case refused'    => ['HtTpS://api.github.com/x', 'scheme "HtTpS" given'],
+            'no scheme refused'     => ['phpdup.phar', 'no scheme prefix given'],
+            'leading space refused' => [' https://api.github.com/x', 'no scheme prefix given'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('venueSchemeMatrixCases')]
+    public function testVenueSchemeGateMatrix(string $url, ?string $expectedTail): void
+    {
+        $verdict = (new S39VenueProbeCommand())->venueVerdict($url);
+        if ($expectedTail === null) {
+            $this->assertNull($verdict, 'the literal lowercase https:// prefix is admitted');
+            return;
+        }
+        $this->assertIsString($verdict);
+        $this->assertStringContainsString(
+            'this venue downloads only over the literal lowercase https:// scheme',
+            $verdict,
+        );
+        $this->assertStringContainsString($expectedTail, $verdict,
+            'the refusal names the offending scheme as written');
+    }
+
+    public function testVenueSchemeRefusalOpensNothingWritesNothing(): void
+    {
+        // Refusal-BEFORE-OPEN, observably: a file:// destination carrying a
+        // sentinel keeps its bytes (the venue's fopen($dest,'wb') would have
+        // truncated it); a fresh destination is never created; and an
+        // http:// refusal on a port nothing listens on still carries the
+        // scheme sentence — a leg that reached the open would fail silently
+        // (fopen false, no venue error), so the message alone proves the
+        // gate fired ahead of the dial. Structural ordering is the next pin.
+        $sentinelPath = $this->scratchFile('s39-sentinel-dest');
+        file_put_contents($sentinelPath, 'SENTINEL-BYTES');
+        $freshPath = $this->scratchDir() . '/s39-fresh-dest';
+        clearstatcache();
+        $this->assertFileDoesNotExist($freshPath);
+
+        $ioBuffer = new BufferedOutput();
+        $io = $this->style($ioBuffer);
+        $probe = new S39VenueProbeCommand();
+
+        foreach ([
+            'file://' . $sentinelPath,
+            'file://' . $freshPath,
+            'php://memory',
+            'http://127.0.0.1:1/phpdup.phar',
+        ] as $url) {
+            $this->assertFalse(
+                $probe->driveDownload($url, $freshPath, $io),
+                "the venue refuses {$url} with false",
+            );
+        }
+
+        $messages = self::flatten($ioBuffer->fetch());
+        $this->assertStringContainsString('Download refused:', $messages);
+        $this->assertStringContainsString('scheme "file"', $messages);
+        $this->assertStringContainsString('scheme "php"', $messages);
+        $this->assertStringContainsString('scheme "http"', $messages);
+        $this->assertStringContainsString('Nothing was opened or written', $messages);
+        $this->assertStringNotContainsString('not a trusted release-asset target', $messages,
+            'the venue grammar is distinct from the door grammar');
+        $this->assertFileDoesNotExist($freshPath, 'no destination was created by a refused leg');
+        $this->assertStringEqualsFile($sentinelPath, 'SENTINEL-BYTES',
+            'a pre-existing destination is never truncated by a refused leg');
+    }
+
+    public function testVenueGateAnchoredAheadOfEveryOpenInRealSource(): void
+    {
+        // The refusal-before-open promise is a code-ORDER property of the
+        // real venue (downloadFile is overridden wholesale by the out-of-
+        // lock subclasses, so runtime pins cannot see inside it): the gate
+        // must sit ahead of every stream touch in the function body, the
+        // flag must have no line in it, and the grammar must have exactly
+        // the one definition + one venue call site in src.
+        $source = file_get_contents(dirname(__DIR__, 3) . '/src/Cli/UpdateCommand.php');
+        $this->assertIsString($source);
+
+        $start = strpos($source, 'protected function downloadFile');
+        $this->assertIsInt($start, 'expected the downloadFile declaration');
+        $rest = substr($source, $start + strlen('protected function downloadFile'));
+        $tail = strpos($rest, "\n    protected function ");
+        $this->assertIsInt($tail, 'expected the next declaration after downloadFile');
+        $arm = substr($rest, 0, $tail);
+
+        $gateAt  = strpos($arm, '$this->downloadSchemeRefusal($url)');
+        $fopenAt = strpos($arm, 'fopen(');
+        $legacyAt = strpos($arm, 'LegacyStreamPost::open');
+        $ctxAt   = strpos($arm, 'stream_context_create');
+        $this->assertIsInt($gateAt);
+        $this->assertIsInt($fopenAt);
+        $this->assertIsInt($legacyAt);
+        $this->assertIsInt($ctxAt);
+        $this->assertLessThan($fopenAt, $gateAt, 'the scheme gate precedes every fopen leg');
+        $this->assertLessThan($legacyAt, $gateAt, '...and the lazily-loaded legacy open helper');
+        $this->assertLessThan($ctxAt, $gateAt, '...and any context build');
+        $this->assertSame(1, substr_count($arm, 'downloadSchemeRefusal'),
+            'one gate call in the venue body — the grammar stays single-minted');
+        $this->assertSame(2, substr_count($source, 'downloadSchemeRefusal('),
+            'one definition + one venue call site — no third dial may adopt the gate silently');
+        $this->assertStringNotContainsString('$devAllowUnsigned', $arm,
+            'the dev flag has no variable line in the venue: there is nothing to bypass');
+        $this->assertStringNotContainsString('getOption', $arm,
+            'the venue never re-reads input options — scheme law holds regardless');
+    }
+
+    public function testDevAllowUnsignedCannotCarryFileUrlPastVenueGate(): void
+    {
+        // --dev-allow-unsigned removes the MANIFEST requirement, not the
+        // venue scheme law. The door seam admits the file:// fixture (as
+        // in every mock-transport leg) and the flag admits the unsigned
+        // phar leg — yet the REAL venue grammar (venueGateRereal) still
+        // refuses at downloadFile: one dial entered, zero bytes moved, no
+        // temp residue, the old phar byte-intact, and the refusal sentence
+        // names the scheme (venue grammar, not the door's).
+        file_put_contents($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+        $command = new S99UpdateCommand();
+        $command->fakePharPath    = $this->fakePharPath();
+        $command->versionValue    = '0.0.0';
+        $command->venueGateRereal = true;
+        $command->releasePayload = [
+            'tag_name'     => 'v9.9.9',
+            'prerelease'   => false,
+            'draft'        => false,
+            'published_at' => '2026-01-01T00:00:00Z',
+            'assets'       => [
+                ['name' => 'phpdup.phar', 'browser_download_url' => 'file://' . $this->makeArtifact('s39-unsigned.phar')],
+            ],
+        ];
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--dev-allow-unsigned' => true]), $output);
+        $messages = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('Download refused:', $messages);
+        $this->assertStringContainsString('scheme "file"', $messages,
+            'the flag carries the leg past the door seam, never past the venue scheme law');
+        $this->assertStringContainsString('Download of phar failed.', $messages);
+        $this->assertSame(1, $command->downloadCalls,
+            'the phar leg reached the venue exactly once (the refusal is the venue verdict, not a skipped dial)');
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+        $this->assertSame([], $this->scratchGlob('*.tmp.*'), 'a venue refusal leaves no temp residue');
+    }
+
     public function testDevFlagOverSignedPairStillVerifies(): void
     {
         // once-112 second half: --dev-allow-unsigned means "this release has
@@ -2963,6 +3127,19 @@ class S91UpdateCommand extends UpdateCommand
         return str_starts_with($url, 'file://') ? null : parent::assetUrlRefusal($url);
     }
 
+    /**
+     * shell-S39 test seam (mirrors the door seam above): the file://
+     * mock-transport fixture idiom and the forked-loopback http wire legs
+     * pass; every other URL faces the REAL venue scheme grammar.
+     */
+    #[\Override]
+    protected function downloadSchemeRefusal(string $url): ?string
+    {
+        return str_starts_with($url, 'file://') || str_starts_with($url, 'http://127.0.0.1:')
+            ? null
+            : parent::downloadSchemeRefusal($url);
+    }
+
     #[\Override]
     protected function resolveVerificationKey(): string
     {
@@ -3060,6 +3237,19 @@ class S05UpdateCommand extends UpdateCommand
     protected function assetUrlRefusal(string $url): ?string
     {
         return str_starts_with($url, 'file://') ? null : parent::assetUrlRefusal($url);
+    }
+
+    /**
+     * shell-S39 test seam (see S91UpdateCommand): the file:// fixture
+     * idiom and the loopback http legs pass, everything else faces the
+     * REAL venue scheme grammar.
+     */
+    #[\Override]
+    protected function downloadSchemeRefusal(string $url): ?string
+    {
+        return str_starts_with($url, 'file://') || str_starts_with($url, 'http://127.0.0.1:')
+            ? null
+            : parent::downloadSchemeRefusal($url);
     }
 
     #[\Override]
@@ -3225,6 +3415,18 @@ class TestUpdateCommand extends UpdateCommand
         return str_starts_with($url, 'file://') ? null : parent::assetUrlRefusal($url);
     }
 
+    /**
+     * shell-S39 test seam (see S91UpdateCommand): the file:// fixture
+     * idiom and the loopback http legs pass, everything else faces the
+     * REAL venue scheme grammar.
+     */
+    protected function downloadSchemeRefusal(string $url): ?string
+    {
+        return str_starts_with($url, 'file://') || str_starts_with($url, 'http://127.0.0.1:')
+            ? null
+            : parent::downloadSchemeRefusal($url);
+    }
+
     protected function downloadFile(string $url, string $dest, SymfonyStyle $io): bool
     {
         if ($this->mode === self::MODE_S36) {
@@ -3267,6 +3469,9 @@ class S99UpdateCommand extends UpdateCommand
     public ?array $releasePayload = null;
 
     public int $downloadCalls = 0;
+
+    /** shell-S39: run the REAL venue scheme grammar (see the seam below). */
+    public bool $venueGateRereal = false;
 
     public function runningVersionViaParent(): string
     {
@@ -3316,6 +3521,25 @@ class S99UpdateCommand extends UpdateCommand
         return str_starts_with($url, 'file://') ? null : parent::assetUrlRefusal($url);
     }
 
+    /**
+     * shell-S39 test seam (see S91UpdateCommand): the file:// fixture
+     * idiom and the loopback http legs pass, everything else faces the
+     * REAL venue scheme grammar. $venueGateRereal re-laws the venue for
+     * the --dev-allow-unsigned refusal pin: the flag must not carry a
+     * file:// asset past the scheme gate, so that leg runs the REAL
+     * grammar through the same harness.
+     */
+    #[\Override]
+    protected function downloadSchemeRefusal(string $url): ?string
+    {
+        if ($this->venueGateRereal) {
+            return parent::downloadSchemeRefusal($url);
+        }
+        return str_starts_with($url, 'file://') || str_starts_with($url, 'http://127.0.0.1:')
+            ? null
+            : parent::downloadSchemeRefusal($url);
+    }
+
     #[\Override]
     protected function downloadFile(string $url, string $dest, SymfonyStyle $io): bool
     {
@@ -3335,6 +3559,25 @@ class S44DoorProbeCommand extends UpdateCommand
     public function doorVerdict(string $url): ?string
     {
         return $this->assetUrlRefusal($url);
+    }
+}
+
+/**
+ * shell-S39 harness: exposes the REAL venue scheme grammar + the real
+ * downloadFile() entry with NO file:// seam — the widened doubles would
+ * swallow exactly the refusal shapes this pin exercises, and the venue
+ * verdict must be observable apart from the transport.
+ */
+class S39VenueProbeCommand extends UpdateCommand
+{
+    public function venueVerdict(string $url): ?string
+    {
+        return $this->downloadSchemeRefusal($url);
+    }
+
+    public function driveDownload(string $url, string $dest, SymfonyStyle $io): bool
+    {
+        return $this->downloadFile($url, $dest, $io);
     }
 }
 

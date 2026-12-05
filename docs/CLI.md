@@ -682,7 +682,7 @@ The endpoint map, security model and operation notes live in
 |----------------------------|---------|--------------------------------------------------------------------------|
 | `--dry-run`                | off     | Fetch release info and print what would be downloaded, but do not replace anything. |
 | `-o, --output FILE`        | —       | Write the downloaded phar to FILE instead of replacing the running one.   |
-| `--dev-allow-unsigned`     | off     | DEV ONLY — install without integrity verification (loud stderr banner; never for production). |
+| `--dev-allow-unsigned`     | off     | DEV ONLY — install without integrity verification (loud stderr banner; never for production). It does not bypass the https-only asset gates (see docs/RELEASE.md). |
 | `--verify-artifact FILE`   | —       | Offline verify: path to the artifact (phar) to check.                     |
 | `--verify-manifest FILE`   | —       | Offline verify: path to the release manifest JSON.                        |
 | `--verify-signature FILE`  | —       | Offline verify: path to the manifest signature file.                      |

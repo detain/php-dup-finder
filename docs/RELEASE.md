@@ -121,7 +121,12 @@ Verified against `api.github.com` the day this section was last re-checked:
 `--allow-unsigned` no longer exists. The only unchecked path is
 **`--dev-allow-unsigned`**, confined to development rigs: it skips the manifest
 legs entirely and prints a loud banner on both the output and **stderr**. Never
-use it for a production install.
+use it for a production install. The flag does not reach the scheme law: beside
+the once-S44 trust door (release assets must be https on exactly
+`api.github.com` or `objects.githubusercontent.com`), the download venue itself
+refuses any URL that is not literally lowercase `https://` — a `file://` read, a
+`php://` stream, or plain `http://` is refused out loud, naming the scheme,
+before anything is opened or written (php-dup-finder-shell-040).
 
 ## Offline verification mode
 

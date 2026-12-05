@@ -319,6 +319,19 @@ final class S43TransportSeam extends UpdateCommand
     }
 
     /**
+     * shell-S39 test seam (mirrors the idiom in UpdateCommandTest): the
+     * file:// fixture idiom and the forked-loopback http wire legs pass;
+     * every other URL faces the REAL venue scheme grammar.
+     */
+    #[\Override]
+    protected function downloadSchemeRefusal(string $url): ?string
+    {
+        return str_starts_with($url, 'file://') || str_starts_with($url, 'http://127.0.0.1:')
+            ? null
+            : parent::downloadSchemeRefusal($url);
+    }
+
+    /**
      * @param resource $inHandle
      * @param resource $outHandle
      */

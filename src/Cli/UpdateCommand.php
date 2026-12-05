@@ -37,7 +37,12 @@ use Phar;
  *      php-dup-finder-once-112): scheme https and host exactly one of
  *      {@see self::TRUSTED_ASSET_HOSTS} — a file:// read, an internal
  *      http endpoint, or a lookalike suffix host is a refusal, not a
- *      download target.
+ *      download target. The download venue carries its own scheme
+ *      front-gate on top of the door (shell-S39, php-dup-finder-shell-040):
+ *      downloadFile() admits ONLY the literal lowercase https:// prefix,
+ *      refused loudly and before any open, fork or write — regardless of
+ *      `--dev-allow-unsigned` — so no caller, present or future, can aim
+ *      the venue itself at a file://, php:// or plain http stream.
  *   3. Download `phpdup.phar`, then the signed release manifest
  *      (`phpdup.release.json`) and its HMAC-SHA256 signature
  *      (`phpdup.release.json.sig`). A download counts as complete only
@@ -1460,6 +1465,21 @@ HELP
      */
     protected function downloadFile(string $url, string $dest, SymfonyStyle $io): bool
     {
+        // shell-S39 (php-dup-finder-shell-040): venue scheme front-gate —
+        // this venue opens ONLY the literal lowercase https:// scheme, and
+        // the verdict lands before the deadline anchor, before any open,
+        // fork or write. There is nothing to bypass: --dev-allow-unsigned
+        // has no line in this venue (belt-pinned structurally), so the
+        // scheme law holds under the flag. Defense-in-depth beside the
+        // once-S44 trust door — the door is payload-stage admission
+        // (https + exact trusted host); this gate is the venue's own scheme
+        // law for every caller of the download leg itself.
+        $schemeRefusal = $this->downloadSchemeRefusal($url);
+        if ($schemeRefusal !== null) {
+            $io->error('Download refused: ' . $schemeRefusal . ' Nothing was opened or written.');
+            return false;
+        }
+
         // once-S43: deadline anchored before the dial (same discipline as
         // Util\Http::streamPost's once-S92 anchor); property seam for the
         // pins because the out-of-lock subclasses freeze this signature.
@@ -1649,6 +1669,44 @@ HELP
         }
 
         return null;
+    }
+
+    /**
+     * The venue scheme gate (shell-S39, php-dup-finder-shell-040). A URL
+     * handed to the download leg is an instruction to open a stream — the
+     * wrapper is selected by SCHEME, not just dialed: before this gate the
+     * venue itself would fopen a file:// path read, a php:// stream, or a
+     * plain http endpoint if anything upstream ever let one through. The
+     * once-S44 door is payload-stage admission for the release-assets
+     * roster; a venue-level finding names a venue-level law, and the
+     * download venue must hold its own line for every caller, present and
+     * future — the two gates compose ahead-of-dial (door first, at the
+     * flow; venue second, at entry) and neither weakens the other: the
+     * door's grammar names the untrusted host, this gate's grammar names
+     * the untrusted scheme.
+     *
+     * Admission is the literal byte prefix https:// — deliberately STRICTER
+     * than the RFC's case-insensitive scheme rule: an HTTPS:// spelling is
+     * refused, because this client's policy is one exact spelling and no
+     * GitHub asset payload ever carries the uppercase variant. parse_url
+     * is not consulted at the venue (the door already did the authority
+     * work; this gate answers only "which stream wrapper am I about to
+     * trust"), and only the matched scheme token — a charset-bounded
+     * fragment of the untrusted input — is ever echoed. Returns the
+     * refusal sentence, or null when the scheme is admitted.
+     */
+    protected function downloadSchemeRefusal(string $url): ?string
+    {
+        if (preg_match('#\Ahttps://#', $url) === 1) {
+            return null;
+        }
+
+        return sprintf(
+            'this venue downloads only over the literal lowercase https:// scheme — %s.',
+            preg_match('#\A([a-zA-Z][a-zA-Z0-9+.\-]*):#', $url, $m) === 1
+                ? 'scheme "' . $m[1] . '" given'
+                : 'no scheme prefix given',
+        );
     }
 
     /**
