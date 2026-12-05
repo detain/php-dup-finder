@@ -91,6 +91,11 @@ The provided GitHub Action gates against new clusters:
     fail-on-impact: 100
 ```
 
-`fail-on-impact: 100` is a sensible Laravel default — most existing
-duplication will be 50–80 impact, so the gate only trips on
-genuinely-new big clusters.
+`fail-on-impact: 100` is an illustrative starting point, not a
+measured threshold — no committed `bench/` artifact profiles Laravel
+impact bands, so do not trust any number quoted as "typical".
+Calibrate the gate to your own tree instead: run the analysis over
+`app` once with `--json` (or `--csv`), note the impact of the
+largest cluster you are willing to live with today, and park the
+gate just above it — then it trips only on genuinely-new big
+clusters.

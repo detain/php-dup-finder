@@ -49,10 +49,10 @@ Pick a member to use as the **template**. The seed should be the
 most-general member — the one that has the most structure other
 members can specialise from.
 
-phpdup tries the top 3 candidates ranked by AST size and keeps the
-seed that produces the fewest holes (multi-seed search; see
-`pickBestSeed()`). Falls back to size-only when there are ≤ 2
-candidates.
+phpdup tries the top `SEED_CANDIDATES` (currently 3) candidates
+ranked by AST size and keeps the seed that produces the fewest holes
+(multi-seed search; see `pickBestSeed()`). Falls back to size-only
+when there are ≤ 2 candidates.
 
 ### 2. Path-based unification
 
@@ -140,18 +140,24 @@ The pipeline emits two scores per cluster:
   structurally agree. Anchored to the cluster's pairwise
   similarity, with subtree-hole and namespace-spread penalties.
 - **`safety`** — how mechanical-refactor-friendly the cluster
-  looks. Combines hole-type quality, member count (pair penalty,
-  3–8 sweet spot), and pattern-tag deltas. Reviewers should sort
-  by safety, not just impact.
+  looks. Combines hole-type quality, member count (a scoring rule
+  in the code, `SafetyScorer::memberCountFactor()` — pair penalty,
+  3–8 bands best, plateau above; not a benchmark measurement), and
+  pattern-tag deltas. Reviewers should sort by safety, not just
+  impact.
 
 ## Worked example
 
 Feed the two notify functions above to `bin/phpdup analyze`. On a
 toy corpus the run widens the net (`--min-block-size 4 --max-df 0.5
 --min-impact 1`; the defaults tune for real codebases and would skip
-this pair). The `function`-kind cluster is reported verbatim — its
-location table and a second, nested-`if` cluster (same divergence,
-impact 3) elided at the `⋮` mark:
+this pair). The `function`-kind cluster below is reported as
+captured — its location table and a second, nested-`if` cluster
+(same divergence, impact 3) elided at the `⋮` mark. The transcript
+is a sample run of exactly this toy pair on a HEAD build, quoted
+verbatim — re-run the two functions with those knobs to reproduce
+it; treat it as an illustration of the pipeline's output, not a
+benchmark claim:
 
 ```
 ── Cluster #1   similarity 1.00   impact 5   members 2   EXACT ─────────────────

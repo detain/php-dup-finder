@@ -1,9 +1,13 @@
 # Refactoring 10K lines of duplicated code
 
-A walkthrough on a legacy PHP codebase. The lab extract quoted
-throughout this tutorial is 140 files carrying ≈9.4K duplicated
-lines across 56 clusters. Goal: shrink
-the project by ≈15% via mechanical refactor of the highest-impact
+A walkthrough on a legacy PHP codebase. Every figure quoted
+throughout this tutorial comes from a synthetic lab extract — 140
+files carrying ≈9.4K duplicated lines across 56 clusters — run on
+the current build. These are illustrative sample-run numbers, not
+benchmark claims: the extract itself is not a committed `bench/`
+artifact, so your corpus will differ. The walkthrough's working
+goal (illustrative as well, not a measured outcome): shrink the
+project by ≈15% via mechanical refactor of the highest-impact
 clusters phpdup finds.
 
 ## 1. Profile the corpus
@@ -67,7 +71,8 @@ abstraction look" score. Re-rank by confidence:
 phpdup analyze src/ --auto-tune --sort confidence:desc --limit 20 --plain
 ```
 
-Look at the trailer line on each cluster:
+Look at the trailer line on each cluster — a lab-extract run
+illustrates both a green and an amber case:
 
 ```
   ✓ confidence 1.00 · safety 1.00
@@ -140,5 +145,6 @@ before it lands.
 5. Gate against regressions with the GitHub Action's
    `fail-on-impact`.
 
-Repeat weekly. The first cleanup pass usually halves duplicate-line
-count; subsequent passes harvest the long tail.
+Repeat weekly. A common shape — illustrative, not a benchmarked
+promise — is a large drop in duplicate-line count on the first
+cleanup pass, with subsequent passes harvesting the long tail.
