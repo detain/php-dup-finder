@@ -362,8 +362,9 @@ final class Clusterer
      * Generate the candidate-pair list (a_id, b_id) for parallel scoring.
      *
      * Used when the caller wants to dispatch pair scoring to a worker
-     * pool: it builds the inverted index, walks each block's candidates,
-     * and yields each pair exactly once (canonicalized so a_id < b_id).
+     * pool: it builds (or is handed, engine-S37) the inverted index,
+     * walks each block's candidates, and yields each pair exactly once
+     * (canonicalized so a_id < b_id).
      *
      * Returns a Generator to avoid materializing the full list in memory —
      * honored only if the CONSUMER streams it: ClusterStage's windowed
@@ -394,12 +395,29 @@ final class Clusterer
      * @param int|null $maxCandidatePairs total pairs this enumeration may
      *        yield; null = self::MAX_CANDIDATE_PAIRS (use
      *        self::UNLIMITED_CANDIDATE_PAIRS to disable the guard).
+     * @param NgramInvertedIndex|null $inverted engine-S37 (PERF-out[third-index-build]):
+     *        the injection seam for the diff-cohort chain — a pre-built
+     *        rare-gram index for EXACTLY the same block membership and
+     *        insertion order as $index (what the self-build branch below
+     *        would have produced). Null (default) = self-build, so every
+     *        library caller is byte-unchanged. An injected index is used
+     *        VERBATIM, never validated: build() fixes the df cap on its own
+     *        blockCount and postings never forget an id, so handing an index
+     *        built over a since-narrowed BlockIndex (stale postings, looser
+     *        cap) would widen the stream — that is the caller's contract
+     *        breach, not the engine's (pinned as a demonstration leg in
+     *        {@see \Phpdup\Tests\Unit\Clustering\CandidateIndexInjectionTest}).
+     *        Census: NgramInvertedIndex::seamCounters()['builds'] (the
+     *        shell-S27 observability seam) must not move across an injected
+     *        call; the §5a guard lane's own build is outside this seam and
+     *        still counts when armed.
      * @return \Generator<array{0:string,1:string}>
      */
     public function generateCandidatePairs(
         BlockIndex $index,
         ?OutputInterface $output = null,
         ?int $maxCandidatePairs = null,
+        ?NgramInvertedIndex $inverted = null,
     ): \Generator {
         $totalBlocks = $index->size();
         $candidateBudget = $maxCandidatePairs ?? self::MAX_CANDIDATE_PAIRS;
@@ -409,17 +427,27 @@ final class Clusterer
                 $candidateBudget,
             ));
         }
-        if ($output !== null && $output->getVerbosity() >= OutputInterface::VERBOSITY_DEBUG) {
-            $output->writeln(sprintf('ngram-index: building inverted index for %d blocks [%s]', $totalBlocks, MemoryDebug::getMemoryUsage()));
-        }
-
-        $inverted = new NgramInvertedIndex();
+        // engine-S37: the build (and its progress chatter) is the self-build
+        // leg only; an injected index rides the enumeration verbatim. The
+        // progress callback stays defined for both the self-build here and
+        // the §5a guard build below (which this seam never touches).
         $progressCallback = static function (int $indexed, int $total) use ($output): void {
             if ($output !== null && $output->getVerbosity() >= OutputInterface::VERBOSITY_DEBUG && $indexed % 5000 === 0) {
                 $output->writeln(sprintf('ngram-index: indexed %d / %d blocks [%s]', $indexed, $total, MemoryDebug::getMemoryUsage()));
             }
         };
-        $inverted->build($index, $progressCallback);
+        if ($inverted === null) {
+            if ($output !== null && $output->getVerbosity() >= OutputInterface::VERBOSITY_DEBUG) {
+                $output->writeln(sprintf('ngram-index: building inverted index for %d blocks [%s]', $totalBlocks, MemoryDebug::getMemoryUsage()));
+            }
+            $inverted = new NgramInvertedIndex();
+            $inverted->build($index, $progressCallback);
+        } elseif ($output !== null && $output->getVerbosity() >= OutputInterface::VERBOSITY_DEBUG) {
+            // engine-S37 census note: the diff-cohort chain proves ONE
+            // inverted build per run by reading this line (or the seam
+            // counter) — an injected leg never enters the build branch.
+            $output->writeln(sprintf('ngram-index: reusing injected inverted index for %d blocks [%s]', $totalBlocks, MemoryDebug::getMemoryUsage()));
+        }
 
         // §5a R-4 guard: build the numbered-bag projection once (parent
         // side; workers only ever score the pair list produced below).
