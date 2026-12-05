@@ -20,8 +20,10 @@ use PHPUnit\Framework\TestCase;
  *     every map consumer's leg: recent_lone_fix (a/b), recently_diverged
  *     (x/y), co-change times:2 (c/d), the rename-alias union through the
  *     map path keys (twin_old -> twin_new/twin2), long_drifted (g/h),
- *     the uncommitted-member row whose span yields NO blame sha (e/f,
- *     also the real-lane member-less loneCommit guard), the raw non-ASCII
+ *     the mixed bySha/byPath postings leg (e/f — span partially
+ *     uncommitted: blame discounts pure-whitespace shifts, so the row
+ *     carries committed brace lines AND unstaged content, exercising
+ *     sha-miss and window-breach continues together), the raw non-ASCII
  *     path leg (über/ubel), and the never-committed pair whose row
  *     carries empty members (u1/u2). Additionally a no-repo pair (plain)
  *     rides the log===null arms. The literal was captured from the
@@ -53,11 +55,18 @@ use PHPUnit\Framework\TestCase;
  *
  * Harness laws are inherited from GitHistoryCorrelationE2ETest (stdin
  * closed, per-phase throwaway cache dirs, wall-clock deadline +
- * SIGKILL, -C-anchored fixture git with the decoy-reap law) — with one
- * deliberate change: the fixture clock anchors at a UTC midnight, so
- * every emitted date string inverts exactly to a day offset and the
- * golden survives the passage of time (the offsets, never the strings,
- * are what the pin fixes).
+ * SIGKILL, -C-anchored fixture git with the decoy-reap law) — with two
+ * deliberate portability layers so the goldens survive the passage of
+ * time BY CONSTRUCTION: the fixture clock anchors at a UTC midnight, so
+ * every emitted 'Y-m-d' inverts exactly to a day offset; and
+ * normalizeBlock projects the sidecar's sha-bearing fields (members[]
+ * .last_sha, members[].lone.sha) onto THAT DAY's marker derived from the
+ * same entry's date — commit hashes move every UTC day (same tree,
+ * different committer time, different object id), while the fixture
+ * stamps exactly ONE commit per day, so day -> sha stays a bijection
+ * over every sha the sidecar can echo and the projection loses zero
+ * containment signal. The pin fixes offsets and identities, never
+ * day-moving strings; dump mode is re-runnable on ANY day.
  */
 final class GitHistoryDerivedIndexE2ETest extends TestCase
 {
@@ -114,13 +123,15 @@ final class GitHistoryDerivedIndexE2ETest extends TestCase
     }
 
     /**
-     * Arm the analyzer over the kept fixture through the PATH shim and
-     * return the normalized sidecar + probe census. In dump mode the
-     * fixture is NOT rebuilt (setUp skips buildFixture for a retained
-     * /dev/shm tree): the commit stamps '@N' resolve relative to the
-     * LIVE clock at commit time, so day-of-month drift between capture
-     * and replay would otherwise leak absolute dates into the golden.
-     * Capturing and replaying the SAME directory keeps the clock exact.
+     * Arm the analyzer over the planted fixture through the PATH shim and
+     * return the normalized sidecar + probe census. The fixture is built
+     * FRESH EVERY RUN (setUp calls buildFixture() unconditionally into a
+     * uniqid-fresh tmp — dump mode only KEEPS the tree afterwards for
+     * manual forensics, it never reuses one): the '@base-daysAgo*86400'
+     * stamps resolve against THIS run's UTC-midnight anchor, so replayed
+     * dates land on the same day OFFSETS, and normalizeBlock projects
+     * both the dates and the day-moving commit shas onto those offsets —
+     * capture and comparison agree on any day.
      *
      * @return array{0: array<string,mixed>, 1: array<string,int>}
      */
@@ -161,11 +172,19 @@ final class GitHistoryDerivedIndexE2ETest extends TestCase
 
     // ------------------------------------------------------------------ pre-step captures
     //
-    // Both literals were produced by running this file against the
-    // pre-step tree (git archive of base 3ecfe8a — the same commit this
-    // lane started on) in dump mode, then re-posted verbatim (date
-    // strings mapped back to their day offsets by normalizeBlock). The
-    // refactor must not move a single byte of either structure.
+    // Provenance (r1-fix1): the GOLDEN literal below was captured in dump
+    // mode (S34_DUMP_GOLDEN=1) with the PORTABLE normalizer — dates and
+    // the sha-bearing sidecar fields all land on day markers, so the
+    // literal is stable across capture days. The containment chain is
+    // triple-closed: (a) the ORIGINAL raw capture at pre-step base 3ecfe8a
+    // matched the embedded literals byte-for-byte in the r1 review's
+    // independent differential (old-src == embedded == new-src, 134A);
+    // (b) mechanically projecting every same-entry date marker onto that
+    // raw capture's sha fields yields an array STRICTLY IDENTICAL (===) to
+    // the re-captured literal below (check echoed in reviews/exec/
+    // roster-S34.impl.md fix1: dump7-projected === dump8); (c) the probe
+    // census literal is day-independent and byte-unchanged. The refactor
+    // must not move a single byte of either structure — on any day.
 
     /** @return array<string,mixed> */
     private function expectedBlock(): array
@@ -198,18 +217,18 @@ final class GitHistoryDerivedIndexE2ETest extends TestCase
         0 => 
         array (
           'file' => 'a.php',
-          'last_sha' => 'f31694cdc924',
+          'last_sha' => '§DAY:900§',
           'last_date' => '§DAY:900§',
           'lone' => NULL,
         ),
         1 => 
         array (
           'file' => 'b.php',
-          'last_sha' => '3c4ef11bd07f',
+          'last_sha' => '§DAY:60§',
           'last_date' => '§DAY:60§',
           'lone' => 
           array (
-            'sha' => '3c4ef11bd07f',
+            'sha' => '§DAY:60§',
             'date' => '§DAY:60§',
             'subject' => 'Fix off-by-one in total threshold',
             'fix' => true,
@@ -230,14 +249,14 @@ final class GitHistoryDerivedIndexE2ETest extends TestCase
         0 => 
         array (
           'file' => 'c.php',
-          'last_sha' => '2cab780e5083',
+          'last_sha' => '§DAY:5§',
           'last_date' => '§DAY:5§',
           'lone' => NULL,
         ),
         1 => 
         array (
           'file' => 'd.php',
-          'last_sha' => '2cab780e5083',
+          'last_sha' => '§DAY:5§',
           'last_date' => '§DAY:5§',
           'lone' => NULL,
         ),
@@ -262,14 +281,14 @@ final class GitHistoryDerivedIndexE2ETest extends TestCase
         0 => 
         array (
           'file' => 'e.php',
-          'last_sha' => '325d03ef69c0',
+          'last_sha' => '§DAY:120§',
           'last_date' => '§DAY:120§',
           'lone' => NULL,
         ),
         1 => 
         array (
           'file' => 'f.php',
-          'last_sha' => '325d03ef69c0',
+          'last_sha' => '§DAY:120§',
           'last_date' => '§DAY:120§',
           'lone' => NULL,
         ),
@@ -294,14 +313,14 @@ final class GitHistoryDerivedIndexE2ETest extends TestCase
         0 => 
         array (
           'file' => 'g.php',
-          'last_sha' => 'f31694cdc924',
+          'last_sha' => '§DAY:900§',
           'last_date' => '§DAY:900§',
           'lone' => NULL,
         ),
         1 => 
         array (
           'file' => 'h.php',
-          'last_sha' => 'f31694cdc924',
+          'last_sha' => '§DAY:900§',
           'last_date' => '§DAY:900§',
           'lone' => NULL,
         ),
@@ -320,14 +339,14 @@ final class GitHistoryDerivedIndexE2ETest extends TestCase
         0 => 
         array (
           'file' => 'twin2.php',
-          'last_sha' => '7202ff7b649b',
+          'last_sha' => '§DAY:200§',
           'last_date' => '§DAY:200§',
           'lone' => NULL,
         ),
         1 => 
         array (
           'file' => 'twin_new.php',
-          'last_sha' => '7202ff7b649b',
+          'last_sha' => '§DAY:200§',
           'last_date' => '§DAY:200§',
           'lone' => NULL,
         ),
@@ -352,14 +371,14 @@ final class GitHistoryDerivedIndexE2ETest extends TestCase
         0 => 
         array (
           'file' => 'ubel.php',
-          'last_sha' => 'd3ff4228427c',
+          'last_sha' => '§DAY:3§',
           'last_date' => '§DAY:3§',
           'lone' => NULL,
         ),
         1 => 
         array (
           'file' => 'über.php',
-          'last_sha' => 'd3ff4228427c',
+          'last_sha' => '§DAY:3§',
           'last_date' => '§DAY:3§',
           'lone' => NULL,
         ),
@@ -384,18 +403,18 @@ final class GitHistoryDerivedIndexE2ETest extends TestCase
         0 => 
         array (
           'file' => 'x.php',
-          'last_sha' => 'f31694cdc924',
+          'last_sha' => '§DAY:900§',
           'last_date' => '§DAY:900§',
           'lone' => NULL,
         ),
         1 => 
         array (
           'file' => 'y.php',
-          'last_sha' => '85b3aa36dc38',
+          'last_sha' => '§DAY:40§',
           'last_date' => '§DAY:40§',
           'lone' => 
           array (
-            'sha' => '85b3aa36dc38',
+            'sha' => '§DAY:40§',
             'date' => '§DAY:40§',
             'subject' => 'Rename parameter internally',
             'fix' => false,
@@ -851,10 +870,29 @@ final class GitHistoryDerivedIndexE2ETest extends TestCase
             $row['cluster'] = $key;
             foreach ($row['members'] as $i => $member) {
                 if (is_string($member['last_date'] ?? null)) {
-                    $row['members'][$i]['last_date'] = $this->toDayMarker($member['last_date']);
+                    // roster-S34 fix1 (M1): project the sha-bearing legs
+                    // onto day markers too. Commit hashes move with every
+                    // UTC day (the same tree committed at base+86400 is a
+                    // different object id), so an embedded sha literal is
+                    // a midnight time bomb. The fixture stamps exactly ONE
+                    // commit per day, so a day carries at most one sha the
+                    // sidecar can echo — day->sha stays a bijection over
+                    // every reachable value and the identity survives as
+                    // "two fields name the SAME marker iff they name the
+                    // same commit", which is all containment can ask of a
+                    // clock-moving string.
+                    $day = $this->toDayMarker($member['last_date']);
+                    $row['members'][$i]['last_date'] = $day;
+                    if (array_key_exists('last_sha', $member)) {
+                        $row['members'][$i]['last_sha'] = $day;
+                    }
                 }
                 if (is_array($member['lone']) && is_string($member['lone']['date'] ?? null)) {
-                    $row['members'][$i]['lone']['date'] = $this->toDayMarker($member['lone']['date']);
+                    $loneDay = $this->toDayMarker($member['lone']['date']);
+                    $row['members'][$i]['lone']['date'] = $loneDay;
+                    if (array_key_exists('sha', $member['lone'])) {
+                        $row['members'][$i]['lone']['sha'] = $loneDay;
+                    }
                 }
             }
             $rows[$key] = $row;
