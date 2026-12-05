@@ -53,6 +53,28 @@ use Phpdup\Ml\LegacyStreamPost;
  * onto the detailed ones, so the null-body doctrine stays single-
  * sourced; policy (what a 429 is worth) remains one layer up.
  *
+ * Header-variable contract (php-dup-finder-once-187, landed by
+ * once-S81): each detailed transport owns exactly ONE response-header
+ * local, `$responseHeaders`, and it is never the request-header
+ * parameter `$headers` — before this contract the plain stream leg
+ * reused that name and rebound it to the wrapper's answer at the arm
+ * tails (`$headers = …` / `[…, $headers] = …`), so one variable meant
+ * two things depending on how far the body had run; once-S45 ended the
+ * rebind by construction, and this paragraph is the single
+ * documentation of what replaced it. The curl leg appends into the
+ * local through its per-call HEADERFUNCTION; the stream leg assigns it
+ * WHOLE from whichever arm dials — `http_get_last_response_headers()`
+ * on the >= 8.4 arm, the helper's returned list on the pre-8.4 arm —
+ * and the tail (parseStatusCode/parseRetryAfter/declaredLengthMismatch)
+ * then reads it as a definite list. Two version facts the comments must
+ * never conflate: the ARM boundary is 8.4, the version the function
+ * arrived in, while the magic variable `$http_response_header` is
+ * deprecated only as of 8.5 and flags the COMPILED read itself — which
+ * is why this file compiles ZERO reads of that literal (a T_VARIABLE
+ * token census in tests/Unit/Util/HttpTest.php; prose mentions are the
+ * tokenizer-invisible, sanctioned form) and why the helper stays lazily
+ * loaded.
+ *
  * The response ceiling is a parameter, not a constant here, so the cap
  * policy stays single-sourced with the callers' shared MAX_RESPONSE_
  * BYTES (engine-015) and a later lane can move the constant without
@@ -266,11 +288,14 @@ final class Http
      * untouched — plus the HTTP status (0 = no status line ever arrived)
      * and the parsed Retry-After of the response, surfaced on non-2xx
      * too, so a rate-limiting sidecar is distinguishable from a dead
-     * one at this layer. On the >= 8.4 arm the header list is read via
-     * `http_get_last_response_headers()` exactly where the plain leg
-     * read it; on the pre-8.4 arm it is the helper's own list. A read
-     * that died before any header surfaced yields status 0 — the same
-     * "silence" the once-S70 classifier already reasons about.
+     * one at this layer. The answer's headers gather into the one
+     * `$responseHeaders` local of the class-docblock header contract:
+     * `http_get_last_response_headers()` on the >= 8.4 arm (the boundary
+     * is that function's 8.4 arrival, not the 8.5 deprecation), the
+     * helper's returned list on the pre-8.4 arm — and the plain leg
+     * above never touches either, it only takes the delegate's body. A
+     * read that died before any header surfaced yields status 0 — the
+     * same "silence" the once-S70 classifier already reasons about.
      *
      * @param null|array{url: string, header: string, peer_name: string|null} $pin pinnedStreamRequest() shape; null = refusal, dial nothing
      * @param list<string>        $headers   extra request headers (see streamPost)
@@ -309,8 +334,10 @@ final class Http
             $ctxOpts['ssl'] = ['peer_name' => $pin['peer_name']];
         }
         if (function_exists('http_get_last_response_headers')) {
-            // PHP >= 8.4 arm: http_get_last_response_headers() replaces the
-            // deprecated magic variable.
+            // PHP >= 8.4 arm of the header contract: the function exists
+            // from 8.4, which is the boundary this function_exists tests
+            // — the magic variable it replaces is deprecated only in
+            // 8.5, so 8.4 takes this arm just the same as 8.5 does.
             $ctx = stream_context_create($ctxOpts);
             $fh  = @fopen($pin['url'], 'r', false, $ctx);
             if ($fh === false) {
@@ -329,23 +356,25 @@ final class Http
             }
             $responseHeaders = (array) http_get_last_response_headers();
         } else {
-            // PHP < 8.5 path via LegacyStreamPost. The magic variable MUST
-            // NOT be mentioned anywhere in this file: PHP 8.5 deprecates
-            // the COMPILED mention itself, so a literal in the never-taken
-            // branch still fires on every class load (CI-85 leg 5 — the
-            // exact defect php-dup-finder-once-112 caught MlClient still
-            // carrying after its twin was fixed). A variable-variable read
-            // cannot substitute either (the wrapper materialises the
-            // symbol only for direct compiled reads — proven red by the
-            // transport tests' pinned-stream pins). This class is
-            // referenced solely inside the branch that can never execute
-            // on >= 8.5, so PSR-4 lazy loading keeps the literal out of
-            // every 8.5 opcache: on 8.3/8.4 the identical dial happens
-            // inside the helper's own scope, and since once-S43
-            // (php-dup-finder-once-189) the identical DEADLINE LOOP too —
-            // the helper reads through Http::readStreamUntil() with this
-            // method's dial-anchored deadline, so a drip is refused
-            // in-call on both arms.
+            // PHP < 8.4 arm of the header contract via LegacyStreamPost —
+            // the same 8.4 boundary the if() tests, seen from the side that
+            // has no replacement function to call. A compiled read of the
+            // magic variable MUST NOT exist anywhere in this file: PHP 8.5
+            // deprecates the COMPILED mention itself, so a literal in the
+            // never-taken branch still fires on every class load (CI-85
+            // leg 5 — the exact defect php-dup-finder-once-112 caught
+            // MlClient still carrying after its twin was fixed). A
+            // variable-variable read cannot substitute either (the wrapper
+            // materialises the symbol only for direct compiled reads —
+            // proven red by the transport tests' pinned-stream pins).
+            // This class is referenced solely inside the branch that
+            // never executes on >= 8.4, so PSR-4 lazy loading keeps the
+            // literal out of every 8.4/8.5 opcache: on 8.3 (the floor)
+            // the identical dial happens inside the helper's own scope,
+            // and since once-S43 (php-dup-finder-once-189) the identical
+            // DEADLINE LOOP too — the helper reads through
+            // Http::readStreamUntil() with this method's dial-anchored
+            // deadline, so a drip is refused in-call on both arms.
             [$resp, $responseHeaders] = LegacyStreamPost::request(
                 $pin['url'],
                 $ctxOpts,
