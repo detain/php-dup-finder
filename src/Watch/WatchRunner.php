@@ -50,8 +50,10 @@ use Symfony\Component\Console\Output\OutputInterface;
  * event; before this, construction and rebase throws escaped to
  * {@see \React\EventLoop\Loop::run()} and terminated `phpdup watch`.
  *
- * Ctrl+C / SIGINT triggers a graceful exit: the loop tears down and the
- * parent Command returns 0.
+ * Ctrl+C / SIGINT and SIGTERM both trigger a graceful exit: the same
+ * $stop closure tears the loop down (listeners removed, dispositions
+ * unwound, once-S13) and the parent Command returns 0 — in the boot
+ * window too, where both dispositions arm before the first fork.
  */
 final class WatchRunner
 {
@@ -63,6 +65,14 @@ final class WatchRunner
      * expected user-input states, not symptoms of a broken tree.
      */
     public const MAX_CONSECUTIVE_PASS_FAILURES = 3;
+
+    /**
+     * SIGINT/SIGTERM as raw POSIX numbers (ServeCommand's reaping
+     * doctrine): the loop's addSignal/removeSignal arming must not depend
+     * on ext-pcntl constants being loaded.
+     */
+    private const SIGNAL_INT = 2;
+    private const SIGNAL_TERM = 15;
 
     private FileWatcher $fileWatcher;
 
@@ -124,12 +134,17 @@ final class WatchRunner
         // arms the cancellation contract before anything spawns: first
         // press marks cancelRequested (+ the in-flight pass's state via
         // liveState), second press reaps children and exits 130 now.
+        // once-S13 (php-dup-finder-once-152): armTermination puts SIGTERM
+        // on the SAME closure here, so a kill -TERM inside the boot window
+        // — before the loop's own listeners exist and while the pool is
+        // already forked — unwinds cooperatively instead of raw-dying the
+        // parent and orphaning the workers.
         $restoreBoot = SignalHandler::install(function (): void {
             $this->cancelRequested = true;
             if ($this->liveState !== null) {
                 $this->liveState->cancellation->cancel();
             }
-        });
+        }, armTermination: true);
 
         try {
             $this->output->writeln('<info>phpdup</info> watch mode (Ctrl+C to exit)');
@@ -157,6 +172,7 @@ final class WatchRunner
             $watcher->watch([$this, 'handleChange']);
 
             $restoreSignals = $noop;
+            $removeListeners = $noop;
             if (function_exists('pcntl_signal')) {
                 $stop = function () use ($loop, &$running): void {
                     if (!$running) return;
@@ -165,33 +181,45 @@ final class WatchRunner
                     $this->fileWatcher->stop();
                     $loop->stop();
                 };
-                $loop->addSignal(SIGINT, $stop);
-                $loop->addSignal(SIGTERM, $stop);
+                $loop->addSignal(self::SIGNAL_INT, $stop);
+                $loop->addSignal(self::SIGNAL_TERM, $stop);
 
-                // once-S75: a second scope, installed AFTER the React
-                // listeners so it displaces the loop-tick-dispatched SIGINT
-                // one (a later pcntl_signal wins, and async dispatch runs
-                // the sink mid-tick instead of between ticks — the
-                // finding's minutes-delayed Ctrl+C). First press: cancel
-                // the in-flight pass AND take the exact same $stop seam the
-                // old listener owned, so single-press watch keeps its
-                // graceful stop-and-return-0 posture. Second press: exit
-                // 130 now, children reaped. SIGTERM stays on the React
-                // listener — its belt is untouched. Closing this scope
-                // returns the disposition to the boot scope's handler,
-                // which the outer finally then unwinds to as-found.
+                // once-S13 (php-dup-finder-once-032/153, completing S75):
+                // the scope is installed AFTER the React listeners so the
+                // async-dispatched closure displaces the loop-dispatched
+                // mapper (a later pcntl_signal wins) — and it now displaces
+                // it for SIGTERM as well, so BOTH first presses run the
+                // exact same sink: cancel the in-flight pass and call the
+                // very $stop closure the React listeners own. The React
+                // pair stays as the belt (a disabled pcntl_async_signals
+                // still reaches $stop through the mapper) but is UNPAIRED
+                // in teardown: every addSignal above gets its removeSignal
+                // below, so repeated watch programs in one process leave
+                // no listeners behind on the singleton loop. Second press
+                // of either signal: exit 130 now, children reaped.
                 $restoreSignals = SignalHandler::install(function () use ($stop): void {
                     $this->cancelRequested = true;
                     if ($this->liveState !== null) {
                         $this->liveState->cancellation->cancel();
                     }
                     $stop();
-                });
+                }, armTermination: true);
+
+                $removeListeners = static function () use ($loop, $stop): void {
+                    $loop->removeSignal(self::SIGNAL_INT, $stop);
+                    $loop->removeSignal(self::SIGNAL_TERM, $stop);
+                };
             }
 
             try {
                 $loop->run();
             } finally {
+                // React first, then the scope: removeSignal drops the
+                // mapper's dispositions to SIG_DFL, and $restoreSignals
+                // (the scope's as-found capture) immediately replaces them
+                // with the boot handler — the layering must unwind in this
+                // order or React's SIG_DFL would stomp the restored scope.
+                $removeListeners();
                 $restoreSignals();
             }
             return 0;

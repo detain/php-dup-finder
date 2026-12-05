@@ -30,33 +30,59 @@ use Phpdup\Pipeline\PipelineState;
  * child table; the second press then restores SIG_DFL and re-raises, so
  * the death still reports 130 and the children are inherited by init —
  * a bounded, documented fallback.
+ *
+ * once-S13 (php-dup-finder-once-152): call sites that own a boot window
+ * with forks before the event loop opens pass armTermination: true, and
+ * SIGTERM is then armed with the SAME press-counting closure as SIGINT —
+ * first press cooperative, second press reap-and-exit. A kill -TERM in
+ * that window therefore unwinds and tears the pool down instead of
+ * raw-dying the parent and orphaning the children behind it.
  */
 final class SignalHandler
 {
     /**
+     * SIGINT/SIGTERM as raw POSIX numbers (ServeCommand's reaping
+     * doctrine, php-dup-finder-once-152 carry-over): arming must not
+     * depend on ext-pcntl constants being loaded.
+     */
+    private const SIGNAL_INT = 2;
+    private const SIGNAL_TERM = 15;
+
+    /**
      * Arm the scoped SIGINT contract for one call site.
      *
-     * @param PipelineState|\Closure(int):void $onCancel first-press sink
+     * @param PipelineState|\Closure(int):void $onCancel       first-press sink
+     * @param bool                             $armTermination once-S13: arm SIGTERM
+     *                                                         with the same closure
+     *                                                         (boot windows that
+     *                                                         fork before the loop)
      *
      * @return \Closure idempotent restorer — closes the scope, returns
      *                  the signal environment to as-found
      */
-    public static function install(PipelineState|\Closure $onCancel): \Closure
+    public static function install(PipelineState|\Closure $onCancel, bool $armTermination = false): \Closure
     {
         if (!function_exists('pcntl_signal')) {
             return static function (): void {
             };
         }
 
-        $prevHandler = function_exists('pcntl_signal_get_handler')
-            ? pcntl_signal_get_handler(SIGINT)
-            : SIG_DFL;
+        $signals = $armTermination
+            ? [self::SIGNAL_INT, self::SIGNAL_TERM]
+            : [self::SIGNAL_INT];
+
+        $prevHandlers = [];
+        foreach ($signals as $signal) {
+            $prevHandlers[$signal] = function_exists('pcntl_signal_get_handler')
+                ? pcntl_signal_get_handler($signal)
+                : SIG_DFL;
+        }
         // pcntl_async_signals() with an argument returns the PREVIOUS mode
         // (measured on 8.3): this is the as-found capture, not a guess.
         $prevAsync = pcntl_async_signals(true);
 
         $presses = 0;
-        pcntl_signal(SIGINT, static function (int $signo) use (&$presses, $onCancel): void {
+        $dispatch = static function (int $signo) use (&$presses, $onCancel): void {
             $presses++;
             if ($presses >= 2) {
                 self::reapDirectChildren();
@@ -67,15 +93,20 @@ final class SignalHandler
                 return;
             }
             $onCancel($signo);
-        });
+        };
+        foreach ($signals as $signal) {
+            pcntl_signal($signal, $dispatch);
+        }
 
         $restored = false;
-        return static function () use (&$restored, $prevHandler, $prevAsync): void {
+        return static function () use (&$restored, $prevHandlers, $prevAsync): void {
             if ($restored) {
                 return;
             }
             $restored = true;
-            pcntl_signal(SIGINT, self::normalizeDisposition($prevHandler));
+            foreach ($prevHandlers as $signal => $prevHandler) {
+                pcntl_signal($signal, self::normalizeDisposition($prevHandler));
+            }
             pcntl_async_signals($prevAsync);
         };
     }
