@@ -26,6 +26,13 @@ use Phpdup\Util\ControlText;
  * scoped for one cluster's arms never answers another's), and the
  * disk sidecar carries the same run map (HistoryCache, v2).
  *
+ * roster-S44 (fixes roster-054): the per-member realpath walk is memoized
+ * for the run, keyed by the RAW path — the repoByDir discipline (per
+ * instance, cleared only with the instance, never a static) — and the
+ * candidate pass builds each cluster's span map ONCE and hands it to
+ * analyzeCluster as a parameter, so a member present in C clusters pays
+ * one syscall walk per path component, not C.
+ *
  * Per candidate cluster (>= 2 distinct member files) it answers the
  * doc's four questions:
  *  1. last-changed date per member        (one `blame --porcelain` per file, cached
@@ -79,6 +86,27 @@ final class ClusterHistoryAnalyzer
 
     /** @var array<string, array{root: string, head: string}|null> abs dir -> repo resolution */
     private array $repoByDir = [];
+
+    /**
+     * roster-S44 (fixes roster-054): RAW member path -> realpath answer,
+     * memoized for the run. Same key-domain discipline as repoByDir three
+     * lines away: raw strings, per instance, cleared only with the
+     * instance — never a process-wide static (tests run several corpora
+     * in one process). The keying is the plan's explicit choice: the same
+     * RAW path resolves to the same realpath within a run, because the
+     * analyzer treats the tree as static while correlate() works. False
+     * is cached like any other answer — an unresolvable raw path has a
+     * verdict, not just an absence (the repoByDir null-cache precedent).
+     *
+     * @var array<string, string|false>
+     */
+    private array $realpathByRaw = [];
+
+    /** roster-S44 test witness: memo misses that paid a REAL realpath() walk (never read by a reporter). */
+    private int $realpathWalks = 0;
+
+    /** roster-S44 test witness: memo hits that skipped the walk (never read by a reporter). */
+    private int $realpathMemoHits = 0;
 
     /** @var array<string, array<string, BlameIndex|null>> abs file -> scope digest -> parsed blame (null = that envelope unreadable; roster-S41 fix1 makes the memo's identity the same triple the disk door uses — C1) */
     private array $blameByFile = [];
@@ -197,10 +225,32 @@ final class ClusterHistoryAnalyzer
     public function correlate(array $clusters): ClusterHistory
     {
         $this->correlated = true;
+        // roster-S44 (fixes roster-054): the candidate pass is now the
+        // run's ONLY member walk. It keeps the two historic gates exactly
+        // distinct — candidacy counts DISTINCT RESOLVED paths (realpath
+        // only, the old distinctFiles law), while the map threaded into
+        // analyzeCluster carries only is_file members (its old first
+        // loop) — and spans append in member order, so every downstream
+        // iteration is byte-identical to the re-walk it replaces.
+        /** @var list<array{cluster: Cluster, spans: array<string, list<array{start: int, end: int}>>}> $candidates */
         $candidates = [];
         foreach ($clusters as $cluster) {
-            if (count($this->distinctFiles($cluster)) >= 2) {
-                $candidates[] = $cluster;
+            /** @var array<string, bool> $resolved */
+            $resolved    = [];
+            /** @var array<string, list<array{start: int, end: int}>> $spansByFile */
+            $spansByFile = [];
+            foreach ($cluster->members as $member) {
+                $abs = $this->realPathOf($member->file);
+                if ($abs === false) {
+                    continue;
+                }
+                $resolved[$abs] = true;
+                if (is_file($abs)) {
+                    $spansByFile[$abs][] = ['start' => $member->range->start, 'end' => $member->range->end];
+                }
+            }
+            if (count($resolved) >= 2) {
+                $candidates[] = ['cluster' => $cluster, 'spans' => $spansByFile];
             }
         }
 
@@ -209,10 +259,11 @@ final class ClusterHistoryAnalyzer
         }
 
         $rows = [];
-        foreach ($candidates as $cluster) {
-            $facts                      = $this->analyzeCluster($cluster);
+        foreach ($candidates as $candidate) {
+            $cluster                          = $candidate['cluster'];
+            $facts                            = $this->analyzeCluster($cluster, $candidate['spans']);
             $this->clusterFacts[$cluster->id] = $facts;
-            $rows[]                     = $this->buildRow($cluster, $facts);
+            $rows[]                           = $this->buildRow($cluster, $facts);
         }
 
         $omitted = 0;
@@ -328,6 +379,20 @@ final class ClusterHistoryAnalyzer
     }
 
     /**
+     * roster-S44 test witness (the HistoryCache::replayNotes() precedent):
+     * how many REAL realpath() walks the run paid and how many member
+     * paths answered from the memo. Pinned by
+     * ClusterHistoryMemberWalkTest; never wired into a reporter or a
+     * payload — an attribution surface, not product data.
+     *
+     * @return array{walks: int, hits: int}
+     */
+    public function realpathMemoStats(): array
+    {
+        return ['walks' => $this->realpathWalks, 'hits' => $this->realpathMemoHits];
+    }
+
+    /**
      * Aggregated posture notes — the skip-with-note family (scanNotes).
      *
      * @return list<string>
@@ -387,18 +452,11 @@ final class ClusterHistoryAnalyzer
     // ------------------------------------------------------------------
 
     /**
+     * @param array<string, list<array{start: int, end: int}>> $spansByFile the member spans the candidate pass resolved for $cluster (roster-S44 threading: a PARAMETER, not a transient property — the map's life is exactly one call, nothing re-walks members here, and the single call-site keeps the data flow honest)
      * @return array{verdict: string, reason: string|null, members: list<array{file: string, last: array{sha: string, time: int, msg: string}|null, lone: array{sha: string, time: int, subject: string, fix: bool}|null, author: string|null}>, coChange: list<array{a: string, b: string, times: int}>, activity: bool}
      */
-    private function analyzeCluster(Cluster $cluster): array
+    private function analyzeCluster(Cluster $cluster, array $spansByFile): array
     {
-        /** @var array<string, list<array{start: int, end: int}>> $spansByFile */
-        $spansByFile = [];
-        foreach ($cluster->members as $member) {
-            $abs = realpath($member->file);
-            if ($abs !== false && is_file($abs)) {
-                $spansByFile[$abs][] = ['start' => $member->range->start, 'end' => $member->range->end];
-            }
-        }
         if (count($spansByFile) < 2) {
             return $this->unmeasurable('unresolvable_files');
         }
@@ -577,6 +635,27 @@ final class ClusterHistoryAnalyzer
         }
         [$this->gitVersionOut, , $code] = GitCli::run(['git', '--version']);
         $this->gitAvailable = $code === 0;
+    }
+
+    /**
+     * The member's path RESOLVED for the run — realpath() memoized on the
+     * RAW path (roster-S44, fixes roster-054; the repoByDir pattern its
+     * docblock names). A member present in C clusters used to pay C full
+     * path-component walks (one in the candidate screen, one per
+     * analyzeCluster); the memo answers every repeat from the table.
+     * Mirrors resolveRepo's discipline: array_key_exists (so a cached
+     * FALSE is an answer, not a miss), per-instance storage, no static.
+     */
+    private function realPathOf(string $raw): string|false
+    {
+        if (array_key_exists($raw, $this->realpathByRaw)) {
+            ++$this->realpathMemoHits;
+            return $this->realpathByRaw[$raw];
+        }
+        ++$this->realpathWalks;
+        $abs = realpath($raw);
+        $this->realpathByRaw[$raw] = $abs;
+        return $abs;
     }
 
     /**
@@ -1405,20 +1484,10 @@ final class ClusterHistoryAnalyzer
     // helpers
     // ------------------------------------------------------------------
 
-    /** @return list<string> */
-    private function distinctFiles(Cluster $cluster): array
-    {
-        $files = [];
-        foreach ($cluster->members as $member) {
-            $abs = realpath($member->file);
-            if ($abs !== false) {
-                $files[$abs] = true;
-            }
-        }
-        $list = array_keys($files);
-        sort($list);
-        return array_map('strval', $list);
-    }
+    // distinctFiles() retired by roster-S44: its realpath-per-member walk
+    // was the run's second bill for the same paths. The candidate pass in
+    // correlate() now resolves each member once (realPathOf memo) and
+    // threads the span map straight into analyzeCluster.
 
     /**
      * The member's path RELATIVE to its repository root — the single
