@@ -84,10 +84,35 @@ final class NgramInvertedIndex
     private int $blockCount = 0;
 
     /**
+     * Build census (shell-S27, pure-observability idiom per the
+     * SerializedClassAllowList headerGate/graphWalk seams): counts
+     * build() invocations process-wide so the cohort-path pin can read
+     * the diff-base chain — after shell-S27 the stage side builds ONE
+     * inverted index (the cohort verdicts) and the engine's own build
+     * inside Clusterer::generateCandidatePairs() is the second; the
+     * 2→1 leg (injecting the cohort index) belongs to engine-S37.
+     *
+     * @var array<string,int>
+     */
+    private static array $seamCounters = ['builds' => 0];
+
+    public static function resetSeamCounters(): void
+    {
+        self::$seamCounters = array_fill_keys(array_keys(self::$seamCounters), 0);
+    }
+
+    /** @return array<string,int> build totals per key since the last reset */
+    public static function seamCounters(): array
+    {
+        return self::$seamCounters;
+    }
+
+    /**
      * @param callable(int $indexed, int $total): void|null $progressCallback
      */
     public function build(BlockIndex $index, ?callable $progressCallback = null): void
     {
+        ++self::$seamCounters['builds'];
         $this->postings = [];
         $this->idByInt = [];
         $this->intById = [];

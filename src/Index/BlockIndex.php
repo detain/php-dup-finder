@@ -27,6 +27,36 @@ final class BlockIndex
     /** @var list<Block> */
     private array $all = [];
 
+    /**
+     * Construction census (shell-S27, pure-observability idiom per the
+     * SerializedClassAllowList headerGate/graphWalk seams): a diff-base
+     * run must construct exactly ONE block index — the cohort path builds
+     * it over the pre-filter set and narrows it in place, instead of the
+     * old throwaway full-corpus tmpIndex plus a second fresh build.
+     * Tests reset-and-read around one run; production pays one int
+     * increment per construction, which the add-walk it shadows costs
+     * orders of magnitude more.
+     *
+     * @var array<string,int>
+     */
+    private static array $seamCounters = ['constructed' => 0];
+
+    public static function resetSeamCounters(): void
+    {
+        self::$seamCounters = array_fill_keys(array_keys(self::$seamCounters), 0);
+    }
+
+    /** @return array<string,int> construction totals per key since the last reset */
+    public static function seamCounters(): array
+    {
+        return self::$seamCounters;
+    }
+
+    public function __construct()
+    {
+        ++self::$seamCounters['constructed'];
+    }
+
     public function add(Block $b): void
     {
         $existing = $this->byId[$b->id] ?? null;
@@ -54,6 +84,66 @@ final class BlockIndex
             $existing->location(),
             $b->location(),
         ));
+    }
+
+    /**
+     * Narrow the index in place to the blocks a predicate keeps (shell-S27,
+     * php-dup-finder-shell-028: the --diff-base cohort path derives its
+     * verdicts over the full corpus and then trims the SAME index to the
+     * cohort instead of building a second one).
+     *
+     * All three views are filtered by interned keep-id set, preserving each
+     * view's insertion order and dropping now-empty hash buckets — so the
+     * result is indistinguishable from a fresh add-loop over the kept
+     * blocks (the three-view parity promise in the class docblock holds by
+     * construction). Purely subtractive: nothing is added, so the id-
+     * collision guard cannot fire here. The predicate is evaluated exactly
+     * once per block. Returns the number of blocks removed.
+     *
+     * @param callable(Block): bool $keep
+     */
+    public function retain(callable $keep): int
+    {
+        $keepIds = [];
+        foreach ($this->all as $b) {
+            if ($keep($b)) {
+                $keepIds[$b->id] = true;
+            }
+        }
+
+        $byId = [];
+        foreach ($this->byId as $id => $b) {
+            if (isset($keepIds[$id])) {
+                $byId[$id] = $b;
+            }
+        }
+
+        $byHash = [];
+        foreach ($this->byHash as $hash => $list) {
+            $bucket = [];
+            foreach ($list as $b) {
+                if (isset($keepIds[$b->id])) {
+                    $bucket[] = $b;
+                }
+            }
+            if ($bucket !== []) {
+                $byHash[$hash] = $bucket;
+            }
+        }
+
+        $all = [];
+        foreach ($this->all as $b) {
+            if (isset($keepIds[$b->id])) {
+                $all[] = $b;
+            }
+        }
+
+        $removed = count($this->all) - count($all);
+        $this->byId = $byId;
+        $this->byHash = $byHash;
+        $this->all = $all;
+
+        return $removed;
     }
 
     /** @return list<Block> */

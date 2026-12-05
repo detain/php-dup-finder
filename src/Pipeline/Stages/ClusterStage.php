@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Pipeline\Stages;
 
 use Phpdup\Clustering\Clusterer;
+use Phpdup\Extraction\Block;
 use Phpdup\Index\BlockIndex;
 use Phpdup\Parallel\PairScoreWorker;
 use Phpdup\Parallel\WorkerPool;
@@ -279,11 +280,22 @@ final class ClusterStage implements CooperativeStageInterface
 
         // Expand the file set to the clone cohort: all files that share
         // n-gram fingerprints with the --diff-base changed files.
-        if ($state->diffBaseFiles !== null && $state->diffBaseFiles !== []) {
-            $this->expandToCloneCohort($state, $output);
-        }
-
-        $index = $this->buildIndex($state, $output);
+        // shell-S27 (php-dup-finder-shell-028): the expansion builds the
+        // run's ONE BlockIndex over the PRE-filter block set (the cohort
+        // verdicts genuinely need the full corpus), derives everything
+        // against it, then narrows that same index to the cohort in place
+        // — instead of the old shape: a throwaway full-corpus tmpIndex
+        // (+ its own inverted build) discarded after the verdicts, plus a
+        // second fresh BlockIndex here over the filtered set. Stage-side
+        // index constructions drop 3→2 (BlockIndex×2 + inverted →
+        // BlockIndex + inverted). The remaining inverted build inside
+        // Clusterer::generateCandidatePairs() is the engine-side leg of
+        // the chain (injection is engine-S37's contract, out of this
+        // step's locks) — untouched here.
+        $index = $state->diffBaseFiles !== null && $state->diffBaseFiles !== []
+            ? $this->expandToCloneCohort($state, $output)
+            : null;
+        $index ??= $this->buildIndex($state, $output);
 
         // Release ASTs if lazy loading is enabled
         $state->currentTask = 'Releasing source ASTs to free memory';
@@ -345,16 +357,47 @@ final class ClusterStage implements CooperativeStageInterface
         $this->formClusters($state->edges, $clusterer, $index, $state, $output, $tCluster, $clusterCache);
     }
 
+    /**
+     * The non-cohort index build: one BlockIndex over the run's (already
+     * final) block list, published onto the state. The cohort path takes
+     * the same venues (indexBlocks()/publishIndex()) — BlockIndex gets
+     * constructed at exactly ONE site in this file (shell-S27 absence
+     * belt), and every run constructs exactly one index
+     * (construction-census pin in ClusterStageTest).
+     */
     private function buildIndex(PipelineState $state, OutputInterface $output): BlockIndex
     {
-        $index = new BlockIndex();
-        foreach ($state->blocks as $b) {
-            $index->add($b);
-        }
-        $state->index = $index;
-        $state->debug($output, sprintf('clustering: built block index with %d blocks [%s]', count($state->blocks), MemoryDebug::getMemoryUsage()));
+        $index = $this->indexBlocks($state->blocks);
+        $this->publishIndex($state, $index, $output);
 
         return $index;
+    }
+
+    /**
+     * The single BlockIndex construction venue of this stage.
+     *
+     * @param list<Block> $blocks
+     */
+    private function indexBlocks(array $blocks): BlockIndex
+    {
+        $index = new BlockIndex();
+        foreach ($blocks as $b) {
+            $index->add($b);
+        }
+
+        return $index;
+    }
+
+    /**
+     * Hand the run's index to the state and announce it (the debug line
+     * counts the run's final block set, matching the published index on
+     * every path: non-cohort builds over $state->blocks directly; the
+     * cohort path publishes only after the in-place trim).
+     */
+    private function publishIndex(PipelineState $state, BlockIndex $index, OutputInterface $output): void
+    {
+        $state->index = $index;
+        $state->debug($output, sprintf('clustering: built block index with %d blocks [%s]', count($state->blocks), MemoryDebug::getMemoryUsage()));
     }
 
     private function unloadAsts(PipelineState $state): void
@@ -825,16 +868,34 @@ final class ClusterStage implements CooperativeStageInterface
 
     /**
      * Expand $state->files to include all files that share n-gram
-     * fingerprints with the --diff-base changed files (the "clone cohort").
+     * fingerprints with the --diff-base changed files (the "clone cohort"),
+     * and return the run's block index — already narrowed to the cohort.
      *
-     * This runs before the BlockIndex is built, so we also filter
-     * $state->blocks to only include blocks from the expanded file set.
+     * shell-S27 (php-dup-finder-shell-028): the cohort verdicts are defined
+     * over the FULL corpus (a related file earns its seat by sharing grams
+     * with the changed files' blocks), so the expansion needs a full
+     * inverted index — but it used to get one the wasteful way: a throwaway
+     * BlockIndex built over every scanned block, its own inverted build,
+     * then a SECOND fresh BlockIndex over the filtered set in iter() anyway
+     * — two full-corpus add-walks and two three-view structures where one
+     * does both jobs. Now: build the ONE index over $state->blocks BEFORE
+     * filtering, derive every verdict against it (candidatesFor + the
+     * id-keyed file lookup), then filter $state->blocks and narrow the SAME
+     * index in place (BlockIndex::retain keeps the three views' insertion
+     * order and drops emptied hash buckets, so the trims are
+     * indistinguishable from the old fresh build over the filtered array —
+     * pinned by the diff-base JSON byte-identity and the ordering-behaviour
+     * legs in ClusterStageTest).
+     *
+     * Returns null when there is nothing to expand (the empty-corpus
+     * guard); the caller then takes the plain buildIndex() — the shape the
+     * old code produced for that guard too.
      */
-    private function expandToCloneCohort(PipelineState $state, OutputInterface $output): void
+    private function expandToCloneCohort(PipelineState $state, OutputInterface $output): ?BlockIndex
     {
         $diffBaseFiles = $state->diffBaseFiles;
         if ($diffBaseFiles === null || $diffBaseFiles === []) {
-            return;
+            return null;
         }
 
         $diffBaseFileSet = array_flip($diffBaseFiles);
@@ -844,19 +905,19 @@ final class ClusterStage implements CooperativeStageInterface
         // files that share fingerprints with these.
         $allBlocks = $state->blocks;
         if ($allBlocks === []) {
-            return;
+            return null;
         }
 
-        // Build a temporary inverted index from all blocks.
-        // We use a simple approach: for each block from diffBaseFiles,
-        // collect its n-grams and find other blocks sharing those n-grams.
+        // The run's ONE BlockIndex, built over the pre-filter corpus: it
+        // serves every cohort verdict here and becomes the published index
+        // after the in-place trim below (no tmpIndex, no second build).
+        $index = $this->indexBlocks($allBlocks);
+
+        // One inverted index over it, for the verdicts only — the
+        // candidate-stream inverted build is the engine's own leg
+        // (Clusterer::generateCandidatePairs, engine-S37's injection note).
         $inverted = new \Phpdup\Index\NgramInvertedIndex();
-        // Build the inverted index from a dummy BlockIndex containing all blocks.
-        $tmpIndex = new \Phpdup\Index\BlockIndex();
-        foreach ($allBlocks as $b) {
-            $tmpIndex->add($b);
-        }
-        $inverted->build($tmpIndex);
+        $inverted->build($index);
 
         // Find all block IDs that share n-grams with diffBaseFiles blocks.
         $cohortBlockIds = [];
@@ -870,10 +931,11 @@ final class ClusterStage implements CooperativeStageInterface
             }
         }
 
-        // Collect all file paths from the candidate blocks.
+        // Collect all file paths from the candidate blocks — id-keyed
+        // lookup against the same single index (the old tmpIndex leg).
         $cohortFiles = $diffBaseFiles; // Start with the changed files.
         foreach (array_keys($cohortBlockIds) as $blockId) {
-            $block = $tmpIndex->get($blockId);
+            $block = $index->get($blockId);
             if ($block !== null && !isset($diffBaseFileSet[$block->file])) {
                 $cohortFiles[] = $block->file;
             }
@@ -883,15 +945,16 @@ final class ClusterStage implements CooperativeStageInterface
         $cohortFiles = array_values(array_unique($cohortFiles));
         $state->files = $cohortFiles;
 
-        // Filter $state->blocks to only include blocks from cohort files.
+        // In-place filter: the block list and the single index narrow to
+        // the cohort together, so every downstream consumer (SymbolIndex,
+        // generateCandidatePairs, cluster(), ReportStage via $state->index)
+        // sees exactly the cohort-only index the old fresh build handed
+        // them. $index->all() is the insertion-order survivor list the old
+        // $filteredBlocks loop collected, one walk instead of two.
         $cohortFileSet = array_flip($cohortFiles);
-        $filteredBlocks = [];
-        foreach ($allBlocks as $b) {
-            if (isset($cohortFileSet[$b->file])) {
-                $filteredBlocks[] = $b;
-            }
-        }
-        $state->blocks = $filteredBlocks;
+        $inCohort = static fn (Block $b): bool => isset($cohortFileSet[$b->file]);
+        $index->retain($inCohort);
+        $state->blocks = $index->all();
 
         $addedCount = count($cohortFiles) - count($diffBaseFiles);
         $state->debug($output, sprintf(
@@ -906,5 +969,11 @@ final class ClusterStage implements CooperativeStageInterface
             $addedCount,
             CountPhrase::files(count($cohortFiles)),
         ));
+
+        // Publish after the cohort lines — the old flow emitted the
+        // 'built block index' debug exactly here (expand, then build).
+        $this->publishIndex($state, $index, $output);
+
+        return $index;
     }
 }
