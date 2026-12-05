@@ -54,6 +54,19 @@ final class ToolServer
     private const JOB_PATTERN = '/^[0-9a-f]{16}$/';
 
     /**
+     * shell-S37 (php-dup-finder-shell-037): every wire-bound response
+     * encode shares these flags. JSON_INVALID_UTF8_SUBSTITUTE turns
+     * invalid-UTF-8 bytes echoed back from request args (find_clones'
+     * `query.file`, an unknown tool's name, the request id) into U+FFFD
+     * replacements instead of a thrown JsonException; JSON_THROW_ON_ERROR
+     * stays armed so the residual non-substitutable failure classes
+     * (INF/NaN, >512 nesting) still surface — into a structured -32603
+     * envelope, never a bare transport 500 (ServeCommand crash-protection
+     * is the backstop that must never be reached from this class).
+     */
+    private const RESPONSE_FLAGS = JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE;
+
+    /**
      * @param \Closure(string[], bool): array{status: int, body: string} $submitJob
      *        Forwards to the existing enqueue path (Application::handleEnqueueJob)
      *        so payloads meet the identical token/trust/path gates.
@@ -167,21 +180,27 @@ final class ToolServer
                 'reimplementations_of_helper' => $this->toolReimplementations($args),
                 default => null,
             };
+
+            if ($outcome === null) {
+                return self::errorResponse(200, -32602, 'unknown tool: ' . $name, $id);
+            }
+
+            // shell-S37 (php-dup-finder-shell-037): the payload encode now
+            // sits inside the same JsonException handling as the dispatch
+            // above. RESPONSE_FLAGS substitutes invalid-UTF-8 bytes echoed
+            // from request args (find_clones' query.file, a tool name);
+            // residual unencodable payload classes (INF/NaN, depth) degrade
+            // to a structured -32603 here, never to a transport failure.
+            return self::okResponse($id, [
+                'content' => [[
+                    'type' => 'text',
+                    'text' => json_encode($outcome['payload'], self::RESPONSE_FLAGS | JSON_PRETTY_PRINT),
+                ]],
+                'isError' => $outcome['isError'],
+            ]);
         } catch (\JsonException $e) {
             return self::errorResponse(200, -32603, 'internal error: ' . $e->getMessage(), $id);
         }
-
-        if ($outcome === null) {
-            return self::errorResponse(200, -32602, 'unknown tool: ' . $name, $id);
-        }
-
-        return self::okResponse($id, [
-            'content' => [[
-                'type' => 'text',
-                'text' => json_encode($outcome['payload'], JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR),
-            ]],
-            'isError' => $outcome['isError'],
-        ]);
     }
 
     /**
@@ -835,9 +854,27 @@ final class ToolServer
      */
     private static function send(int $status, array $envelope): array
     {
+        try {
+            $body = json_encode($envelope, self::RESPONSE_FLAGS);
+        } catch (\JsonException $e) {
+            // shell-S37 (php-dup-finder-shell-037): the wire always answers
+            // a JSON-RPC envelope. When the envelope itself cannot be
+            // encoded for a non-substitutable reason (an INF/NaN id echoed
+            // by the -32600 gate, a result nested past the depth cap), the
+            // offending value is dropped for null and the response degrades
+            // to a flat, always-encodable -32603 — escaping this method
+            // would reach ServeCommand's crash-protection as a bare
+            // transport 500, breaking the documented contract.
+            $body = json_encode([
+                'jsonrpc' => '2.0',
+                'id' => null,
+                'error' => ['code' => -32603, 'message' => 'internal error: ' . $e->getMessage()],
+            ], self::RESPONSE_FLAGS);
+        }
+
         return [
             'status' => $status,
-            'body' => json_encode($envelope, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+            'body' => $body,
         ];
     }
 }

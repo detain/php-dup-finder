@@ -497,4 +497,105 @@ final class ToolServerTest extends TestCase
         // arguments omitted entirely: the job_id guard rejects politely.
         $this->assertTrue($envelope['result']['isError']);
     }
+
+    /**
+     * shell-S37 (php-dup-finder-shell-037) pin: an RPC whose result echoes
+     * an invalid-UTF-8 request string (find_clones' query.file) answers a
+     * structured JSON-RPC envelope with U+FFFD substitutions — the response
+     * encode never throws its way out to a bare transport 500.
+     */
+    public function testInvalidUtf8EchoedArgReturnsStructuredEnvelopeWithSubstitutedBytes(): void
+    {
+        $this->index->retain(self::JOB, ['summary' => [], 'clusters' => []]);
+
+        $response = $this->rpc([
+            'jsonrpc' => '2.0',
+            'id' => 7,
+            'method' => 'tools/call',
+            'params' => ['name' => 'find_clones', 'arguments' => ['job_id' => self::JOB, 'file' => "src/\xff\xfe.php"]],
+        ]);
+
+        $this->assertSame(200, $response['status']);
+        // The wire body itself must be valid JSON (json_decode with
+        // JSON_THROW_ON_ERROR would fail on raw malformed bytes).
+        $envelope = json_decode($response['body'], true, 512, JSON_THROW_ON_ERROR);
+        $this->assertArrayHasKey('result', $envelope);
+        $this->assertSame(7, $envelope['id']);
+
+        // Raw invalid bytes never reach the wire; json_encode escapes the
+        // substituted U+FFFD as \ufffd (the encoder's own posture on this
+        // build), so the body is pure ASCII-safe JSON for the echo.
+        $this->assertStringNotContainsString("\xff\xfe", $response['body']);
+        $this->assertStringContainsString('\\ufffd', $response['body']);
+
+        $text = json_decode($envelope['result']['content'][0]['text'], true, 512, JSON_THROW_ON_ERROR);
+        $this->assertStringContainsString("\xef\xbf\xbd", $text['query']['file'], 'the decoded echo carries real U+FFFD substituted bytes');
+        $this->assertSame("src/\xef\xbf\xbd\xef\xbf\xbd.php", $text['query']['file']);
+        $this->assertFalse($envelope['result']['isError']);
+    }
+
+    /**
+     * shell-S37 pin: invalid bytes in an echoed refusal (unknown tool name)
+     * substitute at the envelope encode, so the refusal keeps its own
+     * -32602 code instead of laundering through an encode throw.
+     */
+    public function testInvalidUtf8ToolNameEchoKeepsRefusalCodeWithSubstitution(): void
+    {
+        $response = $this->rpc([
+            'jsonrpc' => '2.0',
+            'id' => 8,
+            'method' => 'tools/call',
+            'params' => ['name' => "w\xfb\xff-tool", 'arguments' => []],
+        ]);
+
+        $envelope = json_decode($response['body'], true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(-32602, $envelope['error']['code']);
+        $this->assertStringContainsString("w\xef\xbf\xbd\xef\xbf\xbd-tool", $envelope['error']['message']);
+        $this->assertStringNotContainsString("\xfb\xff", $response['body']);
+    }
+
+    /**
+     * shell-S37 pin: an id that no encoder can emit (INF — json_decode
+     * maps 1e999 to float INF, so this is door-reachable over HTTP with a
+     * fully valid JSON body) degrades to a structured -32603 with a null
+     * id instead of throwing out of send() into ServeCommand's
+     * crash-protection 500.
+     */
+    public function testUnencodableIdDegradesToStructuredInternalError(): void
+    {
+        $response = $this->rpc(['jsonrpc' => '2.0', 'id' => INF, 'method' => 'ping']);
+
+        $envelope = json_decode($response['body'], true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(-32603, $envelope['error']['code']);
+        $this->assertNull($envelope['id']);
+        $this->assertStringStartsWith('internal error: ', $envelope['error']['message']);
+    }
+
+    /**
+     * shell-S37: the existing JsonException -> -32603 handling stays green
+     * for the non-substitutable failure class (a tool payload carrying
+     * INF, e.g. surfaced from a persisted 1e999 number) — the response
+     * encode now sits inside that handling, so the wire still answers a
+     * structured envelope.
+     */
+    public function testResidualUnencodablePayloadStillAnswersNegative32603(): void
+    {
+        $this->server = new ToolServer(
+            $this->index,
+            static fn(array $paths, bool $exactOnly): array => ['status' => 202, 'body' => '{"job_id":"' . self::JOB . '","files":1e999}'],
+            $this->status
+        );
+
+        $response = $this->rpc([
+            'jsonrpc' => '2.0',
+            'id' => 9,
+            'method' => 'tools/call',
+            'params' => ['name' => 'analyze', 'arguments' => ['paths' => ['src']]],
+        ]);
+
+        $envelope = json_decode($response['body'], true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(-32603, $envelope['error']['code']);
+        $this->assertSame(9, $envelope['id']);
+        $this->assertStringStartsWith('internal error: ', $envelope['error']['message']);
+    }
 }
