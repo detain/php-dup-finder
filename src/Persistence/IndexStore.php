@@ -31,7 +31,11 @@ use Phpdup\Util\AtomicFileWriter;
  * cost of the block list it is about to discard. The trailing section
  * is length-framed with the shared {@see CacheBlob} codec, so a
  * truncated or appended-to file is a framing miss, not a corrupted
- * decode. Unknown header keys are skipped, letting later steps in the
+ * decode, and since shell-S44 the framing tail is admitted on its STAT
+ * against {@see CacheBlob::MAX_BLOB_BYTES} before any of it is buffered
+ * — the engine-S16 posture of the parse-tier readers, extended to the
+ * index leg (a planted giant tail is a stat-and-miss, never an OOM).
+ * Unknown header keys are skipped, letting later steps in the
  * chain add metadata without breaking this reader.
  *
  * Pre-S18 blobs — one raw serialize() of the whole meta+blocks array,
@@ -247,7 +251,34 @@ final class IndexStore
         $this->hashMemo[$filePath] = $live;
         if ($live !== $expected) return null;
 
-        // All metadata gates passed; read and decode the payload.
+        // All metadata gates passed. shell-S44 (FUZZ-out[indexstore-framing]):
+        // engine-S16 size admission on the payload leg, the same posture
+        // CacheBlob::read() runs on the parse tier — refuse an oversized
+        // tail by its STAT before allocating a single buffered byte. The
+        // header window bounded the meta leg; nothing bounded the tail read,
+        // so a short valid header followed by a multi-gigabyte payload was
+        // slurped whole before unframe() rejected it. The ceiling is the
+        // family's one truth (CacheBlob::MAX_BLOB_BYTES == the wire's
+        // Framing::MAX_FRAME_BYTES, once-S166/UP-07), the refusal is an
+        // ordinary miss (a tail's SIZE names no author — not a provable
+        // forgery, so the shell-S12 refusal grammar is not reached), and an
+        // honest snapshot past the cap degrades to a permanent cold miss —
+        // never a false verdict — exactly the measurement-backed posture the
+        // parse tier documented when it shipped. The stat/read race is the
+        // blessed one: at worst it restores pre-step behavior, and
+        // unframe() still owns every integrity verdict after buffering.
+        // There is NO epoch event here: this step changes no byte the
+        // writer emits, every existing snapshot replays identically, so
+        // PARSER_VERSION stays 'parser-v6-namesentinel' under the very
+        // no-re-bump rule shell-S18 recorded below — and the once-S64
+        // roster-fold rider (FingerprintIdModeConfigTest inventory) is
+        // provably untouched.
+        $size = filesize($cacheFile);
+        if ($size === false || $size - $payloadStart > CacheBlob::MAX_BLOB_BYTES) {
+            return null;
+        }
+
+        // Read and decode the payload.
         $framed = @file_get_contents($cacheFile, false, null, $payloadStart);
         if (!is_string($framed)) return null;
         $blob = CacheBlob::unframe($framed);
