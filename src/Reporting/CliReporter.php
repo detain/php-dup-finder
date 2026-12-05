@@ -11,6 +11,7 @@ use Phpdup\Refactor\PlacementAdvisor;
 use Phpdup\Util\ControlText;
 use Phpdup\Util\CountPhrase;
 use SugarCraft\Core\Util\Color;
+use SugarCraft\Core\Util\Width;
 use SugarCraft\Cli\Banner;
 use SugarCraft\Cli\Internal\WidthProbe;
 use SugarCraft\Cli\Section;
@@ -663,13 +664,23 @@ final class CliReporter
             },
             $values,
         )));
+        // once-S61 (once-130): cut in display cells, not codepoints. The
+        // mb_strlen/mb_substr maths measured length as codepoint count, so a
+        // 45-char CJK fragment passed the 40-value / 60-total gates as 40
+        // "chars" while painting 77+ columns — the OBSERVED budget lied to
+        // the pane. SugarCraft's Width is the single width oracle everywhere
+        // else (ViewState::displayWidth); it is the oracle here too.
+        // Width::truncate cuts at grapheme-cluster boundaries, so combining
+        // marks never strand and wide glyphs never split. '...' measures
+        // exactly 3 cells and '…' exactly 1 (Width::string), so 37+3 per
+        // value and $maxLen-1+1 total fit the announced budgets.
         $displayed = array_map(
-            static fn(string $v) => mb_strlen($v) > 40 ? mb_substr($v, 0, 37) . '...' : $v,
+            static fn(string $v): string => Width::string($v) > 40 ? Width::truncate($v, 37) . '...' : $v,
             array_slice($shown, 0, 5),
         );
         $extra = count($shown) > 5 ? sprintf(' (+%d more)', count($shown) - 5) : '';
         $out = implode(', ', $displayed) . $extra;
-        return mb_strlen($out) > $maxLen ? mb_substr($out, 0, $maxLen - 1) . '…' : $out;
+        return Width::string($out) > $maxLen ? Width::truncate($out, $maxLen - 1) . '…' : $out;
     }
 
     /**
