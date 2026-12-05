@@ -30,6 +30,16 @@ namespace Phpdup\Git;
  * only judgment it encodes is timeout bookkeeping: a killed process
  * returns code 124 (the conventional timeout exit) with whatever stdout
  * arrived before the deadline.
+ *
+ * once-S66 (fixes once-136): the deadline is evaluated on EVERY
+ * iteration of the read pump — a child that streams without pausing is
+ * cut at the deadline, not on stream end; the old posture only looked
+ * at the clock when a read came back empty, so a saturating git could
+ * outrun it while its output accumulated without bound. Alongside the
+ * clock, streaming is capped at MAX_OUTPUT_BYTES total: a child that
+ * streams past the cap is killed, and the truncated bytes are NOT
+ * handed back (the answer is refused — CODE_OUTPUT_LIMIT — because a
+ * stream we had to cut for size carries no trustworthy prefix).
  */
 final class GitCli
 {
@@ -41,6 +51,35 @@ final class GitCli
 
     /** Exit code this transport reports when the child could not launch. */
     public const CODE_NO_LAUNCH = 127;
+
+    /**
+     * Total bytes a single git answer may accumulate in the parent before
+     * the child is killed (once-S66). A git answer past 64 MiB is not a
+     * report-side enrichment any consumer can use — the cap bounds both
+     * the parent's memory and the parent's trust: past this much output
+     * the stream is a runaway, not an answer. Sized with headroom over
+     * the largest realistic blame/log/ls-files output at real repository
+     * scales, so only pathological children ever touch it.
+     */
+    public const MAX_OUTPUT_BYTES = 67_108_864;
+
+    /**
+     * Exit code this transport reports when the child streamed past
+     * MAX_OUTPUT_BYTES. Deliberately its OWN class (never collapsed
+     * into CODE_TIMEOUT or CODE_NO_LAUNCH): 127 says 'git could not be
+     * started here', 124 says 'git ran too long', 141 says 'git talked
+     * too much' — three honest, distinguishable failure shapes.
+     */
+    public const CODE_OUTPUT_LIMIT = 141;
+
+    /** readWithDeadline outcome: the stream reached EOF within both bounds. */
+    private const READ_COMPLETED = 'completed';
+
+    /** readWithDeadline outcome: the wall-clock deadline fired; child killed. */
+    private const READ_TIMED_OUT = 'timed-out';
+
+    /** readWithDeadline outcome: MAX_OUTPUT_BYTES breached; child killed. */
+    private const READ_OVER_CAP = 'over-cap';
 
     /**
      * SIGKILL as a raw POSIX number: reaping must not depend on ext-pcntl
@@ -112,14 +151,10 @@ final class GitCli
             return ['', 'git stdout pipe unavailable', self::CODE_NO_LAUNCH];
         }
 
-        $stdout   = self::readWithDeadline($pipes[1], $proc, $timeoutSeconds);
-        $timedOut = $stdout === null;
-        if ($stdout === null) {
-            $stdout = '';
-        }
+        [$readOutcome, $stdout] = self::readWithDeadline($pipes[1], $proc, $timeoutSeconds);
         @fclose($pipes[1]);
 
-        if ($timedOut) {
+        if ($readOutcome === self::READ_TIMED_OUT) {
             // The child is already killed inside readWithDeadline; reap it
             // without blocking on a close that would wait for a live proc.
             $status = proc_get_status($proc);
@@ -132,6 +167,23 @@ final class GitCli
             return [$stdout, 'git timed out after ' . $timeoutSeconds . 's', self::CODE_TIMEOUT];
         }
 
+        if ($readOutcome === self::READ_OVER_CAP) {
+            // Same kill-and-reap shape; the truncated bytes are refused,
+            // not returned (a cut-for-size stream has no trustworthy
+            // prefix — see MAX_OUTPUT_BYTES).
+            $status = proc_get_status($proc);
+            if ($status['running']) {
+                proc_terminate($proc, self::SIGNAL_KILL);
+            }
+            proc_close($proc);
+            @unlink($errPath);
+            return [
+                '',
+                'git output exceeded the ' . self::MAX_OUTPUT_BYTES . ' byte cap; the child was killed mid-stream',
+                self::CODE_OUTPUT_LIMIT,
+            ];
+        }
+
         $code   = proc_close($proc);
         $stderr = (string) @file_get_contents($errPath);
         @unlink($errPath);
@@ -140,33 +192,54 @@ final class GitCli
     }
 
     /**
-     * Read stdout to EOF under a deadline, pumping the child's status
-     * between chunks. Returns null when the deadline fired (and has
-     * SIGKILLed the child); an empty-but-completed read returns ''.
+     * Read stdout to EOF under a deadline AND a total-bytes cap, pumping
+     * the child's status between chunks. Both watchdogs are evaluated on
+     * EVERY iteration (once-136): the deadline check sits at the top of
+     * the loop, so a child that streams without ever emptying the pipe
+     * is cut at the deadline instead of running the clock unobserved to
+     * stream end, and the cap is judged on each append, so parent memory
+     * is bounded at MAX_OUTPUT_BYTES + one chunk. The clock check is one
+     * clock read per loop iteration (per up-to-64 KiB chunk, never per
+     * byte); the select slice remains the only wait.
+     *
+     * Both watchdog arms SIGKILL the child before returning. The
+     * deadline arm reports 'timed-out' with whatever arrived; the cap
+     * arm reports 'over-cap' with nothing (the refusal posture: see
+     * MAX_OUTPUT_BYTES). Outcome tokens are the READ_* constants.
      *
      * @param resource $stdout
      * @param resource $proc
+     * @return array{0: self::READ_COMPLETED|self::READ_TIMED_OUT|self::READ_OVER_CAP, 1: string}
      */
-    private static function readWithDeadline($stdout, $proc, float $timeoutSeconds): ?string
+    private static function readWithDeadline($stdout, $proc, float $timeoutSeconds): array
     {
         stream_set_blocking($stdout, false);
         $deadline = microtime(true) + $timeoutSeconds;
         $buffer   = '';
         while (true) {
-            $chunk = fread($stdout, 65536);
-            if ($chunk !== false && $chunk !== '') {
-                $buffer .= $chunk;
-                continue;
-            }
-            if (feof($stdout)) {
-                return $buffer;
-            }
+            // The deadline is the law, checked every iteration — a
+            // steadily-streaming child can no longer outrun it.
             if (microtime(true) >= $deadline) {
                 $status = proc_get_status($proc);
                 if ($status['running']) {
                     proc_terminate($proc, self::SIGNAL_KILL);
                 }
-                return null;
+                return [self::READ_TIMED_OUT, $buffer];
+            }
+            $chunk = fread($stdout, 65536);
+            if ($chunk !== false && $chunk !== '') {
+                $buffer .= $chunk;
+                if (strlen($buffer) > self::MAX_OUTPUT_BYTES) {
+                    $status = proc_get_status($proc);
+                    if ($status['running']) {
+                        proc_terminate($proc, self::SIGNAL_KILL);
+                    }
+                    return [self::READ_OVER_CAP, ''];
+                }
+                continue;
+            }
+            if (feof($stdout)) {
+                return [self::READ_COMPLETED, $buffer];
             }
             // Brief yield so a slow-but-alive git keeps streaming; the
             // select timeout is the grace, the deadline is the law.
