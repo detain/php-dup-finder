@@ -744,22 +744,33 @@ final class Clusterer
 
         // Phase 2: edges (either supplied externally or computed serially)
         $uf = new UnionFind();
+        // engine-S26 (engine-027): dense id registry — every block id gets
+        // one int position, seeded in the same walk that populates the
+        // union-find. Membership check AND the int-composed pair key below
+        // both read this map, so the per-edge string-key/payload copies are
+        // gone: the edge tuples arrive ONCE (shared $edges store) and every
+        // downstream structure indexes them by position instead of
+        // re-boxing the payload.
+        /** @var array<string, int> $idRegistry */
+        $idRegistry = [];
         foreach ($index->all() as $b) {
             $uf->add($b->id);
+            $idRegistry[$b->id] ??= count($idRegistry);
         }
-        /**
-         * Distinct-edge table keyed by strcmp-canonical id pair; values carry
-         * the edge payload plus its endpoints so the post-union bucket pass
-         * (engine-029) never has to re-split the key. Last arrival wins per
-         * key, as before.
-         *
-         * @var array<string, array{sim: float, tier: string, a: string, b: string}> $edgeMap
-         */
-        $edgeMap = [];
+        // engine-S12 first-wins dedup, now as int-composed canonical pair
+        // key -> position in the shared $edges list (engine-S26). The
+        // key is composed from dense registry positions: one unordered
+        // pair maps to exactly one integer key (lo * $registrySize + hi
+        // with lo < hi, collision-free because hi < $registrySize), and
+        // the per-edge string concatenation the old 'lo|hi' key allocated
+        // is gone.
+        /** @var array<int, int> $edgeIndexOf */
+        $edgeIndexOf = [];
 
         if ($edges === null) {
             $edges = $this->scorePairsSerially($index);
         }
+        $registrySize = count($idRegistry);
         // Accumulate per-component running minimum similarity during union — O(edges).
         // This replaces the O(Σk²) brute-force pair scan that was here before.
         //
@@ -780,7 +791,7 @@ final class Clusterer
         // At cluster-emission time similarity is a simple O(1) lookup instead
         // of scanning all O(k²) member pairs in a component of size k.
         $componentMinSim = [];
-        foreach ($edges as [$aId, $bId, $sim, $tier]) {
+        foreach ($edges as $i => [$aId, $bId, $sim, $tier]) {
             // engine-049: externally supplied edges are a trust seam — the
             // parallel pair-scoring path (and any future persistent edge
             // store) hands these ids straight to the union-find. An id
@@ -790,39 +801,52 @@ final class Clusterer
             // return, either way poisoning the forest with ""-keyed
             // state. Fail loud at the seam instead — the documented
             // style of this file (cf. the lone-residue LogicException in
-            // splitComponent()) — naming the offending id. The $uf is
-            // populated from $index immediately above, so contains() is
-            // exactly "present in the index"; well-formed edge lists
+            // splitComponent()) — naming the offending id. The $idRegistry
+            // is seeded from $index immediately above, so a null position
+            // is exactly "absent from the index"; well-formed edge lists
             // (PairScoreWorker mints them from the same-run index today)
             // never notice the guard, goldens included.
-            $unknown = !$uf->contains($aId) ? $aId : (!$uf->contains($bId) ? $bId : null);
+            $posA = $idRegistry[$aId] ?? null;
+            $posB = $idRegistry[$bId] ?? null;
+            $unknown = $posA === null ? $aId : ($posB === null ? $bId : null);
             if ($unknown !== null) {
                 throw new \RuntimeException(sprintf(
                     'edge references unknown block id %s: every edge endpoint must be a block present in the index.',
                     $unknown,
                 ));
             }
-            // Orientation-agnostic key, mirroring the buildPairsFromEdges
-            // lookup (strcmp-canonical). An inverted arrival must not
-            // silently vanish from $edgeMap: since item 1.4, Cluster::$pairs
-            // is the medoid-ball splitter's SOLE input, so a dropped edge
-            // would be a dropped adjacency. engine-S12 (php-dup-finder-
-            // engine-014): a pair key seen twice — any mix of orientations,
-            // from any supplier — keeps the FIRST-arrival edge, the law
-            // MatchTier's docblock always stated and the old :793 writer
-            // contradicted ("keeps the last-arrival edge"). A re-arrival
-            // is the same adjacency re-offered, so it is skipped outright:
-            // it never overwrites the tier/score evidence, never re-touches
-            // the union-find, and never re-charges the running min — which
-            // keeps the reported cluster similarity arrival-order-free too.
-            // The candidate stream can no longer emit a duplicate key (its
-            // dedup set is permanent), so this arm only fires on externally
-            // supplied edge lists — the engine-049 trust seam's domain.
-            $key = strcmp($aId, $bId) < 0 ? $aId . '|' . $bId : $bId . '|' . $aId;
-            if (isset($edgeMap[$key])) {
+            // Orientation-agnostic int-composed key over the dense id
+            // registry (engine-S26): the lo/hi split is now decided by
+            // registry position instead of a strcmp string comparison —
+            // both are deterministic functions of the unordered pair, so
+            // orientation-inverted arrivals still compose the SAME key
+            // and the canonicalization property the old string key
+            // provided is preserved. An inverted arrival must
+            // not silently vanish from the distinct-edge set: since item
+            // 1.4, Cluster::$pairs is the medoid-ball splitter's SOLE
+            // input, so a dropped edge would be a dropped adjacency.
+            // engine-S12 (php-dup-finder-engine-014): a pair key seen
+            // twice — any mix of orientations, from any supplier — keeps
+            // the FIRST-arrival edge, the law MatchTier's docblock always
+            // stated and the old writer contradicted ("keeps the
+            // last-arrival edge"). A re-arrival is the same adjacency
+            // re-offered, so it is skipped outright: it never overwrites
+            // the tier/score evidence, never re-touches the union-find,
+            // and never re-charges the running min — which keeps the
+            // reported cluster similarity arrival-order-free too. The
+            // candidate stream can no longer emit a duplicate key (its
+            // dedup set is permanent), so this arm only fires on
+            // externally supplied edge lists — the engine-049 trust
+            // seam's domain. The stored value is the arrival's position in
+            // the shared $edges list — the payload is never re-boxed
+            // (engine-S26).
+            $key = $posA < $posB
+                ? $posA * $registrySize + $posB
+                : $posB * $registrySize + $posA;
+            if (isset($edgeIndexOf[$key])) {
                 continue; // first wins (engine-S12 law)
             }
-            $edgeMap[$key] = ['sim' => $sim, 'tier' => $tier, 'a' => $aId, 'b' => $bId];
+            $edgeIndexOf[$key] = $i;
             // Capture roots BEFORE union so the pre-union condition is meaningful.
             $rx = $uf->find($aId);
             $ry = $uf->find($bId);
@@ -847,11 +871,12 @@ final class Clusterer
         // union-find root once path compression has settled — one find()
         // per distinct edge, O(edges) for the whole corpus. This replaces
         // the per-component k²/2 member-pair rescan buildPairsFromEdges
-        // used to run against $edgeMap directly.
-        /** @var array<array-key, list<array{sim: float, tier: string, a: string, b: string}>> $edgesByRoot */
+        // used to run against the edge table directly. engine-S26: the
+        // bucket carries the shared-list position, not a payload copy.
+        /** @var array<array-key, list<int>> $edgesByRoot */
         $edgesByRoot = [];
-        foreach ($edgeMap as $edge) {
-            $edgesByRoot[$uf->find($edge['a'])][] = $edge;
+        foreach ($edgeIndexOf as $edgePos) {
+            $edgesByRoot[$uf->find($edges[$edgePos][0])][] = $edgePos;
         }
 
         // Components → clusters
@@ -900,7 +925,7 @@ final class Clusterer
                 similarity: $allIdenticalHash ? 1.0 : $minSim,
                 exact: $allIdenticalHash,
             );
-            $component->pairs = $this->buildPairsFromEdges($members, $edgesByRoot[$root] ?? []);
+            $component->pairs = $this->buildPairsFromEdges($members, $edgesByRoot[$root] ?? [], $edges);
 
             $groups = $this->splitClusters
                 ? $this->splitComponent($component, $minSim)
@@ -1391,6 +1416,13 @@ final class Clusterer
      * during the post-union pass; this method sweeps it twice over
      * member positions and never touches non-edge pairs at all.
      *
+     * engine-S26 (engine-027): the bucket arrives as positions into the
+     * shared $edges store (the single materialization of each edge tuple)
+     * rather than per-edge payload copies, and the sweep rows carry
+     * (lo position, edge position) int pairs — the payload is read from
+     * the store only at emission, so no edge pays the assoc-array and
+     * row-array re-boxing the old buckets did.
+     *
      * Emission order is byte-identical to the old member-pair scan:
      * pairs sorted by (lower member index, higher member index) with
      * blockA/blockB following that member order — never edge arrival
@@ -1401,10 +1433,11 @@ final class Clusterer
      * thresholds never reach the bucket.
      *
      * @param list<Block> $members
-     * @param list<array{sim: float, tier: string, a: string, b: string}> $componentEdges
+     * @param list<int> $componentEdgeIndexes positions into the shared $edges store
+     * @param list<array{0:string,1:string,2:float,3:string}> $edges the shared edge store
      * @return list<array{blockA: string, blockB: string, matchTier: string, matchScore: float}>
      */
-    private function buildPairsFromEdges(array $members, array $componentEdges): array
+    private function buildPairsFromEdges(array $members, array $componentEdgeIndexes, array $edges): array
     {
         $position = [];
         foreach ($members as $i => $m) {
@@ -1412,32 +1445,33 @@ final class Clusterer
         }
 
         // Sweep 1: file each edge under its higher member position.
-        /** @var array<int, list<array{int, array{sim: float, tier: string, a: string, b: string}}>> $byHigh */
+        /** @var array<int, list<array{0:int,1:int}>> $byHigh */
         $byHigh = [];
-        foreach ($componentEdges as $edge) {
+        foreach ($componentEdgeIndexes as $edgePos) {
+            [$aId, $bId] = $edges[$edgePos];
             // Fail-loud belt (engine-049 posture): the bucket is fed only
             // ids unioned into this component, so a miss is an invariant
             // break — refuse instead of silently dropping the pair via a
             // null-vs-null position comparison below.
-            if (!isset($position[$edge['a']], $position[$edge['b']])) {
-                throw new \LogicException(sprintf('edge bucket leaked a foreign id %s|%s into component emission', $edge['a'], $edge['b']));
+            if (!isset($position[$aId], $position[$bId])) {
+                throw new \LogicException(sprintf('edge bucket leaked a foreign id %s|%s into component emission', $aId, $bId));
             }
-            $ia = $position[$edge['a']];
-            $ib = $position[$edge['b']];
+            $ia = $position[$aId];
+            $ib = $position[$bId];
             if ($ia === $ib) {
                 // Self-edge: the pair generator never yields one and the
                 // old i<j scan could not look one up either — belt, drop.
                 continue;
             }
             if ($ia < $ib) {
-                $byHigh[$ib][] = [$ia, $edge];
+                $byHigh[$ib][] = [$ia, $edgePos];
             } else {
-                $byHigh[$ia][] = [$ib, $edge];
+                $byHigh[$ia][] = [$ib, $edgePos];
             }
         }
 
         // Sweep 2: ascending high endpoints ⇒ low buckets arrive hi-sorted.
-        /** @var array<int, list<array{int, array{sim: float, tier: string, a: string, b: string}}>> $byLow */
+        /** @var array<int, list<array{0:int,1:int}>> $byLow */
         $byLow = [];
         $count = count($members);
         for ($hi = 0; $hi < $count; $hi++) {
@@ -1449,12 +1483,12 @@ final class Clusterer
         // Emit (low, high) lexicographic — the old scan's exact order.
         $pairs = [];
         for ($lo = 0; $lo < $count; $lo++) {
-            foreach ($byLow[$lo] ?? [] as [$hi, $edge]) {
+            foreach ($byLow[$lo] ?? [] as [$hi, $edgePos]) {
                 $pairs[] = [
                     'blockA'     => $members[$lo]->id,
                     'blockB'     => $members[$hi]->id,
-                    'matchTier'  => $edge['tier'],
-                    'matchScore' => $edge['sim'],
+                    'matchTier'  => $edges[$edgePos][3],
+                    'matchScore' => $edges[$edgePos][2],
                 ];
             }
         }

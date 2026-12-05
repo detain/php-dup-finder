@@ -803,14 +803,19 @@ final class ClustererTest extends TestCase
             }
         }
 
-        // Rebuild the component's bucket the way cluster() does: distinct
-        // strcmp-canonical keys, first arrival wins (engine-S12 law — and
-        // these inputs carry distinct keys, so first/last coincide),
-        // endpoints carried.
-        $bucket = [];
-        foreach ($scrambled as [$aId, $bId, $sim, $tier]) {
-            $key = strcmp($aId, $bId) < 0 ? $aId . '|' . $bId : $bId . '|' . $aId;
-            $bucket[$key] ??= ['sim' => $sim, 'tier' => $tier, 'a' => $aId, 'b' => $bId];
+        // Rebuild the component's bucket the way cluster() does (engine-S26):
+        // a dense id registry, first-wins int-composed canonical keys
+        // (engine-S12 law — and these inputs carry distinct keys, so
+        // first/last coincide), and the bucket carrying POSITIONS into the
+        // shared store (the supplied edge list) rather than payload copies.
+        $idRegistry = array_flip($ids);
+        $registrySize = count($ids);
+        $edgeIndexOf = [];
+        foreach ($scrambled as $pos => [$aId, $bId]) {
+            $ra = $idRegistry[$aId];
+            $rb = $idRegistry[$bId];
+            $key = $ra < $rb ? $ra * $registrySize + $rb : $rb * $registrySize + $ra;
+            $edgeIndexOf[$key] ??= $pos; // first wins
         }
 
         $clusterer = new Clusterer(
@@ -818,7 +823,7 @@ final class ClustererTest extends TestCase
             tree: new TreeEditDistance(),
         );
         $method = new \ReflectionMethod($clusterer, 'buildPairsFromEdges');
-        $pairs  = $method->invoke($clusterer, $members, array_values($bucket));
+        $pairs  = $method->invoke($clusterer, $members, array_values($edgeIndexOf), $scrambled);
 
         $this->assertSame($this->legacyBuildPairs($members, $scrambled), $pairs);
         $this->assertNotEmpty($pairs);
