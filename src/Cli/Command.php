@@ -33,7 +33,9 @@ use Phpdup\Reporting\BaselineStore;
 use Phpdup\Reporting\ReportWriteException;
 use Phpdup\Scanning\FileScanner;
 use Phpdup\Parallel\WorkerPool;
+use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Command\Command as SymfonyCommand;
+use Symfony\Component\Console\Exception\CommandNotFoundException;
 use Symfony\Component\Console\Exception\RuntimeException as ConsoleRuntimeException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputArgument;
@@ -143,6 +145,112 @@ class Command extends SymfonyCommand
     private function doorConfigLoader(): ConfigLoader
     {
         return $this->doorLoaderForTests ?? new ConfigLoader();
+    }
+
+    /**
+     * The pre-dispatch default-command guard, single-sourced for both
+     * launch venues (bin/phpdup and the build-phar.php stub).
+     *
+     * once-S19 (php-dup-finder-once-022) established the guard in
+     * bin/phpdup (literal setDefaultCommand(..., true) is unshippable —
+     * Symfony singleCommand mode short-circuits every dispatch and drops
+     * the `command` argument, making init/serve/self:update unreachable);
+     * once-S31 (php-dup-finder-once-098) ported it token-for-token into
+     * the phar stub; once-S10 (php-dup-finder-once-026 / once-226) moves
+     * the whole block here so the two venues cannot drift again — the
+     * split is exactly how `phpdup.phar audit src` ended up silently
+     * running `analyze audit` (the stub had lost the AuditCommand
+     * registration) and how `phpdup update` runs analyze on the word
+     * "update" instead of meeting Symfony's did-you-mean refusal.
+     *
+     * Contract (mutates $_SERVER['argv'] in place, BEFORE $app->run()):
+     *   * no arguments at all -> 'list' is appended, showing the command
+     *     surface (never analyze's exit-2 path door);
+     *   * first non-flag token IS a registered name/alias -> argv
+     *     untouched, normal dispatch;
+     *   * token is unregistered but the console resolver offers
+     *     did-you-mean alternatives for it (a verb-collision typo like
+     *     'update' vs self:update) -> the splice REFUSES: the message is
+     *     returned, argv untouched, the launcher prints it to STDERR and
+     *     exits 1. Laundering a verb-shaped token into a successful
+     *     analyze run is the worst misroute class (once-026/226);
+     *   * anything else (real paths, path-typo candidates, abbreviations
+     *     that Symfony would resolve, flag-only runs) -> the documented
+     *     path-as-positional form: $analyzeName is spliced in before the
+     *     first token, exactly the shape Command::execute()'s missing-
+     *     path hint teaches. A directory that collides with a known verb
+     *     keeps its ./-prefixed escape (the ./init pin in
+     *     CliDefaultShadowingTest); the refusal names it.
+     *
+     * @return ?string null to continue dispatch, or the refusal message
+     */
+    public static function applyLaunchGuard(Application $app, string $analyzeName): ?string
+    {
+        /** @var list<string> $argvTokens */
+        $argvTokens = \array_slice($_SERVER['argv'] ?? [], 1);
+        $firstToken = null;
+        foreach ($argvTokens as $token) {
+            if ('' === $token || '-' !== $token[0]) {
+                $firstToken = $token;
+                break;
+            }
+        }
+
+        if (null === $firstToken) {
+            if ([] === $argvTokens) {
+                $_SERVER['argv'][] = 'list';
+            }
+
+            return null;
+        }
+
+        if ($app->has($firstToken)) {
+            return null;
+        }
+
+        // once-S10 unknown-vs-known collision test: ask the console's own
+        // resolver. A thrown CommandNotFoundException carrying alternatives
+        // means the token reads as a mangled command verb — the class the
+        // splice must never launder into a successful analyze run. A
+        // silent resolve (abbreviation) or an alternatives-less miss
+        // (a name no known verb resembles) keeps once-S19's
+        // path-as-positional discipline. Token contains a path separator
+        // ⇒ it ADDRESSES A PATH, structurally exempt from the refusal:
+        // the resolver's fuzziness (levenshtein ./init~init) must never
+        // collide with the documented ./ escape hatch the refusal names.
+        if (!\preg_match('#[/\\\\]#', $firstToken)) {
+            $alternatives = [];
+            try {
+                $app->find($firstToken);
+            } catch (CommandNotFoundException $e) {
+                $alternatives = $e->getAlternatives();
+            }
+
+            if ([] !== $alternatives) {
+                $known = [];
+                foreach ($app->all() as $name => $command) {
+                    if (!$command->isHidden()) {
+                        $known[] = $name;
+                    }
+                }
+                \sort($known, \SORT_NATURAL | \SORT_FLAG_CASE);
+
+                return \sprintf(
+                    'phpdup: "%s" is not a command — did you mean: %s? (known commands: %s)'
+                    . "\n" . 'phpdup: if "%s" is a path, address it explicitly: ./%s (or: %s ./<path>)',
+                    $firstToken,
+                    \implode(', ', $alternatives),
+                    \implode(', ', $known),
+                    $firstToken,
+                    $firstToken,
+                    $analyzeName
+                );
+            }
+        }
+
+        \array_splice($_SERVER['argv'], 1, 0, [$analyzeName]);
+
+        return null;
     }
 
     #[\Override]

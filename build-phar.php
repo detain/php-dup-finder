@@ -267,6 +267,7 @@ if (!is_file(\$autoload)) {
 require \$autoload;
 
 use Symfony\\Component\\Console\\Application;
+use Phpdup\\Cli\\AuditCommand;
 use Phpdup\\Cli\\Command;
 use Phpdup\\Cli\\CompletionCommand;
 use Phpdup\\Cli\\InitCommand;
@@ -283,27 +284,29 @@ use Phpdup\\Cli\\UpdateCommand;
 \$app->add(new UpdateCommand());
 \$app->add(new CompletionCommand());
 \$app->add(new ServeCommand());
+// Item 8.2 / once-S10 (php-dup-finder-once-026): `phpdup audit` — the
+// checkout launcher registers AuditCommand (bin/phpdup); this stub used
+// to omit it, so `phpdup.phar audit src` fell through the routing guard
+// into `analyze audit` — a wrong-command SUCCESS (exit 0, report
+// printed), the worst misroute class. The artifact must carry the full
+// checkout command surface; the once-S10 launch-parity belt in
+// tests/Unit/Cli/ pins this registration against bin/phpdup.
+\$app->add(new AuditCommand());
 \$app->setDefaultCommand(\$cmd->getName(), false);
 
-// once-S31 (php-dup-finder-once-098): the pre-dispatch routing guard from
-// bin/phpdup (once-S19), ported token-for-token. bin/phpdup remains the
-// source of truth for this block; the once-S31 phar smoke run pins that
-// bare / path-positional / named-subcommand invocations behave the same
-// through the artifact as through the checkout launcher.
-\$argvTokens = \array_slice(\$_SERVER['argv'] ?? [], 1);
-\$firstToken = null;
-foreach (\$argvTokens as \$token) {
-    if ('' === \$token || '-' !== \$token[0]) {
-        \$firstToken = \$token;
-        break;
-    }
-}
-if (null === \$firstToken) {
-    if ([] === \$argvTokens) {
-        \$_SERVER['argv'][] = 'list';
-    }
-} elseif (!\$app->has(\$firstToken)) {
-    \array_splice(\$_SERVER['argv'], 1, 0, [\$cmd->getName()]);
+// once-S31 (php-dup-finder-once-098) ported the pre-dispatch routing
+// guard from bin/phpdup token-for-token; once-S10 (php-dup-finder-once-026
+// / once-226) single-sources it: both launch venues now call
+// Command::applyLaunchGuard(), so a verb registered in one and spliced
+// into analyze in the other is structurally impossible (and verb-
+// collision typos like `phpdup.phar update` refuse with did-you-mean
+// instead of silently analyzing the word). The once-S31 smoke pins stay
+// behavioral: same invocations, same answers through artifact and
+// checkout.
+\$refusal = Command::applyLaunchGuard(\$app, \$cmd->getName());
+if (null !== \$refusal) {
+    fwrite(STDERR, \$refusal . "\\n");
+    exit(1);
 }
 exit(\$app->run());
 

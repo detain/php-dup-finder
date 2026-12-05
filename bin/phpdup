@@ -58,28 +58,22 @@ $app->setDefaultCommand($cmd->getName(), false);
 // setDefaultCommand) routes EVERY invocation to the default command —
 // Application::getCommandName() short-circuits on it — which would make
 // init/serve/self:update unreachable. The enabled default command is
-// therefore a pre-dispatch guard on $_SERVER['argv']:
-//   * no arguments at all            -> show the command listing (list),
-//                                       not analyze's exit-2 path door;
-//   * first non-flag token not a     -> the path-as-positional form: run it
-//     registered command or alias      as `analyze <token> ...`, the exact
-//                                       shape the missing-path hint teaches;
-//   * anything else                  -> normal dispatch, so named
-//                                       sub-commands, -h/-V and flag-only
-//                                       admission runs are untouched.
-$argvTokens = \array_slice($_SERVER['argv'] ?? [], 1);
-$firstToken = null;
-foreach ($argvTokens as $token) {
-    if ('' === $token || '-' !== $token[0]) {
-        $firstToken = $token;
-        break;
-    }
-}
-if (null === $firstToken) {
-    if ([] === $argvTokens) {
-        $_SERVER['argv'][] = 'list';
-    }
-} elseif (!$app->has($firstToken)) {
-    \array_splice($_SERVER['argv'], 1, 0, [$cmd->getName()]);
+// therefore a pre-dispatch guard; once-S10 (php-dup-finder-once-026 /
+// once-226) single-sourced it as Command::applyLaunchGuard() so this
+// launcher and the phar stub can never drift again — the split copy is
+// how `phpdup.phar audit src` silently ran `analyze audit`. Contract:
+//   * no arguments at all            -> show the command listing (list);
+//   * first non-flag token registered -> normal dispatch (named verbs,
+//     -h/-V and flag-only admission runs are untouched);
+//   * verb-collision typo (unknown name the resolver offers alternatives
+//     for, e.g. `update` vs self:update) -> hard refusal, exit 1 — never
+//     a silent `analyze <verb>` success;
+//   * anything else                  -> run it as `analyze <token> ...`,
+//     the exact path-as-positional shape the missing-path hint teaches
+//     (a directory colliding with a known verb uses the ./ form).
+$refusal = Command::applyLaunchGuard($app, $cmd->getName());
+if (null !== $refusal) {
+    fwrite(STDERR, $refusal . "\n");
+    exit(1);
 }
 exit($app->run());
