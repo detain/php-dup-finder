@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Phpdup\Git;
 
+use Phpdup\Util\ControlText;
+
 /**
  * Item 4.2 — the parsed answer of ONE `git blame --porcelain` run.
  *
@@ -27,6 +29,21 @@ namespace Phpdup\Git;
  *
  * A malformed stream yields null from parse() — never a half-trust object;
  * the caller then reports 'unmeasurable' rather than a plausible guess.
+ *
+ * roster-S32 (fixes roster-008) — the metadata capture is a scrub point,
+ * parse-don't-validate at the boundary: porcelain carries author names and
+ * summary lines as raw repo bytes, and real git transports ESC and CR
+ * through both (the commit object only forbids NUL). A `summary` line with
+ * an OSC-52 payload or a trailing CR would otherwise ride `msg` into every
+ * verdict string, the ownership sidecar and the HistoryCache payload
+ * (which replays it verbatim on every later run). Both legs pass through
+ * {@see ControlText::substitute()} HERE, so every consumer downstream —
+ * including the cache store, fed only from parsed output — sees text whose
+ * forge bytes are already the one visible marker. The load path
+ * (fromParts) is a structural rebuild, never a porcelain re-parse, so
+ * capture scrub is what keeps it clean; legacy rows written before this
+ * step stay raw until their head-key moves on (the replay door is
+ * roster-S37's fence, cited not built).
  */
 final class BlameIndex
 {
@@ -138,7 +155,10 @@ final class BlameIndex
                 return null; // metadata before any header — not porcelain
             }
             if (preg_match('/^author (.+)$/', $raw, $m) === 1) {
-                $pendingAuthor = $m[1];
+                // roster-S32: forge bytes in an author identity (real git
+                // transports ESC/CR here) become the visible marker at
+                // capture — never smuggled onward as raw bytes.
+                $pendingAuthor = ControlText::substitute($m[1]);
                 continue;
             }
             if (preg_match('/^author-time (\d+)$/', $raw, $m) === 1) {
@@ -150,7 +170,9 @@ final class BlameIndex
                 continue;
             }
             if (preg_match('/^summary (.*)$/', $raw, $m) === 1) {
-                $pendingSummary = $m[1];
+                // roster-S32: same capture scrub on the summary leg (the
+                // OSC-52 class finding rode this line into msg).
+                $pendingSummary = ControlText::substitute($m[1]);
                 continue;
             }
             // roster-S31: same {40,64} hex law as the header site above.

@@ -6,6 +6,7 @@ namespace Phpdup\Git;
 use Phpdup\Architecture\Finding;
 use Phpdup\Cli\Config;
 use Phpdup\Clustering\Cluster;
+use Phpdup\Util\ControlText;
 
 /**
  * Item 4.2 — correlate clone clusters against git history.
@@ -692,7 +693,12 @@ final class ClusterHistoryAnalyzer
      * belongs to exactly one record, and delimiter-shaped bytes (RS, US,
      * any control but \n) ride the header regex's byte-wise `(.*)$`
      * capture (no /u modifier: `.` is any-but-newline) into the subject
-     * as inert DATA.
+     * as inert DATA. roster-S32 narrowed that DATA claim to the NON-forge
+     * controls: the same byte-wise capture also admitted ESC and CR (real
+     * git transports both in a subject), so the forge pair is substituted
+     * to ControlText's visible marker at capture — RS/US-shaped bytes
+     * still ride byte-exact as data, and verdict strings, cache payloads
+     * and the JSON sidecar never see a raw ESC or CR from this leg again.
      *
      * Line-safety adjudication for the \n splitters downstream of the
      * record explode: %s is git's SUBJECT — the message's first line —
@@ -748,7 +754,16 @@ final class ClusterHistoryAnalyzer
             $records[] = [
                 'sha'     => $m[1],
                 'time'    => (int)$m[2],
-                'subject' => $m[3], // raw bytes: legacy RS/US carry through as data (the guard that sees them is this regex's byte-wise capture)
+                // roster-S32 (fixes roster-008): the byte-wise `(.*)$`
+                // capture admits ESC and CR (real git transports both in a
+                // subject), and trim($chunk, "\n") above never strips a CR.
+                // Substitute the forge bytes at capture — the one
+                // parse-don't-validate point feeding verdict text, rows,
+                // the JSON sidecar and storeLog alike. Non-forge
+                // delimiter-shaped bytes (RS, US, SOH, VT, DEL…) stay inert
+                // subject DATA exactly as the roster-S30 law adjudicated;
+                // NUL cannot reach here at all (the framing above).
+                'subject' => ControlText::substitute($m[3]),
                 'files'   => $files,
             ];
         }
