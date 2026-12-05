@@ -251,18 +251,19 @@ final class MlPair429BackoffTest extends TestCase
 
     public function testWorkerSingleBoundedRetryThenRecovers(): void
     {
-        // Script: batch throttles TWICE (first refusal + its one
-        // bounded retry), then the individual path throttles once and
-        // its one retry answers 200. The ONLY shape that can produce
-        // that sequence is batch-retry-then-pair-retry — a second
-        // batch retry, or no backoff at all, changes the recorded
-        // request sequence, which is asserted verbatim.
+        // Script: batch throttles TWICE (first refusal — with a REAL
+        // one-second hint that must show up on the wall clock — plus
+        // its one bounded retry), then the individual path throttles
+        // once and its one retry answers 200. The ONLY shape that can
+        // produce that sequence is batch-retry-then-pair-retry; a
+        // second batch retry, no backoff, or a skipped actual sleep
+        // changes the recorded request sequence / wall-time census.
         [$pid, $port, $server, $log] = $this->forkScriptedServer(
             static function (string $request, int $n): string {
-                if ($n <= 2) {
-                    return self::throttleResponse(0);
+                if ($n === 1) {
+                    return self::throttleResponse(1);
                 }
-                if ($n === 3) {
+                if ($n <= 3) {
                     return self::throttleResponse(0);
                 }
                 return self::okJsonResponse('{"similarity":0.9,"confidence":0.8}');
@@ -274,7 +275,9 @@ final class MlPair429BackoffTest extends TestCase
             [$a, $b] = $this->addDivergentBlocks($index, 2);
             $this->scriptedPort = $port;
             $worker = $this->makeWorker($index);
+            $t0     = microtime(true);
             $edges  = $worker->score([[$a->id, $b->id]]);
+            $wall   = microtime(true) - $t0;
 
             self::assertCount(1, $edges, 'the retry recovered the verdict');
             self::assertSame([$a->id, $b->id, 0.9, 'ml'], $edges[0]);
@@ -287,8 +290,21 @@ final class MlPair429BackoffTest extends TestCase
             );
             $state = $this->workerBackoffState($worker);
             self::assertSame(2, $state['retries'], 'two backoffs spent: the batch retry and the pair retry');
-            self::assertGreaterThanOrEqual(0.02, $state['slept'], 'the run actually WAITED (Retry-After: 0 honored as a throttle, floor-jittered)');
-            self::assertLessThan(0.5, $state['slept'], 'waited, but bounded — not sleeping off a 999s hint');
+            self::assertGreaterThanOrEqual(
+                PairScoreWorker::MAX_BACKOFF_SEC - 1.0 + PairScoreWorker::MIN_BACKOFF_SEC * 2,
+                $state['slept'],
+                'the one-second Retry-After hint was honored (1.0 base + floors), not ignored',
+            );
+            self::assertLessThanOrEqual(
+                PairScoreWorker::MAX_BACKOFF_SEC - 1.0 + PairScoreWorker::BACKOFF_JITTER_SEC + 0.2,
+                $state['slept'],
+                'waited, but bounded — the hint ride never escapes the cap+jitter band (a 999s hint would sit this arm red too)',
+            );
+            self::assertGreaterThanOrEqual(
+                $state['slept'] - 0.05,
+                $wall,
+                'the budgeted wait is ACTUALLY spent on the clock before the retry — the counter alone must not read as waiting (mutation M3)',
+            );
             self::assertFalse($this->clientDegraded($worker), 'a recovering throttled tier never latches unreachable');
         } finally {
             fclose($server);
