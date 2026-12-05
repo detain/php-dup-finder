@@ -46,8 +46,13 @@ Verified against `api.github.com` the day this section was last re-checked:
   return HTTP 404. They start working with the first `v*` tag pushed once
   the `HMAC_SECRET_KEY` secret is configured (the sign step refuses to run
   without it, so no gate-clean release — and no assets — exists until
-  then). The gate needs no key in the tree: the real secret reaches it only
-  through the `PHPDUP_UPDATE_VERIFICATION_KEY` step env (below). A
+  then). **Traversal status, verified against the repository's Actions
+  secrets list 2026-12-04: `HMAC_SECRET_KEY` is not yet configured** — the
+  first real traversal therefore stops at the sign step with its designed
+  refusal, and that stop is the disclosed blocker the once-S126 gate
+  accepts, not a workflow defect. The gate needs no key in the tree: the
+  real secret reaches it only through the `PHPDUP_UPDATE_VERIFICATION_KEY`
+  job env (below). A
   published phar then installs fine, but later live `self:update` runs
   refuse on the compiled placeholder key **by design** — under the interim
   symmetric scheme there is no key-safe way to lift that refusal, and
@@ -77,15 +82,27 @@ Verified against `api.github.com` the day this section was last re-checked:
      verify gate), never to the upload step. The sign step refuses to run when
      the secret is unset or empty — no silent empty-key signatures.
 
-2. **Round-trip gate** (`roundtrip-verify` job — blocks publishing):
-   - Verifies the staged artifacts through the real `UpdateCommand` code path
-     (offline mode below): good artifact → exit 0; tampered copy → exit 1;
-     unset (placeholder) key → exit 1. The `publish` job only runs when all
-     three legs hold. The two key-carrying legs receive the signing secret
-     via the `PHPDUP_UPDATE_VERIFICATION_KEY` step env, so the gate proves
-     sign↔verify agreement with the real secret **without** the secret ever
-     being compiled into shipped bytes; the placeholder leg deliberately
-     runs *without* the override to pin the refusal.
+2. **Round-trip gate** (two sequential jobs — `roundtrip-verify` then
+   `placeholder-refusal`; together they block publishing. once-S126 /
+   php-dup-finder-once-028 split the old single mixed job into checks whose
+   expectations are each always satisfiable, in sequence):
+   - `roundtrip-verify` — the **real-key flow**, through the actual
+     `UpdateCommand` code path (offline mode below): good artifact → exit 0;
+     tampered copy → exit 1. The signing secret reaches this job **only**
+     via the `PHPDUP_UPDATE_VERIFICATION_KEY` job env (REL-06's lever —
+     see "Setting up HMAC_SECRET_KEY"), so the gate proves sign↔verify
+     agreement with the real secret **without** the secret ever being
+     compiled into shipped bytes.
+   - `placeholder-refusal` — the **keyless leg**, run against the source
+     constant with the key **absent at every level of the job** (no job
+     env, no step env, no secret reference anywhere in it): the compiled
+     placeholder must refuse → exit 1. Keylessness is now auditable as a
+     property of job scoping rather than step ordering, which is what makes
+     the refusal leg and the real-key leg satisfiable together at last:
+     under the withdrawn pre-once-S125 docs (real key compiled into the
+     constant) this leg could never pass alongside a working flow.
+   The `publish` job needs the chain's end job, so it runs only when all
+   three legs hold, in sequence.
 
 3. **Verification** (`phpdup self:update`):
    - Fetches the release metadata, then downloads `phpdup.phar`,
@@ -197,9 +214,10 @@ no external dial).
 1. Go to **Settings → Secrets and variables → Actions** in the repository.
 2. Add repository secret `HMAC_SECRET_KEY`. Value: a long random string
    (e.g. `openssl rand -hex 32`). The workflow consumes it **raw, with no
-   encoding either side**, and only in two places: the sign step and the
-   two key-carrying legs of the round-trip gate (the gate's
-   placeholder-refusal leg deliberately runs without it).
+   encoding either side**, and only in two places: the sign step, and the
+   job env of the `roundtrip-verify` gate job (its two key-carrying legs);
+   the successor `placeholder-refusal` job deliberately carries no key at
+   any level.
 3. Leave `VERIFICATION_KEY` at its placeholder. The placeholder string
    itself (`REPLACE_WITH_REAL_PUBLIC_KEY`) names the end state: under the
    ed25519 roadmap the constant is replaced by a **public** key —
@@ -215,7 +233,7 @@ For dev/CI experiments the verification key can also be supplied without a
 rebuild via the environment override `PHPDUP_UPDATE_VERIFICATION_KEY`
 (raw string, same form as the secret) — under the interim scheme this is
 the *only* sanctioned way to run verification with a real key, and it is
-what the release workflow's gate legs use.
+what the release workflow's `roundtrip-verify` job runs on.
 
 **Precedence:** a non-empty `PHPDUP_UPDATE_VERIFICATION_KEY` **overrides the
 compiled `VERIFICATION_KEY` constant**; with no override set, the compiled
@@ -238,8 +256,10 @@ git tag v1.2.3
 git push origin v1.2.3
 # GitHub Actions will then:
 #   - build the PHAR + sha256sum-format checksum sidecar + signed manifest (secret on the SIGN step)
-#   - run the sign -> verify round-trip gate (good / tampered / placeholder legs; real key via step env, never in bytes)
-#   - publish the GitHub release with all six assets only if the gate passed
+#   - run the round-trip gate as two sequential jobs: the real-key flow (good verifies /
+#     tampered refuses; key via the PHPDUP_UPDATE_VERIFICATION_KEY job env, never in bytes),
+#     then the keyless placeholder-refusal job (no key anywhere — the shipped posture must refuse)
+#   - publish the GitHub release with all six assets only if the whole chain passed
 ```
 
 ## Key rotation

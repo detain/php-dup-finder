@@ -24,6 +24,15 @@ name: Release
 # f05426c and build-phar.php never read the flag), and the stale comment
 # about an in-stub build stamp was corrected to what the builder does
 # today.
+#
+# once-S126 (php-dup-finder-once-028 / REL-02) — the round-trip gate
+# completed, same file serial (f125 pinning → f208/214 hygiene → this): the
+# one mixed verify job became TWO SEQUENTIAL jobs whose expectations are
+# each always satisfiable — `roundtrip-verify` (real-key flow: good verifies,
+# tampered refuses; the key reaches it ONLY through the REL-06 env lever
+# PHPDUP_UPDATE_VERIFICATION_KEY) then `placeholder-refusal` (keyless by
+# design: the compiled placeholder must refuse). `publish` needs the chain
+# end. See the gate comments on the two jobs for the full design law.
 
 on:
   push:
@@ -227,22 +236,98 @@ jobs:
             phpdup.releasenotes.md
           if-no-files-found: error
 
-  # Acceptance gate for php-dup-finder-once-005: the CI round-trip.
-  # Sign -> verify through the REAL UpdateCommand code path (offline
-  # --verify-* mode, available from a source tree): a good artifact must
-  # verify (exit 0), a tampered one must refuse (exit 1), and the shipped
-  # placeholder verification key must REFUSE (exit 1) instead of passing.
-  # `publish` needs this job, so nothing is attached to a release unless
-  # all three legs hold.
+  # once-S126 (php-dup-finder-once-028 / REL-02) — Acceptance gate for
+  # php-dup-finder-once-005: the CI round-trip, run as TWO SEQUENTIAL JOBS.
+  # The old single job mixed checks whose preconditions were presented as
+  # mutually exclusive in the finding's era: the docs then instructed
+  # publishers to compile the real key into UpdateCommand::VERIFICATION_KEY
+  # (that instruction was withdrawn by once-S125), and following it would
+  # have made the placeholder-refusal check verify PASS and fail the gate
+  # with "fail-open regression" forever — no release could ever publish.
+  # The split states each job's honest, always-satisfiable expectation:
+  #   roundtrip-verify      — real key in scope (via env, never bytes):
+  #                           good artifact verifies (exit 0), a tampered
+  #                           one must refuse (exit 1).
+  #   placeholder-refusal   — no key in scope anywhere: verification against
+  #                           the compiled placeholder must refuse (exit 1).
+  # `publish` needs the chain's end job, so nothing is attached to a
+  # release unless all three legs hold, in sequence.
   roundtrip-verify:
-    name: Verify self:update round-trip (sign -> verify -> tamper refusal)
+    name: Round-trip gate — real-key flow (good verifies, tampered refuses)
     runs-on: ubuntu-latest
     needs: build-and-sign
-    # once-S96 (once-214): composer install + three offline verifier legs.
+    # once-S96 (once-214): composer install + two offline verifier legs.
     timeout-minutes: 15
     # once-S56: read-only like the build. The gate consumes artifacts and
-    # runs the verifier offline; the HMAC secret it borrows is a step env,
-    # not a token scope, so no permission beyond contents: read is justified.
+    # runs the verifier offline; the HMAC secret it borrows is env, not a
+    # token scope, so no permission beyond contents: read is justified.
+    permissions:
+      contents: read
+
+    # REL-06's env lever, documented where the job uses it:
+    # PHPDUP_UPDATE_VERIFICATION_KEY is the ONLY sanctioned way a real key
+    # reaches the verifier under the interim symmetric scheme (docs/
+    # RELEASE.md, "Setting up HMAC_SECRET_KEY"): UpdateCommand prefers it
+    # over the compiled VERIFICATION_KEY constant at runtime, and since
+    # once-S101 every run under the override prints a loud banner first, so
+    # a masked compiled key can never verify silently. This env is scoped
+    # to THIS job only — the successor placeholder-refusal job and publish
+    # carry no key material at any level, which is exactly what makes the
+    # keyless refusal expectation trivially satisfiable.
+    env:
+      PHPDUP_UPDATE_VERIFICATION_KEY: ${{ secrets.HMAC_SECRET_KEY }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-dev
+
+      - name: Fetch staged release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets
+
+      - name: Round-trip — good artifact verifies (exit 0)
+        run: |
+          php bin/phpdup self:update \
+            --verify-artifact=phpdup.phar \
+            --verify-manifest=phpdup.release.json \
+            --verify-signature=phpdup.release.json.sig
+
+      - name: Round-trip — tampered artifact refuses (exit 1)
+        run: |
+          cp phpdup.phar phpdup.tampered.phar
+          printf 'TAMPER' >> phpdup.tampered.phar
+          if php bin/phpdup self:update \
+              --verify-artifact=phpdup.tampered.phar \
+              --verify-manifest=phpdup.release.json \
+              --verify-signature=phpdup.release.json.sig; then
+            echo "::error::tampered artifact passed verification — fail-open regression"
+            exit 1
+          fi
+
+  # once-S126 — second sequential job of the gate: the keyless
+  # placeholder-refusal leg, run against the source constant with the key
+  # ABSENT everywhere it could leak in (no job env, no step env, no secret
+  # reference at all in this job — an auditable property of job scope now,
+  # not of step ordering luck). This is the proof that the shipped bytes
+  # fail closed: the compiled placeholder is the entire key material, and
+  # verification must REFUSE. Were it ever to pass, a real key had entered
+  # the client — the exact fail-open regression once-028 describes.
+  placeholder-refusal:
+    name: Round-trip gate — keyless placeholder refusal (shipped bytes fail closed)
+    runs-on: ubuntu-latest
+    needs: roundtrip-verify
+    # once-S96 budget logic unchanged: composer install + one offline leg.
+    timeout-minutes: 15
+    # once-S56: same read-only posture; this job consumes artifacts only.
     permissions:
       contents: read
 
@@ -263,33 +348,12 @@ jobs:
         with:
           name: release-assets
 
-      - name: Round-trip — good artifact verifies (exit 0)
-        env:
-          PHPDUP_UPDATE_VERIFICATION_KEY: ${{ secrets.HMAC_SECRET_KEY }}
+      - name: Placeholder verification key refuses (exit 1)
         run: |
-          php bin/phpdup self:update \
-            --verify-artifact=phpdup.phar \
-            --verify-manifest=phpdup.release.json \
-            --verify-signature=phpdup.release.json.sig
-
-      - name: Round-trip — tampered artifact refuses (exit 1)
-        env:
-          PHPDUP_UPDATE_VERIFICATION_KEY: ${{ secrets.HMAC_SECRET_KEY }}
-        run: |
-          cp phpdup.phar phpdup.tampered.phar
-          printf 'TAMPER' >> phpdup.tampered.phar
-          if php bin/phpdup self:update \
-              --verify-artifact=phpdup.tampered.phar \
-              --verify-manifest=phpdup.release.json \
-              --verify-signature=phpdup.release.json.sig; then
-            echo "::error::tampered artifact passed verification — fail-open regression"
-            exit 1
-          fi
-
-      - name: Round-trip — placeholder verification key refuses (exit 1)
-        run: |
-          # No PHPDUP_UPDATE_VERIFICATION_KEY here: the compiled-in constant
-          # is still the build placeholder, and verification must REFUSE.
+          # No PHPDUP_UPDATE_VERIFICATION_KEY anywhere in this job: the
+          # compiled-in constant is still the build placeholder, and
+          # verification of a manifest signed with the REAL secret must
+          # REFUSE.
           if php bin/phpdup self:update \
               --verify-artifact=phpdup.phar \
               --verify-manifest=phpdup.release.json \
@@ -301,7 +365,10 @@ jobs:
   publish:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: roundtrip-verify
+    # once-S126: gated on the END of the two-job chain — the real-key flow
+    # (roundtrip-verify) and the keyless refusal (placeholder-refusal) must
+    # both have held before any asset attaches.
+    needs: placeholder-refusal
     # once-S96 (once-214): asset download + release upload only — the
     # tighter ceiling also means a hung publish frees the ref's concurrency
     # slot sooner.
