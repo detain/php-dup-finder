@@ -50,7 +50,11 @@ use Symfony\Component\Console\Output\OutputInterface;
  *   exact-name `Content-Length` lines (shell-033): a decoy
  *   `X-Content-Length:` or `Content-Lengthings:` cannot hijack it, and two
  *   distinct values refuse the request with 400 before any byte-count
- *   decision (first-vs-last) is made at all.
+ *   decision (first-vs-last) is made at all. Shape is gated too
+ *   (shell-024): every line-start occurrence must be a plain digit run,
+ *   and one carrying an obs-fold continuation is ambiguous — either
+ *   answers 400 `invalid Content-Length` instead of silently demoting the
+ *   header to absent and letting the body read size itself blind.
  * - The method+path pair is matched against an allow-list before the
  *   body is read, so unknown routes do not consume request bytes.
  * - Request framing is HTTP/1.1 without chunked bodies (shell-047): a
@@ -931,7 +935,20 @@ final class ServeCommand extends SymfonyCommand
         // Content-Length occurrences. Repeats that agree act as one field
         // (RFC 7230 3.3.3); conflicting values are a request the daemon
         // refuses rather than a race between two readers' duplicate policy.
+        // shell-024 extends that refusal law to SHAPE: a negative, non-
+        // numeric, or obs-folded occurrence answers 400 beside the
+        // conflict, never the old silent demotion to "no Content-Length"
+        // that let a lying header size the body read by guesswork.
         $lengths = self::contentLengths($headerBlock);
+        if ($lengths === null) {
+            $this->writeStatus(
+                $client,
+                400,
+                'Bad Request',
+                '{"error":"invalid Content-Length"}'
+            );
+            return;
+        }
         if (count(array_unique($lengths)) > 1) {
             $this->writeStatus(
                 $client,
@@ -1252,27 +1269,45 @@ final class ServeCommand extends SymfonyCommand
 
     /**
      * Every genuine Content-Length value in the CR-stripped header block
-     * (shell-033). The pattern is anchored to line starts and pinned to
-     * the exact field name, so `X-Content-Length:` and
-     * `Content-Lengthings:` no longer reach the size gate; every real
-     * occurrence is COLLECTED — the caller treats a lone distinct value
-     * as the body length (repeats allowed per RFC 7230 3.3.3) and any
-     * conflict as a 400, replacing the old first-substring regex that
-     * sized the body by one policy while extractHeaders keyed duplicates
-     * by another.
+     * (shell-033, shape law extended by shell-024). The scan is anchored
+     * to line starts and pinned to the exact field name, so
+     * `X-Content-Length:` and `Content-Lengthings:` never reach the size
+     * gate. EVERY line-start occurrence is then inspected rather than
+     * merely matched: a trimmed remainder that is not a single digit run
+     * (`-5`, `12x`, empty, `10 20`) or a field carrying an obs-fold
+     * continuation line is a shape the daemon refuses to interpret, and
+     * the whole block is reported invalid (`null`) so handleClient
+     * answers 400 `invalid Content-Length` beside the conflicting-values
+     * refusal — never the old demotion to "absent" that sized the body
+     * read by guesswork. A well-formed block returns its values: the
+     * caller treats a lone distinct value as the body length (repeats
+     * allowed per RFC 7230 3.3.3) and any conflict as a 400.
      *
-     * @return list<int>
+     * @return list<int>|null  null = at least one malformed occurrence
      */
-    private static function contentLengths(string $headerBlock): array
+    private static function contentLengths(string $headerBlock): ?array
     {
-        $matched = preg_match_all('/^Content-Length:[ \t]*+(\d+)[ \t]*+$/mi', $headerBlock, $m);
-        if ($matched === false || $matched === 0) {
-            return [];
-        }
-
         $lengths = [];
-        foreach ($m[1] as $digits) {
-            $lengths[] = (int)$digits;
+        $lines = explode("\n", $headerBlock);
+        $last = count($lines) - 1;
+        foreach ($lines as $index => $line) {
+            if (preg_match('/^Content-Length:[ \t]*(.*)$/i', $line, $m) !== 1) {
+                continue;
+            }
+            // RFC 7230 3.2.4: an obs-fold continuation transfers its bytes
+            // onto the field line before it. Unfolding here would create a
+            // value every other reader of this block denies (extractHeaders
+            // skips colon-less lines outright) — that divergence IS the
+            // ambiguity shell-024 names, so the pair refuses as one.
+            if ($index < $last
+                && (substr($lines[$index + 1], 0, 1) === ' ' || substr($lines[$index + 1], 0, 1) === "\t")) {
+                return null;
+            }
+            $value = trim($m[1], " \t");
+            if (preg_match('/^\d+$/', $value) !== 1) {
+                return null;
+            }
+            $lengths[] = (int)$value;
         }
 
         return $lengths;

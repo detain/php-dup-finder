@@ -1688,9 +1688,12 @@ final class ServeCommandTest extends TestCase
     public function testAnchoredContentLengthCollectorSeesOnlyExactFieldNames(): void
     {
         // Unit half of the acceptance line `Content-Lengthings: does not
-        // match the anchored regex` — plus the decoy name, the case- and
-        // padding-tolerant real matches, and the malformed value the
-        // anchored pattern simply does not count.
+        // match the anchored regex` — plus the decoy name, and the case-
+        // and padding-tolerant real matches. shell-S23 (shell-024) then
+        // retired the old third arm — a malformed value is no longer
+        // "simply not counted" but poisons the block with a refusal
+        // verdict (null); see the assertNull below and the wire tests in
+        // tests/Unit/Server/ServeCommandContentLengthGateTest.php.
         $collect = new \ReflectionMethod(ServeCommand::class, 'contentLengths');
 
         $lengths = $collect->invoke(null, implode("\n", [
@@ -1699,9 +1702,14 @@ final class ServeCommandTest extends TestCase
             'content-LENGTH: 12',
             'Content-Length:   7 ',
             "Content-Length:\t8",
-            'Content-Length: 12x',
         ]));
         $this->assertSame([12, 7, 8], $lengths);
+
+        $this->assertNull($collect->invoke(null, implode("\n", [
+            'Content-Lengthings: 12',
+            'X-Content-Length: 999999999',
+            'Content-Length: 12x',
+        ])), 'shell-024: a non-digit remainder refuses the block, it is never demoted to absent');
 
         // A tab-indented obs-fold line is not a field at its own name:
         // `^` must not fire mid-line.
