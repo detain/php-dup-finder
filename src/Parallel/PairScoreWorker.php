@@ -38,6 +38,18 @@ use Phpdup\Similarity\TreeEditDistance;
  * memoized client's own lifetime: they survive the resident-window
  * chunk loop, so a long run can never accumulate unbounded retry
  * sleep. All backoff state is plain scalars — Socketpair-Law safe.
+ *
+ * Aggregate APTED budget (once-S39, php-dup-finder-once-063): the same
+ * per-instance ledger pattern now also carries the engine-S10 aggregate
+ * safety budget — every pair this scorer actually sends to APTED charges
+ * size(a)×size(b) node-pairs BEFORE the verdict is paid, and the pair
+ * that would cross $maxTedCost halts loudly with the serial engine's own
+ * message (Clusterer::aggregateBudgetHalt(), shared by construction).
+ * The CLI never reaches the serial scorer — before this parameter the
+ * documented aggregate cap existed only where the CLI could not go. The
+ * per-leg scope law (in-process = exact run-wide aggregate; fork pool =
+ * per-child, first breach kills the run via the pool's __error transport)
+ * is documented on the ledger field.
  */
 final class PairScoreWorker
 {
@@ -88,6 +100,36 @@ final class PairScoreWorker
 
     private float $rateLimitSleepSpent = 0.0;
 
+    /**
+     * once-S39 (php-dup-finder-once-063): aggregate APTED-charge ledger,
+     * per worker INSTANCE like the once-S45 backoff budgets above (same
+     * fork-inheritance economics: plain scalars, never serialized).
+     *
+     * Scope law — what "aggregate" means on each leg:
+     *  - in-process twin (CLI serial fallback + resident-window loop):
+     *    ONE worker instance scores the whole run, so the ledger is the
+     *    EXACT run-wide aggregate — identical semantics to the serial
+     *    Clusterer::scorePairsSerially() guard, down to the message
+     *    (Clusterer::aggregateBudgetHalt() is the shared text authority).
+     *  - fork pool: each child inherits its slice and enforces the FULL
+     *    budget on its own ledger; the first breach throws in the child
+     *    and WorkerPool's __error transport kills the run loudly master-
+     *    side. Sound against serial (a child breaches only when its
+     *    slice alone crossed the budget, which serial would also halt
+     *    on), bounded but not pair-exact: the run-wide worst case is
+     *    workers × budget before any child trips. Budget values below
+     *    that width are the operator's lever to tighten the fork leg.
+     *
+     * Like the serial engine, this is a fail-fast guard, NOT a filter:
+     * below budget the edge list is pair-for-pair identical to the
+     * unguarded loop, so the default (unset budget == the pinned
+     * constant, ~140× measured headroom) changes nothing for any corpus
+     * that completes today — zero golden churn.
+     */
+    private int $tedCostCharged = 0;
+
+    private int $tedVerdictsJudged = 0;
+
     public function __construct(
         private readonly BlockIndex $index,
         private readonly float $similarityThreshold,
@@ -137,11 +179,25 @@ final class PairScoreWorker
         // scores (and hence clusters) forked with worker count. Plain
         // string model id → safe under the Socketpair Law.
         private readonly string $tedWeights = EditCostModel::MODEL_DEFAULT,
+        // once-S39 (php-dup-finder-once-063): aggregate APTED-cost budget
+        // — MUST mirror the serial Clusterer's maxTedCost knob (same unit,
+        // same charge point, same halt text via Clusterer::aggregateBudgetHalt()).
+        // The engine-S10 guard existed only on the serial scorer the CLI
+        // never reaches; this parameter puts it on the scorer the CLI
+        // ALWAYS uses (fork pool and in-process twin). Plain int → safe
+        // under the Socketpair Law.
+        private readonly int $maxTedCost = Clusterer::DEFAULT_MAX_TED_COST,
     ) {
         if ($this->maxTedSize < 1) {
             throw new \InvalidArgumentException(sprintf(
                 'maxTedSize must be >= 1 (0 or negative would gate every TED pair); got %d.',
                 $this->maxTedSize,
+            ));
+        }
+        if ($this->maxTedCost < 1) {
+            throw new \InvalidArgumentException(sprintf(
+                'maxTedCost must be >= 1 (0 or negative would refuse every TED pair); got %d. Use Clusterer::UNLIMITED_TED_COST to disable the guard.',
+                $this->maxTedCost,
             ));
         }
         if (!in_array($this->tedWeights, EditCostModel::MODELS, true)) {
@@ -201,6 +257,29 @@ final class PairScoreWorker
                     $edges[] = self::edge($aId, $bId, $jac, self::TIER_JACCARD_UNVERIFIED);
                     continue;
                 }
+                // once-S39 (php-dup-finder-once-063): the aggregate APTED
+                // budget, byte-for-byte the same shape as the serial
+                // scorePairsSerially() charge — size(a)×size(b) node-pairs
+                // taken BEFORE paying for the verdict, loud halt on the
+                // pair that would cross $maxTedCost, shared message via
+                // Clusterer::aggregateBudgetHalt(). Gated pairs above
+                // (exact-hash collapses, size-gated rides) never reach
+                // this line, so they never charge — same as serial.
+                $pairCost = $a->size * $b->size;
+                if ($this->tedCostCharged + $pairCost > $this->maxTedCost) {
+                    throw new \RuntimeException(Clusterer::aggregateBudgetHalt(
+                        $this->maxTedCost,
+                        $this->tedVerdictsJudged,
+                        $this->tedCostCharged,
+                        $pairCost,
+                        $aId,
+                        $a->size,
+                        $bId,
+                        $b->size,
+                    ));
+                }
+                $this->tedCostCharged += $pairCost;
+                $this->tedVerdictsJudged++;
                 $tedSim = $ted->similarity($a->canonical, $b->canonical, $this->treeThreshold);
                 if ($tedSim < $this->treeThreshold) continue;
                 $edges[] = self::edge($aId, $bId, min($jac, $tedSim), self::TIER_JACCARD);
@@ -348,6 +427,19 @@ final class PairScoreWorker
         $jitter = self::MIN_BACKOFF_SEC
             + (random_int(0, 1_000_000) / 1_000_000) * (self::BACKOFF_JITTER_SEC - self::MIN_BACKOFF_SEC);
         return min($base + $jitter, $remainingBudgetSec);
+    }
+
+    /**
+     * once-S39: read the aggregate TED ledger — [units charged, verdicts
+     * judged]. The pin seam for the serial-vs-fork-twin budget parity
+     * (below-budget runs must show identical totals from both engines;
+     * exact-hash and size-gated rides must show zero charge).
+     *
+     * @return array{0:int,1:int}
+     */
+    public function aggregateTedLedger(): array
+    {
+        return [$this->tedCostCharged, $this->tedVerdictsJudged];
     }
 
     /**

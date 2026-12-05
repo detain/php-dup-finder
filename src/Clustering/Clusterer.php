@@ -249,8 +249,20 @@ final class Clusterer
     public const DEFAULT_MAX_TED_SIZE = 800;
 
     /**
-     * engine-010 (engine-S10): aggregate APTED-cost budget for the serial
-     * scoring tier — the per-pair-count twin of MAX_CANDIDATE_PAIRS.
+     * engine-010 (engine-S10): aggregate APTED-cost budget for pair
+     * scoring — the per-pair-count twin of MAX_CANDIDATE_PAIRS.
+     *
+     * once-S39 (php-dup-finder-once-063): the guard reaches BOTH scoring
+     * engines now. The serial {@see scorePairsSerially()} has charged it
+     * since engine-S10; the fork twin
+     * {@see \Phpdup\Parallel\PairScoreWorker::score()} charges the same
+     * units at the same program point per worker instance (the in-process
+     * twin leg — the CLI serial fallback and the resident-window loop —
+     * scores every window through ONE worker, so there the ledger is the
+     * exact run-wide aggregate, identical to the serial semantics; under
+     * a fork pool each child enforces the full budget on its own slice,
+     * the first breach kills the run loudly through the pool's __error
+     * transport, and the scope law is documented on the worker).
      *
      * The candidate budget bounds how MANY pairs are enumerated; nothing
      * bounded what they COST: one 47 KB file of 3k nested ifs yielded 397
@@ -271,10 +283,11 @@ final class Clusterer
      * finding's storm mass (~78k judged pairs × ~640k units ≈ 5.0e10)
      * sits ~500× ABOVE it and halts at under 0.2% of its enumeration
      * (~187 full-size verdicts ≈ 7–20 min serial wall at the measured
-     * 2.3–6 s per cap-size pair). Breaching halts loudly
-     * ({@see scorePairsSerially()}); below it, scoring is pair-for-pair
-     * identical to the unguarded loop — every corpus that completes
-     * today is untouched.
+     * 2.3–6 s per cap-size pair). Breaching halts loudly via the shared
+     * {@see aggregateBudgetHalt()} text —
+     * identical wording from either engine; below it, scoring is
+     * pair-for-pair identical to the unguarded loop — every corpus that
+     * completes today is untouched.
      */
     public const DEFAULT_MAX_TED_COST = 100_000_000;
 
@@ -1300,6 +1313,47 @@ final class Clusterer
     }
 
     /**
+     * once-S39 (php-dup-finder-once-063): the ONE aggregate-budget halt
+     * text, shared by every engine that enforces the guard. Serial
+     * {@see scorePairsSerially()} and the fork twin
+     * {@see \Phpdup\Parallel\PairScoreWorker::score()} both throw this
+     * exact string, so a breach reads identically no matter which leg
+     * hit it — the parity pin asserts the two messages byte-equal.
+     */
+    public static function aggregateBudgetHalt(
+        int $budget,
+        int $verdictsJudged,
+        int $unitsCharged,
+        int $pairCost,
+        string $aId,
+        int $aSize,
+        string $bId,
+        int $bSize,
+    ): string {
+        return sprintf(
+            'APTED scoring exceeded its aggregate safety budget of %s node-pairs'
+            . " (halted before paying for the pair that would breach it: %s verdicts"
+            . ' already judged, %s units charged, this pair alone costs %s — %s (%d nodes)'
+            . ' x %s (%d nodes)). The corpus holds a family of large near-identical'
+            . ' blocks whose cost together dominates the run; no single pair breaks'
+            . ' max_ted_size, so the per-pair cap alone cannot bound it.' . "\n"
+            . 'Ways forward: scan a narrower path (or exclude the family\'s directories'
+            . ' via the config "exclude" list); lower the config key max_ted_size so'
+            . ' large members ride the jaccard-unverified tier; or, when embedding phpdup'
+            . ' as a library, construct the scorer with a larger maxTedCost (an unlimited'
+            . ' cost disables the aggregate guard).',
+            number_format($budget),
+            number_format($verdictsJudged),
+            number_format($unitsCharged),
+            number_format($pairCost),
+            $aId,
+            $aSize,
+            $bId,
+            $bSize,
+        );
+    }
+
+    /**
      * Score every candidate pair in-process and return the edge list.
      *
      * engine-010 (engine-S10): the APTED lane is the one quadratic cost
@@ -1312,6 +1366,13 @@ final class Clusterer
      * list is pair-for-pair identical to the unguarded loop, in order.
      * The clock never enters the accumulator, so edges stay a pure
      * function of the corpus.
+     *
+     * once-S39 (php-dup-finder-once-063): the fork twin in
+     * {@see \Phpdup\Parallel\PairScoreWorker::score()} charges the same
+     * units at the same program point and halts with the same message —
+     * {@see aggregateBudgetHalt()} is the one text authority, so the
+     * engines cannot drift their wording apart (parity pinned in
+     * {@see \Phpdup\Tests\Unit\Clustering\TedSizeGateTest}).
      *
      * @return list<array{0:string,1:string,2:float,3:string}>
      */
@@ -1381,22 +1442,11 @@ final class Clusterer
                 // exceeds budget + one grid, ≤ 60M pairs × 800².
                 $pairCost = $a->size * $b->size;
                 if ($tedCost + $pairCost > $this->maxTedCost) {
-                    throw new \RuntimeException(sprintf(
-                        'APTED scoring exceeded its aggregate safety budget of %s node-pairs'
-                        . " (halted before paying for the pair that would breach it: %s verdicts"
-                        . ' already judged, %s units charged, this pair alone costs %s — %s (%d nodes)'
-                        . ' x %s (%d nodes)). The corpus holds a family of large near-identical'
-                        . ' blocks whose cost together dominates the run; no single pair breaks'
-                        . ' max_ted_size, so the per-pair cap alone cannot bound it.' . "\n"
-                        . 'Ways forward: scan a narrower path (or exclude the family\'s directories'
-                        . ' via the config "exclude" list); lower the config key max_ted_size so'
-                        . ' large members ride the jaccard-unverified tier; or, when embedding phpdup'
-                        . ' as a library, construct the Clusterer with a larger maxTedCost (an unlimited'
-                        . ' cost disables the aggregate guard).',
-                        number_format($this->maxTedCost),
-                        number_format($tedVerdicts),
-                        number_format($tedCost),
-                        number_format($pairCost),
+                    throw new \RuntimeException(self::aggregateBudgetHalt(
+                        $this->maxTedCost,
+                        $tedVerdicts,
+                        $tedCost,
+                        $pairCost,
                         $aId,
                         $a->size,
                         $bId,

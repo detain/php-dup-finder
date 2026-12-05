@@ -299,8 +299,12 @@ final class Config
         // finishing) charges per verdict — the old full-grid DP cost measured
         // 161 s / 1.2 GB per pair pre-S09, ~2.3-6 s post-band+memo — and the
         // SUM over the family is now bounded aggregate-side by
-        // Clusterer::DEFAULT_MAX_TED_COST on the serial engine (internal knob,
-        // no config key by the plan's [OWNER] direction).
+        // Clusterer::DEFAULT_MAX_TED_COST on BOTH scoring engines: the serial
+        // scorer since engine-S10, and the CLI's actual scorer — the
+        // PairScoreWorker driving both the fork pool and the in-process
+        // twin — since once-S39 (php-dup-finder-once-063: the cap used to
+        // live only where the CLI never reaches). Internal knob, no config
+        // key by the plan's [OWNER] direction.
         public readonly int $maxTedSize = 800,
         // Items 1.2 + 0.6: oversized-block posture (config-file key
         // `window_oversized`, JSON bool; deliberately NO CLI flag — same

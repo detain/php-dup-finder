@@ -52,6 +52,19 @@ use Phpdup\Util\CanonicalNodePool;
  *       the charged cost in the message — before paying for the pair
  *       that would cross it, while every corpus below the budget scores
  *       pair-for-pair identically to the unguarded loop.
+ *   (g) once-S39 (once-063): the aggregate budget reaches the FORK TWIN.
+ *       PairScoreWorker::score() charges the same node-product units at
+ *       the same program point — per worker instance, like the once-S45
+ *       backoff budgets — and halts with the serial engine's message
+ *       BYTE-IDENTICALLY (Clusterer::aggregateBudgetHalt() is the shared
+ *       text authority, so the engines cannot drift their wording). The
+ *       CLI never reaches the serial scorer: both CLI legs (fork pool
+ *       and in-process twin) are PairScoreWorker, so the documented
+ *       aggregate cap now binds where the tool actually runs. Below
+ *       budget, scoring is pair-for-pair identical; un-TED lanes
+ *       (exact-hash collapses, size-gated rides) charge nothing; the
+ *       constructor default is the pinned constant and the legacy
+ *       omit-the-argument shape changes nothing (golden-hold arm).
  */
 final class TedSizeGateTest extends TestCase
 {
@@ -858,5 +871,260 @@ final class TedSizeGateTest extends TestCase
             'measured real corpora must sit far under the budget');
         $this->assertLessThan(intdiv(50_000_000_000, 100), Clusterer::DEFAULT_MAX_TED_COST,
             'the budget must trip long before a cap-size storm finishes even a tenth of its verdicts');
+    }
+
+    // ------------------------------------------------------------------
+    // (g) once-S39: the aggregate budget reaches the fork twin.
+    // ------------------------------------------------------------------
+
+    /**
+     * Fork-twin scorer with an explicit aggregate budget. Thresholds and
+     * the 5000 size cap mirror costClusterer()'s storm-family posture, so
+     * every candidate pair in a forced-bag family is TED-eligible and
+     * charges exactly what the serial replay counts.
+     */
+    private function costWorker(BlockIndex $index, int $maxTedCost, int $maxTedSize = 5000): PairScoreWorker
+    {
+        return new PairScoreWorker(
+            index: $index,
+            similarityThreshold: 0.8,
+            treeThreshold: 0.85,
+            optionalBlocksEnabled: false,
+            maxTedSize: $maxTedSize,
+            maxTedCost: $maxTedCost,
+        );
+    }
+
+    /**
+     * The candidate stream in engine order — the very list both legs
+     * score (serial's scorePairsSerially generates it internally; the CLI
+     * hands it to the worker). Repetition is deterministic, so the two
+     * ledgers charge the same prefix in the same order.
+     *
+     * @return list<array{0:string,1:string}>
+     */
+    private function orderedPairs(BlockIndex $index): array
+    {
+        $probe = $this->costClusterer(Clusterer::UNLIMITED_TED_COST);
+        return iterator_to_array($probe->generateCandidatePairs($index), false);
+    }
+
+    private function haltMessage(callable $run): string
+    {
+        try {
+            $run();
+        } catch (\RuntimeException $e) {
+            return $e->getMessage();
+        }
+        $this->fail('expected an aggregate-budget halt');
+    }
+
+    public function testForkTwinHaltsWithTheSerialEngineByteIdentically(): void
+    {
+        // The parity pin (acceptance 1): the same corpus, the same budget
+        // one unit short of the charged total, the same breaching pair —
+        // and ONE message authority. Serial and fork-twin texts must be
+        // byte-equal, not merely same-shaped.
+        $index = $this->indexOf(...$this->stormFamily(4));
+        $cum   = $this->chargedCumulative($index);
+        $pairs = $this->orderedPairs($index);
+        $this->assertCount(6, $pairs, 'builder sanity: C(4,2) candidates');
+
+        $serial = $this->haltMessage(
+            fn() => $this->costClusterer($cum[5] - 1)->cluster($index, null)
+        );
+        $fork = $this->haltMessage(
+            fn() => $this->costWorker($index, $cum[5] - 1)->score($pairs)
+        );
+
+        $this->assertSame($serial, $fork,
+            'the fork twin halts on the same pair with the serial engine\'s message, byte-identical');
+        $this->assertStringContainsString('aggregate safety budget', $fork);
+        $this->assertStringContainsString('node-pairs', $fork);
+        $this->assertStringContainsString('5 verdicts', $fork);
+        $this->assertStringContainsString(number_format($cum[4]), $fork,
+            'the charged total when the fork leg halted matches the serial replay');
+        $this->assertStringContainsString('maxTedCost', $fork, 'the way forward must be named');
+    }
+
+    public function testForkTwinLedgerAccumulatesAcrossChunkedScoreCalls(): void
+    {
+        // The resident-window loop hands ONE worker instance many score()
+        // calls; the budget is per instance, not per call — otherwise the
+        // CLI's serial fallback (and each fork child's chunk sequence)
+        // would silently multiply the budget by the chunk count.
+        $index = $this->indexOf(...$this->stormFamily(4));
+        $cum   = $this->chargedCumulative($index);
+        $pairs = $this->orderedPairs($index);
+        $budget = $cum[2]; // first three charges fit exactly; the fourth breaches
+
+        $flatMsg = $this->haltMessage(
+            fn() => $this->costWorker($index, $budget)->score($pairs)
+        );
+
+        $chunked = $this->costWorker($index, $budget);
+        $chunked->score(array_slice($pairs, 0, 2));
+        $this->assertSame([$cum[1], 2], $chunked->aggregateTedLedger(),
+            'two chunks paid: the ledger counts across score() calls');
+        $chunkedMsg = $this->haltMessage(
+            fn() => $chunked->score(array_slice($pairs, 2, 2))
+        );
+
+        $this->assertSame($flatMsg, $chunkedMsg,
+            'splitting the stream across score() calls must not shift the halt point');
+        $this->assertStringContainsString('3 verdicts', $chunkedMsg);
+    }
+
+    public function testForkTwinCompletesPairForPairIdenticallyBelowTheBudget(): void
+    {
+        // Fail-fast guard, NOT a filter (acceptance 2's fork-side leg):
+        // a budget equal to the corpus's full charge keeps the edge list
+        // byte-identical to the unguarded twin, and the ledger closes at
+        // exactly the replayed total.
+        $index = $this->indexOf(...$this->stormFamily(4));
+        $cum   = $this->chargedCumulative($index);
+        $pairs = $this->orderedPairs($index);
+
+        $off    = $this->costWorker($index, Clusterer::UNLIMITED_TED_COST);
+        $armed  = $this->costWorker($index, $cum[5]);
+        $edges  = $armed->score($pairs);
+        $this->assertSame($off->score($pairs), $edges,
+            'budget-equal-to-corpus scores pair-for-pair identical to unguarded');
+        $this->assertSame([$cum[5], 6], $armed->aggregateTedLedger(),
+            'the fork ledger closes at the replayed charge and verdict count');
+        $this->assertNotEmpty($edges, 'builder sanity: the family produces edges');
+    }
+
+    public function testForkTwinDefaultBudgetIsThePinnedConstantAndLegacyShapesAreUntouched(): void
+    {
+        // The golden-hold arm: a worker built without the parameter (every
+        // pre-once-S39 call site, incl. the out-of-lock Parallel/ suites)
+        // gets the pinned default and behaves EXACTLY as before on every
+        // corpus that completes today.
+        $param = (new \ReflectionParameter([PairScoreWorker::class, '__construct'], 'maxTedCost'));
+        $this->assertSame(Clusterer::DEFAULT_MAX_TED_COST, $param->getDefaultValue(),
+            'the fork default IS the shared constant — one source of truth, both engines');
+
+        $index = $this->indexOf(...$this->stormFamily(4));
+        $cum   = $this->chargedCumulative($index);
+        $pairs = $this->orderedPairs($index);
+
+        $legacy = $this->worker($index, 5000); // pre-once-S39 factory, no budget arg
+        $this->assertSame($this->costWorker($index, Clusterer::DEFAULT_MAX_TED_COST)->score($pairs),
+            $legacy->score($pairs));
+        $this->assertSame([$cum[5], 6], $legacy->aggregateTedLedger(),
+            'the default charges the same units — invisibly until a corpus would outrun them');
+    }
+
+    public function testForkTwinUntedLanesChargeNothingAgainstAStarvedBudget(): void
+    {
+        // Fork twin of testUntedLanesChargeNothingAgainstAStarvedBudget:
+        // under a budget of ONE node-pair, a corpus whose every pair
+        // leaves the APTED lane before the call completes untouched —
+        // and the fakes' canonicals stay UNINITIALIZED, so any lane that
+        // DID reach TED would fatal. Silence IS the no-charge proof.
+        $bag   = ['shared_gram' => 3, 'other_gram' => 2];
+        $bigA  = $this->fakeBlock('BIG-A', 200, $bag);
+        $bigB  = $this->fakeBlock('BIG-B', 240, $bag);
+        $twinA = $this->fakeBlock('EX-A', 300, ['sole_gram' => 1]);
+        $twinB = $this->fakeBlock('EX-B', 300, ['sole_gram' => 1]);
+        $twinB->structuralHash = $twinA->structuralHash; // exact-hash pair
+        $strX  = $this->fakeBlock('STR-X', 300, ['gram_one' => 1]);
+        $strY  = $this->fakeBlock('STR-Y', 300, ['gram_two' => 1]);
+
+        $index = $this->indexOf($bigA, $bigB, $twinA, $twinB, $strX, $strY);
+        $pairs = $this->orderedPairs($index);
+
+        $worker = $this->costWorker($index, 1, 50); // budget 1 node-pair, size cap 50
+        $edges  = $worker->score($pairs);
+
+        $this->assertSame([0, 0], $worker->aggregateTedLedger(),
+            'no over-cap, exact-hash, or dead-stranger pair may charge the budget');
+        $tiers = array_map(static fn(array $e): string => $e[3], $edges);
+        $this->assertContains(PairScoreWorker::TIER_JACCARD_UNVERIFIED, $tiers,
+            'the gated pairs still ride jaccard-unverified — the cap does not blind the lane');
+        $this->assertNotContains(PairScoreWorker::TIER_JACCARD, $tiers,
+            'no pair reached (and charged) an APTED verdict under the starved budget');
+    }
+
+    public function testForkTwinExactHashCollapseStaysOffTheLedger(): void
+    {
+        // The ledger counts PAID verdicts, not candidates: a 4-member
+        // stream with one exact-hash collapse charges 5 verdicts, and the
+        // halt prefix is computed over the PAID stream only (order-free
+        // replay of the same skip rule the scorer applies).
+        $family = $this->stormFamily(3);
+        $dup    = clone $family[0];
+        $dup->id = 'DUP';
+        $index  = $this->indexOf($family[0], $family[1], $family[2], $dup);
+        $pairs  = $this->orderedPairs($index);
+        $this->assertCount(6, $pairs, 'builder sanity: 4 members = 6 candidates');
+
+        $paid = [];
+        foreach ($pairs as [$aId, $bId]) {
+            $a = $index->get($aId);
+            $b = $index->get($bId);
+            $this->assertNotNull($a);
+            $this->assertNotNull($b);
+            if ($a->structuralHash === $b->structuralHash) {
+                continue; // the exact-hash lane — never charged, serial or fork
+            }
+            $paid[] = $a->size * $b->size;
+        }
+        $this->assertCount(5, $paid, 'one exact-hash collapse leaves five paid verdicts');
+
+        $worker = $this->costWorker($index, Clusterer::UNLIMITED_TED_COST);
+        $worker->score($pairs);
+        $this->assertSame([array_sum($paid), 5], $worker->aggregateTedLedger());
+
+        // Starve the LAST charge only: the halt must count four judged
+        // verdicts and name the fifth pair's exact product.
+        $budget = array_sum(array_slice($paid, 0, 4));
+        $message = $this->haltMessage(
+            fn() => $this->costWorker($index, $budget)->score($pairs)
+        );
+        $this->assertStringContainsString('4 verdicts', $message);
+        $this->assertStringContainsString(number_format($budget), $message);
+        $this->assertStringContainsString(number_format($paid[4]), $message,
+            'the breaching charge is the FIFTH PAID verdict — collapses do not shift it');
+    }
+
+    public function testForkTwinSizeGateKeepsOverCapPairsOffTheLedger(): void
+    {
+        // Differential arm for the size gate: with the cap at SF1's node
+        // count, every pair involving the biggest member rides
+        // jaccard-unverified — uncharged. A budget one unit below a
+        // single cap-eligible product must halt on the FIRST paid
+        // verdict, cheaply, and the message may never name SF2.
+        $family = $this->stormFamily(3);
+        $dup    = clone $family[0];
+        $dup->id = 'DUP';
+        $index  = $this->indexOf($family[0], $family[1], $family[2], $dup);
+        $pairs  = $this->orderedPairs($index);
+
+        $cap = $family[1]->size;
+        $worker = $this->costWorker($index, Clusterer::UNLIMITED_TED_COST, $cap);
+        $worker->score($pairs);
+        $this->assertSame([2 * $family[0]->size * $family[1]->size, 2], $worker->aggregateTedLedger(),
+            'only the two SF0-sized × SF1 pairs charge; SF2 rides unverified twice, and the exact collapse never charges');
+
+        $message = $this->haltMessage(
+            fn() => $this->costWorker($index, $family[0]->size * $family[1]->size - 1, $cap)->score($pairs)
+        );
+        $this->assertStringContainsString('0 verdicts', $message);
+        $this->assertStringContainsString(number_format($family[0]->size * $family[1]->size), $message);
+        $this->assertStringNotContainsString('SF2', $message,
+            'a size-gated pair must never become the breaching verdict');
+    }
+
+    /** @dataProvider invalidBudgets */
+    public function testForkTwinRejectsNonPositiveBudgetAtConstruction(int $budget): void
+    {
+        // Mirror of the serial engine's construction guard (item (e)
+        // family): a zero/negative budget would refuse EVERY pair, so it
+        // is rejected at the door with the sentinel named — same voice.
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('>= 1');
+        $this->costWorker($this->indexOf(...$this->stormFamily(2)), $budget);
     }
 }
