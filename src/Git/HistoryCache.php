@@ -9,9 +9,18 @@ use Phpdup\Util\Json;
 /**
  * Item 4.2 — on-disk sidecar cache for blame/log answers.
  *
- * The doc prescribes a cache keyed by repo@sha + file under cache_dir:
- * a blame answer for (HEAD sha, path) is immutable history, so entries
- * never expire — they simply stop being found when HEAD moves. Layout:
+ * The doc prescribes a cache keyed by repo@sha + file under cache_dir.
+ * The original reading — "a blame answer for (HEAD sha, path) is
+ * immutable history" — was FALSE (roster-005): a `git blame` with no rev
+ * reads the WORKING TREE, so an edited-but-uncommitted file changes its
+ * blame answer under a stable HEAD. roster-S35 keeps the (HEAD, path)
+ * key as the bucket and binds each entry to the bytes that produced it:
+ * the payload carries the sha1 of the file content at capture, and
+ * {@see loadBlame()} verifies it against the caller's live hash the same
+ * way it already verifies `head` and `rel` — a stale, legacy (no
+ * `content` field) or content-drifted entry is an ordinary miss, never a
+ * wrong answer. Entries still never expire on HEAD moves; they simply
+ * stop verifying. Layout:
  *
  *   <cache_dir>/history/blame/<head8>-<sha256(abs path)>.json
  *   <cache_dir>/history/log/<head8>-<since day>.json
@@ -73,9 +82,17 @@ final class HistoryCache
     }
 
     /**
-     * @return BlameIndex|null a hit, or null on miss/corruption
+     * @param string $contentSha1 sha1 of the file's CURRENT working-tree
+     *                            bytes — the roster-S35 verification leg:
+     *                            blame reads the tree, so an entry only
+     *                            answers for the content that was blamed.
+     *                            Legacy pre-S35 entries carry no
+     *                            `content` field and fail closed here:
+     *                            a clean recompute, never a stale hit.
+     *
+     * @return BlameIndex|null a hit, or null on miss/corruption/content drift
      */
-    public function loadBlame(string $key, string $headSha, string $relPath): ?BlameIndex
+    public function loadBlame(string $key, string $headSha, string $relPath, string $contentSha1): ?BlameIndex
     {
         $decoded = $this->readJson($this->dir . '/blame/' . $key . '.json');
         if ($decoded === null) {
@@ -85,6 +102,7 @@ final class HistoryCache
             ($decoded['v'] ?? null) !== self::VERSION
             || ($decoded['head'] ?? null) !== $headSha
             || ($decoded['rel'] ?? null) !== $relPath
+            || ($decoded['content'] ?? null) !== $contentSha1
             || !isset($decoded['lines']) || !is_array($decoded['lines'])
             || !isset($decoded['commits']) || !is_array($decoded['commits'])
             || !isset($decoded['previous']) || !is_array($decoded['previous'])
@@ -123,16 +141,20 @@ final class HistoryCache
     }
 
     /**
+     * @param string $contentSha1 sha1 of the file's working-tree bytes at
+     *                            capture (roster-S35) — the answer is only
+     *                            ever valid for exactly those bytes.
      * @param array<int, string|null> $lineSha
      * @param array<string, array{author: string, time: int, msg: string}> $commits
      * @param list<string> $previous
      */
-    public function storeBlame(string $key, string $headSha, string $relPath, array $lineSha, array $commits, array $previous): void
+    public function storeBlame(string $key, string $headSha, string $relPath, string $contentSha1, array $lineSha, array $commits, array $previous): void
     {
         $this->writeJson($this->dir . '/blame/' . $key . '.json', [
             'v'        => self::VERSION,
             'head'     => $headSha,
             'rel'      => $relPath,
+            'content'  => $contentSha1,
             'lines'    => $lineSha,
             'commits'  => $commits,
             'previous' => $previous,

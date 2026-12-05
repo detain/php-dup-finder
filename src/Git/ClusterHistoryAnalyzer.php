@@ -21,7 +21,8 @@ use Phpdup\Util\ControlText;
  *
  * Per candidate cluster (>= 2 distinct member files) it answers the
  * doc's four questions:
- *  1. last-changed date per member        (one `blame --porcelain` per file, cached)
+ *  1. last-changed date per member        (one `blame --porcelain` per file, cached
+ *                                          against the blamed bytes — roster-S35)
  *  2. members changed ALONE in the window (blame commits cross-checked against
  *     ONE `git log -M --name-only --since` per repo, the doc's design)
  *  3. whether a lone commit message matches the whole words fix/fixes/fixed,
@@ -569,7 +570,17 @@ final class ClusterHistoryAnalyzer
         return $resolved;
     }
 
-    /** Parsed blame for one absolute file, cache-backed; null = unreadable. */
+    /**
+     * Parsed blame for one absolute file, cache-backed; null = unreadable.
+     *
+     * roster-S35 (fixes roster-005): `git blame` with no rev reads the
+     * WORKING TREE, so the answer belongs to (HEAD, path, content) — the
+     * disk entry is bound to the sha1 of the bytes blamed and loadBlame
+     * refuses anything else. When the bytes cannot be hashed (a read
+     * failure this method must not launder into a cacheable verdict) the
+     * cache is bypassed in BOTH directions: git answers fresh and nothing
+     * unverifiable is ever stored.
+     */
     private function blameFor(string $absFile): ?BlameIndex
     {
         if (array_key_exists($absFile, $this->blameByFile)) {
@@ -589,8 +600,9 @@ final class ClusterHistoryAnalyzer
                 $this->blameByFile[$absFile]  = null;
                 return null;
             }
-            $key    = $this->cache->blameKey($repo['head'], $absFile);
-            $cached = $this->cache->loadBlame($key, $repo['head'], $rel);
+            $key     = $this->cache->blameKey($repo['head'], $absFile);
+            $content = self::worktreeHash($absFile);
+            $cached  = $content === null ? null : $this->cache->loadBlame($key, $repo['head'], $rel, $content);
             if ($cached !== null) {
                 $result = $cached;
             } else {
@@ -601,7 +613,9 @@ final class ClusterHistoryAnalyzer
                     $parsed = BlameIndex::parse($stdout);
                     if ($parsed !== null) {
                         $result = $parsed;
-                        $this->cache->storeBlame($key, $repo['head'], $rel, $parsed->lineSha, $parsed->commits, $parsed->previousPaths);
+                        if ($content !== null) {
+                            $this->cache->storeBlame($key, $repo['head'], $rel, $content, $parsed->lineSha, $parsed->commits, $parsed->previousPaths);
+                        }
                     } else {
                         $this->issueBuckets[$absFile] = 'history_unparseable';
                     }
@@ -614,6 +628,24 @@ final class ClusterHistoryAnalyzer
         }
         $this->blameByFile[$absFile] = $result;
         return $result;
+    }
+
+    /**
+     * sha1 of the file's current working-tree bytes, diagnostic contained
+     * — the IndexStore::readSourceHash posture (once-S92): a bare
+     * sha1_file() E_WARNING under a displaying SAPI is a corrupt
+     * machine-parsed document on our stdout streams. null names no
+     * bytes, so no cache entry may bind to them (roster-S35).
+     */
+    private static function worktreeHash(string $absFile): ?string
+    {
+        set_error_handler(static fn (): bool => true);
+        try {
+            $hash = sha1_file($absFile);
+        } finally {
+            restore_error_handler();
+        }
+        return is_string($hash) ? $hash : null;
     }
 
     /**

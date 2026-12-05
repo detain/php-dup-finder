@@ -119,6 +119,7 @@ final class CacheModeFailureTest extends TestCase
                     $store->blameKey('s89headdeadbeef', $dir . '/src/M.php'),
                     's89headdeadbeef',
                     'src/M.php',
+                    sha1(''),
                     [1 => $sha],
                     [$sha => ['author' => 'A', 'time' => 3, 'msg' => 'm']],
                     [],

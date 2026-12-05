@@ -265,6 +265,135 @@ final class GitHistoryCorrelationE2ETest extends TestCase
         );
     }
 
+    /**
+     * roster-S35 (fixes roster-005) — the stale-worktree verdict, both
+     * directions, at a HEAD that never moves. `git blame` without a rev
+     * reads the working tree, so the pre-fix blame cache (keyed and
+     * verified only on (HEAD, path)) kept answering yesterday's tree:
+     * an edited line's committed verdict survived the edit, and the same
+     * entry's uncommitted nulls survived a revert. Entries now bind the
+     * sha1 of the blamed bytes (HistoryCache content leg), so a warm run
+     * can only ever be as fresh as a cold one.
+     */
+    public function testWorktreeEditUnderStableHeadDiesWithTheStaleBlameEntry(): void
+    {
+        $cold = $this->cli(['analyze', $this->repo, '--json', $this->tmp . '/s35-r1.json'], cfgExtra: ['history' => true], cacheTag: 's35edit');
+        self::assertSame(0, $cold['exit']);
+        $headBefore = $this->gitIn($this->repo, ['rev-parse', 'HEAD']);
+
+        $before = $this->rowsByFiles($this->reportOf($this->tmp . '/s35-r1.json')['summary']['cluster_history']['rows']);
+        self::assertSame('recent_lone_fix', $before['a.php+b.php']['verdict'], 'fixture premise: the 60-day lone fix is the warm verdict');
+
+        // Edit the file WITHOUT moving HEAD: the fix line becomes
+        // 'Not Committed Yet' blame — a verdict-bearing line going null.
+        $bPath = $this->repo . '/b.php';
+        $edited = str_replace('$total > 150', '$total > 160', (string) file_get_contents($bPath));
+        self::assertNotSame((string) file_get_contents($bPath), $edited);
+        file_put_contents($bPath, $edited);
+        self::assertSame($headBefore, $this->gitIn($this->repo, ['rev-parse', 'HEAD']), 'the whole bug class lives under a stable HEAD');
+
+        // Direction one: the warm answer must match the cold ground
+        // truth of the EDITED tree — the false committed recent_lone_fix
+        // from the pre-edit blame is dead.
+        $warm = $this->cli(['analyze', $this->repo, '--json', $this->tmp . '/s35-r2.json'], cfgExtra: ['history' => true], cacheTag: 's35edit');
+        self::assertSame(0, $warm['exit']);
+        $coldEdited = $this->cli(['analyze', $this->repo, '--json', $this->tmp . '/s35-r2c.json'], cfgExtra: ['history' => true], cacheTag: 's35editcold');
+        self::assertSame(0, $coldEdited['exit']);
+
+        $r2Block  = $this->reportOf($this->tmp . '/s35-r2.json')['summary']['cluster_history'];
+        $r2cBlock = $this->reportOf($this->tmp . '/s35-r2c.json')['summary']['cluster_history'];
+        self::assertSame($r2cBlock, $r2Block, 'the warm cache may never lag the cold git answer of the same tree');
+
+        $after = $this->rowsByFiles($r2Block['rows']);
+        self::assertSame('in_sync', $after['a.php+b.php']['verdict'], 'the edited line is uncommitted blame — no lone fix may be reported from it');
+        $byFile = [];
+        foreach ($after['a.php+b.php']['members'] as $m) {
+            $byFile[$m['file']] = $m;
+        }
+        self::assertNull($byFile['b.php']['lone'], 'the false recent_lone_fix verdict for uncommitted content is impossible');
+
+        // Direction two: revert (checkout touches only the worktree) and
+        // the same warm cache — which now holds the EDIT-TIME entries,
+        // including the null verdict-line — must answer with the REAL
+        // committed verdict again, never the cached nulls.
+        $this->git(['checkout', '--', 'b.php']);
+        $reverted = $this->cli(['analyze', $this->repo, '--json', $this->tmp . '/s35-r3.json'], cfgExtra: ['history' => true], cacheTag: 's35edit');
+        self::assertSame(0, $reverted['exit']);
+
+        $r3 = $this->rowsByFiles($this->reportOf($this->tmp . '/s35-r3.json')['summary']['cluster_history']['rows']);
+        self::assertSame('recent_lone_fix', $r3['a.php+b.php']['verdict'], 'after the revert the real verdict returns — the null line was cached against the blamed bytes only');
+        $byFile = [];
+        foreach ($r3['a.php+b.php']['members'] as $m) {
+            $byFile[$m['file']] = $m;
+        }
+        self::assertIsArray($byFile['b.php']['lone'] ?? null);
+        self::assertSame($this->day(60), $byFile['b.php']['lone']['date']);
+        self::assertSame('Fix off-by-one in total threshold', $byFile['b.php']['lone']['subject']);
+        self::assertSame($before['a.php+b.php'], $r3['a.php+b.php'], 'full-circle: the reverted tree answers exactly as the untouched one did');
+    }
+
+    /**
+     * roster-S35 — the uncommitted_member leg of the same law, in its own
+     * mini repository (the shared fixture's five-cluster census stays
+     * untouched). A whitespace-only reindent keeps the pair a clone but
+     * makes EVERY blame line uncommitted: the cold answer is honestly
+     * unmeasurable, and after a revert that state must not stay cached.
+     */
+    public function testUncommittedMemberAnswerIsNotCachedAcrossRevert(): void
+    {
+        $pair = $this->tmp . '/s35pair';
+        mkdir($pair, 0o775, true);
+        $this->gitIn($pair, ['-c', 'init.defaultBranch=main', 'init', '-q']);
+        $this->gitIn($pair, ['config', 'user.name', 'H']);
+        $this->gitIn($pair, ['config', 'user.email', 'h@t']);
+        $this->gitIn($pair, ['config', 'commit.gpgsign', 'false']);
+
+        $body = $this->arithBody();
+        file_put_contents($pair . '/x.php', $body);
+        file_put_contents($pair . '/y.php', $body);
+        $this->gitIn($pair, ['add', '-A'], daysAgo: 3);
+        $this->gitIn($pair, ['commit', '-q', '-m', 'Import helper twins'], daysAgo: 3);
+
+        // Whitespace-only rewrite of every line: AST (and the clone pair)
+        // survive, blame sees each line as changed — all-null verdicts.
+        $yPath = $pair . '/y.php';
+        $reindented = preg_replace('/^/m', ' ', $body) ?? $body;
+        self::assertNotSame($body, $reindented);
+        file_put_contents($yPath, $reindented);
+
+        $runA = $this->cli(['analyze', $pair, '--json', $this->tmp . '/s35-pair-a.json'], cfgExtra: ['history' => true], cacheTag: 's35uncomm');
+        self::assertSame(0, $runA['exit'], $runA['combined']);
+        $blockA = $this->reportOf($this->tmp . '/s35-pair-a.json')['summary']['cluster_history'];
+        self::assertSame(1, $blockA['clusters'], 'the reindented twin still pairs (parser ignores the whitespace)');
+        $rowA = $this->rowsByFiles($blockA['rows'])['x.php+y.php'] ?? null;
+        self::assertIsArray($rowA);
+        self::assertSame('unmeasurable', $rowA['verdict']);
+        self::assertSame('uncommitted_member', $rowA['reason'], 'premise: the all-uncommitted member is what the cold tree honestly answers');
+
+        // Revert the worktree edit; the SAME warm cache must NOT keep
+        // answering unmeasurable from the all-null entry it just stored.
+        file_put_contents($yPath, $body);
+        $runB = $this->cli(['analyze', $pair, '--json', $this->tmp . '/s35-pair-b.json'], cfgExtra: ['history' => true], cacheTag: 's35uncomm');
+        self::assertSame(0, $runB['exit']);
+        $blockB = $this->reportOf($this->tmp . '/s35-pair-b.json')['summary']['cluster_history'];
+        $rowB = $this->rowsByFiles($blockB['rows'])['x.php+y.php'] ?? null;
+        self::assertIsArray($rowB);
+        self::assertSame('in_sync', $rowB['verdict'], 'after the revert the real verdict returns — permanently-cached uncommitted_member is impossible');
+        foreach ($rowB['members'] as $m) {
+            self::assertSame($this->day(3), $m['last_date']);
+        }
+        self::assertSame(1, $rowB['co_change'][0]['times'] ?? -1);
+
+        // And the warm answer equals a cold one (fresh cache dir).
+        $runC = $this->cli(['analyze', $pair, '--json', $this->tmp . '/s35-pair-c.json'], cfgExtra: ['history' => true], cacheTag: 's35uncommcold');
+        self::assertSame(0, $runC['exit']);
+        self::assertSame(
+            $this->reportOf($this->tmp . '/s35-pair-c.json')['summary']['cluster_history'],
+            $blockB,
+            'warm equals cold on the reverted tree',
+        );
+    }
+
     // ------------------------------------------------------------------ fixture
 
     private function buildFixture(): void

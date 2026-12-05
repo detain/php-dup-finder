@@ -47,9 +47,13 @@ final class HistoryCacheRoundtripTest extends TestCase
         $sha   = str_repeat('be', 20);
         $key   = $cache->blameKey($head, '/proj/src/A.php');
 
-        $cache->storeBlame($key, $head, 'src/A.php', [1 => $sha, 2 => null], [$sha => ['author' => 'A', 'time' => 5, 'msg' => 'm']], ['src/Old.php']);
+        // roster-S35: the blame answer belongs to the blamed bytes — the
+        // round trip carries the content hash through store and load.
+        $content = sha1('<?php // A.php as blamed' . "\n");
 
-        $hit = $cache->loadBlame($key, $head, 'src/A.php');
+        $cache->storeBlame($key, $head, 'src/A.php', $content, [1 => $sha, 2 => null], [$sha => ['author' => 'A', 'time' => 5, 'msg' => 'm']], ['src/Old.php']);
+
+        $hit = $cache->loadBlame($key, $head, 'src/A.php', $content);
         self::assertNotNull($hit);
         self::assertSame([1 => $sha, 2 => null], $hit->lineSha);
         self::assertSame(5, $hit->commit($sha)['time'] ?? null);
@@ -61,20 +65,24 @@ final class HistoryCacheRoundtripTest extends TestCase
         $cache = new HistoryCache($this->cacheBase);
         $head  = str_repeat('c3', 20);
         $key   = $cache->blameKey($head, '/p/B.php');
-        $cache->storeBlame($key, $head, 'B.php', [1 => $head], [$head => ['author' => 'B', 'time' => 1, 'msg' => 'm']], []);
+        // The drift arms stay single-cause: every load passes the same
+        // content hash it stored with, so only head/rel/shape ever differ
+        // (the content leg's own door is HistoryCacheContentBindingTest).
+        $content = sha1('<?php // B.php as blamed' . "\n");
+        $cache->storeBlame($key, $head, 'B.php', $content, [1 => $head], [$head => ['author' => 'B', 'time' => 1, 'msg' => 'm']], []);
 
-        self::assertNotNull($cache->loadBlame($key, $head, 'B.php'));
-        self::assertNull($cache->loadBlame($key, str_repeat('d4', 20), 'B.php'), 'a moved HEAD invalidates the entry');
-        self::assertNull($cache->loadBlame($key, $head, 'renamed/B.php'), 'a renamed path invalidates the entry');
+        self::assertNotNull($cache->loadBlame($key, $head, 'B.php', $content));
+        self::assertNull($cache->loadBlame($key, str_repeat('d4', 20), 'B.php', $content), 'a moved HEAD invalidates the entry');
+        self::assertNull($cache->loadBlame($key, $head, 'renamed/B.php', $content), 'a renamed path invalidates the entry');
 
         // Rot the stored shape: a foreign v2 payload must miss, not crash.
         $path = $this->cacheBase . '/history/blame/' . $key . '.json';
         $raw  = (string) file_get_contents($path);
         file_put_contents($path, str_replace('"v":1', '"v":2', $raw));
-        self::assertNull($cache->loadBlame($key, $head, 'B.php'), 'version rot degrades to a miss');
+        self::assertNull($cache->loadBlame($key, $head, 'B.php', $content), 'version rot degrades to a miss');
 
         file_put_contents($path, '{ not json');
-        self::assertNull($cache->loadBlame($key, $head, 'B.php'), 'a corrupt file degrades to a miss');
+        self::assertNull($cache->loadBlame($key, $head, 'B.php', $content), 'a corrupt file degrades to a miss');
     }
 
     public function testLogRoundTripAndMisses(): void
@@ -95,8 +103,8 @@ final class HistoryCacheRoundtripTest extends TestCase
     {
         $cache = new HistoryCache('');
         self::assertTrue($cache->disabled());
-        $cache->storeBlame('k', str_repeat('0a', 20), 'x.php', [], [], []);
-        self::assertNull($cache->loadBlame('k', str_repeat('0a', 20), 'x.php'));
+        $cache->storeBlame('k', str_repeat('0a', 20), 'x.php', sha1(''), [], [], []);
+        self::assertNull($cache->loadBlame('k', str_repeat('0a', 20), 'x.php', sha1('')));
     }
 
     public function testBlameHitRebuildsUsableIndex(): void
@@ -105,9 +113,9 @@ final class HistoryCacheRoundtripTest extends TestCase
         $head  = str_repeat('a1', 20);
         $sha   = str_repeat('9f', 20);
         $key   = $cache->blameKey($head, '/p/C.php');
-        $cache->storeBlame($key, $head, 'C.php', [3 => $sha], [$sha => ['author' => 'C', 'time' => 9, 'msg' => 'msg']], []);
+        $cache->storeBlame($key, $head, 'C.php', sha1('<?php // C.php' . "\n"), [3 => $sha], [$sha => ['author' => 'C', 'time' => 9, 'msg' => 'msg']], []);
 
-        $hit = $cache->loadBlame($key, $head, 'C.php');
+        $hit = $cache->loadBlame($key, $head, 'C.php', sha1('<?php // C.php' . "\n"));
         self::assertInstanceOf(BlameIndex::class, $hit);
         self::assertSame(['sha' => $sha, 'time' => 9, 'msg' => 'msg'], $hit->lastTouch(1, 10));
     }

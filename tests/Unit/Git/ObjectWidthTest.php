@@ -246,12 +246,12 @@ final class ObjectWidthTest extends TestCase
 
         $blameKey = $cache->blameKey(self::SHA64_A, $absPath);
         self::assertStringStartsWith('aaaaaaaa-', $blameKey, 'the 8-char head prefix is taken from the 64-hex head exactly as from a 40-hex one');
-        $cache->storeBlame($blameKey, self::SHA64_A, $relPath, [1 => self::SHA64_A], [self::SHA64_A => ['author' => 'Alice', 'time' => 1700000100, 'msg' => 'Seed']], []);
-        $hit = $cache->loadBlame($blameKey, self::SHA64_A, $relPath);
+        $cache->storeBlame($blameKey, self::SHA64_A, $relPath, sha1(''), [1 => self::SHA64_A], [self::SHA64_A => ['author' => 'Alice', 'time' => 1700000100, 'msg' => 'Seed']], []);
+        $hit = $cache->loadBlame($blameKey, self::SHA64_A, $relPath, sha1(''));
         self::assertNotNull($hit, 'a 64-hex head round-trips through the blame cache');
         self::assertSame([1 => self::SHA64_A], $hit->lineSha);
         self::assertNull(
-            $cache->loadBlame($blameKey, self::SHA1_A, $relPath),
+            $cache->loadBlame($blameKey, self::SHA1_A, $relPath, sha1('')),
             'head equality still refuses a cross-repo replay — the 64-hex head is not interchangeable with a 40-hex one',
         );
 

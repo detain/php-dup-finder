@@ -64,11 +64,17 @@ final class HistoryCacheModeTest extends TestCase
         }
     }
 
+    /**
+     * sha1 of '' — the content hash these fixtures bind their blame
+     * entries to (roster-S35 made it a required store/load leg).
+     */
+    private const BLAME_CONTENT = 'da39a3ee5e6b4b0d3255bfef95601890afd80709';
+
     /** @param array<int, string|null> $lineSha */
     private function storeBlameEntry(HistoryCache $cache, string $key, string $head, string $rel = 'src/M.php'): void
     {
         $sha = str_repeat('7b', 20);
-        $cache->storeBlame($key, $head, $rel, [1 => $sha], [$sha => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
+        $cache->storeBlame($key, $head, $rel, self::BLAME_CONTENT, [1 => $sha], [$sha => ['author' => 'A', 'time' => 3, 'msg' => 'm']], []);
     }
 
     public function testFreshHistoryTreeIsMintedPrivate(): void
@@ -119,7 +125,7 @@ final class HistoryCacheModeTest extends TestCase
             }
 
             // The chmod is mode-only: the entry is still valid bytes.
-            self::assertNotNull($cache->loadBlame($bKey, $head, 'src/M.php'));
+            self::assertNotNull($cache->loadBlame($bKey, $head, 'src/M.php', self::BLAME_CONTENT));
         });
     }
 
@@ -143,7 +149,7 @@ final class HistoryCacheModeTest extends TestCase
             glob($blame . '/*.tmp') ?: [],
             'a refused rename must leave no *.tmp litter (existing behavior, pinned)',
         );
-        self::assertNull($cache->loadBlame($key, $head, 'src/D.php'), 'the squatted entry stays a miss');
+        self::assertNull($cache->loadBlame($key, $head, 'src/D.php', self::BLAME_CONTENT), 'the squatted entry stays a miss');
     }
 
     public function testThrowBetweenWriteAndRenameLeavesNoLitter(): void
@@ -175,7 +181,7 @@ final class HistoryCacheModeTest extends TestCase
         // of the same key succeeds afterwards.
         $cache->postWriteProbe = null;
         $this->storeBlameEntry($cache, $key, $head, 'src/E.php');
-        self::assertNotNull($cache->loadBlame($key, $head, 'src/E.php'));
+        self::assertNotNull($cache->loadBlame($key, $head, 'src/E.php', self::BLAME_CONTENT));
     }
 
     public function testNextPublishClearsForeignTempLitter(): void
@@ -197,7 +203,7 @@ final class HistoryCacheModeTest extends TestCase
 
         self::assertFileDoesNotExist($litter, 'a later run must clear *.tmp litter for the key it republishes');
         self::assertSame([], glob($blame . '/*.tmp') ?: []);
-        self::assertNotNull($cache->loadBlame($key, $head, 'src/F.php'));
+        self::assertNotNull($cache->loadBlame($key, $head, 'src/F.php', self::BLAME_CONTENT));
     }
 
     public function testTempLitterIsNeverLoaded(): void
@@ -212,7 +218,7 @@ final class HistoryCacheModeTest extends TestCase
         mkdir($blame, 0o700, true);
 
         $forgery = [
-            'v' => 1, 'head' => $head, 'rel' => 'src/G.php',
+            'v' => 1, 'head' => $head, 'rel' => 'src/G.php', 'content' => self::BLAME_CONTENT,
             'lines' => [1 => $head], 'commits' => [$head => ['author' => 'x', 'time' => 1, 'msg' => 'y']],
             'previous' => [],
         ];
@@ -221,6 +227,6 @@ final class HistoryCacheModeTest extends TestCase
             json_encode($forgery, JSON_UNESCAPED_SLASHES) ?: '',
         );
 
-        self::assertNull($cache->loadBlame($key, $head, 'src/G.php'), 'a *.tmp is never a cache entry');
+        self::assertNull($cache->loadBlame($key, $head, 'src/G.php', self::BLAME_CONTENT), 'a *.tmp is never a cache entry');
     }
 }
