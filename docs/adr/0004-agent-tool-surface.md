@@ -133,3 +133,46 @@ Recorded here because the letter is silent:
 - Agent ergonomics gain the letter's promise: one admitted job is
   enough to answer clone/twin/census/re-implementation queries
   across its whole report — complete recall, no grep sampling.
+
+## Follow-ups
+
+- **2026-12 — HTTP transport consolidation roadmap**
+  (`php-dup-finder-once-143`; raiser family: the UP-09…UP-15 scout
+  notes' transport half + `LEG-09`). Six arms still re-implement
+  transport mechanics that `src/Util/Http.php` already owns with
+  deadline-honest semantics — the class was born from the pre-base
+  once-S89 ML-twins fold (`12d837b`, finding `once-112`) and carries
+  the once-115/once-189 total-deadline doctrine on its face:
+
+  1. **Server keep-alive parsing** — `ServeCommand`'s hand-rolled
+     HTTP/1.1 admission loop (`headerEnd`, `contentLengths`, the
+     first-byte-vs-read timeout pair) — UP-15's server side.
+  2. **Framed worker server** — `AnalysisWorker`'s Unix-socket
+     request-line loop over `Framing::readLineBounded` — UP-15.
+  3.–4. **Twin pipeline drivers** — `Application` and `AnalysisWorker`
+     each inline the Scanning→Preprocess→Cluster→Refactor drive,
+     already diverged on cache posture — `LEG-09` / `once-191 (f191)`.
+  5.–6. **Update transport twins** — `UpdateCommand::fetchJson` and
+     `UpdateCommand::downloadFile`/`pipeStream` — moved onto the
+     shared `Util/Http` deadline doors in the `once-110 (f110)` era
+     (once-S43, `cd47047`), yet still opening their own stream
+     contexts.
+
+  **Destination shape:** one in-app `Util/Http` home — client legs via
+  a GET arm + write-callback cap (UP-12's near-term leg), the server
+  mechanics (header admission, bounded read, framed loop) as its
+  server-side siblings (UP-15's donor note). Cap and pin policies
+  stay caller-injected and the SSRF doors stay app-side, exactly
+  today's split; the family-side hosts (sugar-core `Util/Http`, a
+  `sugar-http-server` library) remain UP-12(b)/UP-15 proposals, and
+  the security surfaces are explicitly not to be unified by
+  copy-paste. The consolidation pattern is already twice proven in
+  this program: the `f110` twins landed on `Util/Http` (once-S43,
+  `cd47047`) and the `f230` store-writer twins landed on
+  `src/Util/AtomicFileWriter` (once-S108, `2205222`).
+
+  **Roadmap only:** no code moves with this entry — the driver fold
+  rides `f191` and the server-leg consolidation rides future work.
+  Posture per UP-15: the shipped server stacks are correct and
+  self-contained, so nothing blocks; this row exists so the next
+  fork of these stacks lands on one home instead of nine.
