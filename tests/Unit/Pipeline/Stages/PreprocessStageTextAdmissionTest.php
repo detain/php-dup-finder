@@ -96,7 +96,7 @@ final class PreprocessStageTextAdmissionTest extends TestCase
         $state = $this->runTier([$over, $twinA, $twinB]);
 
         $this->assertSame(1, $state->skippedFiles, 'the oversize file lands in the no-blocks bucket');
-        $this->assertSame(2, $state->processedFiles, 'the healthy twin pair still analyses');
+        $this->assertSame(2, $state->processedFiles, 'the healthy twin pair still analyzes');
         $this->assertSame(0, $state->parseErrors);
         // Balance law (0.6 census, the tier joins it): every file in exactly
         // one bucket — 3 scanned == 0 reused + 2 processed + 1 skipped + 0 errors.
@@ -125,7 +125,7 @@ final class PreprocessStageTextAdmissionTest extends TestCase
         $state = $this->runTier([$at, $twin]);
 
         $this->assertSame([], $this->admissionNotes($state), 'size == cap is NOT oversize');
-        $this->assertSame(2, $state->processedFiles, 'the at-cap file analyses down to blocks');
+        $this->assertSame(2, $state->processedFiles, 'the at-cap file analyzes down to blocks');
         $this->assertSame(0, $state->skippedFiles);
         $this->assertNotEmpty($state->blocks);
     }
@@ -140,7 +140,7 @@ final class PreprocessStageTextAdmissionTest extends TestCase
         $state = $this->runTier([$big, $twin]);
 
         $this->assertSame([], $this->admissionNotes($state), 'the 4.6 MB case passes the gate');
-        $this->assertSame(2, $state->processedFiles, 'and analyses to token-tier blocks');
+        $this->assertSame(2, $state->processedFiles, 'and analyzes to token-tier blocks');
         $this->assertSame(0, $state->skippedFiles);
         $this->assertSame(0, $state->parseErrors);
         foreach ($state->blocks as $b) {

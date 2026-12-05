@@ -415,7 +415,7 @@ final class ReportStage implements CooperativeStageInterface
         // Coherence analysis: flag outlier members (low mean pairwise
         // similarity to the rest of their cluster). Reporters surface
         // these via Cluster::$outlierMemberIds.
-        $state->currentTask = 'analysing cluster coherence';
+        $state->currentTask = 'analyzing cluster coherence';
         if ($pump() >= $pumpDue) {
             $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
             yield Stage::Reporting;
@@ -425,7 +425,7 @@ final class ReportStage implements CooperativeStageInterface
 
         // Architectural analysis: emit Finding[] per cluster covering
         // SOLID violations, design-pattern matches, and anti-patterns.
-        $state->currentTask = 'analysing architecture';
+        $state->currentTask = 'analyzing architecture';
         // item 4.1 (r1 M-1): the drift analyzer consumes the config-carried
         // drift_flags vocabulary (root phpdup.json key or the --profile
         // tier). Empty vocab — every run without either, incl. Golden and
