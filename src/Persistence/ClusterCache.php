@@ -127,7 +127,18 @@ final class ClusterCache
     // shell-S18 deliberately does NOT re-bump this constant: the format
     // magic line already refuses every pre-S18 blob structurally, and a
     // second invalidation on top of the first is pure cache churn.
-    private const PARSER_VERSION = 'cluster-cache-v4';
+    // 'v5-framing-nul' (output-S30, 2026-12-04 — review r1 finding M1):
+    // the pair mint changed the SEMANTICS of a serialized field.
+    // Cluster::$pairs is a plain public array with no custom serialize
+    // hook, so a v4 blob written by a pre-mint build replays exact
+    // clusters carrying pairs = [] into a run whose schema-1.9 payload
+    // declares exact-hash rows TOTAL adjacency — the warm upgrade path
+    // (unchanged corpus, surviving cache dir) silently under-counted
+    // the highest-confidence class. Stale pair-less snapshots must never
+    // be served: wholesale self-invalidation once, exactly the v3/v4
+    // precedent. The era word folds the FingerprintIdMode::CACHE_IDENTITY
+    // roster per the α-law pinned by testStoreBumpsMustFoldTheRosterEra.
+    private const PARSER_VERSION = 'cluster-cache-v5-framing-nul';
 
     public function __construct(
         private readonly string $cacheDir,
@@ -393,8 +404,10 @@ final class ClusterCache
      * different root (symlinked parent, run from a sibling directory)
      * rewrites every token and lands on a honest cache MISS that
      * recomputes everything; it can never produce a stale HIT. Going
-     * root-independent would mean scan-root-relative member tokens, a
-     * v5 invalidation deliberately left unimplemented (see HANDOFF).
+     * root-independent would mean scan-root-relative member tokens — a
+     * further-epoch (v6+) invalidation deliberately left unimplemented
+     * (see HANDOFF); the v5 slot itself rode out on the output-S30
+     * pairs-semantics fold documented on PARSER_VERSION.
      *
      * @param list<\Phpdup\Extraction\Block> $blocks
      */

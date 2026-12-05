@@ -51,7 +51,7 @@ final class CacheLoadGateTest extends TestCase
     private const IDX_VERSION = 'parser-v6-namesentinel';
 
     /** Mirrors ClusterCache's private const. */
-    private const CC_VERSION = 'cluster-cache-v4';
+    private const CC_VERSION = 'cluster-cache-v5-framing-nul';
 
     /** output-S08 mintable id shape (the ClusterCacheTest LIVE_ID form). */
     private const LIVE_ID = 'F0123456789abcdef';

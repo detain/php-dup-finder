@@ -286,12 +286,15 @@ final class FingerprintIdModeConfigTest extends TestCase
     public function testStoreInventoryStillCarriesPreFoldStamps(): void
     {
         // Leg (iii) — the current-state inventory, non-vacuous partner
-        // of the law above: both stores provably still ride their
-        // pre-fold stamps, so the rider bump has NOT silently landed
-        // un-noticed. When once-S64 / shell-S39 arrive this flips RED
-        // immediately: re-pin this expectation deliberately, and let
-        // testStoreBumpsMustFoldTheRosterEra() hold the folded era
-        // honest through the landing (PRE_FOLD_STORE_TOKENS is the
+        // of the law above. The ClusterCache rider HAS landed: the
+        // output-S30 M1 pairs-semantics bump folded the era, so this arm
+        // now pins the FOLDED stamp 'cluster-cache-v5-framing-nul'
+        // (the deliberate re-pin this docblock always commanded at the
+        // landing); IndexStore provably still rides its pre-fold stamp,
+        // its rider pending. A further un-noticed move of either flips
+        // this RED immediately: re-pin this expectation deliberately,
+        // and let testStoreBumpsMustFoldTheRosterEra() hold the folded
+        // era honest through each landing (PRE_FOLD_STORE_TOKENS is the
         // frozen anchor — do not touch it here).
         $this->assertSame(
             'parser-v6-namesentinel',
@@ -300,9 +303,9 @@ final class FingerprintIdModeConfigTest extends TestCase
             . ' re-pin this inventory and keep the fold law green'
         );
         $this->assertSame(
-            'cluster-cache-v4',
+            'cluster-cache-v5-framing-nul',
             $this->storeToken(ClusterCache::class, 'PARSER_VERSION'),
-            'ClusterCache::PARSER_VERSION moved — the shell-S39 era-fold rider arrived;'
+            'ClusterCache::PARSER_VERSION moved again — the output-S30 v5 fold is gone;'
             . ' re-pin this inventory and keep the fold law green'
         );
     }

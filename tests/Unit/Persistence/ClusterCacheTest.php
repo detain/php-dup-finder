@@ -29,7 +29,7 @@ use Phpdup\Util\LineRange;
 final class ClusterCacheTest extends TestCase
 {
     /** Current on-wire parser_version stamp (mirrors ClusterCache's private const). */
-    private const LIVE_VERSION = 'cluster-cache-v4';
+    private const LIVE_VERSION = 'cluster-cache-v5-framing-nul';
 
     /**
      * output-S08: the load boundary now admits only ids a live writer can

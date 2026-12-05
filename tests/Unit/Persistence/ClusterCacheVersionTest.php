@@ -19,7 +19,10 @@ use Phpdup\Util\LineRange;
  * the tokens are now file|structuralHash only — v2 blobs must likewise
  * never be served. cluster-cache-v4 (phpver-fix): finding ids moved to
  * scan-root-relative member paths, so v3 blobs holding absolute-path-era
- * ids must never be served. These tests exercise the version GATE itself — a
+ * ids must never be served. cluster-cache-v5-framing-nul (output-S30,
+ * review r1 M1): the pair mint changed Cluster::$pairs payload semantics,
+ * so pre-mint v4 blobs replaying empty pairs under a total-adjacency 1.9
+ * report must never be served. These tests exercise the version GATE itself — a
  * stale payload that matches the current config key and corpus hash
  * byte-for-byte must still be refused, and the same payload stamped
  * with the live version must load. A version constant with no gate
@@ -144,16 +147,37 @@ final class ClusterCacheVersionTest extends TestCase
             'a v2 (id-baked corpus hash) snapshot must never be served, even with matching keys');
     }
 
+    public function testStaleV4PayloadIsRefusedByTheVersionGateAlone(): void
+    {
+        // output-S30 review r1 M1, pinned at the gate: an honest pre-mint
+        // writer's snapshot (its exact cluster carries pairs = [], the
+        // header otherwise byte-identical to what the live cache asks
+        // for) must MISS wholesale after the v5 fold — replaying it would
+        // serve pair-less clusters under a schema-1.9 report that
+        // declares exact-hash rows TOTAL adjacency. This is the
+        // self-invalidation the epoch bump buys; it is also what the
+        // blob looks like immediately before the bump (non-vacuity: this
+        // very forge loaded green while v4 was the live contract).
+        $blocks = [$this->block('a', 'h1'), $this->block('b', 'h2')];
+        $cluster = new Cluster('F0123456789abcdef', $blocks, 1.0, true);
+
+        $this->forgePayload('cluster-cache-v4', 'cfg-current', $blocks, [$cluster]);
+
+        $cache = new ClusterCache($this->tmp, 'cfg-current');
+        $this->assertNull($cache->load($blocks),
+            'a v4 (pre-mint, empty-pairs) snapshot must never be served, even with matching keys');
+    }
+
     public function testSamePayloadLoadsUnderCurrentVersion(): void
     {
         $blocks = [$this->block('a', 'h1'), $this->block('b', 'h2')];
         $cluster = new Cluster('F0123456789abcdef', $blocks, 0.90, false);
 
-        $this->forgePayload('cluster-cache-v4', 'cfg-current', $blocks, [$cluster]);
+        $this->forgePayload('cluster-cache-v5-framing-nul', 'cfg-current', $blocks, [$cluster]);
 
         $cache = new ClusterCache($this->tmp, 'cfg-current');
         $loaded = $cache->load($blocks);
-        $this->assertNotNull($loaded, 'the only difference is the version stamp — v4 is the live contract');
+        $this->assertNotNull($loaded, 'the only difference is the version stamp — v5-framing-nul is the live contract');
         $this->assertCount(1, $loaded);
         $this->assertSame('F0123456789abcdef', $loaded[0]->id);
     }
@@ -186,8 +210,8 @@ final class ClusterCacheVersionTest extends TestCase
         // readable without touching the framed payload at all.
         $prefix = (string) file_get_contents($this->tmp . '/clusters.idx', false, null, 0, 4096);
         $this->assertStringStartsWith("PHPDUP-CCACHE1\n", $prefix);
-        $this->assertStringContainsString("parser_version:cluster-cache-v4\n", $prefix,
-            'item 4.4 / phpver-fix re-pin: fresh snapshots must carry the v4 (id-free corpus) marker');
+        $this->assertStringContainsString("parser_version:cluster-cache-v5-framing-nul\n", $prefix,
+            'output-S30 re-pin: fresh snapshots must carry the v5-framing-nul (pairs-semantics epoch) marker');
     }
 
     public function testPreS18RawFormatBlobMissesWholesale(): void
@@ -196,12 +220,13 @@ final class ClusterCacheVersionTest extends TestCase
         $cluster = new Cluster('F0123456789abcdef', $blocks, 1.0, true);
 
         // The exact pre-S18 envelope: raw serialize() of meta+clusters,
-        // stamped v4, keys matching. The format magic refuses it before
-        // any of that is consulted — one-time invalidation, then heal.
+        // stamped with the LIVE version, keys matching. The format magic
+        // refuses it before any of that is consulted — one-time
+        // invalidation, then heal.
         file_put_contents(
             $this->tmp . '/clusters.idx',
             serialize([
-                'parser_version' => 'cluster-cache-v4',
+                'parser_version' => 'cluster-cache-v5-framing-nul',
                 'config_key'     => 'cfg-current',
                 'corpus_hash'    => $this->corpusHash($blocks),
                 'clusters'       => [$cluster],
