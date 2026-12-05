@@ -15,6 +15,7 @@ use Phpdup\Refactor\ApplyExtractor;
 use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\PlacementMiss;
 use Phpdup\Refactor\SignatureBuilder;
+use Phpdup\Reporting\WritesReportFile;
 use PhpParser\Node;
 use PhpParser\Node\Expr\Variable;
 
@@ -2195,6 +2196,156 @@ final class ApplyExtractorTest extends TestCase
             'the 0600 member keeps the mode it arrived with');
         $this->assertSame('0640', substr(sprintf('%o', (int) fileperms($fileB)), -4),
             'the 0640 member keeps the mode it arrived with');
+    }
+
+    // ---------------------------------------------------------------
+    // once-S32 (php-dup-finder-once-056): the write window places every
+    // local landing through the tmp+rename venue method (no path ever
+    // observable mid-write) and the backup-evidence refusal spells the
+    // resume/rollback path. Three arms: the venue package pinned at the
+    // source (the future-pin banked at once-S88-r1 — the apply legs were
+    // named there to be asserted when wired; this is that assertion), the
+    // rename signature pinned behaviourally (inode replaced, arrived mode
+    // kept), and the interrupted-window rerun driven through the
+    // documented evidence path to a clean landing. Backup-evidence
+    // semantics are unchanged throughout: the refusal store is the SOLE
+    // resume oracle and no completion marker exists.
+    // ---------------------------------------------------------------
+
+    public function testApplyWindowIsPinnedToTheAtomicTmpRenamePackage(): void
+    {
+        // The explicit tmp+rename package assertion: the class composes
+        // the venue trait, the atomic method is called, both landing legs
+        // (window loop and rollback restore) route through placeLanding,
+        // and no truncating in-place write survives except the documented
+        // scheme-path leg — core refuses a rename across wrapper shapes,
+        // so a URL-style target keeps the direct venue method the
+        // read-back byte-verify already polices.
+        $this->assertContains(WritesReportFile::class, class_uses(ApplyExtractor::class));
+        $source = file_get_contents(dirname(__DIR__, 3) . '/src/Refactor/ApplyExtractor.php');
+        $this->assertIsString($source);
+        $this->assertStringContainsString('$this->writeFileAtomic(', $source,
+            'the apply window places through the tmp+rename venue method (once-S32)');
+        $this->assertSame(2, substr_count($source, '$this->placeLanding('),
+            'both landing legs — the window loop and the rollback restore — route through placeLanding');
+        $this->assertSame(1, substr_count($source, '$this->writeFile($path'),
+            'the ONE surviving direct-write call is the documented non-local scheme leg — every local '
+            . 'landing of the window and the rollback restore goes through placeLanding instead');
+        $this->assertStringNotContainsString('file_put_contents', $source,
+            'single-venue law (the RefactorPatchReporter precedent): ApplyExtractor never touches the raw '
+            . 'write primitive — the only write paths are the venue methods placeLanding selects');
+    }
+
+    public function testLocalLandingsArriveThroughRenameAndKeepTheirArrivedModes(): void
+    {
+        // The rename signature, behaviourally: a truncating in-place write
+        // preserves a file's inode across the rewrite; tmp+rename replaces
+        // the file, so the inode at the trusted name changes — the
+        // observable proof the member was never opened-for-truncate
+        // inside the window. The mode arm rides the same coin: the temp's
+        // umask mode must not leak onto the replaced member (the S52
+        // arrived-mode promise through the new venue). RED on the old
+        // in-place write: the inode assertions cannot pass there.
+        $dir = $this->makeScratchDir();
+        [$fileA, $fileB, $members] = $this->twoFileMembers($dir);
+        chmod($fileA, 0o600);
+        clearstatcache(true, $fileA);
+        clearstatcache(true, $fileB);
+        $inoBefore = [(int) stat($fileA)['ino'], (int) stat($fileB)['ino']];
+        $modeBefore = [(int) fileperms($fileA) & 0o777, (int) fileperms($fileB) & 0o777];
+
+        (new ApplyExtractor())->apply($this->applyReadyCluster('S32ATOM', $members), $dir . '/out');
+
+        clearstatcache();
+        $this->assertNotSame($inoBefore[0], (int) stat($fileA)['ino'],
+            'member A landed through rename — an in-place truncating write keeps the inode');
+        $this->assertNotSame($inoBefore[1], (int) stat($fileB)['ino'],
+            'member B landed through rename — same proof at the second trusted name');
+        $this->assertSame($modeBefore[0], (int) fileperms($fileA) & 0o777,
+            'the 0600 member does not arrive on the temp file umask mode — the placement restores it');
+        $this->assertSame($modeBefore[1], (int) fileperms($fileB) & 0o777,
+            'the second member keeps its arrived mode too');
+        $this->assertStringContainsString('Refactored\\notifyByThreshold(', (string) file_get_contents($fileA),
+            'the rewrite itself landed — this is the success path, not a refusal');
+    }
+
+    public function testInterruptedWindowRerunResumesThroughTheBackupEvidencePath(): void
+    {
+        // The once-056 dead-end, reproduced at a kill point an atomic
+        // window honestly leaves: every backup landed (they are the
+        // window's FIRST landings), no member rewrite reached — each
+        // member whole on its old bytes. The rerun refuses at the
+        // backup-evidence store, but the refusal now SPEAKS the way out,
+        // and following it verbatim — copy the backup back over its
+        // member, remove it to re-baseline, apply again — resumes to a
+        // fully applied tree. No completion marker exists anywhere: the
+        // standing backups ARE the evidence state (acceptance arm 3).
+        $dir = $this->makeScratchDir();
+        [$fileA, $fileB, $members, $srcA, $srcB] = $this->twoFileMembers($dir);
+        $outDir = $dir . '/out';
+
+        (new ApplyExtractor())->apply($this->applyReadyCluster('S32KILL', $members), $outDir);
+
+        // Freeze the interrupted state: whole old members, the landings
+        // that follow the backups removed (a kill before the rewrite legs
+        // never placed them), the durable originals standing.
+        $backupA = ApplyExtractor::backupPath($outDir, $fileA);
+        $backupB = ApplyExtractor::backupPath($outDir, $fileB);
+        file_put_contents($fileA, $srcA);
+        file_put_contents($fileB, $srcB);
+        unlink($outDir . '/Refactored/S32KILL.php');
+        unlink($outDir . '/Refactored/' . ApplyExtractor::BOOTSTRAP_FILE);
+        $this->assertStringEqualsFile($backupA, $srcA,
+            'the interrupted window left the whole original at its evidence name');
+
+        try {
+            (new ApplyExtractor())->apply($this->applyReadyCluster('S32KILL', $members), $outDir);
+            $this->fail('the standing backup evidence must refuse the rerun before any byte');
+        } catch (\RuntimeException $e) {
+            $message = $e->getMessage();
+            $this->assertStringContainsString('refusing cluster S32KILL', $message);
+            $this->assertStringContainsString($backupA, $message, 'the refusal names the evidence path');
+            $this->assertStringContainsString('already holds earlier bytes', $message);
+            $this->assertStringContainsString('refusing to overwrite the original evidence', $message);
+            $this->assertStringContainsString($fileA, $message, 'the refusal names the member it belongs to');
+            $this->assertStringContainsString('RESUME PATH', $message,
+                'the dead-end is closed: the refusal itself spells the resume/rollback route');
+            $this->assertStringContainsString('restore oracle', $message);
+            $this->assertStringContainsString('re-baseline', $message);
+            $this->assertStringContainsString('apply again', $message);
+            $this->assertStringContainsString('no files were written', $message);
+        }
+
+        // The refusal is zero-write: members and evidence unmoved.
+        $this->assertSame($srcA, (string) file_get_contents($fileA));
+        $this->assertSame($srcB, (string) file_get_contents($fileB));
+        $this->assertStringEqualsFile($backupA, $srcA);
+        $this->assertStringEqualsFile($backupB, $srcB);
+
+        // Follow the documented path verbatim.
+        copy($backupA, $fileA);
+        copy($backupB, $fileB);
+        unlink($backupA);
+        unlink($backupB);
+
+        $applied = (new ApplyExtractor())->apply($this->applyReadyCluster('S32KILL', $members), $outDir);
+
+        $this->assertSame([$fileA, $fileB], $applied, 'the rerun completes through the documented path');
+        $this->assertStringContainsString('Refactored\\notifyByThreshold(', (string) file_get_contents($fileA),
+            'member A is rewritten — the tree is applied, not merely un-refused');
+        $this->assertStringContainsString('Refactored\\notifyByThreshold(', (string) file_get_contents($fileB));
+        $this->assertStringEqualsFile($backupA, $srcA, 'the resumed window minted its own durable originals');
+        $this->assertStringEqualsFile($backupB, $srcB);
+
+        // The oracle census: the evidence directory holds exactly the two
+        // originals — a third, marker-shaped entry would mean the resume
+        // state had quietly moved off the backups (acceptance arm 3).
+        $entries = array_values(array_diff((array) scandir($outDir . '/' . ApplyExtractor::BACKUP_SUBDIR), ['.', '..']));
+        sort($entries);
+        $expected = [basename($backupA), basename($backupB)];
+        sort($expected);
+        $this->assertSame($expected, $entries,
+            'the backup directory is the WHOLE evidence state — no completion marker file beside it');
     }
 }
 

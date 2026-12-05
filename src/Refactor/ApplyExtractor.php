@@ -158,7 +158,11 @@ use Phpdup\Util\AstSerializer;
  * each one inherits its source member's mode instead of the generated one
  * (once-S33 / php-dup-finder-once-057 — a 0600 source must not leave a
  * group-readable 0644 undo behind inside the 0775 target dir). Member
- * files are rewritten in place and keep their own modes. Defended at entry
+ * files keep the mode they arrived with: until once-S32 that meant a
+ * literal in-place rewrite, and the atomic tmp+rename landing now
+ * re-applies the arrived permission bits across the replace, so the
+ * promise (and the S52 member-mode leg) survives the change of venue.
+ * Defended at entry
  * only: a mid-window ancestor symlink swap is
  * not detectable through the portable write API — the byte-verify
  * proves content, not location — and the durable scan-side follow-up
@@ -172,7 +176,14 @@ use Phpdup\Util\AstSerializer;
  * the user can read back long after the transaction closed; an
  * existing backup target is refused, never overwritten (the earliest
  * original is the evidence), and a rolled-back window removes every
- * backup it created. DIRTY PRE-WINDOW RE-CHECK — the snapshot leg
+ * backup it created. once-S32 (php-dup-finder-once-056) made that
+ * refusal speak its way out and made the window place every landing
+ * atomically (the tmp+rename venue method, local paths): a SIGKILL at
+ * any point leaves each member whole — old or new, never torn — and
+ * the rerun resumes through the evidence: the backup is the SOLE
+ * restore oracle (no separate completion marker exists), copy it back
+ * over its member, remove it to re-baseline, apply again.
+ * DIRTY PRE-WINDOW RE-CHECK — the snapshot leg
  * RE-READS each planned member file and demands it still match the
  * bytes the plan took: a file that changed or became unreadable
  * between planning and the window means the target tree is dirty
@@ -497,15 +508,20 @@ final class ApplyExtractor
         // verified copy of what it replaces.
         $writeOrder = $backupLandings + $landings;
 
-        // 6. The window: write every landing once, then read every landing
-        //    back and byte-compare it against the plan. A refused write,
-        //    a landing that did not match, or a landing that cannot be
-        //    re-read aborts the WHOLE window — the snapshots go back
-        //    first, byte-for-byte, then the loud failure leaves. The tree
-        //    never exists in a half-rewritten state (php-dup-finder-output-004).
+        // 6. The window: place every landing once (once-S32: atomically,
+        //    tmp+rename — see placeLanding, no path is ever observable
+        //    mid-write), then read every landing back and byte-compare it
+        //    against the plan. A refused write, a landing that did not
+        //    match, or a landing that cannot be re-read aborts the WHOLE
+        //    window — the snapshots go back first, byte-for-byte, then the
+        //    loud failure leaves. The tree never exists in a half-rewritten
+        //    state (php-dup-finder-output-004), and a SIGKILL now never
+        //    leaves one in a half-CREATED byte state either: every path is
+        //    whole old or whole new at every kill point
+        //    (php-dup-finder-once-056).
         try {
             foreach ($writeOrder as $path => $bytes) {
-                $this->writeFile($path, $bytes);
+                $this->placeLanding($path, $bytes);
             }
             $this->verifyLandings($writeOrder);
             // once-S04: the post-write `php -l` gate — interpreter-shaped,
@@ -632,12 +648,23 @@ final class ApplyExtractor
                 ));
             }
             if (is_file($backupPath)) {
+                // once-S32 (php-dup-finder-once-056): this refusal is also
+                // the resume oracle — the message must spell the way out,
+                // so an interrupted window resumes through the evidence
+                // instead of dead-ending on it. The semantics are
+                // unchanged: the earliest original is kept, never
+                // clobbered, and no separate completion marker exists —
+                // the earlier original standing at the backup target IS
+                // the evidence state.
                 throw new \RuntimeException(sprintf(
-                    'ApplyExtractor: refusing cluster %s — the backup target %s already holds earlier bytes; refusing '
-                    . 'to overwrite the original evidence. Remove it (or choose a fresh apply directory) to re-baseline; '
-                    . 'no files were written.',
+                    'ApplyExtractor: refusing cluster %s — the backup target %s already holds earlier bytes: the '
+                    . 'original of %s from a window that completed or was interrupted; refusing to overwrite the '
+                    . 'original evidence. RESUME PATH: the backup is the restore oracle — copy its bytes back over '
+                    . 'the member file to undo that window, remove the backup to re-baseline, and apply again; or '
+                    . 'choose a fresh apply directory to start beside the evidence. no files were written.',
                     $cluster->id,
                     $backupPath,
+                    $file,
                 ));
             }
             $owner[$backupPath] = $file;
@@ -982,6 +1009,103 @@ final class ApplyExtractor
     }
 
     /**
+     * once-S32 (php-dup-finder-once-056): the window's landing posture —
+     * every local placement goes through the {@see writeFileAtomic()}
+     * tmp+rename venue method instead of a truncating in-place write.
+     *
+     * The finding's dead-end: the direct whole-file write opens with
+     * truncation, so
+     * a SIGKILL between the open and the last byte leaves a member torn —
+     * half old, half new, unparseable. The rerun then meets the window's
+     * own backup-evidence refusal standing on the one tree it can no
+     * longer replan, and the user is stuck between two refusals. rename(2)
+     * is atomic: at every kill point each path shows either its complete
+     * previous bytes or its complete new bytes, never a mixture — the
+     * rerun faces whole members and resumes through the documented backup
+     * path ({@see backupPlan()}: the refusal names the restore oracle and
+     * the way out). The backup stays the SOLE resume oracle — no separate
+     * completion marker exists; the presence of an earlier original at a
+     * backup target IS the evidence state.
+     *
+     * Two behaviours of the old truncating write are deliberately kept:
+     *
+     * - The DAC posture. A direct write of an existing unwritable member
+     *   refused at open; rename would silently bypass that (rename(2)
+     *   consults the DIRECTORY, never the target file's mode). The probe
+     *   below therefore opens the existing local target read-write first
+     *   — the same stream layer the old write passed through, producing
+     *   the same refusal. Member files reached here were parsed by the
+     *   scan, so read permission is already established: for them the
+     *   r+ probe is exactly the old write-permission test.
+     * - The S52 member mode. Rename would land the temp's umask mode and
+     *   silently break the promise once-S33 re-voices: a rewritten member
+     *   keeps the mode it arrived with. The arrived permission bits are
+     *   captured before the placement and re-applied immediately after
+     *   the rename; a mode that cannot be read or re-applied throws from
+     *   inside the window, so the rollback covers it exactly like a
+     *   refused byte.
+     *
+     * The scheme gate is not an opt-out of the finding: core refuses a
+     * rename whose two sides do not resolve to one wrapper shape
+     * ("Cannot rename a file across wrapper types"), so the temp sibling
+     * of a URL-style target cannot be placed by rename at all — the
+     * wrapper's own stream layer stays the only venue there (custom
+     * wrappers report themselves local to stream_is_local(), so the
+     * grammar of the path, not that call, is the honest test). Such a
+     * disk is policed by the window's read-back byte-verify, which the
+     * atomic leg never replaces, only precedes. Real members are plain
+     * files.
+     *
+     * @throws ReportWriteException when the existing target refuses the
+     *         write, the placement itself fails, or the arrived mode
+     *         cannot be read or restored — in every case the trusted name
+     *         keeps its previous bytes and the window rolls back.
+     */
+    private function placeLanding(string $path, string $bytes): void
+    {
+        if (preg_match('#^[a-zA-Z][a-zA-Z0-9+.\-]*://#', $path) === 1) {
+            $this->writeFile($path, $bytes); // documented non-local leg above
+            return;
+        }
+
+        $preservedMode = null;
+        if (!is_link($path) && is_file($path)) {
+            [$handle, $diagnostic] = self::attempt(static fn () => fopen($path, 'r+b'));
+            if ($handle === false) {
+                throw ReportWriteException::writeFailed($path, $diagnostic, strlen($bytes), 0);
+            }
+            self::attempt(static function () use ($handle): bool {
+                return fclose($handle);
+            });
+
+            error_clear_last();
+            $perms = @fileperms($path);
+            if ($perms === false) {
+                throw new ReportWriteException(sprintf(
+                    'the mode of the existing landing %s could not be read; refusing to replace it on the umask mode (%s)',
+                    $path,
+                    self::describeLastFailure($path),
+                ));
+            }
+            $preservedMode = $perms & 0o777;
+        }
+
+        $this->writeFileAtomic($path, $bytes);
+
+        if ($preservedMode !== null) {
+            error_clear_last();
+            if (!@chmod($path, $preservedMode)) {
+                throw new ReportWriteException(sprintf(
+                    'the replaced landing %s could not be restored to mode %s (%s)',
+                    $path,
+                    substr(sprintf('%o', $preservedMode), -4),
+                    self::describeLastFailure($path),
+                ));
+            }
+        }
+    }
+
+    /**
      * Read every written path back and demand byte equality with the plan.
      * This is what makes "Applied" a VERIFIED tally: a write the disk
      * swallowed, short-wrote, or raced against is caught here — inside the
@@ -1171,7 +1295,11 @@ final class ApplyExtractor
                 continue; // the window never changed this path
             }
             try {
-                $this->writeFile($path, $original);
+                // once-S32: the restore leg is a landing like every other —
+                // atomic on local paths, so a kill DURING a rollback also
+                // leaves each restored path whole (old bytes fully back or
+                // fully not-yet-back), never torn.
+                $this->placeLanding($path, $original);
             } catch (ReportWriteException $failure) {
                 $problems[] = sprintf('%s could not be restored (%s)', $path, $failure->getMessage());
                 continue;
@@ -1507,9 +1635,11 @@ final class ApplyExtractor
      * generated file — it holds the user's own original bytes — so forcing
      * it to GENERATED_FILE_MODE quietly widened their privacy: a 0600
      * source left a group-readable 0644 undo inside the 0775 target tree.
-     * The mode comes from a fresh stat of the source member; members are
-     * rewritten in place, and the S52 member-mode leg pins that they keep
-     * the mode they arrived with, so that stat IS the source's mode. A
+     * The mode comes from a fresh stat of the source member; members land
+     * with the mode they arrived with (in place before once-S32, re-applied
+     * across the atomic replace since, and this leg runs after every
+     * landing), and the S52 member-mode leg pins that they keep the mode
+     * they arrived with, so that stat IS the source's mode. A
      * member with no readable mode refuses the window rather than leaving
      * the evidence on whatever the umask gave it, and a refused chmod
      * aborts from the inside exactly like {@see chmodGenerated()}: the
