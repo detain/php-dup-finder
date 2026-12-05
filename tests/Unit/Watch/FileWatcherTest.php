@@ -491,6 +491,156 @@ final class FileWatcherTest extends TestCase
     }
 
     /**
+     * Acceptance 2 (once-S29 / php-dup-finder-once-154): unbounded churn
+     * while a consumer is paused is CAPPED. The deferred ledger never
+     * exceeds the coalescing ceiling, eviction is newest-wins (the two
+     * OLDEST of six touched paths are the ones dropped), and the drop is
+     * OBSERVABLE — a cumulative counter plus exactly one warning per
+     * overflow episode. Driven on the poll backend through the injected
+     * small cap (8th ctor arg), one path per flush so enumeration order
+     * cannot leak into the assertion.
+     */
+    public function testChurnBeyondTheCapIsCappedNewestWinsWithDropNote(): void
+    {
+        /** @var list<string> $paths */
+        $paths = [];
+        $fileInfos = [];
+        for ($i = 1; $i <= 6; $i++) {
+            $this->createFile("c{$i}.php", "<?php\nclass C{$i} {}\n");
+            $abs = $this->tmpDir . "/c{$i}.php";
+            $paths[] = $abs;
+            $fileInfos[] = new SplFileInfo($abs);
+        }
+
+        $loop = new WatchTestLoop();
+        $logger = new RecordingLogger();
+        $watcher = new FileWatcher(
+            $logger,
+            $this->tmpDir,
+            1.0,
+            $loop,
+            FileWatcher::BACKEND_POLL,
+            FileWatcher::DEBOUNCE_SECONDS,
+            [],
+            4, // test seam: cap the ledger at four paths
+        );
+        // A recording consumer stands in for the live leg: the ledger is
+        // the WATCHER's; what the pinned Command leg does with it is
+        // CommandWatchReplayTest's contract, not this pin's.
+        $dispatches = [];
+        $watcher->watch(function (string $path, FileChangeType $type, array $batch = []) use (&$dispatches): void {
+            $dispatches[] = [$path, $type, $batch];
+        });
+        $watcher->syncFromFileList($fileInfos); // baseline: all six known
+
+        // One flush per touched path — each dispatch carries exactly this
+        // path, so absorption order is creation order by construction.
+        $tick = time() + 10;
+        foreach ($paths as $abs) {
+            touch($abs, ++$tick);
+            $loop->firePeriodic(); // hint
+            $loop->fireTimers();   // debounced flush -> Modified {this path}
+        }
+
+        // Capped: four of six survive, and they are the four NEWEST.
+        $pending = $watcher->pendingChanges();
+        $this->assertCount(4, $pending);
+        $this->assertSame([$paths[2], $paths[3], $paths[4], $paths[5]], array_keys($pending));
+        $this->assertSame(FileChangeType::Modified, $pending[$paths[5]]);
+
+        // Observable: cumulative drop count, and ONE note for the episode.
+        $this->assertSame(2, $watcher->droppedPendingPaths());
+        $this->assertCount(1, $logger->warningsContaining('deferred-window cap of 4'));
+
+        // A rebase closes the episode: churn to the cap and past it again
+        // and the note fires a SECOND time (never one per flush, never
+        // silent for a fresh overflow episode).
+        $watcher->clearPendingChanges();
+        $this->assertSame([], $watcher->pendingChanges());
+        $fill = [$paths[0], $paths[1], $paths[2], $paths[3], $paths[4]];
+        foreach ($fill as $abs) {
+            touch($abs, ++$tick);
+            $loop->firePeriodic();
+            $loop->fireTimers();
+        }
+        $this->assertSame(3, $watcher->droppedPendingPaths()); // {c1..c5} -> c1 evicted
+        $this->assertCount(2, $logger->warningsContaining('deferred-window cap'));
+
+        // The cap binds the LEDGER only: every window still reached the
+        // consumer while the leg deferred (6 churn + 5 refills, and the
+        // episode proves itself in the notes above).
+        $this->assertCount(11, $dispatches);
+    }
+
+    /**
+     * A re-touched path is a fresh defer: newest-wins means its slot
+     * moves to the TAIL, so it is the last candidate for eviction — the
+     * stalest deferred entry pays for the overflow instead.
+     */
+    public function testRetouchedPathMovesToTheTailAgainstEviction(): void
+    {
+        /** @var list<string> $paths */
+        $paths = [];
+        $fileInfos = [];
+        for ($i = 1; $i <= 4; $i++) {
+            $this->createFile("d{$i}.php", "<?php\nclass D{$i} {}\n");
+            $abs = $this->tmpDir . "/d{$i}.php";
+            $paths[] = $abs;
+            $fileInfos[] = new SplFileInfo($abs);
+        }
+
+        $loop = new WatchTestLoop();
+        $watcher = new FileWatcher(
+            new NullLogger(),
+            $this->tmpDir,
+            1.0,
+            $loop,
+            FileWatcher::BACKEND_POLL,
+            FileWatcher::DEBOUNCE_SECONDS,
+            [],
+            3, // d1..d4 churn: one eviction per overflow flush past the cap
+        );
+        $dispatches = [];
+        $watcher->watch(function (string $path, FileChangeType $type, array $batch = []) use (&$dispatches): void {
+            $dispatches[] = [$path, $type, $batch];
+        });
+        $watcher->syncFromFileList($fileInfos);
+
+        $tick = time() + 10;
+        // Fill to the cap with d1..d3 (no eviction AT the cap — overflow is
+        // count-cap, so evicting starts only once a fourth path joins).
+        foreach ([$paths[0], $paths[1], $paths[2]] as $abs) {
+            touch($abs, ++$tick);
+            $loop->firePeriodic();
+            $loop->fireTimers();
+        }
+        $this->assertSame([$paths[0], $paths[1], $paths[2]], array_keys($watcher->pendingChanges()));
+        $this->assertSame(0, $watcher->droppedPendingPaths());
+
+        // d4 overflows: the OLDEST (d1) is evicted -> {d2,d3,d4}.
+        touch($paths[3], ++$tick);
+        $loop->firePeriodic();
+        $loop->fireTimers();
+        $this->assertSame([$paths[1], $paths[2], $paths[3]], array_keys($watcher->pendingChanges()));
+        $this->assertSame(1, $watcher->droppedPendingPaths());
+
+        // Re-touch d2: it moves to the TAIL ({d3,d4,d2}); the next fresh
+        // path evicts d3 (oldest), keeping the just-deferred d2.
+        touch($paths[1], ++$tick);
+        $loop->firePeriodic();
+        $loop->fireTimers();
+        $this->assertSame([$paths[2], $paths[3], $paths[1]], array_keys($watcher->pendingChanges()));
+        $this->assertSame(1, $watcher->droppedPendingPaths());
+
+        // Re-touch d1 (evicted): re-added at tail -> overflow -> evict d3.
+        touch($paths[0], ++$tick);
+        $loop->firePeriodic();
+        $loop->fireTimers();
+        $this->assertSame([$paths[3], $paths[1], $paths[0]], array_keys($watcher->pendingChanges()));
+        $this->assertSame(2, $watcher->droppedPendingPaths());
+    }
+
+    /**
      * Acceptance (shell-024): the poll backend must not follow out-root
      * symlinks. Enumeration runs through FileScanner::scan, inheriting the
      * S20 containment posture (out-of-root links pruned before descent,

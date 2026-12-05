@@ -41,7 +41,27 @@ use SplFileInfo;
  * in the enumerated set and dispatches nothing at all; changes landing
  * DURING a dispatch are caught by the next window's diff against the
  * post-dispatch rebase (nothing mid-run is lost, nothing is restarted
- * per event — the once-086 A-16/A-19 halves).
+ * per event — the once-086 A-16/A-19 halves). A consumer that instead
+ * DEFERS dispatch while a run is in flight (the TUI watch leg gates on
+ * viewState->analysisComplete) relies on the ledger described next: the
+ * rebase-before-dispatch ordering means the next window's diff will NOT
+ * re-see the deferred paths, so `pendingChanges` IS the deferred window
+ * and the replay-on-completion is what keeps the :39-44 promise.
+ *
+ * ## Deferred window: cap + newest-wins (php-dup-finder-once-154)
+ *
+ * Every dispatched batch is recorded into {@see pendingChanges()} in
+ * newest-first insertion order (a re-touched path moves to the tail).
+ * A consumer that never rebases would grow that ledger at the churn
+ * rate, so the coalescing ceiling {@see MAX_PENDING_PATHS} bounds it:
+ * overflow evicts the OLDEST deferred entries, accumulates the count
+ * in {@see droppedPendingChanges()}, and logs exactly one observable
+ * warning per overflow episode (the WatchRunner pause-note posture —
+ * the episode closes when a rebase clears the ledger). Evicting a path
+ * costs no correctness: the replay owes the consumer ONE re-analysis
+ * pass over the tree, and a full scan sees every file whatever the
+ * ledger still lists. The consumer-side half of the replay rides
+ * Command.php's watch leg (once-S29 / php-dup-finder-once-053).
  *
  * ## Coherence (php-dup-finder-once-051 / 086 / 094)
  *
@@ -116,6 +136,16 @@ final class FileWatcher
      */
     public const DEBOUNCE_SECONDS = 0.25;
 
+    /**
+     * Coalescing ceiling of the deferred window (php-dup-finder-once-154):
+     * how many paths a paused consumer may be owed before the oldest
+     * entries are evicted and the drop noted once. The default is
+     * deliberately far above any interactive burst — it exists for the
+     * pathological run (long analysis + a churn storm), not for normal
+     * editing. Test-injectable through the constructor's 8th argument.
+     */
+    public const MAX_PENDING_PATHS = 1024;
+
     /** Allowed values of the $backend constructor argument. */
     public const BACKEND_AUTO    = 'auto';
     public const BACKEND_POLL    = 'poll';
@@ -148,6 +178,22 @@ final class FileWatcher
 
     /** @var array<string,FileChangeType> paths that changed since last sync */
     private array $pendingChanges = [];
+
+    /**
+     * Effective coalescing ceiling of {@see self::$pendingChanges} —
+     * the constructor seam or {@see self::MAX_PENDING_PATHS}.
+     */
+    private int $pendingCap;
+
+    /**
+     * Paths the cap has evicted since construction (observability of
+     * once-154; the counter is cumulative, {@see stop()} reclaims it
+     * with the rest of the diff state).
+     */
+    private int $droppedPendingPaths = 0;
+
+    /** Whether the current overflow episode has already logged its note. */
+    private bool $dropNoted = false;
 
     private bool $running = false;
 
@@ -193,6 +239,10 @@ final class FileWatcher
      *        must honor in both backends from the first flush (an empty
      *        list watches the whole tree — Callers whose exclude view
      *        arrives late use {@see applyExcludes()} instead).
+     * @param ?int $maxPendingPaths coalescing ceiling of the deferred
+     *        window (once-154): null takes {@see self::MAX_PENDING_PATHS};
+     *        a positive override is the test seam the memory pin churns
+     *        against a small cap. Refused at construction otherwise.
      */
     public function __construct(
         private readonly LoggerInterface $logger,
@@ -202,10 +252,15 @@ final class FileWatcher
         private readonly string $backend = self::BACKEND_AUTO,
         private readonly float $debounceSeconds = self::DEBOUNCE_SECONDS,
         array $excludeGlobs = [],
+        ?int $maxPendingPaths = null,
     ) {
         if (!in_array($this->backend, [self::BACKEND_AUTO, self::BACKEND_POLL, self::BACKEND_INOTIFY], true)) {
             throw new \InvalidArgumentException("FileWatcher: unknown backend '{$this->backend}' (expected auto, poll or inotify)");
         }
+        if ($maxPendingPaths !== null && $maxPendingPaths < 1) {
+            throw new \InvalidArgumentException("FileWatcher: maxPendingPaths must be >= 1 (got {$maxPendingPaths})");
+        }
+        $this->pendingCap = $maxPendingPaths ?? self::MAX_PENDING_PATHS;
         $this->excludeGlobs = array_values($excludeGlobs);
         $this->fileScanner = new FileScanner($this->excludeGlobs, false);
     }
@@ -279,6 +334,8 @@ final class FileWatcher
         $this->stopInotify();
         $this->snapshot = [];
         $this->pendingChanges = [];
+        $this->droppedPendingPaths = 0;
+        $this->dropNoted = false;
         $this->changeCallback = null;
     }
 
@@ -294,6 +351,7 @@ final class FileWatcher
     {
         $this->rebaseSnapshot($this->collectWatchableFiles());
         $this->pendingChanges = [];
+        $this->dropNoted = false;
     }
 
     /**
@@ -347,6 +405,7 @@ final class FileWatcher
     {
         $this->rebaseSnapshot($currentFiles);
         $this->pendingChanges = [];
+        $this->dropNoted = false;
     }
 
     /**
@@ -423,7 +482,11 @@ final class FileWatcher
 
     /**
      * Changes accumulated by debounced flushes since the last
-     * {@see syncFromFileList()}/{@see resync()}.
+     * {@see syncFromFileList()}/{@see resync()} — the deferred window.
+     * A consumer that skips dispatch while a run is in flight replays
+     * exactly this map once the run completes (once-053; the Command.php
+     * watch leg is that consumer). Capped newest-wins — see the class
+     * docblock's "Deferred window" section and {@see absorbPendingBatch()}.
      *
      * @return array<string,FileChangeType>
      */
@@ -433,11 +496,22 @@ final class FileWatcher
     }
 
     /**
+     * Paths evicted from the deferred window by the coalescing cap
+     * (once-154). Cumulative since construction/watch start; a rebase
+     * does NOT rewind it — only teardown does.
+     */
+    public function droppedPendingPaths(): int
+    {
+        return $this->droppedPendingPaths;
+    }
+
+    /**
      * Clear pending changes after they have been processed.
      */
     public function clearPendingChanges(): void
     {
         $this->pendingChanges = [];
+        $this->dropNoted = false;
     }
 
     /**
@@ -502,9 +576,7 @@ final class FileWatcher
         }
 
         $this->rebaseSnapshot($currentFiles);
-        foreach ($batch as $path => $type) {
-            $this->pendingChanges[$path] = $type;
-        }
+        $this->absorbPendingBatch($batch);
 
         $onChange = $this->changeCallback;
         if ($onChange === null) {
@@ -512,6 +584,44 @@ final class FileWatcher
         }
         $representative = array_key_last($batch);
         $onChange($representative, $batch[$representative], $batch);
+    }
+
+    /**
+     * Merge one flushed window into the deferred ledger, newest-wins, and
+     * enforce the coalescing ceiling (php-dup-finder-once-154). A
+     * re-touched path moves to the TAIL, so overflow eviction always
+     * costs the STALEST deferred entries, never a fresh one. Eviction is
+     * observable twice over: the cumulative count in
+     * {@see droppedPendingPaths()} and exactly one warning per overflow
+     * episode (episode = the stretch of churn since the last rebase;
+     * the WatchRunner pause-note posture — one note, not one per flush).
+     *
+     * @param array<string,FileChangeType> $batch
+     */
+    private function absorbPendingBatch(array $batch): void
+    {
+        foreach ($batch as $path => $type) {
+            unset($this->pendingChanges[$path]);
+            $this->pendingChanges[$path] = $type;
+        }
+        $overflow = count($this->pendingChanges) - $this->pendingCap;
+        if ($overflow <= 0) {
+            return;
+        }
+        foreach (array_slice(array_keys($this->pendingChanges), 0, $overflow) as $stale) {
+            unset($this->pendingChanges[$stale]);
+        }
+        $this->droppedPendingPaths += $overflow;
+        if (!$this->dropNoted) {
+            $this->dropNoted = true;
+            $this->logger->warning(sprintf(
+                'FileWatcher: deferred-window cap of %d path(s) reached — dropped %d oldest pending change(s) (cumulative %d); '
+                . 'newest paths are retained and the completion replay re-scans the whole tree regardless (php-dup-finder-once-154)',
+                $this->pendingCap,
+                $overflow,
+                $this->droppedPendingPaths,
+            ));
+        }
     }
 
     /**

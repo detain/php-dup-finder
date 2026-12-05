@@ -2562,31 +2562,141 @@ HELP;
         // its reasoning live in makeTuiFileWatcher() below).
         $fileWatcher = $this->makeTuiFileWatcher($config, $output, $loop);
 
-        // Rebase the watcher snapshot whenever the model completes a run.
-        $reload = 0;
-        $watcher = $fileWatcher;
-        $fileWatcher->watch(function (string $path, \Phpdup\Watch\FileChangeType $type) use ($model, $program, &$reload, $watcher): void {
-            if (!$model->viewState->analysisComplete) {
-                // Still working on the current run — don't double-trigger.
-                return;
-            }
-            $reload++;
-            $program->send(new \Phpdup\Tui\Msg\RestartPipelineMsg($reload));
-
-            // Rebase the snapshot on the new file list after the run completes.
-            $files = $model->state->files;
-            $fileInfos = [];
-            foreach ($files as $f) {
-                $fileInfos[] = new \SplFileInfo($f);
-            }
-            $watcher->syncFromFileList($fileInfos);
-        });
+        // once-S29 (php-dup-finder-once-053): the consumer — live-dispatch
+        // arm plus the deferred-window re-enqueue arm — lives in
+        // wireTuiWatchConsumer() below. Its return value disarms a pending
+        // replay, so the finally clause always runs it — even when the loop
+        // ends through the SIGINT contract.
+        $teardown = $this->wireTuiWatchConsumer($model, $program, $fileWatcher, $loop);
 
         // once-S75 (php-dup-finder-once-090): run under the scoped SIGINT
         // contract — first press cancels + stops the program cooperatively,
         // second press reaps children and exits 130 now; the signal
         // environment returns to as-found before this method returns.
-        return $tuiRunner->runWatchProgram($program, $model, $loop);
+        try {
+            return $tuiRunner->runWatchProgram($program, $model, $loop);
+        } finally {
+            $teardown();
+        }
+    }
+
+    /**
+     * Poll period of the deferred-window completion watcher (once-S29). The
+     * loop it rides is the program's own; at 50 ms the replay lands the
+     * frame after analysisComplete flips, indistinguishable from an event
+     * seam, yet cheap enough to run whenever a window is pending.
+     */
+    private const TUI_WATCH_REPLAY_SECONDS = 0.05;
+
+    /**
+     * once-S29: single-flight handle for the TUI watch leg's completion
+     * watcher — null while disarmed. A typed property (the FileWatcher
+     * poll-timer pattern, src/Watch/FileWatcher.php:209) rather than a
+     * by-ref local: the arm/cancel closures genuinely run after the other
+     * has written the handle, and static analysis of a by-ref capture
+     * narrowed at its `= null` definition reads the guard as dead code.
+     */
+    private ?\React\EventLoop\TimerInterface $tuiWatchReplayTimer = null;
+
+    /**
+     * once-S29 (php-dup-finder-once-053 + php-dup-finder-once-154): wire the
+     * TUI watch leg's consumer so a change window that lands mid-analysis is
+     * RE-ENQUEUED on completion instead of silently dropped.
+     *
+     * The pre-step arm was a drop:
+     *
+     *     if (!$model->viewState->analysisComplete) { return; }
+     *
+     * FileWatcher's class docblock promises this leg "keeps up" with edits;
+     * the promise held only while the pipeline happened to be idle. A path
+     * edited while analysisComplete was false was dispatched to this
+     * consumer and thrown away — and because flush() rebases the snapshot
+     * BEFORE calling the consumer (FileWatcher.php, the rebaseSnapshot
+     * ordering), the next diff never re-derives that path either. The edit
+     * was lost until the file changed again.
+     *
+     * The cure rides the watcher's own deferred window (pendingChanges —
+     * capped and coalesced per once-154): the defer arm notes a window has
+     * arrived by arming the single-flight completion watcher, and that
+     * watcher replays the restart exactly once when analysisComplete flips.
+     * No busy double-dispatch, no lost window, no second in-flight run. The
+     * live arm keeps the pre-step dispatch shape byte-for-byte; S05's
+     * exclude-view law is untouched (construction stays in
+     * makeTuiFileWatcher() — this method never builds anything).
+     *
+     * Returns the teardown: cancels a still-pending replay timer so a
+     * SIGINT'd program never leaves a loop edge behind (the handle is null
+     * when idle, so teardown on a clean exit is a no-op).
+     */
+    private function wireTuiWatchConsumer(
+        PhpdupModel $model,
+        \SugarCraft\Core\Program $program,
+        FileWatcher $fileWatcher,
+        \React\EventLoop\LoopInterface $loop,
+    ): \Closure {
+        $reload = 0;
+
+        $dispatchRestart = function () use ($model, $program, &$reload, $fileWatcher): void {
+            $reload++;
+            $program->send(new \Phpdup\Tui\Msg\RestartPipelineMsg($reload));
+
+            // Rebase the snapshot on the run this dispatch produced — the
+            // pre-step ordering kept (send first, then seed), so deferred
+            // paths fold in exactly once.
+            $files = $model->state->files;
+            $fileInfos = [];
+            foreach ($files as $f) {
+                $fileInfos[] = new \SplFileInfo($f);
+            }
+            $fileWatcher->syncFromFileList($fileInfos);
+        };
+
+        $cancelReplay = function () use ($loop): void {
+            if ($this->tuiWatchReplayTimer !== null) {
+                $loop->cancelTimer($this->tuiWatchReplayTimer);
+                $this->tuiWatchReplayTimer = null;
+            }
+        };
+
+        // The completion watcher: armed ONLY while a deferred window exists,
+        // self-cancelling when the ledger drains or a replay fires — an idle
+        // or normally-dispatching leg carries zero extra loop edges.
+        $armReplay = function () use ($loop, $model, $fileWatcher, $dispatchRestart, $cancelReplay): void {
+            if ($this->tuiWatchReplayTimer !== null) {
+                return; // already armed — the single pending replay covers every deferred path
+            }
+            $this->tuiWatchReplayTimer = $loop->addPeriodicTimer(self::TUI_WATCH_REPLAY_SECONDS, function () use ($model, $fileWatcher, $dispatchRestart, $cancelReplay): void {
+                if (!$model->viewState->analysisComplete) {
+                    return;
+                }
+                if ($fileWatcher->pendingChanges() === []) {
+                    // Drained without needing a replay (a later live
+                    // dispatch already covered it) — go quietly.
+                    $cancelReplay();
+                    return;
+                }
+                $dispatchRestart();
+                $cancelReplay();
+            });
+        };
+
+        $fileWatcher->watch(function (string $path, \Phpdup\Watch\FileChangeType $type) use ($model, $armReplay, $dispatchRestart): void {
+            if (!$model->viewState->analysisComplete) {
+                // Deferred window: flush() has already recorded the change
+                // in pendingChanges (cap + newest-wins coalescing,
+                // once-154). The completion watcher will replay it.
+                $armReplay();
+                return;
+            }
+            $dispatchRestart();
+        });
+
+        // A window may already be pending at wire time — or one armed before
+        // this leg was reached. The watcher is a no-op while idle and
+        // self-cancels once the ledger drains, so arming here is free.
+        $armReplay();
+
+        return $cancelReplay;
     }
 
     /**
