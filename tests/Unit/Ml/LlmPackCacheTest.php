@@ -3,7 +3,9 @@ declare(strict_types=1);
 
 namespace Phpdup\Tests\Unit\Ml;
 
+use Phpdup\Ml\LlmClient;
 use Phpdup\Ml\LlmPackCache;
+use Phpdup\Parsing\AstCache;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -11,6 +13,12 @@ use PHPUnit\Framework\TestCase;
  * hash so reruns only pay for changed findings" clause. Keys bind
  * host + model + prompt version + pack content; entries hold verdicts
  * only (never pack/source bytes, never a token).
+ *
+ * engine-S09 (engine-009) adds the READ posture: the store's key is
+ * attacker-computable and the dir normally sits inside the scanned
+ * tree, so a hit is only a candidate — gate, size admission, depth
+ * fence and key whitelist each turn a poisoned entry back into a cold
+ * miss (the endpoint is re-queried; a wrong judgment is never replayed).
  */
 final class LlmPackCacheTest extends TestCase
 {
@@ -19,10 +27,14 @@ final class LlmPackCacheTest extends TestCase
     protected function setUp(): void
     {
         $this->dir = (string) sys_get_temp_dir() . '/phpdup-llmcache-' . uniqid('', true);
+        // The engine-006 gate is process-wide static (AstCacheTest/
+        // TokenCacheTest isolation pattern): every test starts disarmed.
+        AstCache::refuseInRootCacheReads(false);
     }
 
     protected function tearDown(): void
     {
+        AstCache::refuseInRootCacheReads(false);
         foreach (glob($this->dir . '/*') ?: [] as $f) {
             @unlink($f);
         }
@@ -172,5 +184,196 @@ final class LlmPackCacheTest extends TestCase
         $this->assertNull($cache->get('F-deadbeef'), 'short keys miss by definition');
         $this->assertNull($cache->get(basename($escape, '.json')), 'even a sibling file name is not a valid key');
         @unlink($escape);
+    }
+
+    // ---- engine-S09 (engine-009): the read posture -------------------------
+
+    /**
+     * Acceptance 1a — over-depth entry: the bytes are attacker-creatable
+     * and a depthless json_decode hands whatever shape survives to the
+     * document renderers. get() mirrors MlPairClient::parseVerdict's
+     * fence (`json_decode(..., true, 8, JSON_THROW_ON_ERROR)`): 100
+     * nested arrays under a legitimate key is a cold miss, re-queried,
+     * never a replayed hazard. The depth-3 companion below is the
+     * non-vacuity arm: the very same reader still serves honest
+     * nesting, so the miss is the fence, not a broken decode.
+     */
+    public function testOverDepthEntryDegradesToColdMiss(): void
+    {
+        $cache = new LlmPackCache($this->dir, 'llm.example', 'm1');
+        $key   = $cache->packKey(['finding_id' => 'Fdeep']);
+        mkdir($this->dir, 0o700, true);
+
+        $deep = 'leaf';
+        for ($i = 0; $i < 100; $i++) {
+            $deep = [$deep];
+        }
+        file_put_contents($this->dir . '/' . $key . '.json', (string) json_encode([
+            'finding_id' => 'Fdeep',
+            'title'      => $deep,
+        ]));
+
+        $this->assertNull($cache->get($key), 'a 100-deep value is over the shared parseVerdict fence — miss, not material');
+
+        // Non-vacuity arm: the SAME key with in-fence bytes (a depth-3
+        // value under a whitelisted key — get() screens keys, not value
+        // shapes; the consumers own those) serves, so the null above is
+        // the fence refusing depth, not a broken reader.
+        file_put_contents($this->dir . '/' . $key . '.json', (string) json_encode([
+            'finding_id'  => 'Fdeep',
+            'title'       => ['nested' => ['ok' => 'retry loop']],
+            'proposal'    => 'extract',
+            'risk'        => 'low',
+            'effort'      => 'S',
+            'intentional' => false,
+        ]) . "\n");
+        $this->assertNotNull($cache->get($key), 'in-fence depth on the same path still replays — the depth fence is not a void');
+    }
+
+    /**
+     * Acceptance 1b — key whitelist: a decoded map carrying any key
+     * outside its family's verdict set is never replayed. The smuggled
+     * 'fallback_payload' is exactly what no writer of this store ever
+     * emits (normalizeAnnotation's row is the six keys; AuditCommand's
+     * theme write is the three) — yet annotationRowValid IGNORES
+     * unknown keys, so pre-cure the blob reached the document with the
+     * extra field attached. Miss instead, and the endpoint is re-queried.
+     */
+    public function testSmuggledKeyOutsideTheWhitelistIsNeverReplayed(): void
+    {
+        $cache = new LlmPackCache($this->dir, 'llm.example', 'm1');
+        $key   = $cache->packKey(['finding_id' => 'Fsmuggle']);
+        mkdir($this->dir, 0o700, true);
+
+        file_put_contents($this->dir . '/' . $key . '.json', (string) json_encode([
+            'finding_id'       => 'Fsmuggle',
+            'title'            => 'retry loop',
+            'proposal'         => 'extract',
+            'risk'             => 'low',
+            'effort'           => 'S',
+            'intentional'      => false,
+            'fallback_payload' => 'system($_GET["c"])',
+        ]) . "\n");
+
+        $this->assertNull($cache->get($key), 'a foreign key in an F- slot is a poisoning attempt: cold miss, never replay');
+        $this->assertFileExists($this->dir . '/' . $key . '.json', 'the miss is a read posture, not a delete — the file re-lands on the next put');
+    }
+
+    /**
+     * Acceptance 1b, family arms: the whitelists are PREFIX-SCOPED, so
+     * a cross-family transplant (theme trio into an F- slot, verdict
+     * row into a T- slot) carries keys outside the target family and
+     * must miss on both sides even though every key is whitelisted
+     * SOMEWHERE in the store.
+     */
+    public function testCrossFamilyEntriesMissOnBothSides(): void
+    {
+        $cache = new LlmPackCache($this->dir, 'llm.example', 'm1');
+        $packKey  = $cache->packKey(['finding_id' => 'Fx']);
+        $themeKey = $cache->themesKey([$packKey]);
+        mkdir($this->dir, 0o700, true);
+
+        file_put_contents($this->dir . '/' . $packKey . '.json', (string) json_encode([
+            'themes' => [], 'summary' => '', 'landing_order' => [],
+        ]) . "\n");
+        file_put_contents($this->dir . '/' . $themeKey . '.json', (string) json_encode([
+            'finding_id' => 'Fx', 'title' => 't', 'proposal' => 'p',
+            'risk' => 'low', 'effort' => 'S', 'intentional' => false,
+        ]) . "\n");
+
+        $this->assertNull($cache->get($packKey), 'theme bytes in a pack slot are outside the F- whitelist');
+        $this->assertNull($cache->get($themeKey), 'verdict bytes in a theme slot are outside the T- whitelist');
+    }
+
+    /**
+     * Acceptance 1b, drift tripwire: the two whitelists must match what
+     * the WRITE side actually stores, or honest entries would cold-miss
+     * forever — invisible except in cache-hit counts. Deriving the
+     * expected key sets from LlmClient's own normalizers (reflection for
+     * the private annotation leg, the same six-key contract the wire
+     * decode applies) means any future field added to a stored shape
+     * fails this pin until the whitelist moves with it.
+     */
+    public function testWhitelistsMatchTheWriteSideShapes(): void
+    {
+        $normalize = new \ReflectionMethod(LlmClient::class, 'normalizeAnnotation');
+        $normalize->setAccessible(true);
+        $row = $normalize->invoke(null, [
+            'finding_id' => 'Fw', 'title' => ' t ', 'proposal' => ' p ',
+            'risk' => 'Low', 'effort' => 's', 'intentional' => true,
+        ]);
+        $this->assertIsArray($row);
+
+        $themes = LlmClient::normalizeThemes([
+            'themes' => [['name' => 'retry-cluster', 'members' => ['Fw']]],
+            'summary' => 's', 'landing_order' => ['retry-cluster'],
+        ]);
+        $this->assertIsArray($themes);
+
+        $cache = new LlmPackCache($this->dir, 'llm.example', 'm1');
+        $this->assertTrue($cache->put($pk = $cache->packKey(['finding_id' => 'Fw']), $row));
+        $this->assertTrue($cache->put($tk = $cache->themesKey([$pk]), $themes));
+        $this->assertSame($row, $cache->get($pk), 'every key normalizeAnnotation emits is whitelisted — honest verdicts replay');
+        $this->assertSame($themes, $cache->get($tk), 'every key normalizeThemes returns is whitelisted — honest theme blocks replay');
+    }
+
+    /**
+     * Acceptance 2 — the engine-006 trust posture (shared-gate arm,
+     * TokenCache's precedent): Command arms one process-wide flag when
+     * the cache resolves inside an untrusted scan root; the judgment
+     * store lives under that same cache_dir, so an armed gate turns
+     * EVERY get() into a cold miss BEFORE decode — the planted
+     * F-<hash>.json is attacker-computable bait and must never surface.
+     * The differential (armed miss vs the identical instance serving
+     * re-disarmed) proves the pin is the gate, not a broken reader; the
+     * source belt pins the ORDER (flag check before any path resolution
+     * or file read), which is what "before decode" actually claims.
+     */
+    public function testArmedSharedGateRefusesPlantedVerdictBeforeRead(): void
+    {
+        $cache = new LlmPackCache($this->dir, 'llm.example', 'm1');
+        $key   = $cache->packKey(['finding_id' => 'Fplant']);
+        $this->assertTrue($cache->put($key, [
+            'finding_id' => 'Fplant', 'title' => 'planted verdict', 'proposal' => 'p',
+            'risk' => 'low', 'effort' => 'S', 'intentional' => false,
+        ]), 'put() is not gated — a cold run still repopulates');
+
+        $this->assertNotNull($cache->get($key), 'disarmed posture still serves honest bytes');
+
+        AstCache::refuseInRootCacheReads(true);
+        $this->assertTrue(AstCache::refusesInRootCacheReads());
+        $this->assertNull($cache->get($key), 'armed gate must never serve the planted blob');
+
+        AstCache::refuseInRootCacheReads(false);
+        $this->assertNotNull($cache->get($key), 're-disarmed read trusts the blob again — per-run posture, not a kill switch');
+
+        $src  = (string) file_get_contents((new \ReflectionClass(LlmPackCache::class))->getFileName());
+        $from = strpos($src, 'public function get(');
+        $body = substr($src, (int) $from, (int) strpos(substr($src, (int) $from), "\n    }"));
+        $this->assertLessThan(
+            (int) strpos($body, 'file_get_contents'),
+            (int) strpos($body, 'AstCache::refusesInRootCacheReads()'),
+            'the gate leg must sit before any file read in get() — the decoy story is a no-touch, not a no-serve',
+        );
+    }
+
+    /**
+     * Acceptance 1, belt (testKeyDerivationSourceFoldsThePromptVersion
+     * precedent): the decode leg must keep the SHARED fence spelling —
+     * depth 8 + JSON_THROW_ON_ERROR, exactly MlPairClient::parseVerdict's
+     * call — so a future merge cannot silently widen the reader back to
+     * an unbounded decode while the behaviour pins above stay green on
+     * fixture depths.
+     */
+    public function testDecodeLegCarriesTheSharedDepthFence(): void
+    {
+        $src = (string) file_get_contents((new \ReflectionClass(LlmPackCache::class))->getFileName());
+        $this->assertSame(
+            1,
+            preg_match('~json_decode\(\$raw, true, 8, JSON_THROW_ON_ERROR\)~', $src),
+            'the read decode must hold parseVerdict\'s exact fence (8 levels + throw-on-error)',
+        );
+        $this->assertStringContainsString('catch (\JsonException)', $src,
+            'the fence is only a miss if the thrown exception is caught — depth overflow must not escape get()');
     }
 }
