@@ -49,7 +49,16 @@ use Phpdup\Util\ControlText;
  * The name index (per distinct callee token: sites + per-file lines
  * bounded below) additionally answers the item 3.2 follow-on: helper
  * CALLER counts ("Env::bool() — 6 callers, 9 inline re-implementations"
- * — the first half was missing until this leg).
+ * — the first half was missing until this leg). roster-S16 indexes both
+ * query doors: noteName also maintains a file→token reverse index (so
+ * calleeTokensIn reads only that file's tokens — no full-corpus scan per
+ * query) and sitesForMethod reads a lazy lowercase-key bucket built
+ * behind the SAME ingest-version guard as the rows memos (the nameIndex
+ * is only ever read frozen — a query never observes a half-built
+ * bucket). The join's location sample is now bounded AT ACCUMULATION
+ * through the one insertBounded eviction venue, so the law that holds
+ * of the window samples — canonical ascending insert, evicting the
+ * HIGHEST key, order-invariant survivors — holds everywhere.
  *
  * A corrupt mined-row payload is contained master-side by PreprocessStage
  * (roster-S23, owner ruling arm a): JsonException/InvalidArgumentException
@@ -108,6 +117,16 @@ final class CallSequenceCensus
      */
     private array $nameIndex = [];
 
+    /**
+     * @var array<string, array<string, true>> file => token => present
+     *      (roster-S16): the reverse projection of nameIndex's per-file
+     *      line lists, marked at noteName time, so calleeTokensIn reads
+     *      one file's token set instead of folding the whole index.
+     *      Cardinality is bounded by the SAME (token, file) pairs the
+     *      line lists already hold — a bool slot, no new asymptotic class.
+     */
+    private array $tokensByFile = [];
+
     private int $sitesTotal = 0;
 
     // ---- roster-S14 ingest-version memo (verbatim sibling of the
@@ -122,6 +141,16 @@ final class CallSequenceCensus
     /** @var list<CallProtocolRow> maximalRows() memo (same guard, own slot) */
     private array $maximalMemo = [];
     private int $maximalVersion = -1;
+
+    // ---- roster-S16 query-index memo: the sitesForMethod lowercase-key
+    // bucket rides the SAME ingest-version discipline as the rows memos.
+    // It is derived lazily from the frozen nameIndex on first use after
+    // each bump (build-into-local, publish-list-then-stamp-version), so
+    // no read path can observe a half-built bucket and no query can be
+    // served from a stale one; rows()/maximalRows() never consult it. --
+    /** @var array<string, array<string, true>> lowercase match key => token set */
+    private array $methodBucket = [];
+    private int $bucketVersion = -1;
 
     /** Seam gauge for the roster-S14 pins — see rowsConstructed(). */
     private int $rowsConstructed = 0;
@@ -449,6 +478,16 @@ final class CallSequenceCensus
      * overflowed occurrences all count as EXTERNAL (worst honest
      * direction, disclosed).
      *
+     * roster-S16: the matched tokens come from the lazy lowercase-key
+     * bucket (one hash lookup per query, no full-corpus fold), and the
+     * location sample is bounded AT ACCUMULATION through the one
+     * insertBounded venue — the returned list is the `sampleCap`
+     * lowest sites in canonical ascending order, byte-identical to the
+     * old full-collect + end-sort + slice survivors: LocationOrder is
+     * total up to byte identity of the 'file:line' spelling, so the
+     * cap-lowest multiset cannot depend on arrival order, and a
+     * cap-splitting run of duplicates keeps the same bytes either way.
+     *
      * @return array{callers: int, locations: list<string>}
      */
     public function sitesForMethod(string $method, string $defFile = '', int $defStart = 0, int $defEnd = 0): array
@@ -456,18 +495,8 @@ final class CallSequenceCensus
         $needle    = strtolower($method);
         $callers   = 0;
         $locations = [];
-        foreach ($this->nameIndex as $token => $entry) {
-            $bare    = strtolower($token);
-            $short   = CensusNames::shortName($bare); // the ONE backslash venue (roster-S02)
-            $tailPos = strrpos($bare, '::');
-            $tail    = $tailPos === false ? $bare : substr($bare, (int) $tailPos + 2);
-            // Match: bare or namespace-qualified function spelling
-            // ('getenv', '\getenv'), or any `Class::method` spelling
-            // (receiver-blind — the class part is not consulted).
-            $hit = $short === $needle || $tail === $needle;
-            if (!$hit) {
-                continue;
-            }
+        foreach ($this->tokensMatching($needle) as $token => $_present) {
+            $entry = $this->nameIndex[$token];
             foreach ($entry['lines'] as $file => $lines) {
                 $external = 0;
                 foreach ($lines as $line) {
@@ -475,21 +504,57 @@ final class CallSequenceCensus
                         continue; // the helper's own body: not its caller
                     }
                     $external++;
-                    $locations[] = $file . ':' . $line;
+                    $locations = self::insertBounded(
+                        $locations,
+                        $file . ':' . $line,
+                        [LocationOrder::class, 'compareLocations'],
+                        $this->sampleCap,
+                    );
                 }
                 $external += $entry['overflow'][$file] ?? 0; // capped lines count as external
                 $callers  += $external;
             }
         }
-        // roster-S15: numeric-line order via the one canonical
-        // comparator (a plain sort() is string-lexicographic: at digit
-        // boundaries 'a.php:10' would outrank 'a.php:2' and the capped
-        // first-`sampleCap` slice could visibly change as a file grew).
-        usort($locations, [LocationOrder::class, 'compareLocations']);
+        // roster-S15 law still owns the shape: the surviving list is the
+        // canonical numeric-line order (a plain sort() is string-
+        // lexicographic: at digit boundaries 'a.php:10' would outrank
+        // 'a.php:2'). Bounded accumulation replaced the roster-S15
+        // end-sort + slice, which now sits inside the one insertBounded
+        // venue the per-window samples already ride.
         return [
             'callers'   => $callers,
-            'locations' => array_slice($locations, 0, $this->sampleCap),
+            'locations' => $locations,
         ];
+    }
+
+    /**
+     * roster-S16 query leg: the indexed callee tokens whose two match
+     * legs (the lower-cased CensusNames::shortName, and the `::`-tail
+     * of the lower-cased token — exactly the legs sitesForMethod used
+     * to compare pairwise) equal one lower-cased needle. The bucket is
+     * derived lazily from the frozen nameIndex behind the same
+     * ingest-version guard as the rows memos; tokens keep their
+     * nameIndex insertion order inside each bucket, so a query walks
+     * the same relative order the full-corpus fold walked. A token
+     * whose two legs coincide is present once (set-keyed).
+     *
+     * @return array<string, true>
+     */
+    private function tokensMatching(string $needle): array
+    {
+        if ($this->bucketVersion !== $this->ingestVersion) {
+            $bucket = [];
+            foreach ($this->nameIndex as $token => $_counter) {
+                $bare    = strtolower($token);
+                $tailPos = strrpos($bare, '::');
+                $tail    = $tailPos === false ? $bare : substr($bare, $tailPos + 2);
+                $bucket[CensusNames::shortName($bare)][$token] = true;
+                $bucket[$tail][$token]                         = true;
+            }
+            $this->methodBucket = $bucket;
+            $this->bucketVersion = $this->ingestVersion;
+        }
+        return $this->methodBucket[$needle] ?? [];
     }
 
     /** Distinct callee tokens indexed (gauge for probes/tests). */
@@ -501,8 +566,9 @@ final class CallSequenceCensus
     /**
      * Item 6.4 (THEME): the distinct callee tokens of one file's line
      * window — the theming lane's span-scoped vocabulary read over the
-     * SAME name index the helper-caller join above uses (no second
-     * mining pass, §5c one-walker law).
+     * roster-S16 file→token reverse index the same noteName leg
+     * maintains (no second mining pass, §5c one-walker law: the index is
+     * a projection of the name index, not a fresh walk of the corpus).
      *
      * A token matches when any retained line for (token, file) falls
      * inside [startLine, endLine], OR the (token, file) list overflowed
@@ -521,7 +587,8 @@ final class CallSequenceCensus
     public function calleeTokensIn(string $file, int $startLine, int $endLine): array
     {
         $hits = [];
-        foreach ($this->nameIndex as $token => $entry) {
+        foreach ($this->tokensByFile[$file] ?? [] as $token => $_) {
+            $entry  = $this->nameIndex[$token];
             $member = false;
             foreach ($entry['lines'][$file] ?? [] as $line) {
                 if ($line >= $startLine && $line <= $endLine) {
@@ -575,21 +642,51 @@ final class CallSequenceCensus
      * 'file:line' string (the ingest door admits only is_int() lines,
      * the canonical spelling of a number) so survivors are identical
      * by value — a third key is impossible to justify and absent.
+     * roster-S16: the insert itself is the ONE bounded-insert dialect
+     * below, shared with the sitesForMethod join — no second eviction
+     * grammar exists to drift.
      *
      * @param array{file: string, line: int} $occurrence
      */
     private function insertSample(string $key, array $occurrence): void
     {
-        $list = $this->locations[$key];
-        $pos  = count($list);
-        while ($pos > 0 && LocationOrder::compare($list[$pos - 1], $occurrence) > 0) {
+        $this->locations[$key] = self::insertBounded(
+            $this->locations[$key],
+            $occurrence,
+            [LocationOrder::class, 'compare'],
+            $this->sampleCap,
+        );
+    }
+
+    /**
+     * The ONE bounded-insert dialect (roster-S16): ascending insert
+     * under a caller-supplied comparator, evicting the HIGHEST key
+     * over the cap. Both capped location surfaces of this census route
+     * through it — the per-window samples (occurrence arrays under
+     * LocationOrder::compare) and the sitesForMethod join (serialised
+     * 'file:line' strings under LocationOrder::compareLocations) —
+     * because the comparator is a total order up to byte identity of
+     * the sample value, which makes the cap-lowest survivor multiset
+     * invariant under arrival order (forked worker-pool ingest, and a
+     * bucket-driven query order, included).
+     *
+     * @template T
+     * @param list<T> $list
+     * @param T $item
+     * @param callable(T, T): int $compare
+     * @return list<T>
+     */
+    private static function insertBounded(array $list, mixed $item, callable $compare, int $cap): array
+    {
+        $pos = count($list);
+        while ($pos > 0 && $compare($list[$pos - 1], $item) > 0) {
             $pos--;
         }
-        array_splice($list, $pos, 0, [$occurrence]);
-        if (count($list) > $this->sampleCap) {
+        array_splice($list, $pos, 0, [$item]);
+        if (count($list) > $cap) {
             array_pop($list);
         }
-        $this->locations[$key] = $list;
+        return $list;
     }
 
     /**
@@ -637,6 +734,11 @@ final class CallSequenceCensus
         if (!isset($this->nameIndex[$token])) {
             $this->nameIndex[$token] = ['sites' => 0, 'lines' => [], 'overflow' => []];
         }
+        // roster-S16: one idempotent set-mark per occurrence keeps the
+        // reverse projection exact (retained-line and overflow files
+        // alike) — the same (token, file) pair the line lists below
+        // already remember, so no new memory class joins the census.
+        $this->tokensByFile[$file][$token] = true;
         $this->nameIndex[$token]['sites']++;
         $lines = $this->nameIndex[$token]['lines'][$file] ?? [];
         if (count($lines) < self::MAX_LINES_PER_NAME_FILE) {

@@ -207,6 +207,61 @@ final class HelperAdoptionTest extends TestCase
             'the location leg inherits the same corrected join');
     }
 
+    public function testMemoizedCallersJoinEqualsFreshPerGroupRecompute(): void
+    {
+        // roster-S16 equality pin: the join is computed ONCE per helper
+        // block and shared by its group rows. Re-issuing the same
+        // sitesForMethod query fresh against the frozen census after
+        // analyze() must reproduce every callers/callerLocations field
+        // byte-identically — the memo carries no state the direct read
+        // would miss. Two idiom groups make one block, so the old shape
+        // would have recomputed the join per surviving group.
+        $index = self::armedIndex([
+            'a.php' => self::payload([
+                ['K', 'A', 8, 'Expr_Cond', 1, [11]],
+                ['J', 'B', 9, 'Expr_x', 1, [12]],
+            ]),
+            'b.php' => self::payload([
+                ['K', 'A', 8, 'Expr_Cond', 1, [7]],
+                ['J', 'B', 9, 'Expr_x', 1, [5]],
+            ]),
+        ]);
+        $index->recordList('a.php', ['h1'], 11, 12, 'method');
+        $index->armCalls();
+        $index->recordCallFile('b.php', json_encode([[
+            'names' => ['Helper::flag', 'flag'], 'lines' => [5, 6], 'args' => [[], []],
+            'firstLine' => 5, 'lastLine' => 6,
+        ]]));
+        $index->recordCallFile('c.php', json_encode([[
+            'names' => ['flag'], 'lines' => [4], 'args' => [[]],
+            'firstLine' => 4, 'lastLine' => 4,
+        ]]));
+        $index->recordCallFile('a.php', json_encode([[
+            'names' => ['Helper::flag'], 'lines' => [11], 'args' => [[]],
+            'firstLine' => 11, 'lastLine' => 11,
+        ]]));
+
+        $rows = HelperAdoption::analyze($index, [
+            self::block('a.php', 10, 12, 'method', 'Helper', 'flag'),
+        ])->rows();
+        self::assertCount(2, $rows, 'two idiom groups, two rows, ONE helper block');
+
+        $calls = $index->callCensus();
+        self::assertNotNull($calls);
+        foreach ($rows as $row) {
+            $fresh = $calls->sitesForMethod('flag', 'a.php', 10, 12);
+            self::assertSame($row->callers, $fresh['callers'], 'memoised callers == fresh recompute');
+            self::assertSame($row->callerLocations, $fresh['locations'], 'memoised sample bytes == fresh recompute');
+        }
+        self::assertSame(3, $rows[0]->callers, 'b:5 + b:6 + c:4; the in-span a:11 witness is excluded');
+        self::assertSame(['b.php:5', 'b.php:6', 'c.php:4'], $rows[0]->callerLocations);
+        self::assertSame(
+            $rows[0]->callers,
+            $rows[1]->callers,
+            'twin rows of one block share the one join answer',
+        );
+    }
+
     public function testLiteralDriftGroupsUnderTheWildcardKey(): void
     {
         // Two exact spellings share abstract A: K1 (helper's own line +

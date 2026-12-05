@@ -109,8 +109,16 @@ final class HelperAdoption
             if ($stmts === null || $stmts < 1 || $stmts > self::HELPER_MAX_STATEMENTS) {
                 continue;
             }
+            // roster-S16: the callers join is a property of the helper
+            // BLOCK (its name, its span), identical for every idiom
+            // group it yields, so it is computed once here and shared
+            // by the block's rows. sitesForMethod is a pure query over
+            // the census — the shared answer is byte-identical to the
+            // old per-(block, group) recomputation (equality-pinned in
+            // HelperAdoptionTest over a fixture corpus).
+            $callAnswer = $calls !== null ? self::callersForBlock($calls, $block) : null;
             foreach ($groups as $members) {
-                $copy = self::groupFor($block, $stmts, $members, $census, $calls);
+                $copy = self::groupFor($block, $stmts, $members, $census, $callAnswer);
                 if ($copy !== null) {
                     $rows[] = $copy;
                 }
@@ -193,13 +201,32 @@ final class HelperAdoption
     }
 
     /**
+     * The item 3.2 follow-on caller half over the 3.5 census: the
+     * receiver-blind v1 join (census documents the matching rules).
+     * Method-form labels match any `::method` writing plus the bare
+     * spelling; function labels match the bare spelling (and any
+     * same-named `::method` — the fold is deliberately generous,
+     * disclosed over-count territory).
+     *
+     * @return array{callers: int, locations: list<string>}
+     */
+    private static function callersForBlock(CallSequenceCensus $calls, Block $block): array
+    {
+        $label = $block->qualifiedName();
+        $pos   = strrpos($label, '::');
+        $name  = $pos === false ? $label : substr($label, $pos + 2);
+        return $calls->sitesForMethod($name, $block->file, $block->range->start, $block->range->end);
+    }
+
+    /**
      * One (helper, idiom-group) row over the group's summed counters, or
      * null when the group does not occur inside this helper's body or
      * has no copies left over.
      *
      * @param list<IdiomRow> $members exact-ascending (representative first)
+     * @param array{callers: int, locations: list<string>}|null $callAnswer the block's roster-S16 memoised callers join (null = call census unarmed)
      */
-    private static function groupFor(Block $block, int $stmts, array $members, SubtreeCensus $census, ?CallSequenceCensus $calls): ?HelperCopy
+    private static function groupFor(Block $block, int $stmts, array $members, SubtreeCensus $census, ?array $callAnswer): ?HelperCopy
     {
         $file      = $block->file;
         $sites     = 0;
@@ -237,24 +264,19 @@ final class HelperAdoption
             }
         }
         ksort($copies);
-        sort($locations);
+        // roster-S16 rider (roster-S15-r1 m2): this was the last
+        // string-lex DISPLAY survivor of the census family — digit
+        // boundaries ('f.php:10' ahead of 'f.php:2') now order under
+        // the one canonical LocationOrder law (roster-S15), matching
+        // every other capped 'file:line' sample.
+        usort($locations, [LocationOrder::class, 'compareLocations']);
 
         $first = $members[0];
         $callers          = null;
         $callerLocations  = [];
-        if ($calls !== null) {
-            // Receiver-blind v1 join (census documents the matching
-            // rules): count the helper's NAME being called outside its
-            // own body span. Method-form labels match any `::method`
-            // writing plus the bare spelling; function labels match the
-            // bare spelling (and any same-named `::method` — the fold
-            // is deliberately generous, disclosed over-count territory).
-            $label = $block->qualifiedName();
-            $pos   = strrpos($label, '::');
-            $name  = $pos === false ? $label : substr($label, $pos + 2);
-            $answer = $calls->sitesForMethod($name, $file, $block->range->start, $block->range->end);
-            $callers         = $answer['callers'];
-            $callerLocations = $answer['locations'];
+        if ($callAnswer !== null) {
+            $callers         = $callAnswer['callers'];
+            $callerLocations = $callAnswer['locations'];
         }
         return new HelperCopy(
             helperLabel:     $block->qualifiedName(),

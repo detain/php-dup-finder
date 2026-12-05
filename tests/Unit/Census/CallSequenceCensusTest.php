@@ -465,4 +465,103 @@ final class CallSequenceCensusTest extends TestCase
         self::assertSame(['p1.php:1', 'p2.php:1'], $full[0]->locations,
             'window start line reads the same occurrence the key was minted from');
     }
+
+    // ---- roster-S16 belt (fixes roster-003): both query doors are
+    // indexed — the lazy lowercase-key bucket and the noteName-time
+    // file→token reverse index — the sitesForMethod sample is bounded
+    // AT ACCUMULATION through the one insertBounded venue, and every
+    // lazy structure rides the S14 ingest-version discipline. ----
+
+    public function testSitesForMethodSampleBoundedAtAccumulationNumericOrder(): void
+    {
+        // The survivors are the numerically-lowest sites under the one
+        // canonical LocationOrder law: 'a.php:10' must NOT outrank
+        // 'a.php:2' (the digit-boundary trap roster-S15 named), and the
+        // bounded list equals the old full-collect + end-sort + slice
+        // byte-for-byte. callers stays corpus-complete (4, not 3).
+        $census = new CallSequenceCensus(sampleCap: 3);
+        $census->recordFileJson('a.php', self::record(['util', 'util', 'util'], [10, 2, 9], [[], [], []]));
+        $census->recordFileJson('b.php', self::record(['Util::util'], [1], [[]]));
+        $answer = $census->sitesForMethod('util');
+        self::assertSame(4, $answer['callers'], 'the count is never sampled, only the locations are');
+        self::assertSame(['a.php:2', 'a.php:9', 'a.php:10'], $answer['locations'],
+            'cap-lowest numeric survivors; the string-lex shape [10, 2, 9] never returns');
+    }
+
+    public function testSitesForMethodBucketFollowsIngestVersion(): void
+    {
+        // The stale-memo arm of the S14 discipline on the NEW lazy
+        // index: the first query builds the bucket at version N, a late
+        // recordFile bumps the version, and the next queries must see
+        // both the grown witness for an old token and the brand-new
+        // token that post-dates the first bucket build.
+        $census = new CallSequenceCensus();
+        $census->recordFileJson('a.php', self::record(['log'], [3], [[]]));
+        self::assertSame(1, $census->sitesForMethod('log')['callers'], 'bucket built for the current version');
+        self::assertSame(0, $census->sitesForMethod('watch')['callers'], 'unsampled pre-state: an honest 0');
+
+        $census->recordFileJson('b.php', self::record(['watch', 'log'], [4, 5], [[], []]));
+        self::assertSame(2, $census->sitesForMethod('log')['callers'], 'a late recordFile must not be bucket-hidden');
+        self::assertSame(1, $census->sitesForMethod('watch')['callers'], 'a post-bucket token still joins after the bump');
+    }
+
+    public function testBucketKeepsBothMatchLegsExact(): void
+    {
+        // The bucket holds EXACTLY the legs sitesForMethod compared
+        // pairwise: ::-tail, shortName, bare; near-misses ('flagged',
+        // 'otherFlag') never join; a token whose two legs coincide is
+        // walked once (set-keyed, so callers cannot double-count); the
+        // needle itself folds bare, matching the old semantics even
+        // when the whole spelling lands in a leg (receiver-blind).
+        $census = new CallSequenceCensus();
+        $census->recordFileJson('b.php', self::record(
+            ['A::flag', '\A\flag', 'flagged', 'otherFlag', 'env'],
+            [5, 6, 7, 8, 9],
+            [[], [], [], [], []],
+            5,
+            9,
+        ));
+        self::assertSame(2, $census->sitesForMethod('flag')['callers'], 'both legs land in one bucket');
+        self::assertSame(['b.php:5', 'b.php:6'], $census->sitesForMethod('flag')['locations']);
+        self::assertSame(1, $census->sitesForMethod('flagged')['callers'], 'no prefix guessing — exact legs only');
+        self::assertSame(1, $census->sitesForMethod('env')['callers'],
+            'coincident legs dedupe in the set key — the token is walked once');
+        self::assertSame(1, $census->sitesForMethod('A::flag')['callers'],
+            'the shortName leg compares the whole when no backslash — identical to the old pairwise leg');
+    }
+
+    public function testCalleeTokensInReverseIndexReadsOnlyOwnFileTokens(): void
+    {
+        // noteName maintains the file→token projection; the themed read
+        // consults one file's row instead of folding every token (the
+        // final sort stays the emission authority, so bytes are the
+        // old full-scan's). An unindexed file answers empty, not error.
+        $census = new CallSequenceCensus();
+        $census->recordFileJson('x.php', self::record(['alpha', 'beta'], [2, 30], [[], []]));
+        $census->recordFileJson('y.php', self::record(['beta', 'gamma'], [4, 5], [[], []]));
+        self::assertSame(['alpha', 'beta'], $census->calleeTokensIn('x.php', 1, 100));
+        self::assertSame(['alpha'], $census->calleeTokensIn('x.php', 1, 10), 'span filter rides the retained lines');
+        self::assertSame(['beta'], $census->calleeTokensIn('x.php', 25, 35), 'the window alone, not the file');
+        self::assertSame(['beta', 'gamma'], $census->calleeTokensIn('y.php', 1, 100), 'no cross-file leakage');
+        self::assertSame([], $census->calleeTokensIn('z.php', 1, 100), 'a never-seen file has an empty reverse row');
+    }
+
+    public function testCalleeTokensInOverflowRouteThroughReverseIndex(): void
+    {
+        // 17th occurrence overflows the per-(token,file) line cap: the
+        // reverse-index row must still reach the disclosed over-
+        // inclusion arm (overflow counts as INSIDE for theming), even
+        // though no retained line sits in the window.
+        $census = new CallSequenceCensus();
+        $census->recordFileJson('f.php', self::record(
+            array_fill(0, 16, 'tick'),
+            range(1, 16),
+            array_fill(0, 16, []),
+            1,
+            16,
+        ));
+        $census->recordFileJson('f.php', self::record(['tick'], [40], [[]], 40, 40));
+        self::assertSame(['tick'], $census->calleeTokensIn('f.php', 38, 42),
+            'the overflowed sighting joins via the reverse row');
+    }
 }
