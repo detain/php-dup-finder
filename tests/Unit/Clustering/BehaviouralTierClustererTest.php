@@ -13,6 +13,8 @@ use Phpdup\Fingerprint\SubtreeHasher;
 use Phpdup\Index\BlockIndex;
 use Phpdup\Normalization\Normalizer;
 use Phpdup\Parsing\AstParser;
+use Phpdup\Semantic\ControlFlowGraph;
+use Phpdup\Similarity\BehaviouralSimilarity;
 use Phpdup\Similarity\JaccardSimilarity;
 use Phpdup\Similarity\TreeEditDistance;
 
@@ -192,5 +194,36 @@ final class BehaviouralTierClustererTest extends TestCase
                     'the fork engine must default to the same constant — no second spelling of the gate');
             }
         }
+    }
+
+    /**
+     * Inert-mount doctrine (once-S162 fix1). The reflection census reads
+     * the ONE slot the serial scoring arm gates on: an unarmed Clusterer
+     * leaves it null, so neither BehaviouralSimilarity, its injected
+     * ControlFlowGraph, nor the promoted summarizer/tagger default-args
+     * are ever constructed on a default run — ADR-0003's closing claim
+     * ("Default runs never construct either class") holds by
+     * construction. Restoring the eager construction reddens THIS arm.
+     */
+    public function testUnarmedClustererConstructsNoBehaviouralEngine(): void
+    {
+        $clusterer = $this->clusterer(false);
+
+        $this->assertNull(
+            (new \ReflectionProperty(Clusterer::class, 'behavioural'))->getValue($clusterer),
+            'the default door shape must leave the Tier-4 slot empty — unarmed runs construct nothing'
+        );
+    }
+
+    public function testArmedClustererConstructsTheEngineWithTheCfgBand(): void
+    {
+        $clusterer = $this->clusterer(true);
+
+        $engine = (new \ReflectionProperty(Clusterer::class, 'behavioural'))->getValue($clusterer);
+        $this->assertInstanceOf(BehaviouralSimilarity::class, $engine,
+            'arming must mount the Tier-4 scorer in the slot the scoring arm reads');
+        $this->assertInstanceOf(ControlFlowGraph::class,
+            (new \ReflectionProperty(BehaviouralSimilarity::class, 'cfg'))->getValue($engine),
+            'the armed ternary arms the full stack — CFG shape band and scorer in one decision');
     }
 }

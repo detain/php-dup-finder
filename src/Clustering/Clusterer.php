@@ -49,7 +49,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 final class Clusterer
 {
     private readonly ContainmentSimilarity $containment;
-    private readonly BehaviouralSimilarity $behavioural;
+    private readonly ?BehaviouralSimilarity $behavioural;
 
     /**
      * @param list<string> $scanRoots configured scan roots for id minting (ClusterStage passes Config::$paths)
@@ -248,12 +248,17 @@ final class Clusterer
             ));
         }
         $this->containment = new ContainmentSimilarity();
-        // The CFG shape band rides armed Tier-4 runs alone: an unarmed
-        // construction keeps the plain four-band scorer (the catalog-test
-        // object) and the scoring arm below never executes it.
-        $this->behavioural = new BehaviouralSimilarity(
-            cfg: $this->behaviouralScoring ? new ControlFlowGraph() : null,
-        );
+        // Inert-mount doctrine (fix1, mirroring PairScoreWorker's null
+        // ternary): an unarmed run constructs NOTHING Tier-4 — neither
+        // the scorer, nor its CFG shape band, nor the promoted
+        // summarizer/tagger default-args. The scoring arm below gates
+        // on this slot, so the null posture and the behaviouralScoring
+        // flag decide the same pairs the same way, and ADR-0003's
+        // "Default runs never construct either class" is true by
+        // construction.
+        $this->behavioural = $this->behaviouralScoring
+            ? new BehaviouralSimilarity(cfg: new ControlFlowGraph())
+            : null;
     }
 
     /**
@@ -1709,7 +1714,7 @@ final class Clusterer
             // zero downstream contact; the arm must not add a fatal
             // where there was silence). Production blocks always ride
             // a normalized canonical.
-            if ($this->behaviouralScoring && isset($a->canonical, $b->canonical)) {
+            if ($this->behavioural !== null && isset($a->canonical, $b->canonical)) {
                 $behSim = $this->behavioural->similarity($a->canonical, $b->canonical);
                 if ($behSim >= $this->behaviouralThreshold) {
                     $edges[] = [$aId, $bId, $behSim, MatchTier::Behavioural->value];

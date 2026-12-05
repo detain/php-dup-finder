@@ -332,7 +332,7 @@ final class ConfigLoaderTest extends TestCase
     public function testScorerValidationRejectsUnknownTier(): void
     {
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('scorer must be one of default|ir');
+        $this->expectExceptionMessage('scorer must be one of default|ir|behavioural');
         (new ConfigLoader())->validate(['scorer' => 'magic']);
     }
 
