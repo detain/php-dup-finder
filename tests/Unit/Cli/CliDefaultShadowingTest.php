@@ -195,7 +195,7 @@ final class CliDefaultShadowingTest extends TestCase
         $this->assertSame(
             0,
             $code,
-            'a bare invocation falls to the command listing (exit 0), not analyze\'s exit-2 path door (the old behaviour)'
+            'a bare invocation falls to the command listing (exit 0), not analyze\'s exit-2 path door (the old behavior)'
         );
         $this->assertStringContainsString('Available commands', $stdout, 'no-args users must be shown the command surface');
         foreach (['analyze', 'init', 'serve', 'self:update', 'completion'] as $name) {

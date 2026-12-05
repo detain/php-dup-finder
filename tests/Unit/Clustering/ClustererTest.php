@@ -1059,7 +1059,7 @@ final class ClustererTest extends TestCase
                 }
                 $this->assertGreaterThanOrEqual($score, $semantic[$key][0],
                     "edge $key: on this insertion-shaped corpus semantic weighting can only lift "
-                    . 'verdicts; a lowered score means measured behaviour changed — re-derive this pin');
+                    . 'verdicts; a lowered score means measured behavior changed — re-derive this pin');
             }
             $this->assertGreaterThan(0, $differing,
                 'mutation pin: --ted-weights must move at least one score through '
@@ -1339,7 +1339,7 @@ final class ClustererTest extends TestCase
         }
 
         $this->assertNull($firstDuplicate, 'a pair key was re-emitted — the dedup map forgot an already-emitted key');
-        $this->assertSame(0, $nonCanonical, 'every yielded tuple is canonicalised lo < hi');
+        $this->assertSame(0, $nonCanonical, 'every yielded tuple is canonicalized lo < hi');
         $this->assertSame($n * ($n - 1) / 2, $emitted, 'each unordered pair exactly once — the candidate budget counted distinct pairs, no overflow inflation');
         $this->assertSame(count($keys), $emitted);
     }

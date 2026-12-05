@@ -157,7 +157,7 @@ final class ViewStateTest extends TestCase
 
         $clipped = ViewState::displayLabel($raw, 9);
         $this->assertStringNotContainsString("\x07", $clipped, 'no raw control byte survives the boundary');
-        $this->assertLessThanOrEqual(9, mb_strwidth($clipped, 'UTF-8'), 'column budget honoured on escaped cells');
+        $this->assertLessThanOrEqual(9, mb_strwidth($clipped, 'UTF-8'), 'column budget honored on escaped cells');
         $this->assertStringEndsWith('…', $clipped, 'clipping ran on the escaped (grown) width, not the raw bytes');
 
         // The bug class: measuring the raw 9 bytes against a 9-cell budget

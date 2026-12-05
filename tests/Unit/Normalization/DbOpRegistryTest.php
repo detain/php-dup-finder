@@ -470,7 +470,7 @@ final class DbOpRegistryTest extends TestCase
             $this->assertSame(
                 $tokensL,
                 $tokensI,
-                "pack-dependent canonicalisation — same call, different op tags: $code",
+                "pack-dependent canonicalization — same call, different op tags: $code",
             );
             $this->assertContains('Name|n:' . $expectedSynthetic, $tokensL, $code);
             $this->assertContains('Name|n:' . $expectedSynthetic, $tokensI, $code);

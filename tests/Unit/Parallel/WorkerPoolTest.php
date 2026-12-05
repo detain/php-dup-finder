@@ -738,7 +738,7 @@ final class WorkerPoolTest extends TestCase
                 $pids[(int)$pid] = true;
                 $this->assertSame(3, (int)$size);
             }
-            $this->assertCount(5, $pids, 'five real children — proof the request was honoured');
+            $this->assertCount(5, $pids, 'five real children — proof the request was honored');
         });
     }
 

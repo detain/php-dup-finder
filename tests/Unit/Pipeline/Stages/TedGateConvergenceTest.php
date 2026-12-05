@@ -155,7 +155,7 @@ final class TedGateConvergenceTest extends TestCase
 
         $summary = $this->tierSummary($parallel['clusters']);
         $this->assertArrayHasKey('jaccard-unverified', $summary,
-            'forked PairScoreWorker must honour max_ted_size');
+            'forked PairScoreWorker must honor max_ted_size');
         $this->assertArrayNotHasKey('jaccard', $summary,
             'a cap of 100 over ~300-node blocks must gate every jaccard-lane pair — none may have paid TED');
     }

@@ -321,7 +321,7 @@ class Command extends SymfonyCommand
             ->addOption('ted-weights', null, InputOption::VALUE_REQUIRED, 'Tree-edit cost model: default|semantic (default: ' . $defaults->tedWeights . '). semantic weights method calls / control flow heavier than literals.')
             ->addOption('db-aware', null, InputOption::VALUE_NONE, 'ORM-/DB-aware semantic dedup: rewrite recognised database calls (Eloquent,
                 Doctrine, PDO, mysqli, pg_*, raw SQL) to canonical __DB_<OP>__ tokens during
-                normalisation so equivalent ORM and raw-SQL variants cluster together. Off by
+                normalization so equivalent ORM and raw-SQL variants cluster together. Off by
                 default — opt-in for ORM-heavy codebases.')
             ->addOption('trinity-collapse', null, InputOption::VALUE_NONE, 'Detect the canonical CRUD trinity (read → mutate → save) and rewrite the
                 three-statement sequence as a single __DB_UPSERT__("entity") synthetic call so ORM
@@ -353,7 +353,7 @@ class Command extends SymfonyCommand
                 (Phpdup\\Ir\\IrLifter) and Jaccard their token bags. Pairs at or above --ir-threshold
                 form edges weighted by the IR similarity. "behavioural" enables the Tier-4 opt-in —
                 after the structural lenses (and the IR tier, when armed) reject a pair, score both
-                canonical ASTs behaviourally (Phpdup\\Similarity\\BehaviouralSimilarity: dataflow
+                canonical ASTs behaviorally (Phpdup\\Similarity\\BehaviouralSimilarity: dataflow
                 variable/call/return overlap, DB-op tags, side-effect flag, CFG shape band). Pairs
                 at or above the tier threshold form edges weighted by the behavioural similarity.
                 When the flag is absent the config-file / built-in scorer applies.')
@@ -450,7 +450,7 @@ class Command extends SymfonyCommand
         // ── Interactive / UI ───────────────────────────────────────────────
         $this
             ->addOption('tui', null, InputOption::VALUE_NONE, 'Show interactive SugarCraft dashboard after analysis completes')
-            ->addOption('plain', null, InputOption::VALUE_NONE, 'Force plain CLI output (no TUI, no ANSI colours)')
+            ->addOption('plain', null, InputOption::VALUE_NONE, 'Force plain CLI output (no TUI, no ANSI colors)')
             ->addOption('theme', null, InputOption::VALUE_REQUIRED, 'TUI theme: ansi|plain|charm|dracula|nord|catppuccin', 'ansi')
             ->addOption('watch', null, InputOption::VALUE_NONE, 'Stay running and re-analyze on file changes (Ctrl+C to exit)');
     }

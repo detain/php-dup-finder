@@ -315,7 +315,7 @@ final class PreprocessWorkerIsolationTest extends TestCase
         $this->assertSame(
             ['forged_beta'],
             array_map(static fn (array $r): string => (string) $r['block']->name, $served),
-            'the enabled run proves the decoy is served (control, not desired behaviour)',
+            'the enabled run proves the decoy is served (control, not desired behavior)',
         );
 
         // Fixed path: --no-cache semantics (astDiskCache: false) refuse it.

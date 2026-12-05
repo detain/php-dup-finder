@@ -190,7 +190,7 @@ final class InRootCacheVerbParityTest extends TestCase
         try {
             $app = new ServeApplication(queue: new JobQueue(), useCache: true, serveWorkers: 2);
             $served = $this->serveHandle($app);
-            self::assertSame([], $this->fabricated($served), 'forked reads honour the gate the parent armed pre-construction');
+            self::assertSame([], $this->fabricated($served), 'forked reads honor the gate the parent armed pre-construction');
             self::assertStringContainsString('shared_util', $this->fingerprint($served));
         } finally {
             chdir($this->savedCwd);

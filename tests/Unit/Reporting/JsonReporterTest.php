@@ -365,7 +365,7 @@ final class JsonReporterTest extends TestCase
         $this->assertSame('idle', $payload['summary']['ml_status']);
         $config = $payload['config'];
         $this->assertSame(array_keys(JsonSchemaSpec::configShape()), array_keys($config));
-        $this->assertSame(1, $config['max_hole_coverage'], 'Num::json normalises the 1.0 default into int 1 — the echo rides the shared numeric shaping');
+        $this->assertSame(1, $config['max_hole_coverage'], 'Num::json normalizes the 1.0 default into int 1 — the echo rides the shared numeric shaping');
         $this->assertSame('global', $config['score_mode']);
         $this->assertSame('all', $config['scope']);
         $this->assertTrue($config['window_oversized']);

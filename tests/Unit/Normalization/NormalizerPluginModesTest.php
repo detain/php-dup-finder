@@ -50,7 +50,7 @@ final class NormalizerPluginModesTest extends TestCase
         // Strict runs only the identifier pass before the plugin, so
         // the literal keeps its source spelling at plugin time.
         self::assertContains('abc', ModeWitnessPlugin::$stringValues,
-            'under strict the plugin sees literals before any literal canonicalisation (mode-ordered built-ins)');
+            'under strict the plugin sees literals before any literal canonicalization (mode-ordered built-ins)');
     }
 
     public function test_plugin_visits_under_default_mode(): void
@@ -63,7 +63,7 @@ final class NormalizerPluginModesTest extends TestCase
         // Default collapses string literals to '__STR' before the
         // plugin sees the node.
         self::assertContains('__STR', ModeWitnessPlugin::$stringValues,
-            'under default the plugin sees post-canonicalisation literals');
+            'under default the plugin sees post-canonicalization literals');
     }
 
     public function test_plugin_visits_under_aggressive_mode(): void
@@ -76,7 +76,7 @@ final class NormalizerPluginModesTest extends TestCase
         // see that canonical form (the loop kept this exact position;
         // the arm guards the relocation against ordering regressions).
         self::assertContains('__CALL_strlen', ModeWitnessPlugin::$funcCallNames,
-            'under aggressive the plugin sees name-canonicalised calls');
+            'under aggressive the plugin sees name-canonicalized calls');
     }
 
     public function test_empty_registry_normalizes_identically_to_null_registry(): void

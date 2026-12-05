@@ -35,7 +35,7 @@ final class DesignPatternAnalyzer implements ArchitecturalAnalyzer
             $out[] = new Finding(
                 analyzer: 'DesignPatternAnalyzer',
                 code:     'pattern-strategy',
-                message:  'cluster fits the Strategy pattern (single behavioural hole)',
+                message:  'cluster fits the Strategy pattern (single behavioral hole)',
                 severity: Finding::SEVERITY_NOTE,
                 suggestion: 'extract an interface and bind the implementation through DI',
             );

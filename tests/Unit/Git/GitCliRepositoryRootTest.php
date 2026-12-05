@@ -58,7 +58,7 @@ final class GitCliRepositoryRootTest extends TestCase
         self::assertSame(
             $repo,
             GitCli::findRepositoryRoot($repo . '/sub'),
-            'subdir discovery answers the same normalised root',
+            'subdir discovery answers the same normalized root',
         );
     }
 

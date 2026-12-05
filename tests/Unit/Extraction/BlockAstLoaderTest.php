@@ -1231,7 +1231,7 @@ final class BlockAstLoaderTest extends TestCase
             self::assertStringContainsString($marker, $printer->prettyPrint([$node]),
                 "attached bytes must belong to the member itself ({$marker})");
         }
-        self::assertSame(3, $loader->rebaseStats()['hashes'], 'the claim-ledger re-entry costs zero re-normalisation');
+        self::assertSame(3, $loader->rebaseStats()['hashes'], 'the claim-ledger re-entry costs zero re-normalization');
         self::assertSame(6, $loader->rebaseStats()['memo'], 'and it never touches the candidate memo either');
     }
 

@@ -298,7 +298,7 @@ final class PairScoreWorkerTierBeltTest extends TestCase
         [$a, $b] = $this->behaviouralPair();
 
         $armed = $this->worker([$a, $b], behaviouralScoring: true)->score([['FB-A', 'FB-B']]);
-        $this->assertCount(1, $armed, 'the armed fork arm must accept the behaviourally-equal pair');
+        $this->assertCount(1, $armed, 'the armed fork arm must accept the behaviorally-equal pair');
         $this->assertSame(MatchTier::Behavioural->value, $armed[0][3]);
         $this->assertSame(PairScoreWorker::TIER_BEHAVIOURAL, $armed[0][3]);
         $this->assertEqualsWithDelta(0.9523809523809524, $armed[0][2], 1e-9,
@@ -308,7 +308,7 @@ final class PairScoreWorkerTierBeltTest extends TestCase
         // default-path candidates never reach the Tier-4 scorer.
         [$c, $d] = $this->behaviouralPair();
         $this->assertCount(0, $this->worker([$c, $d])->score([['FB-A', 'FB-B']]),
-            'unarmed fork runs must not mint behavioural edges');
+            'unarmed fork runs must not mint behavioral edges');
     }
 
     /**

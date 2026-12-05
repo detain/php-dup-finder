@@ -917,7 +917,7 @@ final class MlPairClientTest extends TestCase
             self::assertSame(
                 (int) getmypid(),
                 (int) $pidProp->getValue($client),
-                'the new process re-initialised the handle and re-stamped ownership',
+                'the new process re-initialized the handle and re-stamped ownership',
             );
         } finally {
             fclose($server);

@@ -363,7 +363,7 @@ final class IndexStoreTest extends TestCase
         $this->assertStringNotContainsString('sha1_file', $loadDisplay, 'load() must not display a raw warning into the output stream');
 
         $this->assertSame(false, $raw, 'non-vacuity precondition: sha1_file genuinely fails on the unreadable source');
-        $this->assertNotSame([], $probeLeaks, 'non-vacuity: this host really raises the diagnostic (chmod-000 is honoured here)');
+        $this->assertNotSame([], $probeLeaks, 'non-vacuity: this host really raises the diagnostic (chmod-000 is honored here)');
         $this->assertStringContainsString('sha1_file', $probeLeaks[0]);
     }
 

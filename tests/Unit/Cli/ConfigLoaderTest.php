@@ -713,7 +713,7 @@ final class ConfigLoaderTest extends TestCase
             // cannot tell the two apart (its string keeps the prefix even
             // unfold); this row is the discriminator.
             $this->assertTrue($in('/nonexistent/../' . ltrim($root, '/') . '/.phpdup-cache', [$root]),
-                'a cold ..-hop from a foreign prefix normalises lexically to inside the root');
+                'a cold ..-hop from a foreign prefix normalizes lexically to inside the root');
 
             // A cache OUTSIDE every scan root is trusted (normal CI posture:
             // point cache_dir at a shared temp dir → no refusal, no notice).
@@ -801,7 +801,7 @@ final class ConfigLoaderTest extends TestCase
             self::assertSame(1, substr_count($display, 'ignoring the AST cache'),
                 'the notice arms pre-fork; workers must inherit it — RED if arming moves after dispatch');
             self::assertStringContainsString('shared_util', $json);
-            self::assertSame([], $this->fabricatedMembers($json), 'forked reads honour the gate');
+            self::assertSame([], $this->fabricatedMembers($json), 'forked reads honor the gate');
             self::assertStringNotContainsString('real.php', $json);
         }
     }

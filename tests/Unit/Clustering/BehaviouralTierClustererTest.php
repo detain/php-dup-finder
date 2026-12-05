@@ -121,7 +121,7 @@ final class BehaviouralTierClustererTest extends TestCase
 
         $clusters = $this->clusterer(true)->cluster($index);
 
-        $this->assertCount(1, $clusters, 'the armed Tier-4 arm must accept the behaviourally-equal pair');
+        $this->assertCount(1, $clusters, 'the armed Tier-4 arm must accept the behaviorally-equal pair');
         $this->assertCount(2, $clusters[0]->members);
         $this->assertSame('behavioural', $clusters[0]->pairs[0]['matchTier'],
             'the emitted edge must carry the enum-spelled Tier-4 value');

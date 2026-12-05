@@ -41,7 +41,7 @@ final class LlmPrompts
             . "For every pack produce exactly these fields:\n"
             . '- "title": one short phrase naming the duplicated logic (what it does, not where it is).\n'
             . '- "proposal": the concrete refactor to perform (extract which function/class, parameterize what).\n'
-            . '- "risk": one of low|medium|high — blast radius and behavioural subtlety of performing the proposal.\n'
+            . '- "risk": one of low|medium|high — blast radius and behavioral subtlety of performing the proposal.\n'
             . '- "effort": one of S|M|L — rough work to perform it.\n'
             . "- \"intentional\": true when the duplication looks deliberate (framework-mandated shapes, parallel\n"
             . "  adapters kept apart on purpose, near-dupes whose differences are the point); otherwise false.\n"

@@ -10,7 +10,7 @@ use Symfony\Component\Console\Tester\CommandTester;
 
 /**
  * Regression pins for php-dup-finder-once-009 (plan step once-S03):
- * `--plain` has promised "no ANSI colours" in its help text since day
+ * `--plain` has promised "no ANSI colors" in its help text since day
  * one, but the flag only ever gated the TUI leg (shouldRunTui); the CLI
  * leg kept decorating, so a PTY-backed `bin/phpdup analyze src --plain`
  * still got full ANSI (6 ESC lines in the raiser's repro; 16+ on today's
@@ -102,7 +102,7 @@ final class PlainDecorGateTest extends TestCase
         self::assertSame(0, $exit);
         $display = $tester->getDisplay();
         self::assertSame(0, substr_count($display, "\x1b"),
-            '--plain promised no ANSI colours; the CLI leg still emitted: ' . addcslashes($display, "\x1b"));
+            '--plain promised no ANSI colors; the CLI leg still emitted: ' . addcslashes($display, "\x1b"));
         // Not-vacuous: the run really produced the decorated CLI report,
         // just in bare form (banner + the cluster line the reporter prints).
         self::assertStringContainsString('phpdup', $display);

@@ -294,7 +294,7 @@ final class FrameFloorTest extends TestCase
         $third  = ViewState::trustedStyle($style);
         $after  = ViewState::trustedStyleDerivations();
 
-        $this->assertNotSame('', $first, 'a colourful style folds to parameters');
+        $this->assertNotSame('', $first, 'a colorful style folds to parameters');
         $this->assertSame($first, $again);
         $this->assertSame($first, $third);
         $this->assertSame($before + 1, $after, 'repeats are served from the memo: exactly one probe-derivation per Style');

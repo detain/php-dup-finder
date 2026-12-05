@@ -336,7 +336,7 @@ final class PairScoreWorkerTedParityTest extends TestCase
             $this->edgeMap($serialEdges),
             $this->edgeMap($parallel['edges']),
             'dual-engine parity (the law PairScoreWorker::score states in its own comments): '
-            . 'the fork zone must honour --ted-weights exactly like the serial scorer',
+            . 'the fork zone must honor --ted-weights exactly like the serial scorer',
         );
         $this->assertNotEmpty($serialEdges, 'non-vacuity: the serial twin must emit edges too');
     }
@@ -363,7 +363,7 @@ final class PairScoreWorkerTedParityTest extends TestCase
         $this->assertTrue($param->isDefaultValueAvailable());
         $this->assertSame(EditCostModel::MODEL_DEFAULT, $param->getDefaultValue(),
             'the default must be the legacy model — every pre-existing call site (and the golden '
-            . 'suite) relies on omitting it being byte-identical to the old hardcoded-null behaviour');
+            . 'suite) relies on omitting it being byte-identical to the old hardcoded-null behavior');
     }
 
     public function testWorkerRefusesAnUnknownCostModelAtConstruction(): void

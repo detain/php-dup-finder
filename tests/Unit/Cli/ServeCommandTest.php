@@ -341,7 +341,7 @@ final class ServeCommandTest extends TestCase
 
         $cache = $definition->getOption('serve-cache');
         $this->assertFalse($cache->isValueRequired(), '--serve-cache is a flag');
-        $this->assertFalse($cache->getDefault(), '--serve-cache defaults off (current behaviour)');
+        $this->assertFalse($cache->getDefault(), '--serve-cache defaults off (current behavior)');
 
         $workers = $definition->getOption('serve-workers');
         $this->assertTrue($workers->isValueRequired());

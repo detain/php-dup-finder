@@ -318,8 +318,8 @@ final class NormalizerTest extends TestCase
         // multi-cond arm OR-chains. Both legs must at least normalise.
         $match = '<?php function f($x) { return match($x) { 1, 2 => 1, default => 2 }; }';
         $switch = '<?php function g($x) { switch ($x) { case 1: case 2: return 1; default: return 2; } }';
-        $this->assertNotEmpty($this->canonicalHash($match), 'match must normalise without crashing');
-        $this->assertNotEmpty($this->canonicalHash($switch), 'switch must normalise without crashing');
+        $this->assertNotEmpty($this->canonicalHash($match), 'match must normalize without crashing');
+        $this->assertNotEmpty($this->canonicalHash($switch), 'switch must normalize without crashing');
     }
 
     // ---------------------------------------------------------------

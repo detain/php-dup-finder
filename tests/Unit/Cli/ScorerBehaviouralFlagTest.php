@@ -196,9 +196,9 @@ final class ScorerBehaviouralFlagTest extends TestCase
         $tiersOn  = $tiers($reportOn);
 
         $this->assertSame([], array_values(array_filter($tiersOff, static fn(string $t): bool => $t === 'behavioural')),
-            'the default tier stack must mint no behavioural pair — it never reaches the lens');
+            'the default tier stack must mint no behavioral pair — it never reaches the lens');
         $this->assertGreaterThanOrEqual(1, count(array_filter($tiersOn, static fn(string $t): bool => $t === 'behavioural')),
-            'arming the Tier-4 knob must mint at least one behavioural pair on the same corpus');
+            'arming the Tier-4 knob must mint at least one behavioral pair on the same corpus');
         $this->assertGreaterThan(count($tiersOff) - 0, count($tiersOn) - 0,
             'the armed leg must find strictly more pairs than the unarmed leg');
         $this->assertGreaterThan((int) ($reportOff['summary']['clusters'] ?? 0), (int) ($reportOn['summary']['clusters'] ?? 0),
