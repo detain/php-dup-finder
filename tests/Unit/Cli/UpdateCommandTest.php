@@ -59,6 +59,17 @@ use Symfony\Component\Console\Style\SymfonyStyle;
  * gracefully as malformed metadata (exit 1) ahead of every string
  * consumer, closing the strict_types TypeError and array-to-string
  * family; absent/null fields keep their pre-existing 'unknown' fallbacks.
+ *
+ * shell-S38 legs (php-dup-finder-shell-039): the --output target is a write
+ * sink ONLY at rename time. A manifest-leg refusal with a PRE-EXISTING
+ * target leaves the user's bytes intact (file_get_contents equality); the
+ * verified bytes land over an old copy on the success path; and a source
+ * belt keeps the pre-fix `$tmpFile = $outPath ?? ...` clobber shape (and
+ * any non-rename write onto $outPath) from returning. Cross-device rename
+ * is unreachable by construction — the temp is same-directory (once-S38),
+ * so there is no EXDEV fallback to exercise and no mount is faked; the
+ * move-failure refusal that pins the fallback decision is the once-S38
+ * dir-squat leg above (target untouched, zero residue).
  */
 final class UpdateCommandTest extends TestCase
 {
@@ -1795,6 +1806,116 @@ final class UpdateCommandTest extends TestCase
         @chmod($outDir, 0700);
         $this->assertSame([], glob($outDir . '/*.phar.*'), 'a locked target dir never sees a *.phar.* temp');
         $this->assertFileDoesNotExist($out, 'nothing lands at the final path when the temp cannot exist');
+    }
+
+    // ------------------------------------------------------------------
+    // shell-S38 (php-dup-finder-shell-039) — the acceptance pins for the
+    // clobber class: with --output, the user's target is only ever opened
+    // as a write sink by the post-verification rename. Reusing the once-S38
+    // /tmp mirror idiom: file:// transport only, the checkout is never a
+    // target, and no leg needs a second mount (the same-directory temp
+    // makes EXDEV unreachable — see the belt's (e) clause).
+    // ------------------------------------------------------------------
+
+    public function testOutPreexistingTargetBytesSurviveManifestLegFailure(): void
+    {
+        // The finding itself, forced on a REAL filesystem: a target that
+        // already holds the user's bytes, and a release that dies at the
+        // manifest hash pin AFTER the download. Pre-fix the download opened
+        // $out itself 'wb' — the bytes were gone before this refusal was
+        // even computed, and the leg's @unlink then deleted the user's file.
+        $outDir   = $this->outMirror('s38-clobber');
+        $out      = $outDir . '/phpdup.phar';
+        $original = 'USER-OWNED-BEFORE-THE-UPDATE-' . str_repeat('t', 400);
+        file_put_contents($out, $original);
+
+        $artifact = $this->makeArtifact('s38-clobber-remote.phar');
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        // Tamper AFTER signing: the download completes, the manifest pin is
+        // what refuses — verification is asked to decide over a full copy of
+        // the candidate bytes while the target stays untouched.
+        file_put_contents($artifact, (string)file_get_contents($artifact) . "\nTAMPERED");
+
+        $command = $this->s05Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--output' => $out]), $output);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('SHA-256 does not match the signed manifest', self::flatten($output->fetch()));
+        $this->assertSame(
+            $original,
+            file_get_contents($out),
+            'shell-039: a refusal at the manifest leg must leave the pre-existing target byte-intact',
+        );
+        $this->assertSame([], glob($outDir . '/*.phar.*'), 'the refused download temp never survives the manifest leg');
+    }
+
+    public function testOutVerifiedBytesReplacePreexistingTargetAtomically(): void
+    {
+        // The success counterpart over the SAME pre-existing shape: only a
+        // fully verified artifact may land, and it lands over the old copy
+        // (rename replaces). Without this positive leg, a blanket "rename to
+        // an existing target fails" mutation would pass the preservation pin
+        // above on a different error text alone.
+        $outDir = $this->outMirror('s38-replace');
+        $out    = $outDir . '/phpdup.phar';
+        file_put_contents($out, 'OLD-USER-COPY-OF-PHPDUP');
+
+        $artifact = $this->makeArtifact('s38-replace-remote.phar');
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+
+        $command = $this->s05Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--output' => $out]), $output);
+
+        $this->assertSame(0, $exit);
+        $this->assertStringContainsString('written to:', self::flatten($output->fetch()));
+        $this->assertStringEqualsFile($out, (string)file_get_contents($artifact), 'the verified bytes land over the old copy');
+        $this->assertSame([], glob($outDir . '/*.phar.*'), 'the completed install leaves no temp behind');
+    }
+
+    public function testTargetIsOpenedForWritingOnlyByThePostVerificationRename(): void
+    {
+        // Source belt (the shell-S35 read-idiom): pins the tmpFile decision
+        // itself so the clobber shape cannot return under a future fold, and
+        // pins WHERE $outPath may be touched on the write side.
+        $source = file_get_contents(dirname(__DIR__, 3) . '/src/Cli/UpdateCommand.php');
+        self::assertIsString($source);
+
+        // (a) The decision shape: $outPath rides INSIDE the concatenation —
+        // the temp is always <target>.tmp.<hex> regardless of --output.
+        self::assertStringContainsString(
+            "\$tmpFile = (\$outPath ?? \$pharPath) . '.tmp.' . bin2hex(random_bytes(8));",
+            $source,
+        );
+        // (b) The pre-fix shape ($tmpFile IS the output when given) never returns.
+        self::assertStringNotContainsString('$tmpFile = $outPath ?? ', $source);
+
+        // (c) The download dial takes the temp, never the visible path.
+        self::assertStringContainsString('$this->downloadFile($pharUrl, $tmpFile, $io)', $source);
+        self::assertStringNotContainsString('downloadFile($pharUrl, $outPath', $source);
+
+        // (d) No other write sink ever names $outPath: the only open-for-write
+        // on the user-visible path is the rename itself (the chmod states a
+        // mode, it opens nothing — once-S38 posture, preserved).
+        self::assertStringNotContainsString('fopen($outPath', $source);
+        self::assertStringNotContainsString('file_put_contents($outPath', $source);
+
+        // (e) Ordering: the manifest-hash refusal text precedes the rename —
+        // verification decides before the target is touched. (The first hit of
+        // both strings is inside execute(); the same-dir temp placement is the
+        // law that makes a cross-device EXDEV fallback unobservable, so the
+        // belt pins the placement instead of faking a second mount.)
+        $verifyPos = strpos($source, 'does not match the signed manifest');
+        $renamePos = strpos($source, '@rename($tmpFile, $outPath)');
+        self::assertIsInt($verifyPos);
+        self::assertIsInt($renamePos);
+        self::assertLessThan($renamePos, $verifyPos, 'the target is moved onto only after the verification legs');
+        self::assertSame(1, substr_count($source, '@rename($tmpFile, $outPath)'), 'one install dial onto the visible path, exactly');
     }
 
     // -- helpers ---------------------------------------------------------

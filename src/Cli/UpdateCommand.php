@@ -581,12 +581,19 @@ HELP
         // 3. Download phar to a temp file
         // -----------------------------------------------------------------
         $io->section("Downloading {$tagName}…");
-        // once-S38 (php-dup-finder-once-062): --out used to download straight
-        // onto the final path, which made step 5's rename a self-rename whose
-        // failure branch stranded the artifact at the target. The download
-        // now always lands in a same-directory temp — same filesystem, so the
-        // final rename stays a real atomic replace — and every failure
-        // branch, the rename one included, unlinks it.
+        // once-S38 (php-dup-finder-once-062) / shell-S38 (php-dup-finder-shell-039):
+        // --out used to download straight onto the final path — downloadFile's
+        // fopen('wb') truncated a user-owned target BEFORE any signature or
+        // manifest check, and every later refusal leg then @unlink'd it (the
+        // clobber shell-039 names; the self-rename stranding is once-062). The
+        // download now always lands in a same-directory RANDOM temp: the
+        // user-visible path is opened as a write sink only by the rename below,
+        // after signature/manifest/hash verification has passed. Same directory
+        // means same filesystem, so the final move stays a real atomic replace
+        // and a cross-device EXDEV fallback is unreachable by construction (no
+        // copy-and-truncate leg may ever be added here — it would reintroduce
+        // the clobber this law forbids). Every failure branch, the rename one
+        // included, unlinks the temp.
         $tmpFile = ($outPath ?? $pharPath) . '.tmp.' . bin2hex(random_bytes(8));
 
         $ok = $this->downloadFile($pharUrl, $tmpFile, $io);
@@ -679,6 +686,11 @@ HELP
             // @-suppressed: the refusal below is the user-facing signal — the
             // raw PHP warning over a handled rename failure is noise (the
             // once-S38 leg forces this branch on a real filesystem).
+            // shell-S38 fallback decision: a failed move REFUSES and leaves the
+            // existing target byte-intact. No copy/link fallback: the temp is
+            // same-directory (rename cannot EXDEV), and a write-through-copy
+            // onto the target would be exactly the non-atomic clobber that
+            // shell-039 was raised against.
             if (!@rename($tmpFile, $outPath)) {
                 @unlink($tmpFile); // once-S38: a refused install leaves no *.phar.* temp
                 return $this->failed($io, "Could not move downloaded phar to: {$outPath}");
