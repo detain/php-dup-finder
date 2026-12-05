@@ -361,7 +361,7 @@ final class DeclaredTwinAnalyzerTest extends TestCase
         $dir = sys_get_temp_dir() . '/phpdup-decltwin-quiet-' . uniqid();
         mkdir($dir, 0o775, true);
         try {
-            // Deliberately word-free against every CLAIM_VOCABULARY stem:
+            // Deliberately word-free against every CLAIM_PRE_GATE stem:
             // no copyright header ('copy'), no clone/keep/byte/twin.
             file_put_contents($dir . '/plain.php', "<?php\nfunction sum(array \$xs): int\n{\n    \$t = 0;\n    foreach (\$xs as \$x) {\n        \$t += \$x;\n    }\n    return \$t;\n}\n");
             file_put_contents($dir . '/other.php', "<?php\nfunction prod(array \$xs): int\n{\n    \$r = 1;\n    foreach (\$xs as \$x) {\n        \$r *= \$x;\n    }\n    return \$r;\n}\n");
@@ -489,5 +489,41 @@ final class DeclaredTwinAnalyzerTest extends TestCase
 
         $this->assertSame(1, substr_count(implode('', $lines), 'file_get_contents'),
             'exactly one direct-read site remains: the documented legacy fallback (output-S11)');
+    }
+
+    /**
+     * output-S11 fix M1 (mutation pin): the pre-gate must ride the SAME
+     * PCRE2 /iu folding engine as CLAIM_PATTERN. stripos is byte-wise and
+     * does not fold U+212A KELVIN to 'k', so a Kelvin-spelled "keeps in
+     * sync" claim passed the claim regex but tripped the old gate and was
+     * silently dropped — a row the pre-gate parent bb2e54b minted. Reverting
+     * the gate to a stripos loop reddens exactly this test.
+     */
+    public function testKelvinFoldedClaimKeepsItsRowOnBothReadPaths(): void
+    {
+        file_put_contents($this->tmp . '/xi.php', "<?php\n/**\n * \u{212A}eeps in sync with beta.php\n */\nfunction report_xi(): int\n{\n    return 7;\n}\n");
+
+        $index = new BlockIndex();
+        $index->add($this->block('xi.php', 'report_xi', self::FAR));
+        $index->add($this->block('beta.php', 'report_beta', self::NEAR_B));
+
+        $rowsLegacy = (new DeclaredTwinAnalyzer($index))->analyze([]);
+        $store = new SourceTextStore([$this->tmp]);
+        $rowsStore = (new DeclaredTwinAnalyzer($index, store: $store))->analyze([]);
+
+        $this->assertSame($rowsLegacy, $rowsStore,
+            'the store path must mint the identical Kelvin-folded row');
+        $this->assertCount(1, $rowsLegacy,
+            'the Kelvin claim must survive the vocabulary pre-gate (output-S11 M1)');
+
+        $row = $this->rowFor($rowsLegacy, 'xi.php');
+        $this->assertNotNull($row);
+        $this->assertSame('claim', $row['kind']);
+        $this->assertSame("\u{212A}eeps in sync with", $row['keyword'],
+            'the harvested phrase keeps its unfolded Kelvin head byte');
+        $this->assertSame('beta.php', $row['reference']);
+        $this->assertSame(3, $row['line']);
+        $this->assertStringEndsWith('/beta.php', (string) $row['target_file']);
+        $this->assertSame('drifted', $row['verdict']);
     }
 }

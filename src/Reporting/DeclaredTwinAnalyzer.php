@@ -43,10 +43,10 @@ use Phpdup\Util\Num;
  * nothing).
  *
  * output-S11 (php-dup-finder-output-006) gates that lex on vocabulary:
- * the raw file text is first searched (stripos, the same case-insensitive
- * posture as the claim regex) for the harvest stems in
- * {@see self::CLAIM_VOCABULARY}; a file that names no claim word anywhere
- * never reaches token_get_all. The read rides the per-run SourceTextStore
+ * the raw file text is first searched with the stem-only {@see
+ * self::CLAIM_PRE_GATE} regex — the same PCRE2 /iu folding engine the
+ * claim regex runs on — for the harvest stems; a file that names no
+ * claim word anywhere never reaches token_get_all. The read rides the per-run SourceTextStore
  * when the stage wires one — single-read law shared with every other
  * report surface, confinement and skip-note posture included — while
  * library callers without a store keep the legacy direct read. Claims
@@ -93,18 +93,21 @@ final class DeclaredTwinAnalyzer
     private const IGNORE_PATTERN = '/@phpdup-ignore\s+(\S+)(.*)/u';
 
     /**
-     * Pre-gate vocabulary (output-S11): one stem per CLAIM_PATTERN
-     * keyword phrase plus the ignore directive, each stem the literal
-     * head substring shared by every inflection the regex admits —
+     * Pre-gate vocabulary (output-S11): one caseless stem alternative per
+     * CLAIM_PATTERN keyword phrase plus the ignore directive, each stem the
+     * literal head substring shared by every inflection the regex admits —
      * mirror{ed,s,ing} -> 'mirror', twin{s,ed} -> 'twin', the keep/keeps/
      * keeping-in-sync family -> 'keep', both byte-identical spellings
-     * (hyphen or space) -> 'byte', and so on. Every regex match carries
-     * its stem verbatim in the matched bytes, so a file this search
-     * finds word-free is a guaranteed zero-claim file: skipping its lex
-     * cannot drop a row. Update this list whenever CLAIM_PATTERN grows a
-     * keyword whose stem is not already covered (one place, one law).
+     * (hyphen or space) -> 'byte', and so on. It is ONE regex riding the
+     * same PCRE2 /iu folding engine as CLAIM_PATTERN, so every match the
+     * claim regex can produce has its stem matched by this gate on the
+     * same bytes — the gate is a superset by construction, and text no
+     * stem fires on is a guaranteed zero-claim file whose lex can be
+     * skipped without dropping a row. Update this list whenever
+     * CLAIM_PATTERN grows a keyword whose stem is not already covered
+     * (one place, one law).
      */
-    private const CLAIM_VOCABULARY = ['mirror', 'twin', 'ported', 'keep', 'copy', 'copied', 'byte', 'clone', '@phpdup-ignore'];
+    private const CLAIM_PRE_GATE = '~mirror|twin|ported|keep|copy|copied|byte|clone|@phpdup-ignore~iu';
 
     /**
      * Content-hash memo (output-S11): path => the hash of the exact text
@@ -113,6 +116,10 @@ final class DeclaredTwinAnalyzer
      * memo — which is why this static survives the fresh-analyzer-per-run()
      * lifecycle (the Watch/Server memo must live outside the instance)
      * without needing a ClusterScope::beginRun() style reset window.
+     * A file that later loses all vocabulary returns through the
+     * pre-gate without overwriting its entry: the retained claims stay
+     * unreachable while the gate is shut and self-heal on the next
+     * vocabulary-bearing edit.
      *
      * @var array<string, array{hash: string, claims: list<array{file: string, kind: string, keyword: string, reference: string, line: int, comment: string, finding_id: string|null}>}>
      */
@@ -346,19 +353,16 @@ final class DeclaredTwinAnalyzer
 
     /**
      * The vocabulary pre-gate (output-S11): does the raw text carry any
-     * harvest stem? stripos is byte-wise and case-insensitive, matching
-     * the claim regex's own case posture; every pattern alternative
-     * contains its stem verbatim, so a miss here is a guaranteed miss
-     * there and skipping the lex can never drop a row.
+     * harvest stem? CLAIM_PRE_GATE is caseless PCRE2 — the same folding
+     * engine as the claim regex — so every pattern alternative's stem is
+     * matched on the same bytes the regex would match it on, folds and
+     * all (a Kelvin-spelled U+212A 'keeps' head fires the 'keep' stem
+     * exactly as it fires the claim pattern). A miss here is a
+     * guaranteed miss there, and skipping the lex can never drop a row.
      */
     private static function mightCarryVocabulary(string $code): bool
     {
-        foreach (self::CLAIM_VOCABULARY as $stem) {
-            if (stripos($code, $stem) !== false) {
-                return true;
-            }
-        }
-        return false;
+        return preg_match(self::CLAIM_PRE_GATE, $code) === 1;
     }
 
     /**
