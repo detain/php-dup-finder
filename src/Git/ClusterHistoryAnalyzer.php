@@ -364,7 +364,7 @@ final class ClusterHistoryAnalyzer
             $notes[] = sprintf('history: %d clusters have untracked members — those clusters report unmeasurable', $counts['untracked_files']);
         }
         if ($counts['git_timeout'] > 0) {
-            $notes[] = sprintf('history: %d clusters hit a git deadline (15s) — those clusters report unmeasurable', $counts['git_timeout']);
+            $notes[] = sprintf('history: %d clusters hit a git deadline (%ss) — those clusters report unmeasurable', $counts['git_timeout'], number_format(GitCli::TIMEOUT_SECONDS));
         }
         if ($counts['history_unparseable'] > 0) {
             $notes[] = sprintf('history: %d clusters returned unreadable blame — those clusters report unmeasurable', $counts['history_unparseable']);
