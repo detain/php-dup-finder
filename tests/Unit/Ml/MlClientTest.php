@@ -5,6 +5,8 @@ namespace Phpdup\Tests\Unit\Ml;
 
 use PHPUnit\Framework\TestCase;
 use Phpdup\Ml\MlClient;
+use Phpdup\Ml\MlPairClient;
+use Phpdup\Ml\RefusedAddressMatrix;
 
 final class MlClientTest extends TestCase
 {
@@ -58,6 +60,24 @@ final class MlClientTest extends TestCase
             'reject fe80::1'      => ['http://[fe80::1]/', false],
             'reject ff02::1'      => ['http://[ff02::1]/', false],
             'reject zone-id [fe80::1%25eth0]' => ['http://[fe80::1%25eth0]/', false],
+            // SSRF — IPv4-embedded classes (engine-S19: one shared
+            // RefusedAddressMatrix law behind both ML gates). NAT64
+            // 64:ff9b::/96 is the once-083 class this gate's twin matrix
+            // lacked (once-194 — pre-cure, `http://[64:ff9b::7f00:1]/`
+            // WAS accepted: 127.0.0.1 wearing IPv6 bytes, refused only by
+            // the pair door); the ::/96-compat and ::ffff-mapped rows
+            // mirror the once-083 cases this gate already had; 6to4
+            // 2002::/16 and Teredo 2001:0000::/32 (client field
+            // bitwise-complemented, RFC 4380) are once-193's
+            // class-cousins neither gate had.
+            'reject [::127.0.0.1] (v4-compatible ::/96)' => ['http://[::127.0.0.1]/', false],
+            'reject [64:ff9b::7f00:1] (NAT64->127.0.0.1)' => ['http://[64:ff9b::7f00:1]/', false],
+            'reject [64:ff9b::a00:1] (NAT64->10.0.0.1)' => ['http://[64:ff9b::a00:1]/', false],
+            'reject [64:ff9b::1] (NAT64->0.0.0.1)' => ['http://[64:ff9b::1]/', false],
+            'reject [2002:7f00:1::] (6to4->127.0.0.1)' => ['http://[2002:7f00:1::]/', false],
+            'reject [2002:a9fe:a9fe::] (6to4->169.254.169.254)' => ['http://[2002:a9fe:a9fe::]/', false],
+            'reject [2001:0000:4e1c:72ed:ffff:ffff:80ff:fffe] (Teredo client->127.0.0.1)' => ['http://[2001:0000:4e1c:72ed:ffff:ffff:80ff:fffe]/', false],
+            'reject [2001:0000:0a01:203:ffff:ffff:f7f7:f7f7] (Teredo server->10.1.2.3)' => ['http://[2001:0000:0a01:203:ffff:ffff:f7f7:f7f7]/', false],
             // SSRF — IETF reserved, benchmarking, multicast, broadcast
             'reject 192.0.0.10'   => ['http://192.0.0.10/', false],
             'reject 198.18.5.5'   => ['http://198.18.5.5/', false],
@@ -102,6 +122,13 @@ final class MlClientTest extends TestCase
             'accept 223.255.255.255 (below multicast)'  => ['http://223.255.255.255/', true],
             'accept [fbff::1] (below ULA)'        => ['http://[fbff::1]/', true],
             'accept [fe7f::1] (below v6 link-local)' => ['http://[fe7f::1]/', true],
+            // Embedded-class boundaries: a public embed through the new
+            // prefixes must stay admitted — the arms recurse, they do not
+            // blanket-refuse their prefix (engine-S19 no-over-refusal).
+            'accept [64:ff9b::c000:203] (NAT64->192.0.2.3)' => ['http://[64:ff9b::c000:203]/', true],
+            'accept [2002:c000:203::] (6to4->192.0.2.3)'    => ['http://[2002:c000:203::]/', true],
+            'accept [2001:0000:4e1c:72ed:ffff:ffff:f7f7:f7f7] (Teredo, both fields public)' => ['http://[2001:0000:4e1c:72ed:ffff:ffff:f7f7:f7f7]/', true],
+            'accept [2001:db8:ffff::1] (documentation, not 2001:0000::/32)' => ['http://[2001:db8:ffff::1]/', true],
         ];
     }
 
@@ -236,6 +263,12 @@ final class MlClientTest extends TestCase
             'block fe80::1'           => ['fe80::1', true],
             'block febf::1'           => ['febf::1', true],
             'block ff02::1'           => ['ff02::1', true],
+            // engine-S19 — IPv4-embedded classes through the shared matrix
+            'block ::127.0.0.1'       => ['::127.0.0.1', true],
+            'block 64:ff9b::7f00:1'   => ['64:ff9b::7f00:1', true],
+            'block 64:ff9b::a00:1'    => ['64:ff9b::a00:1', true],
+            'block 2002:7f00:1::'     => ['2002:7f00:1::', true],
+            'block 2001:0000:4e1c:72ed:ffff:ffff:80ff:fffe' => ['2001:0000:4e1c:72ed:ffff:ffff:80ff:fffe', true],
             // public → not blocked
             'allow 8.8.8.8'           => ['8.8.8.8', false],
             'allow 9.255.255.255'     => ['9.255.255.255', false],
@@ -258,6 +291,8 @@ final class MlClientTest extends TestCase
             'allow ::ffff:8.8.8.8'    => ['::ffff:8.8.8.8', false],
             'allow fbff:ffff::1'      => ['fbff:ffff::1', false],
             'allow fe7f::1'           => ['fe7f::1', false],
+            'allow 64:ff9b::c000:203 (NAT64->public)' => ['64:ff9b::c000:203', false],
+            'allow 2002:c000:203:: (6to4->public)'    => ['2002:c000:203::', false],
             // unparsable → refused (fail-closed; old helper said "not blocked")
             'block garbage not.an.ip' => ['not.an.ip', true],
             'block empty string'      => ['', true],
@@ -272,6 +307,67 @@ final class MlClientTest extends TestCase
     {
         $r = new \ReflectionMethod(MlClient::class, 'isBlockedAddress');
         self::assertSame($expected, $r->invoke(null, $input));
+    }
+
+    /**
+     * engine-S19 parity pin (acceptance 2): the refused-address vector
+     * list lives in ONE home — RefusedAddressMatrix::REFUSED_ADDRESS_VECTORS
+     * (once-061 law, no per-test diverging lists) — and BOTH ML gates
+     * must refuse every vector under their default policy while the pair
+     * door names the same refused family in its guidance sentence. This
+     * is the drift-killer: pre-cure, `http://[64:ff9b::7f00:1]/` passed
+     * this gate's matrix while the pair door refused it (once-194), and
+     * neither side had the 6to4/Teredo arms (once-193). A one-sided arm
+     * change now REDS on one of these rows. All vectors are canonical
+     * literals, so the loop stays hermetic (no resolver traffic).
+     */
+    public function testBothMlGatesRefuseTheSameVectorListFromOneHome(): void
+    {
+        foreach (RefusedAddressMatrix::REFUSED_ADDRESS_VECTORS as $label => [$host, $family]) {
+            $url = RefusedAddressMatrix::vectorUrl($host);
+
+            self::assertFalse(
+                MlClient::isAllowedUrl($url),
+                "MlClient::isAllowedUrl must refuse $label ($host)",
+            );
+            self::assertNull(
+                MlClient::gateUrl($url),
+                "MlClient::gateUrl must refuse $label ($host)",
+            );
+
+            $error = MlPairClient::pairUrlAdmissionError($url);
+            self::assertIsString(
+                $error,
+                "the pair admission door must refuse $label ($host) under default policy",
+            );
+            self::assertStringContainsString(
+                $family,
+                $error,
+                "the pair door must name the same refused family for $label",
+            );
+        }
+    }
+
+    /**
+     * The over-refusal half of the shared-matrix parity: PUBLIC embeds
+     * through the new prefixes (NAT64/6to4 to TEST-NET, a Teredo address
+     * with both fields public) and the boundary-under spellings must stay
+     * admitted at BOTH doors. The recursion arms classify the embedded
+     * v4, they never blanket-refuse the whole prefix.
+     */
+    public function testBothMlGatesAdmitThePublicVectors(): void
+    {
+        foreach (RefusedAddressMatrix::PUBLICLY_ROUTABLE_VECTORS as $host) {
+            $url = RefusedAddressMatrix::vectorUrl($host);
+            self::assertTrue(
+                MlClient::isAllowedUrl($url),
+                "MlClient must admit $host (over-refusal guard)",
+            );
+            self::assertNull(
+                MlPairClient::pairUrlAdmissionError($url),
+                "the pair admission door must admit $host (over-refusal guard)",
+            );
+        }
     }
 
     /**

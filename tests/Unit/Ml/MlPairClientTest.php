@@ -75,6 +75,12 @@ final class MlPairClientTest extends TestCase
                 "http://127.0.0.1:$port",
                 "http://[::1]:$port",
                 "http://[::ffff:127.0.0.1]:$port",
+                // engine-S19 embedded-class spellings of the same PoC
+                // class: 127.0.0.1 wearing NAT64/6to4/Teredo-prefix bytes,
+                // aimed at the live listener on the port above.
+                "http://[64:ff9b::7f00:1]:$port",
+                "http://[2002:7f00:1::]:$port",
+                "http://[2001:0000:4e1c:72ed:ffff:ffff:80ff:fffe]:$port",
                 "http://localhost:$port",
             ] as $poison) {
                 $client = new MlPairClient($poison, timeoutSec: 1);
@@ -126,6 +132,18 @@ final class MlPairClientTest extends TestCase
             'v4-mapped loopback' => ['http://[::ffff:127.0.0.1]:8000/score-pair'],
             'ULA [fd12:3456::1]' => ['http://[fd12:3456::1]:8000/score-pair'],
             'v6 link-local [fe80::1]' => ['http://[fe80::1]:8000/score-pair'],
+            // engine-S19 — IPv4-embedded classes through the ONE shared
+            // RefusedAddressMatrix (parity with MlClientTest's mirror set):
+            // NAT64 was this door's once-083 arm, ::127.0.0.1 the
+            // preserved compat case, 6to4 + Teredo the once-193 arms both
+            // doors gained.
+            'NAT64 [64:ff9b::7f00:1]' => ['http://[64:ff9b::7f00:1]:8000/score-pair'],
+            'NAT64 [64:ff9b::a00:1]'  => ['http://[64:ff9b::a00:1]:8000/score-pair'],
+            'v4-compatible [::127.0.0.1]' => ['http://[::127.0.0.1]:8000/score-pair'],
+            '6to4 [2002:7f00:1::]'    => ['http://[2002:7f00:1::]:8000/score-pair'],
+            '6to4 [2002:a9fe:a9fe::]' => ['http://[2002:a9fe:a9fe::]:8000/score-pair'],
+            'Teredo client [2001:0000:4e1c:72ed:ffff:ffff:80ff:fffe]' => ['http://[2001:0000:4e1c:72ed:ffff:ffff:80ff:fffe]:8000/score-pair'],
+            'Teredo server [2001:0000:0a01:203:ffff:ffff:f7f7:f7f7]' => ['http://[2001:0000:0a01:203:ffff:ffff:f7f7:f7f7]:8000/score-pair'],
             'metadata 169.254.169.254' => ['http://169.254.169.254/score-pair'],
             'RFC1918 10.0.0.1'   => ['http://10.0.0.1/score-pair'],
             'RFC1918 172.20.5.6' => ['http://172.20.5.6/score-pair'],

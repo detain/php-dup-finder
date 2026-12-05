@@ -135,9 +135,11 @@ use Phpdup\Util\Version;
  * deferred to dial time. The DIAL door {@see
  * self::pairEndpointDecision()} then performs the one resolver walk
  * per client (memoized, engine-S21 economics kept) and fail-closes
- * on zero records or any refused record — including the NAT64
- * 64:ff9b::/96 embedded-IPv4 recursion that the shared
- * {@see MlClient::gateUrl()} matrix predates and does not classify.
+ * on zero records or any refused record — the embedded-IPv4 classes
+ * (NAT64 64:ff9b::/96, 6to4 2002::/16, Teredo 2001:0000::/32) ride the
+ * ONE shared matrix both clients consult, {@see RefusedAddressMatrix}
+ * (engine-S19: the once-083-era "the shared gate predates NAT64" split
+ * is what let one refusal truth drift between the twins).
  * By default the refused space is the full engine-012 list; the
  * opt-in `ml_pair_allow_private` (root config key, default off,
  * root-config only — no argv spelling exists) admits the PRIVATE families
@@ -228,9 +230,12 @@ final class MlPairClient implements BatchPairScorer
      * - canonical IP literals carry the full refused-space bit matrix
      *   under the `allowPrivate` policy (0/8, RFC 1918, CGNAT,
      *   loopback, link-local, 192.0.0/24, 198.18/15, multicast/
-     *   reserved, plus IPv4 embedded in ::/96, ::ffff:/96 and the
-     *   NAT64 64:ff9b::/96 well-known prefix — the last class
-     *   php-dup-finder-once-083 caught the shared matrix missing);
+     *   reserved, plus IPv4 embedded in ::/96, ::ffff:/96, the NAT64
+     *   64:ff9b::/96 well-known prefix — the class
+     *   php-dup-finder-once-083 caught the shared matrix missing — and
+     *   the 6to4 2002::/16 and Teredo 2001:0000::/32 embeddings
+     *   once-193 added; the matrix itself is the one shared home,
+     *   {@see RefusedAddressMatrix}, engine-S19);
      * - `localhost` / `*.localhost` are refused by name without
      *   resolution unless opted in;
      * - bare hostnames are grammar-checked only. Resolution — with the
@@ -357,9 +362,11 @@ final class MlPairClient implements BatchPairScorer
             // Default policy: the shared fail-closed gate does the walk
             // (its per-name economics were never the once-076 problem —
             // ADMISSION was), and every record it returns is
-            // re-classified through this door's matrix so the NAT64
-            // class the shared gate predates cannot slip a name
-            // through to a private address.
+            // re-classified through the matrix so the door's own view
+            // of the bytes is always consulted. Since engine-S19 both
+            // doors read the ONE RefusedAddressMatrix law (NAT64, 6to4
+            // and Teredo embeddings included), this leg is a belt over
+            // the shared gate rather than a patch for a weaker one.
             $decision = MlClient::gateUrl($endpointUrl);
             if ($decision === null) {
                 return null;
@@ -413,91 +420,19 @@ final class MlPairClient implements BatchPairScorer
     /**
      * The refused-space bit matrix over an inet_pton wire form, as
      * policy sentences. Null means "admitted under this policy".
-     * Distinct from {@see MlClient}'s private matrix on purpose:
-     * the pair door must split always-refused reserved space from
-     * the private families the opt-in admits, and must classify the
-     * NAT64 well-known prefix (php-dup-finder-once-083).
+     *
+     * The matrix lives in {@see RefusedAddressMatrix} — the ONE shared
+     * home (engine-S19/once-193: 6to4 2002::/16 and Teredo
+     * 2001:0000::/32 embeddings join the NAT64 64:ff9b::/96 class the
+     * once-083 work introduced here, and both clients now consult the
+     * identical law instead of two drifting copies). The door's split
+     * between always-refused reserved space and the private families
+     * ml_pair_allow_private admits rides the allowPrivate parameter
+     * unchanged (once-108/once-S39 refusal grammar preserved).
      */
     private static function refusedAddressReason(string $bytes, bool $allowPrivate): ?string
     {
-        return strlen($bytes) === 4
-            ? self::refusedIPv4Reason($bytes, $allowPrivate)
-            : self::refusedIPv6Reason($bytes, $allowPrivate);
-    }
-
-    /** @param string $bytes 4-byte inet_pton AF_INET wire form */
-    private static function refusedIPv4Reason(string $bytes, bool $allowPrivate): ?string
-    {
-        $a0 = ord($bytes[0]);
-        $a1 = ord($bytes[1]);
-        if ($a0 === 0) {
-            return '0.0.0.0/8 (this-network/unspecified)';
-        }
-        if ($a0 === 127) {
-            return $allowPrivate ? null : 'loopback 127.0.0.0/8';
-        }
-        if ($a0 === 10 || ($a0 === 172 && $a1 >= 16 && $a1 <= 31) || ($a0 === 192 && $a1 === 168)) {
-            return $allowPrivate ? null : 'RFC 1918 private';
-        }
-        if ($a0 === 100 && $a1 >= 64 && $a1 <= 127) {
-            return $allowPrivate ? null : 'CGNAT 100.64.0.0/10';
-        }
-        if ($a0 === 169 && $a1 === 254) {
-            return $allowPrivate ? null : 'link-local 169.254.0.0/16';
-        }
-        if ($a0 === 192 && $a1 === 0 && ord($bytes[2]) === 0) {
-            return 'IETF protocol assignments 192.0.0.0/24';
-        }
-        if ($a0 === 198 && ($a1 === 18 || $a1 === 19)) {
-            return 'benchmarking 198.18.0.0/15';
-        }
-        if ($a0 >= 224) {
-            return 'multicast/reserved 224.0.0.0/4';
-        }
-        return null;
-    }
-
-    /** @param string $bytes 16-byte inet_pton AF_INET6 wire form */
-    private static function refusedIPv6Reason(string $bytes, bool $allowPrivate): ?string
-    {
-        if ($bytes === inet_pton('::1')) {
-            return $allowPrivate ? null : 'IPv6 loopback ::1';
-        }
-        $b0 = ord($bytes[0]);
-        if ($b0 === 0xFF) {
-            return 'IPv6 multicast ff00::/8';
-        }
-        if (($b0 & 0xFE) === 0xFC) {
-            return $allowPrivate ? null : 'unique-local fc00::/7';
-        }
-        if ($b0 === 0xFE && (ord($bytes[1]) & 0xC0) === 0x80) {
-            return $allowPrivate ? null : 'link-local fe80::/10';
-        }
-        if (substr($bytes, 0, 10) === str_repeat("\x00", 10)) {
-            $b10 = ord($bytes[10]);
-            $b11 = ord($bytes[11]);
-            if ($b10 === 0x00 && $b11 === 0x00) {
-                // Deprecated IPv4-compatible ::/96 (::, ::1 both land
-                // in the embedded forms handled around this branch).
-                $why = self::refusedIPv4Reason(substr($bytes, 12, 4), $allowPrivate);
-                return $why === null ? null : 'IPv4-compatible ::/96 wrapping ' . $why;
-            }
-            if ($b10 === 0xFF && $b11 === 0xFF) {
-                // IPv4-mapped ::ffff:0:0/96 — classify the embedded v4.
-                $why = self::refusedIPv4Reason(substr($bytes, 12, 4), $allowPrivate);
-                return $why === null ? null : 'IPv4-mapped ::ffff:0:0/96 wrapping ' . $why;
-            }
-        }
-        // 64:ff9b::/96 on the wire is 00 64 ff 9b followed by eight
-        // zero bytes (hextets are 16 bits — "64" means 0x0064).
-        if (substr($bytes, 0, 4) === "\x00\x64\xff\x9b" && substr($bytes, 4, 8) === str_repeat("\x00", 8)) {
-            // NAT64 well-known prefix (RFC 6052): 64:ff9b::7f00:1 is
-            // 127.0.0.1 wearing IPv6 bytes — the php-dup-finder-once-083
-            // bypass of the pre-existing gate. The embedded v4 decides.
-            $why = self::refusedIPv4Reason(substr($bytes, 12, 4), $allowPrivate);
-            return $why === null ? null : 'NAT64 64:ff9b::/96 wrapping ' . $why;
-        }
-        return null;
+        return RefusedAddressMatrix::refusedReason($bytes, $allowPrivate);
     }
 
     /**

@@ -275,11 +275,19 @@ final class MlClient
      *   198.18.0.0/15, 224.0.0.0/4 and 240.0.0.0/4 (multicast,
      *   reserved, broadcast); IPv6: ::/128 (unspecified), ::1/128
      *   (loopback), fc00::/7 (ULA), fe80::/10 (link-local), ff00::/8
-     *   (multicast), and the IPv4-compatible ::/96 plus IPv4-mapped
-     *   ::ffff:0:0/96 spaces recurse into the IPv4 checks — so
-     *   `::ffff:127.0.0.1`, `0:0:0:0:0:0:0:1` and `fc00::/7` metadata
-     *   targets all refuse; an address string that inet_pton cannot
-     *   parse is refused too (cannot classify → cannot connect)
+     *   (multicast), and every IPv4-embedded class recurses into the
+     *   IPv4 checks — IPv4-compatible ::/96, IPv4-mapped ::ffff:0:0/96,
+     *   NAT64 64:ff9b::/96, 6to4 2002::/16 and Teredo 2001:0000::/32
+     *   (server + complemented client fields) — so `::ffff:127.0.0.1`,
+     *   `0:0:0:0:0:0:0:1`, `64:ff9b::7f00:1`, `2002:7f00:1::` and
+     *   `fc00::/7` metadata targets all refuse; an address string that
+     *   inet_pton cannot parse is refused too (cannot classify → cannot
+     *   connect)
+     *
+     * The refused-space matrix is the one shared law in {@see
+     * RefusedAddressMatrix}, consulted identically by MlPairClient's
+     * doors (engine-S19 — drift between the two clients' copies was
+     * php-dup-finder-once-194's finding).
      *
      * The transport legs of this policy — connect-time pinning of the
      * checked addresses (engine-012 hole c) and the response size caps
@@ -430,73 +438,18 @@ final class MlClient
      * IPv6), replacing the old filter_var(NO_PRIV_RANGE|NO_RES_RANGE)
      * posture which missed CGNAT, ULA, fe80::/10 and the IPv4 embedded
      * in ::ffff:/96 mapped addresses (engine-012 hole b).
+     *
+     * The matrix itself lives in {@see RefusedAddressMatrix} — the ONE
+     * shared home both ML gates consult (engine-S19/once-194: this
+     * client's copy predated the NAT64 64:ff9b::/96, 6to4 2002::/16 and
+     * Teredo 2001:0000::/32 recursion arms the pair door had or gained,
+     * so `http://[64:ff9b::7f00:1]/` — 127.0.0.1 wearing IPv6 bytes —
+     * slipped through this gate while the other refused it). Default
+     * policy only: this client has no private-range opt-in.
      */
     private static function isBlockedBytes(string $bytes): bool
     {
-        if (strlen($bytes) === 4) {
-            return self::isBlockedIPv4Bytes($bytes);
-        }
-        $b0 = ord($bytes[0]);
-        if ($b0 === 0xFF) {
-            return true; // ff00::/8 multicast
-        }
-        if (($b0 & 0xFE) === 0xFC) {
-            return true; // fc00::/7 unique-local
-        }
-        if ($b0 === 0xFE && (ord($bytes[1]) & 0xC0) === 0x80) {
-            return true; // fe80::/10 link-local
-        }
-        if (substr($bytes, 0, 10) === str_repeat("\x00", 10)) {
-            $b10 = ord($bytes[10]);
-            $b11 = ord($bytes[11]);
-            if ($b10 === 0x00 && $b11 === 0x00) {
-                // Deprecated IPv4-compatible ::/96 — the v4 address hides
-                // in the last four bytes (:: and ::1 both land here).
-                return self::isBlockedIPv4Bytes(substr($bytes, 12, 4));
-            }
-            if ($b10 === 0xFF && $b11 === 0xFF) {
-                // IPv4-mapped ::ffff:0:0/96 — classify the embedded v4.
-                return self::isBlockedIPv4Bytes(substr($bytes, 12, 4));
-            }
-        }
-        return false;
-    }
-
-    private static function isBlockedIPv4Bytes(string $bytes): bool
-    {
-        $a0 = ord($bytes[0]);
-        $a1 = ord($bytes[1]);
-        if ($a0 === 0) {
-            return true; // 0.0.0.0/8 "this host on this network"
-        }
-        if ($a0 === 10) {
-            return true; // RFC 1918
-        }
-        if ($a0 === 100 && $a1 >= 64 && $a1 <= 127) {
-            return true; // CGNAT RFC 6598
-        }
-        if ($a0 === 127) {
-            return true; // loopback
-        }
-        if ($a0 === 169 && $a1 === 254) {
-            return true; // link-local (cloud metadata endpoints)
-        }
-        if ($a0 === 172 && $a1 >= 16 && $a1 <= 31) {
-            return true; // RFC 1918
-        }
-        if ($a0 === 192 && $a1 === 0 && ord($bytes[2]) === 0) {
-            return true; // 192.0.0.0/24 IETF protocol assignments
-        }
-        if ($a0 === 192 && $a1 === 168) {
-            return true; // RFC 1918
-        }
-        if ($a0 === 198 && ($a1 === 18 || $a1 === 19)) {
-            return true; // 198.18.0.0/15 benchmarking
-        }
-        if ($a0 >= 224) {
-            return true; // 224.0.0.0/4 multicast, 240.0.0.0/4 reserved + broadcast
-        }
-        return false;
+        return RefusedAddressMatrix::refusedReason($bytes, false) !== null;
     }
 
     /**
