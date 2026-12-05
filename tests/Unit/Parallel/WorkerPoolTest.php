@@ -1237,39 +1237,49 @@ final class WorkerPoolTest extends TestCase
         // a closure reading the real state->isCancelled() call — never line
         // numbers, so shell-S37's re-indent pass over these regions passes
         // untouched while any silent probe drop goes red here.
+        // shell-S13 (leg B): PreprocessStage now holds THREE pool call sites -
+        // the warm-replay probe pass in phase 2a, the early-spawned cold lane,
+        // and the classic phase-2b drain - all riding the same contract, so
+        // the deliberate update is to audit every site instead of pinning the
+        // site-count to one. Each runStreaming call must keep its 3-arg shape
+        // and its real state->isCancelled() probe (S12 r1 M2 doctrine,
+        // unchanged).
         foreach ([ClusterStage::class, PreprocessStage::class, RefactorStage::class] as $stageClass) {
             $short = substr($stageClass, (int)strrpos($stageClass, '\\') + 1);
             $src   = (string)file_get_contents((string)(new \ReflectionClass($stageClass))->getFileName());
 
-            $open = strpos($src, '->runStreaming(');
-            $this->assertIsInt($open, $short . ': expected a WorkerPool::runStreaming call site');
-            $this->assertFalse(strpos($src, '->runStreaming(', $open + 1),
-                $short . ': this pin watches a single pool call site — update it deliberately if the stage ever gains another');
-            $open += strlen('->runStreaming(');
-
-            [$close, $args] = $this->runStreamingCallArguments($src, $open);
-            $this->assertCount(3, $args, $short . ': the runStreaming call must pass a cancellation probe as its third argument — a 2-arg call silently restores the shell-041 stall-spin (S12 r1 mutant M2)');
-
-            $probe = trim($args[2]);
-            $this->assertNotSame('', $probe, $short . ': third argument may not be empty');
-            $this->assertNotSame('null', strtolower($probe), $short . ': a literal null probe is the stall-spin behind 3-arg clothing');
-
-            if (preg_match('/\A\$[a-zA-Z_]\w*\z/', $probe, $m) === 1) {
-                // Named probe: the variable must be bound — before the
-                // call — to a closure over the state this stage pumps.
-                $assign = strpos($src, $m[0] . ' =');
-                if ($assign === false) {
-                    $assign = strpos($src, $m[0] . '=');
-                }
-                $this->assertIsInt($assign, $short . ': probe ' . $m[0] . ' is never assigned at its call site');
-                $this->assertLessThan($open, $assign, $short . ': probe ' . $m[0] . ' must be assigned before the call');
-                $binding = substr($src, $assign, $close - $assign);
-            } else {
-                $binding = $probe;
+            $sites = [];
+            for ($at = strpos($src, '->runStreaming('); $at !== false; $at = strpos($src, '->runStreaming(', $at + 1)) {
+                $sites[] = $at;
             }
-            $this->assertMatchesRegularExpression('/\bfunction\b|\bfn\b/', $binding, $short . ': the probe must be a closure');
-            $this->assertStringContainsString('$state->isCancelled()', $binding,
-                $short . ': the probe must read the real state->isCancelled() call — the SignalHandler/TUI contract the pool is meant to see');
+            $this->assertNotEmpty($sites, $short . ': expected a WorkerPool::runStreaming call site');
+            foreach ($sites as $open) {
+                $open += strlen('->runStreaming(');
+
+                [$close, $args] = $this->runStreamingCallArguments($src, $open);
+                $this->assertCount(3, $args, $short . ': the runStreaming call must pass a cancellation probe as its third argument — a 2-arg call silently restores the shell-041 stall-spin (S12 r1 mutant M2)');
+
+                $probe = trim($args[2]);
+                $this->assertNotSame('', $probe, $short . ': third argument may not be empty');
+                $this->assertNotSame('null', strtolower($probe), $short . ': a literal null probe is the stall-spin behind 3-arg clothing');
+
+                if (preg_match('/\A\$[a-zA-Z_]\w*\z/', $probe, $m) === 1) {
+                    // Named probe: the variable must be bound — before the
+                    // call — to a closure over the state this stage pumps.
+                    $assign = strpos($src, $m[0] . ' =');
+                    if ($assign === false) {
+                        $assign = strpos($src, $m[0] . '=');
+                    }
+                    $this->assertIsInt($assign, $short . ': probe ' . $m[0] . ' is never assigned at its call site');
+                    $this->assertLessThan($open, $assign, $short . ': probe ' . $m[0] . ' must be assigned before the call');
+                    $binding = substr($src, $assign, $close - $assign);
+                } else {
+                    $binding = $probe;
+                }
+                $this->assertMatchesRegularExpression('/\bfunction\b|\bfn\b/', $binding, $short . ': the probe must be a closure');
+                $this->assertStringContainsString('$state->isCancelled()', $binding,
+                    $short . ': the probe must read the real state->isCancelled() call — the SignalHandler/TUI contract the pool is meant to see');
+            }
         }
     }
 

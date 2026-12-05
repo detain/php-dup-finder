@@ -386,6 +386,96 @@ final class IndexStore
     }
 
     /**
+     * shell-S13 (leg B, php-dup-finder-shell-011): the blob-free prefix
+     * of {@see load()} as a scalar verdict, so the warm-replay split can
+     * run forked while the parent keeps the decode legs to itself.
+     *
+     * The gate order is load()'s own, line for line, through the hash
+     * compare, and EVERY arm below returns the miss load() itself returns
+     * before it would read the payload: no throw site lives in this
+     * prefix — the corrupt()/gate/walk refusals are all reachable only
+     * AFTER file_hash matches, and a matching file is answered 'hit' with
+     * a seed, never 'cold'. A 'cold' verdict therefore can never launder
+     * a refusal: the caller that skips load() on 'cold' skips a provably
+     * miss-only path (finding shell-011's CRITICAL class is closed by
+     * construction, not by a surface test).
+     *
+     * This is a MIRROR of load()'s prefix, not a splice: load() is the
+     * refusal grammar's most-pinned method and the parallel win does not
+     * justify cutting through its legs. Drift is fail-cold by
+     * construction — the PARSER_VERSION pin means a future format change
+     * turns every unknown header into a definitive miss, and the probe
+     * vs load parity is pinned arm-to-arm by
+     * tests/Unit/Pipeline/Stages/PreprocessStageWarmForkTest.php.
+     *
+     * @return array{v:'cold'}|array{v:'hit',hash:string,size:int,mtime:int}
+     */
+    public function probe(string $filePath): array
+    {
+        if (!$this->isEnabled()) return ['v' => 'cold'];
+
+        $cacheFile = $this->cacheFor($filePath);
+
+        // once-S36's hook stays alive for probe-only runs: the sweep is
+        // per store instance, so a forked child that only ever probes
+        // still performs the horizon prune exactly as load() would
+        // (prunable-only, @-guarded, idempotent across children).
+        $this->sweepOnce($cacheFile);
+
+        if (!is_file($filePath)) return ['v' => 'cold'];
+        if (!is_file($cacheFile)) return ['v' => 'cold'];
+
+        $prefix = @file_get_contents($cacheFile, false, null, 0, self::HEADER_READ_BYTES);
+        if (!is_string($prefix)) return ['v' => 'cold'];
+
+        $header = self::parseHeader($prefix);
+        if ($header === null) return ['v' => 'cold'];   // malformed header is a miss, never an error
+        [$meta] = $header;
+
+        if (($meta['parser_version'] ?? '') !== self::PARSER_VERSION) return ['v' => 'cold'];
+        if (($meta['config_key'] ?? '') !== $this->configKey) return ['v' => 'cold'];
+
+        $expected = $meta['file_hash'] ?? '';
+        if (!self::isHex40($expected)) return ['v' => 'cold'];
+
+        $live = self::readSourceHash($filePath);
+        if ($live === null) return ['v' => 'cold'];
+        if ($live !== $expected) return ['v' => 'cold'];
+
+        // Hash matched — this is load()'s serve candidate. The stat
+        // snapshot lets the parent replay load() with the probe's fresh
+        // hash ONLY while size+mtime are untouched (the seed must not
+        // outlive a source edit beyond stat granularity).
+        $stat = @stat($filePath);
+        if ($stat === false) return ['v' => 'cold'];
+
+        return ['v' => 'hit', 'hash' => $live, 'size' => (int) $stat['size'], 'mtime' => (int) $stat['mtime']];
+    }
+
+    /**
+     * shell-S13 (leg B) cheap cold signal: could load() MISS because the
+     * source was edited after this snapshot was written or hit-touched?
+     * True when the snapshot is absent, unreadable, or older than the
+     * source's mtime. Pure stat()s - no hashing, no payload read.
+     *
+     * This is a lane-picker, never a verdict: mtime equality (same-second
+     * writes) and content-equal re-touches both report fresh/false here and
+     * the caller just takes the historic serial walk, whose load() remains
+     * the only authority. A false can cost a re-walked prefix; it can never
+     * cost correctness.
+     */
+    public function mtimeSuggestsStale(string $filePath): bool
+    {
+        $sourceMtime = @filemtime($filePath);
+        if ($sourceMtime === false) return true;          // vanished: load() will miss
+
+        $snapshotMtime = @filemtime($this->cacheFor($filePath));
+        if ($snapshotMtime === false) return true;        // no snapshot to serve
+
+        return $sourceMtime > $snapshotMtime;
+    }
+
+    /**
      * Persist a snapshot.
      *
      * @param list<Block> $blocks

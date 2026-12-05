@@ -209,12 +209,138 @@ final class PreprocessStage implements CooperativeStageInterface
         // Phase 2a: split files into reuse (cache hit) and process (need work).
         // Yield every YIELD_EVERY cache lookups so the renderer can repaint while
         // we walk a large file list.
+        //
+        // shell-S13 (leg B, php-dup-finder-shell-011): on a fork-capable
+        // run this split used to pay the whole serial walk — per-file
+        // hash prefix included — before ANY cold child had started. The
+        // finding's fallback asks the opposite: cold children run while
+        // the parent finishes the warm replay. So a forked SCALAR probe
+        // pass (IndexStore::probe — load()'s blob-free prefix, verdicts
+        // only, nothing new on the wire) classifies the corpus first;
+        // the files it proves cold spawn the phase-2b pool immediately
+        // ($coldGen->current() forks the children and parks the first row
+        // un-consumed; the foreach in phase 2b resumes AT that row); the
+        // parent then replays hits serially — passing the probe's fresh
+        // hash through to load() only while size+mtime are untouched —
+        // and drains the pool after. Files that drift from probe-hit to
+        // walk-miss inside that window join $lateCold and ride the same
+        // task serially after the drain; never dropped, never silently
+        // re-served. Every refusal-bearing leg of load() stays
+        // parent-owned: probe() answers 'cold' ONLY on paths load()
+        // itself returns null before reading the payload, so a cold
+        // verdict can never launder the shell-S11/S12 refusal grammar —
+        // a poisoned snapshot is a hash-MATCH and is therefore answered
+        // 'hit', replayed through load(), and thrown bare (no worker
+        // prefix, byte-identical to the serial refusal). The ordering
+        // contract for assignCanonicalIds is untouched: replayed hits
+        // still precede every cold block, $toProcess is built in scan
+        // order, and the pool's S28 chunk bins keep file order inside
+        // each bin. Serial, tiny, pcntl-less and store-less runs take
+        // the historic loop verbatim ($probeOn false).
         $toProcess  = [];
         $sinceYield = 0;
+        $probeCold = [];    // file => true: probe-verified pre-blob miss
+        $probeSeeds = [];   // file => hash/size/mtime seed for the replay
+        $lateCold = [];     // drifted probe-hit -> walk-miss after the spawn
+        $workerCount = $config->workers > 0 ? $config->workers : WorkerPool::detectCpuCount();
+        $task = null;
+        $coldGen = null;
+        $probeOn = false;
         if ($store !== null) {
+            // shell-S13: the probe only pays for itself when there IS cold
+            // work to overlap - a fully-warm repeat run would carry the
+            // scalar pass as pure overhead (measured 0.86-0.96x). The
+            // stat-only coldSignalPresent gate keeps those runs on the
+            // historic serial walk; the signal never decides correctness,
+            // only which lane reads first.
+            if ($store->isEnabled() && $files !== [] && !WorkerPool::runsSerially($workerCount, count($files)) && $this->coldSignalPresent($store, $files)) {
+                $probeOn = true;
+                $probePool = new WorkerPool(workers: $workerCount);
+                $probeCancel = static function () use ($state): bool {
+                    return $state->isCancelled();
+                };
+                $probeTask = static function (array $batch) use ($config, $configKey): \Generator {
+                    // One store per child; the sweepOnce hook rides it
+                    // exactly as load() would have (prunable-only,
+                    // idempotent across children).
+                    static $probeStore = null;
+                    $probeStore ??= new IndexStore($config->cacheDir, $configKey);
+                    foreach ($batch as $f) {
+                        $verdict = $probeStore->probe((string) $f);
+                        if ($verdict['v'] === 'hit') {
+                            yield [
+                                'type' => 'probe', 'v' => 'hit', 'file' => (string) $f,
+                                'hash' => $verdict['hash'],
+                                'size' => $verdict['size'],
+                                'mtime' => $verdict['mtime'],
+                            ];
+                        } else {
+                            yield ['type' => 'probe', 'v' => 'cold', 'file' => (string) $f];
+                        }
+                    }
+                };
+                $state->debug($output, sprintf('preprocess: probing cache for %d files across %d workers [fork] [%s]', count($files), $workerCount, MemoryDebug::getMemoryUsage()));
+                $probeSeen = 0;
+                foreach ($probePool->runStreaming($files, $probeTask, $probeCancel) as $row) {
+                    if ($row['v'] === 'cold') {
+                        $probeCold[$row['file']] = true;
+                    } else {
+                        $probeSeeds[$row['file']] = [
+                            'hash' => (string) $row['hash'],
+                            'size' => (int) $row['size'],
+                            'mtime' => (int) $row['mtime'],
+                        ];
+                    }
+                    if (++$probeSeen % self::YIELD_EVERY === 0) {
+                        // Unpolled rows keep no verdict; the replay walk
+                        // loads those files fresh (seed absent) — safe
+                        // for the same pre-blob reason as above.
+                        if ($state->isCancelled()) {
+                            break;
+                        }
+                        $state->sampleMemory();
+                        yield Stage::Preprocessing;
+                    }
+                }
+                foreach ($files as $f) {
+                    if (isset($probeCold[$f])) {
+                        $toProcess[] = $f;
+                    }
+                }
+                if ($toProcess !== [] && !WorkerPool::runsSerially($workerCount, count($toProcess))) {
+                    [$task, $pool] = $this->makeParallelLane($config, $workerCount, $output, $idiomDemand, $callDemand, $literalDemand);
+                    $cancel = static function () use ($state): bool {
+                        return $state->isCancelled();
+                    };
+                    $coldGen = $pool->runStreaming($toProcess, $task, $cancel);
+                    // The rewind forks every child and pulls the FIRST
+                    // row into the generator's cursor; foreach below
+                    // continues from it, so the value read here is
+                    // re-delivered, never consumed. Children write into
+                    // the socketpair buffers while the parent walks; a
+                    // full buffer parks the child, never the parent.
+                    $coldGen->current();
+                }
+            }
             $state->debug($output, sprintf('preprocess: checking cache for %d files [%s]', count($files), MemoryDebug::getMemoryUsage()));
             foreach ($files as $f) {
-                $cached = $store->load($f);
+                if (isset($probeCold[$f])) {
+                    continue; // the early pool already works this file
+                }
+                $seed = $probeSeeds[$f] ?? null;
+                if ($seed !== null) {
+                    $srcStat = @stat($f);
+                    if ($srcStat !== false
+                        && (int) $srcStat['size'] === $seed['size']
+                        && (int) $srcStat['mtime'] === $seed['mtime']
+                    ) {
+                        $cached = $store->load($f, $seed['hash']); // probe hash, stat-verified
+                    } else {
+                        $cached = $store->load($f);                // edited since probe: fresh verdict
+                    }
+                } else {
+                    $cached = $store->load($f);
+                }
                 if ($cached !== null) {
                     foreach ($cached as $b) {
                         $blocks[] = $b;
@@ -223,6 +349,8 @@ final class PreprocessStage implements CooperativeStageInterface
                     $this->listener->onFilePreprocessed(
                         $state->processedFiles, $state->reusedFiles, $state->parseErrors,
                     );
+                } elseif ($probeOn) {
+                    $lateCold[] = $f; // drifted after the spawn — serial lane below
                 } else {
                     $toProcess[] = $f;
                 }
@@ -261,19 +389,21 @@ final class PreprocessStage implements CooperativeStageInterface
         // Golden reports stay byte-identical (ids are canonical-sorted at
         // assignCanonicalIds below, independent of arrival order).
         $tPre = microtime(true);
-        if ($toProcess) {
-            // engine-019: --no-cache must reach the worker's on-disk AST
-            // cache too, not only the IndexStore above. Threading useCache
-            // into the worker makes a no-cache run parse fresh and leave
-            // the cache dir byte-untouched (no blob writes, no serving of
-            // planted blobs); cache-enabled runs keep the historic warm
-            // parser cache exactly as before.
-            $worker = new PreprocessWorker($config, astDiskCache: $this->useCache, idiomMining: $idiomDemand, callSequence: $callDemand, literalCensus: $literalDemand);
-            $workerCount = $config->workers > 0 ? $config->workers : WorkerPool::detectCpuCount();
-            $pool = new WorkerPool(workers: $workerCount);
-            $task = static function (array $batch) use ($worker, $output): \Generator {
-                yield from $worker->processStream($batch, $output);
-            };
+        if ($toProcess !== [] || $lateCold !== []) {
+            if ($coldGen === null) {
+                // Classic leg: no early spawn happened (probe off, cold
+                // count below the fork floor, or cold discovered only by
+                // the walk). Build the lane now; the foreach below starts
+                // the pool — today's exact behaviour. engine-019:
+                // --no-cache reaches the worker's on-disk AST cache
+                // through $useCache (no blob writes, no serving of
+                // planted blobs) — single home in makeParallelLane().
+                [$task, $pool] = $this->makeParallelLane($config, $workerCount, $output, $idiomDemand, $callDemand, $literalDemand);
+                $cancel = static function () use ($state): bool {
+                    return $state->isCancelled();
+                };
+                $coldGen = $pool->runStreaming($toProcess, $task, $cancel);
+            }
 
             // once-S51 (php-dup-finder-once-119): this line used to print
             // "across N workers" unconditionally — on a pcntl-less host it
@@ -291,15 +421,21 @@ final class PreprocessStage implements CooperativeStageInterface
             $sinceYield        = 0;
 
             $state->debug($output, sprintf('preprocess: collecting results from workers... [%s]', MemoryDebug::getMemoryUsage()));
-            // shell-S12 (shell-041): hand the pool the state cancellation probe
-            // probe. The yield-boundary poll below can only fire while
-            // records flow; this lets the first Ctrl-C reach the pool
-            // itself when a child stalls and none do.
-            $cancel = static function () use ($state): bool {
-                return $state->isCancelled();
-            };
+            // shell-S13 late-cold lane: files that drifted from probe-hit
+            // to walk-miss after the early spawn (its item list is frozen
+            // at fork time). Same task, in-process, chained behind the
+            // pool drain so the dispatch below stays the single
+            // row-consumer; a non-empty $lateCold implies the early arm
+            // built $task. (The shell-S12 cancel probe now rides
+            // makeParallelLane and reaches every runStreaming site.)
+            $drain = $lateCold !== [] && $task !== null
+                ? (static function () use ($coldGen, $task, $lateCold): \Generator {
+                    yield from $coldGen;
+                    yield from $task($lateCold);
+                })()
+                : $coldGen;
 
-            foreach ($pool->runStreaming($toProcess, $task, $cancel) as $row) {
+            foreach ($drain as $row) {
                 // Counter law (0.6): every fresh file lands in exactly one
                 // bucket — a 'block'-emitting file counts as processed, a
                 // 'skipped' file as without-blocks, an 'error' file as a
@@ -678,6 +814,58 @@ final class PreprocessStage implements CooperativeStageInterface
         }
 
         $this->checkMemory($output);
+    }
+
+    /**
+     * shell-S13 (leg B): the stat-only lane-picker. True when at least
+     * WorkerPool::MIN_PARALLEL_ITEMS files look stale by mtime against
+     * their snapshots (IndexStore::mtimeSuggestsStale) — enough cold work
+     * for the early-spawned children to overlap the warm replay. A false
+     * keeps the historic serial walk (and a wrong 'stale' only buys the
+     * probe a provable pre-blob miss); this signal never decides
+     * correctness, only which lane reads first.
+     *
+     * @param list<string> $files
+     */
+    private function coldSignalPresent(IndexStore $store, array $files): bool
+    {
+        $staleSighted = 0;
+        foreach ($files as $f) {
+            if ($store->mtimeSuggestsStale((string) $f) && ++$staleSighted >= WorkerPool::MIN_PARALLEL_ITEMS) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * shell-S13 (leg B): the one construction venue for the phase-2b
+     * worker and pool, shared by the early-spawn arm (cold children start
+     * while the parent replays its warm hits) and the classic post-walk
+     * arm. engine-019 unchanged: --no-cache threads into the worker's
+     * on-disk AST cache through $useCache, so a no-cache run parses fresh
+     * and leaves the cache dir byte-untouched. Each call site still hands
+     * the pool its own shell-S12 cancellation probe inline (the
+     * WorkerPoolTest call-shape pin audits that closure text).
+     *
+     * @return array{0:\Closure(list<string>):\Generator<int, array<string, mixed>>, 1:WorkerPool}
+     */
+    private function makeParallelLane(
+        \Phpdup\Cli\Config $config,
+        int $workerCount,
+        OutputInterface $output,
+        bool $idiomDemand,
+        bool $callDemand,
+        bool $literalDemand,
+    ): array {
+        $worker = new PreprocessWorker($config, astDiskCache: $this->useCache, idiomMining: $idiomDemand, callSequence: $callDemand, literalCensus: $literalDemand);
+        $pool = new WorkerPool(workers: $workerCount);
+        $task = static function (array $batch) use ($worker, $output): \Generator {
+            yield from $worker->processStream($batch, $output);
+        };
+
+        return [$task, $pool];
     }
 
     /**
