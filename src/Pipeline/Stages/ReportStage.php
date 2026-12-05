@@ -8,7 +8,11 @@ use Phpdup\Architecture\Analyzers\DesignPatternAnalyzer;
 use Phpdup\Architecture\Analyzers\DriftAnalyzer;
 use Phpdup\Architecture\Analyzers\SolidAnalyzer;
 use Phpdup\Cli\Pager;
+use Phpdup\Extraction\Block;
+use Phpdup\Extraction\BlockAstLoader;
 use Phpdup\Parallel\WorkerPool;
+use Phpdup\Parsing\AstCache;
+use Phpdup\Parsing\AstParser;
 use Phpdup\Pipeline\CooperativeStageInterface;
 use Phpdup\Pipeline\NullProgressListener;
 use Phpdup\Pipeline\PipelineState;
@@ -439,6 +443,79 @@ final class ReportStage implements CooperativeStageInterface
                 similarityThreshold: $config->similarityThreshold,
             );
         }
+        // shell-S49 controlled re-load (law home: RefactorStage::
+        // releaseMemberAsts — referenced, never copy-pasted, per one-061).
+        // The refactor seam detached non-final members' ASTs; the walk
+        // below consumes them (SolidAnalyzer reads $m->ast), so re-serve
+        // exactly the ledger blocks that are members of THIS report's
+        // clusters through BlockAstLoader before it, and hand the release
+        // back after it. Intersecting against the run's own members is the
+        // cross-run wall: the ledger is a run-scoped static and a previous
+        // abandoned run's entries can never point at files this state does
+        // not own. Already-attached members are skipped — the attached set
+        // the analyzers see is therefore exactly what it was before this
+        // step existed, on every lane (eager serial/fork, lazy serial,
+        // fork-lazy parent, warm replay), which is the behaviour-identity
+        // contract of acceptance-1.
+        //
+        // The loader carries no disk cache (AstCache(''): ReportStage has
+        // no useCache seam to honour and the release must not invent a
+        // config surface) and mirrors the [m-2] provenance law of
+        // RefactorStage::iter — trustFreshScan() on a run that did not
+        // replay the cluster cache, so a fresh-run re-load is a strict
+        // identity hit on current bytes, never a candidate re-proof.
+        // Notes minted by these legs (once-S69 plugin containment, once-
+        // S07 relocation degrade) drain onto the once-S37 carrier with the
+        // same in-array dedup iter() applies: on stable bytes the notes
+        // are identical strings to ones already drained during refactor,
+        // so the payload never sees a duplicate — only a genuine mid-run
+        // source mutation adds one, and it arrives loud.
+        $released    = RefactorStage::releaseLedger();
+        $rehydrated  = [];
+        if ($released !== []) {
+            /** @var array<int, Block> $pending */
+            $pending = [];
+            foreach ($released as $block) {
+                $pending[spl_object_id($block)] = $block;
+            }
+            /** @var array<int, Block> $rehydrate */
+            $rehydrate = [];
+            foreach ($clusters as $c) {
+                foreach ($c->members as $m) {
+                    if ($m->ast === null && isset($pending[spl_object_id($m)])) {
+                        $rehydrate[spl_object_id($m)] = $m;
+                    }
+                }
+            }
+            if ($rehydrate !== []) {
+                $reloadLoader = new BlockAstLoader(new AstCache(''), new AstParser(), $config);
+                if (!$state->clustersReplayed) {
+                    $reloadLoader->trustFreshScan();
+                }
+                $sinceReload = 0;
+                foreach ($rehydrate as $m) {
+                    $reloadLoader->resolve($m);
+                    $rehydrated[] = $m;
+                    if (++$sinceReload >= 8) {
+                        $sinceReload = 0;
+                        if ($pump() >= $pumpDue) {
+                            yield Stage::Reporting;
+                            $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
+                        }
+                    }
+                }
+                foreach ($reloadLoader->pluginSkipNotes() as $note) {
+                    if (!in_array($note, $state->scanNotes, true)) {
+                        $state->scanNotes[] = $note;
+                    }
+                }
+                foreach ($reloadLoader->relocationDegrades() as $note) {
+                    if (!in_array($note, $state->scanNotes, true)) {
+                        $state->scanNotes[] = $note;
+                    }
+                }
+            }
+        }
         foreach ($clusters as $c) {
             $findings = [];
             foreach ($analyzers as $a) {
@@ -451,6 +528,18 @@ final class ReportStage implements CooperativeStageInterface
                 $state->stageProgress = min(0.999, ++$unitsDone / $unitTotal);
                 yield Stage::Reporting;
                 $pumpDue = $pump() + self::YIELD_BUDGET_SECONDS;
+            }
+        }
+        // shell-S49: the analyzers have consumed the re-served trees — hand
+        // the release back to the rest of the run. Every downstream member-
+        // AST touch is a re-parse/self-hydration lane already first-class
+        // today for the fork-lazy parent (RefactorPatchReporter's located-
+        // node verdict fallback, ApplyExtractor's hydration), and those
+        // lanes answer from the same current bytes the attachment was
+        // parsed from, so the report payload is unaffected by the detach.
+        foreach ($rehydrated as $m) {
+            if ($m->ast !== null) {
+                $m->unloadAst();
             }
         }
 

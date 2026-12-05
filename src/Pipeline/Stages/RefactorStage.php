@@ -3,7 +3,10 @@ declare(strict_types=1);
 
 namespace Phpdup\Pipeline\Stages;
 
+use Phpdup\Clustering\Cluster;
+use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockAstLoader;
+use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Parallel\RefactorWorker;
 use Phpdup\Parallel\WorkerPool;
 use Phpdup\Parsing\AstCache;
@@ -14,6 +17,7 @@ use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\ProgressListener;
 use Phpdup\Pipeline\Stage;
 use Phpdup\Refactor\AntiUnifier;
+use Phpdup\Refactor\HoleCoverage;
 use Phpdup\Refactor\ParameterSynthesizer;
 use Phpdup\Refactor\PatternRecognizer;
 use Phpdup\Refactor\SignatureBuilder;
@@ -41,6 +45,102 @@ final class RefactorStage implements CooperativeStageInterface
      */
     private array $routedPositions = [];
 
+    /**
+     * shell-S49 (PERF-OP-X02) — the release ledger. The member blocks whose
+     * AST this refactor window detached by {@see self::releaseMemberAsts()};
+     * ReportStage re-serves exactly these blocks (and only those that are
+     * members of the run it reports) through a controlled BlockAstLoader
+     * re-load ahead of the architectural analyzers, then re-detaches them.
+     *
+     * One named home for the whole release law (php-dup-finder-one-061):
+     * the seam itself is {@see self::releaseMemberAsts()} — both the serial
+     * and the fork parent call it; the law, its exemptions and the reload
+     * contract are documented there and referenced, never copy-pasted.
+     *
+     * Run-scoped static, the same window discipline as output-S13's
+     * facts memo: opened (emptied) at the top of every iter(), so the list
+     * always describes the MOST RECENT refactor run. Entries are detached
+     * Blocks — the objects themselves stay alive inside state->clusters, so
+     * the ledger holds no AST, only identity. Fork children never append:
+     * the seam runs on the parent after the enrichment merge (the wire is
+     * scalar-only — Socketpair law). Null (window never opened) reads as an
+     * empty ledger; see {@see self::releaseLedger()}.
+     *
+     * @var list<Block>|null
+     */
+    private static ?array $releasedAsts = null;
+
+    /**
+     * Snapshot of the current window's release ledger (never consumed —
+     * the window resets at the next refactor run, and ReportStage filters
+     * the snapshot against its own clusters' members, so a stale entry
+     * from an abandoned run can never re-load a foreign file).
+     *
+     * @return list<Block>
+     */
+    public static function releaseLedger(): array
+    {
+        return self::$releasedAsts ?? [];
+    }
+
+    /**
+     * shell-S49 seam law, one named home (one-061). After PatternRecognizer
+     * tagging and SignatureBuilder emission have consumed a cluster's
+     * member ASTs — the last reads inside the refactor walk — every
+     * NON-FINAL member's `$block->ast` detaches, so the trees the lazy
+     * profile paid to unload (and the eager profile inherited from parse)
+     * stop accumulating through Report for the run's largest hot set
+     * (PERF-OP-X02). The FINAL member — the cluster's surviving
+     * representative per {@see HoleCoverage::canonicalTemplate()} (medoid,
+     * else first): the exact Block JsonReporter/DiffReporter/Evidence-
+     * PackBuilder name as the template anchor — keeps its AST attached.
+     *
+     * The released ASTs are not lost to the run: they are recorded in
+     * {@see self::$releasedAsts} and ReportStage re-serves them through the
+     * loader's controlled re-load leg before the architectural analyzers
+     * (acceptance-1: post-release consumers ride the memo where the tree
+     * survives, the loader where it does not — BlockAstLoader::resolve
+     * re-attaches a NEW tree object, so a re-served member is a fresh
+     * output-S13 memo key by construction and the re-walk is correct
+     * regardless of memo state). The analyzers therefore see the SAME
+     * attached member set as before this step — behaviour-identical — and
+     * the re-load legs drain their once-S69 plugin-skip notes onto the
+     * run's once-S37 carrier with the same dedup law as iter() above.
+     *
+     * Two exemptions keep the release lawful:
+     *  - the synthetic fold kinds the pipeline may NEVER unload (Fix-review
+     *    M-1 / item 1.2 / item 2.1 / item 7.1 — never release what can
+     *    never reload, mirroring ClusterStage::unloadAsts's exemption
+     *    list; 'html_script' is NOT exempt — its derive arm is the loader's
+     *    live re-derivation path, exactly as lazy unloads it);
+     *  - members whose AST is already null (a lazy fork parent never
+     *    attached them — releasing nothing keeps the ledger honest: it
+     *    records only what was detached, so the reload restores exactly
+     *    the set that was there).
+     *
+     * @param Cluster $cluster the freshly enriched cluster (tag + signature done)
+     */
+    private function releaseMemberAsts(Cluster $cluster): void
+    {
+        if (self::$releasedAsts === null) {
+            self::$releasedAsts = [];
+        }
+        $final = HoleCoverage::canonicalTemplate($cluster);
+        foreach ($cluster->members as $member) {
+            if ($member === $final || $member->ast === null) {
+                continue;
+            }
+            if ($member->kind === 'script'
+                || $member->kind === BlockExtractor::WINDOW_KIND
+                || $member->kind === BlockExtractor::FRAGMENT_KIND
+                || $member->kind === BlockExtractor::TEXT_KIND) {
+                continue;
+            }
+            $member->unloadAst();
+            self::$releasedAsts[] = $member;
+        }
+    }
+
     public function __construct(
         private readonly bool $useCache,
         ?ProgressListener $listener = null,
@@ -65,6 +165,12 @@ final class RefactorStage implements CooperativeStageInterface
     #[\Override]
     public function iter(PipelineState $state, OutputInterface $output): \Generator
     {
+        // shell-S49: every refactor run owns exactly one release window —
+        // the ledger opened here describes THIS run for ReportStage's
+        // reload leg (output-S13's window discipline, same determinism
+        // law as the facts memo: nothing survives a run/watch boundary).
+        self::$releasedAsts = [];
+
         if (!$state->clusters) {
             return;
         }
@@ -194,6 +300,8 @@ final class RefactorStage implements CooperativeStageInterface
             $synth->synthesize($cluster);
             $sigBuilder->buildSignature($cluster);
             $patterns->tag($cluster);
+            // shell-S49 release seam (law: RefactorStage::releaseMemberAsts).
+            $this->releaseMemberAsts($cluster);
 
             $state->refactoredClusters = $i + 1;
             $this->listener->onClusterRefactored($state->refactoredClusters, $total);
@@ -283,6 +391,12 @@ final class RefactorStage implements CooperativeStageInterface
                     $cluster->holePaths      = $enrichment['holePaths'];
                     $cluster->signature      = $enrichment['signature'];
                     $cluster->patternTags    = $enrichment['patternTags'];
+                    // shell-S49 release seam (law: releaseMemberAsts — the
+                    // same one named home the serial arm calls; on the fork
+                    // path the parent's members carry only the attachment the
+                    // [M-2] sweep gave them, and the ledger records exactly
+                    // that subset for ReportStage's reload leg).
+                    $this->releaseMemberAsts($cluster);
                 }
                 // output-S57: the worker capped every co-id twin it
                 // enriched (the routing law is a pure function of member

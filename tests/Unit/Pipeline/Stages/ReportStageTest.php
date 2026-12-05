@@ -14,6 +14,7 @@ use Phpdup\Pipeline\Stages\PreprocessStage;
 use Phpdup\Pipeline\Stages\RefactorStage;
 use Phpdup\Pipeline\Stages\ReportStage;
 use Phpdup\Pipeline\Stages\ScanningStage;
+use Phpdup\Refactor\HoleCoverage;
 use Phpdup\Reporting\JsonReporter;
 use Phpdup\Reporting\ReportWriteException;
 use Phpdup\Reporting\WritesReportFile;
@@ -514,5 +515,104 @@ final class ReportStageTest extends TestCase
                 $class . ': a passed listener must be retained on the instance',
             );
         }
+    }
+
+    // ── shell-S49 (PERF-OP-X02): controlled re-load for the analyzers ─────
+
+    /**
+     * The refactor seam detaches non-final members' ASTs; the architectural
+     * analyzers (SolidAnalyzer reads $m->ast) must still see the attached
+     * set — served by ReportStage's BlockAstLoader re-load leg — and the
+     * release must be handed back afterwards. The second run over the SAME
+     * corpus without RefactorStage pins that the re-load is a transparent
+     * re-serve, not a new evidence source: identical SRP verdicts.
+     */
+    public function testAnalyzersSeeReleasedMembersReloadedThroughTheLoader(): void
+    {
+        $tmp = sys_get_temp_dir() . '/phpdup-s49-' . uniqid();
+        mkdir($tmp . '/cache', 0o775, true);
+        try {
+            $body = "<?php\nfunction handle(\$x)\n{\n    \$db->insert(\$x);\n    \$mailer->notify(\$x);\n    return 1;\n}\n";
+            file_put_contents($tmp . '/a.php', $body);
+            file_put_contents($tmp . '/b.php', $body);
+
+            $mkState = static fn(): PipelineState => new PipelineState(new Config(
+                paths: [$tmp],
+                exclude: [],
+                minBlockSize: 1,
+                minClusterImpact: 1,
+                lazyAst: false,
+                cacheDir: $tmp . '/cache',
+            ));
+            $out = new NullOutput();
+
+            // Run 1: full chain through the release seam.
+            $a = $mkState();
+            (new ScanningStage())->run($a, $out);
+            (new PreprocessStage(useCache: false))->run($a, $out);
+            (new ClusterStage(exactOnly: true, useClusterCache: false))->run($a, $out);
+            (new RefactorStage(useCache: false))->run($a, $out);
+
+            $released = RefactorStage::releaseLedger();
+            $this->assertNotEmpty($released, 'the seam detached the non-final member of the clone pair');
+            foreach ($released as $block) {
+                $this->assertNull($block->ast, 'released into the window before the report runs');
+            }
+
+            (new ReportStage(limit: 50, showStats: false))->run($a, $out);
+
+            $this->assertSame(['srp-mixed-concerns'], $this->srpCodes($a),
+                'SolidAnalyzer still flags the mixed-concerns cluster: the release was served transparently by the re-load leg');
+
+            foreach ($released as $block) {
+                $this->assertNull($block->ast, 'the release is handed back after the analyzers — the report tail runs detached');
+            }
+            foreach ($a->clusters as $cluster) {
+                $final = HoleCoverage::canonicalTemplate($cluster);
+                $this->assertNotNull($final);
+                $this->assertNotNull($final->ast, 'the final member stays attached through the whole report');
+            }
+
+            // Run 2: the SAME corpus with no RefactorStage — members reach
+            // the analyzers attached the classic way. The SRP evidence is
+            // identical across the seam+re-load posture and it (presence
+            // parity; the dip/tag evidence legitimately needs the refactor
+            // enrichment and is not comparable here).
+            $b = $mkState();
+            (new ScanningStage())->run($b, $out);
+            (new PreprocessStage(useCache: false))->run($b, $out);
+            (new ClusterStage(exactOnly: true, useClusterCache: false))->run($b, $out);
+            (new ReportStage(limit: 50, showStats: false))->run($b, $out);
+
+            $this->assertSame($this->srpCodes($b), $this->srpCodes($a),
+                'the re-load does not mint or drop any SRP finding versus the never-released posture');
+        } finally {
+            @unlink($tmp . '/a.php');
+            @unlink($tmp . '/b.php');
+            foreach (glob($tmp . '/cache/*') ?: [] as $c) {
+                @unlink($c);
+            }
+            @rmdir($tmp . '/cache');
+            @rmdir($tmp);
+        }
+    }
+
+    /**
+     * @return list<string> the sorted architectural finding codes that
+     *                      belong to SolidAnalyzer (the release-sensitive
+     *                      analyzer), across every clustered report arm.
+     */
+    private function srpCodes(PipelineState $state): array
+    {
+        $codes = [];
+        foreach ($state->clusters as $cluster) {
+            foreach ($cluster->architecturalFindings as $f) {
+                if ($f->analyzer === 'SolidAnalyzer') {
+                    $codes[] = $f->code;
+                }
+            }
+        }
+        sort($codes);
+        return $codes;
     }
 }

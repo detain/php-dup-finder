@@ -305,6 +305,41 @@ is an ambiguity the hole-wide `degraded` hedge exists to say out loud.
 In practice the entire `unify()` pass is microseconds-per-cluster on
 typical projects.
 
+## Member-AST release seam (shell-S49, PERF-OP-X02)
+
+`RefactorStage` stops being the place member ASTs are parked for the rest
+of the run: once the four enrichment passes (anti-unification, synthesis,
+signature, tagging) have consumed a cluster's member trees, the seam
+`RefactorStage::releaseMemberAsts()` — the ONE named home, called by both
+the serial loop and the fork-parent merge loop, law documented there —
+detaches `$block->ast` from every NON-FINAL member. The final member is
+the cluster's surviving representative per `HoleCoverage::canonicalTemplate()`
+(medoid, else first): the very Block JsonReporter, DiffReporter and
+EvidencePackBuilder name as the template anchor keeps its tree.
+
+The release is not a deletion: each detached block rides a run-scoped
+release ledger (window opened per `iter()`, the same discipline as the
+output-S13 facts memo). `ReportStage` re-serves exactly the ledger blocks
+that are members of the clusters it reports — a controlled `BlockAstLoader`
+re-load mirroring the [M-2]/[m-2] provenance law, `trustFreshScan()` on
+fresh-scan runs — so the architectural analyzers (`SolidAnalyzer` reads
+`$m->ast`) see the same attached set as before this step existed; after
+them the release is handed back. Members released-and-never-re-served stay
+detached, and the report tail consumes them through lanes that already
+treat an unloaded member as a first-class input on today's fork-lazy path
+(`RefactorPatchReporter`'s located-node fallback, `ApplyExtractor`'s
+self-hydration).
+
+Two exemptions, both load-bearing laws: the synthetic fold kinds the
+pipeline may never unload (`script` / `window` / `fragment` / `text` —
+never release what can never reload, mirroring `ClusterStage::unloadAsts`;
+`html_script` is NOT exempt, its derive arm is a live re-derivation path),
+and members whose AST is already null (a lazy fork parent never attached
+them — the ledger records only what was detached, so the re-load restores
+exactly the set that was there). The reload carries the once-S69 plugin
+containment and once-S07 relocation-degrade notes onto the run's once-S37
+carrier with iter()'s dedup law.
+
 ## Dated notes (2026-11-22, once-S68 doc-truth wave)
 
 - `BinaryOp\Greater_` — the class name used in the worked-path example

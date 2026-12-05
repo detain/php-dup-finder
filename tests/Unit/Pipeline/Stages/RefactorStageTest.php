@@ -249,4 +249,108 @@ final class RefactorStageTest extends TestCase
             'the --apply refusal chain (RefactorPatchReporter) still sees routed evidence as degraded',
         );
     }
+
+    // ── shell-S49 (PERF-OP-X02): the member-AST release seam ──────────────
+
+    public function testReleaseSeamDetachesNonFinalMembersOnTheRealCorpus(): void
+    {
+        foreach ([false, true] as $lazy) {
+            $config = new Config(
+                paths: [__DIR__ . '/../../../Fixtures/sql'],
+                exclude: Config::defaults([])->exclude,
+                lazyAst: $lazy,
+            );
+            $state = new PipelineState($config);
+            (new ScanningStage())->run($state, new NullOutput());
+            (new PreprocessStage(useCache: false))->run($state, new NullOutput());
+            (new ClusterStage(exactOnly: true))->run($state, new NullOutput());
+            (new RefactorStage(useCache: false))->run($state, new NullOutput());
+
+            $this->assertNotEmpty($state->clusters);
+            $multi = false;
+            $detached = 0;
+            foreach ($state->clusters as $cluster) {
+                $final = HoleCoverage::canonicalTemplate($cluster);
+                $this->assertNotNull($final);
+                $this->assertNotNull(
+                    $final->ast,
+                    sprintf('lazy=%d: the final (template) member keeps its AST', $lazy),
+                );
+                foreach ($cluster->members as $m) {
+                    if ($m === $final) {
+                        continue;
+                    }
+                    $multi = true;
+                    $this->assertNull(
+                        $m->ast,
+                        sprintf('lazy=%d: a non-final clustered member carries no AST after refactor (release seam)', $lazy),
+                    );
+                    $detached++;
+                }
+            }
+            $this->assertTrue($multi, 'the fixture corpus yields at least one multi-member cluster to release');
+            $this->assertGreaterThan(
+                0,
+                count(RefactorStage::releaseLedger()),
+                'the release window of this run records the detached members',
+            );
+            foreach (RefactorStage::releaseLedger() as $block) {
+                $this->assertNull($block->ast, 'every ledger entry is a detached block');
+            }
+        }
+    }
+
+    public function testForkArmReleasesParentMembersAfterTheEnrichmentMerge(): void
+    {
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl fork pool unavailable on this host');
+        }
+
+        $state = new PipelineState($this->handConfig(2));
+        for ($c = 0; $c < 10; $c++) {
+            $state->clusters[] = $this->clusterOf(5, sprintf('C%d', $c), $c);
+        }
+        (new RefactorStage(useCache: false))->run($state, new NullOutput());
+
+        $detached = 0;
+        foreach ($state->clusters as $cluster) {
+            $final = HoleCoverage::canonicalTemplate($cluster);
+            foreach ($cluster->members as $m) {
+                if ($m === $final) {
+                    $this->assertNotNull($m->ast, 'the fork arm keeps the final member attached too');
+                    continue;
+                }
+                $this->assertNull($m->ast, 'the fork parent releases non-final members after the merge');
+                $detached++;
+            }
+        }
+        $this->assertSame(40, $detached, '10 clusters x (5 members - 1 final)');
+        $this->assertSame(40, count(RefactorStage::releaseLedger()));
+    }
+
+    public function testReleaseSeamNeverDetachesSyntheticFolds(): void
+    {
+        // The fold exemption is the loader's never-reloadable family
+        // (script / window / fragment / text): releasing one would strand
+        // it — the same law ClusterStage::unloadAsts upholds at unload time.
+        $state = new PipelineState($this->handConfig());
+        $cluster = $this->clusterOf(3, 'FOLD');
+        $members = $cluster->members;
+        $members[2]->kind = 'script'; // a fold carries its extracted tree as its ONLY copy
+        $state->clusters = [$cluster];
+
+        $reflector = new \ReflectionMethod(RefactorStage::class, 'releaseMemberAsts');
+        $reflector->setAccessible(true);
+        // fresh window: iter() opens it; invoke through a stage instance
+        (new \ReflectionProperty(RefactorStage::class, 'releasedAsts'))
+            ->setValue(null, []);
+        $reflector->invoke(new RefactorStage(useCache: false), $cluster);
+
+        $final = HoleCoverage::canonicalTemplate($cluster);
+        $this->assertNotNull($members[0]->ast, 'the final member keeps its AST');
+        $this->assertNull($members[1]->ast, 'the ordinary non-final member detaches');
+        $this->assertNotNull($members[2]->ast, 'the synthetic fold member keeps its AST — never release what can never reload');
+        $this->assertNotNull($final);
+        $this->assertCount(1, RefactorStage::releaseLedger(), 'only the detachable non-final member is recorded');
+    }
 }
