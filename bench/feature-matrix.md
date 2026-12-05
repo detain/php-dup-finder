@@ -7,7 +7,13 @@ is intentionally honest — phpdup is not the best tool in every cell.
 artifact committed under `bench/results/` (recording host/PHP/git sha
 inside the JSON; single-shot, see its fairness notes). Figures that no
 committed run backs are labelled *not measured* — never stated as
-numbers. For raw wall-time and memory data see
+numbers. **Owner ruling once-S165 (PD-BENCH-03/04/06):** a figure whose
+capture inputs have since drifted live (a moving report doc, a detector
+that evolved past the exemplar's sha) is retired to a RANGE citing the
+artifact (or dated review record) that backs the band — point figures
+return only after the optional owner refresh, under the CI leg
+`bench-corpora-verify` (`php bench/corpora.php --verify-only`). For raw
+wall-time and memory data see
 `bench/results/s85-comparative-tests-fixtures.md` (+ `.json`);
 `bench/run-all.sh` regenerates working renderings at
 `bench/results/latest.md` / `detection-rate.md` (uncommitted unless
@@ -65,7 +71,7 @@ N/A = not applicable.
 | Per-directory config overrides          | ✓ (.phpdup.json) | ✗ | ✗ | ✗ | ✗ |
 | Project profiles (Laravel, Symfony, …)  | ✓      | ✗      | ✗       | ✗     | ✗      |
 | Auto-tune by corpus size                | ✓      | ✗      | ✗       | ✗     | ✗      |
-| Memory footprint (small corpus) | ~83 MB peak (measured, committed run above) | not measured (no committed run; binary absent on recording host) | medium (JVM warmup) | medium-high (V8 heap) | medium |
+| Memory footprint (small corpus) | cold-run peak 83.3–104.9 MB on `tests/Fixtures` (range until refresh, once-S165: capture 83.3 MB at sha `6ac5809c9…` in `bench/results/s85-comparative-tests-fixtures.json`; tip re-check 104.9 MB on 2026-12-03, PD-BENCH-06) | not measured (no committed run; binary absent on recording host) | medium (JVM warmup) | medium-high (V8 heap) | medium |
 | Memory footprint (multi-MLOC)           | medium (lazy AST + incremental) | low | high | high | medium |
 | PHP 8.x support                         | ✓ (8.1+) | partial (no PHP 8.2+ tokens beyond v6) | ✓ via Java | ✓ | partial |
 | Maintenance status                      | active | **archived 2023** | active | active | sporadic |
@@ -108,15 +114,23 @@ N/A = not applicable.
   `phpdup --exact-only` to close most of that gap. (The previously
   cited "phpcpd ~120 ms vs phpdup ~380 ms" figures were **removed as
   phantom** — no committed run ever backed them and phpcpd is not
-  installed on the recording host. The only measured figure on record
-  is phpdup's own cold run: **0.97 s wall, 83.3 MB peak, 18 pipeline
-  clusters** on `tests/Fixtures` (20 PHP files) — see
-  `bench/results/s85-comparative-tests-fixtures.json`. A like-for-like
-  phpcpd column needs a `bench/run-all.sh` run with the phar fetched;
-  until such a raw JSON is committed, no phpcpd number belongs here.)
-- Cold-start RSS for tiny inputs. phpdup peaks ~83 MB because it loads
-  php-parser, Symfony Console, and the whole pipeline scaffolding
-  (measured: 83.3 MB on `tests/Fixtures`, committed run above). The
+  installed on the recording host. phpdup's own committed cold run on
+  `tests/Fixtures` (20 PHP files) is at sha `6ac5809c9…`: 0.97 s wall,
+  83.3 MB peak, 18 pipeline clusters
+  (`bench/results/s85-comparative-tests-fixtures.json`). Those are
+  capture points, not tip facts — the 2026-12-03 PD-BENCH-06 re-check
+  at tip measured 1.26 s / 104.9 MB / 55 clusters, so the honest
+  restatement until an owner refresh (once-S165) is the range:
+  ≈1 s wall, ≈83–105 MB peak, 18–55 pipeline clusters and growing
+  with the detector; re-derive the exemplar shape at its pinned sha
+  (`git archive 6ac5809c9…`), never by re-running the documented tip
+  command. A like-for-like phpcpd column needs a `bench/run-all.sh`
+  run with the phar fetched; until such a raw JSON is committed, no
+  phpcpd number belongs here.)
+- Cold-start RSS for tiny inputs. phpdup peaks in the 83–105 MB band
+  because it loads php-parser, Symfony Console, and the whole pipeline
+  scaffolding (capture 83.3 MB at `6ac5809c9…`, tip re-check 104.9 MB
+  on 2026-12-03, PD-BENCH-06 — range until refresh, once-S165). The
   former "phpcpd peaks ~50 MB; phpdup peaks ~60–80 MB" row was phantom
   and is dropped; measure phpcpd via a committed run before restating.
 - Mature IDE integration. PMD has a JetBrains plugin going back over
@@ -129,10 +143,16 @@ N/A = not applicable.
   language-neutral token tier that catches type-1/2 clones in
   js/ts/json/tpl/twig/yaml/sh/css/html — including cross-language
   twins jscpd cannot see (its formats are compared per-language).
-  Measured on `bench/corpora/text-twins`: native keyed recall 4/4;
-  jscpd 5.4.3 default 2/4, and 3/4 with `--ignore-identifiers
-  --ignore-literals` — blind to the cross-language family in every
-  stance (CI job `text-tier-bench`, see docs/CI.md).
+  Measured on `bench/corpora/text-twins` (committed inputs, CI-gated):
+  native keyed recall 4/4. The jscpd 5.4.3 comparator stances are
+  **not measured (CI-recorded only)** — PD-BENCH-04 retired their
+  point figures (default 2/4; 3/4 with `--ignore-identifiers
+  --ignore-literals`, band 2–3 of 4) to this posture because no
+  committed raw JSON backs them; the `text-tier-bench` job only
+  uploads its evidence. Point figures return when that artifact
+  lands committed (optional refresh, once-S165). What stands in
+  every stance: jscpd is blind to the cross-language family (CI job
+  `text-tier-bench`, see docs/CI.md).
 - Maintenance perception. phpcpd is archived but it's the historical
   default — many CI pipelines still run it. New tools fight history.
 

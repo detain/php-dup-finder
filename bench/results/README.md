@@ -27,6 +27,11 @@ must be re-derivable from a raw JSON committed here.
    425580 B / `8d1a98f6…`, on-host 561172 B / `32c21348…`; S86's
    pin-enforcement row owns the cure). once-S86 re-pins corpora and
    RE-RENDERS these results — expect a second labelled commit event.
+   SUPERSEDED by once-S165 (owner ruling arm a): the moving-doc byte
+   pin is RETIRED, `s85-audit-score-summary.md`'s figures are retired
+   to ranges until an optional owner refresh, and the verify-only CI
+   leg (`bench-corpora-verify`) owns drift enforcement — not a promised
+   re-render.
 5. **Gitignore quirk.** `.gitignore` excludes `bench/results/*.json`
    and `*.md` (working renderings must not churn diffs); the committed
    exemplars here were added with `git add -f`. A follow-on

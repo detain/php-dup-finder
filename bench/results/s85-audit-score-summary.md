@@ -4,17 +4,32 @@ Aggregate-only record (privacy gate — no finding titles, paths, or
 payload content from the private corpus; regenerate with the recipe at
 the bottom on a host holding the truth sources).
 
+**Figures status (owner ruling once-S165, PD-BENCH-03).** The `Inputs`
+bytes this record scored included the `home-my-refactor` report pinned
+at `32c21348…` — a moving human document that drifted to `5ea8caa4…`
+(563343 B, on-disk 2026-12-01), and whose byte pin has been RETIRED
+rather than force-refreshed (`bench/corpus-pins.txt` [reports]). No
+clean CI run can re-derive the capture below: every point figure in
+this file is therefore a **capture record, restated as a band** — the
+defensible range across scorer postures is recall 0.0–44.4%, and the
+upper end exists only because the retired metric counted file-level
+grazes as detections. The structural finding (graze-inflated precision
+vs zero line-evidence recall) and the public fixture proof below stand;
+point figures return only with an optional owner refresh of the byte
+capture (recipe in the [reports] block).
+
 ## Inputs
 
 - Truth: `bench/audit-truth/extract-my.php` over the on-host report
-  (digest `32c213480f…` — drifted from the stale `corpus-pins.txt`
-  report pin, disclosed in `README.md` here; S86 owns enforcement),
+  (digest `32c213480f…` — a moving-doc byte no longer on disk; its pin
+  was RETIRED under the once-S165 owner ruling, see Figures status
+  above and `bench/corpus-pins.txt` `[reports]`),
   `--manifest` from `git -C /home/my ls-tree -r --name-only ad58b221c5`.
 - Report: phpdup (sha recorded in the comparative artifact, PHP 8.3)
   `analyze <pinned-tree>/include/Api/Vps --json … --plain` —
   production default settings; 31 PHP files; 13 clusters emitted.
 
-## Window anatomy (counts)
+## Window anatomy (counts as captured 2026-11-22 — record, not a re-derivable claim; see Figures status)
 
 | count | value |
 |---|---|

@@ -20,13 +20,21 @@
 # enforcement + re-pins below). Re-verify recipe: §"verification" lines per block.
 
 [reports]
-# Ground-truth source documents. Extraction adapters parse EXACTLY these bytes.
-# home-my-refactor RE-PINNED 2026-11-22 (once-S86): the 2026-11-21 line
-# (425580 B / 8d1a98f6e7f2af4cba262469f8d717c49aa2499cfa17951b2753ce09bf0b193f)
-# had silently rotted — the file is a moving doc; measured on disk 2026-11-22:
-# 561172 B / 32c21348… (the stale-pin finding value PDB-07 recorded). If a
-# digest check fails, review the new bytes, then refresh this line.
-home-my-refactor      = /home/my/refactor.md                    561172 B  sha256:32c213480f69fda51cf23608d780c5aaa50ddfe204a2daa0d90591be85dc9c75
+# Byte pins for the human-written scan reports the audit-truth adapters
+# parse. A row here is a LIVE-DOC COMMITMENT: while it exists, a disk
+# drift of the named doc makes `php bench/corpora.php --verify-only` (and
+# run-all.sh step 3) FAIL LOUD — that enforcement channel is the design
+# (once-S165 owner ruling: drift must speak, never silently rot).
+#
+# home-my-refactor RETIRED by once-S165 (2026-12-04, PD-BENCH-03): the
+# doc is moving — history 425580 B/8d1a98f6… (2026-11-21) -> re-pin
+# 561172 B/32c21348… (2026-11-22, once-S86) -> on-disk 563343
+# B/5ea8caa4… (2026-12-01). The ruling retires the pin AND the figures
+# that consumed those bytes (ranges until refresh — see
+# bench/results/s85-audit-score-summary.md and the feature-matrix
+# numbers policy) instead of forcing an owner re-pin. Optional future
+# refresh: capture the bytes then current, re-add the row in the exact
+# line shape below, re-run the audit-truth recipe, restore point figures.
 phlix-refactor        = /home/sites/phlix/refactor.md           271795 B  sha256:c15c23e0e23c56ec20335ea57b77e1621486c4f932989cf8866e1c130d207529
 
 [bench-tools]

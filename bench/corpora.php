@@ -50,7 +50,10 @@
  *                                     # host-scoped [reports]/host-repo pins exempt — CI command)
  *   php bench/corpora.php --list            # print the planned corpora and exit
  *   php bench/corpora.php --refresh         # force re-clone everything
- *   php bench/corpora.php --verify-only     # verify what exists; clone nothing, plant nothing
+ *   php bench/corpora.php --verify-only     # verify what exists; clone nothing, plant nothing;
+ *                                     # committed .ground-truth.json manifests are
+ *                                     # digest-checked even on a fresh checkout
+ *                                     # (once-S165 CI leg `bench-corpora-verify`)
  *
  * Importing this file with `PHPDUP_CORPORA_LIB` defined exposes the
  * helpers (planter, pin reader, digests) WITHOUT running anything —
@@ -499,21 +502,33 @@ function verifySynthetic(array $pins, string $dir, array &$failures): void
         $failures[] = 'synthetic-fuzz: no [synthetic-fuzz] block in bench/corpus-pins.txt';
         return;
     }
-    // Presence mirrors the OSS rule in main(): the ground truth ships
-    // COMMITTED while the corpus *.php files are gitignored, so a fresh
-    // checkout holds a GT file and zero planted files — an
-    // un-materialized tree is [absent], never a 0-files digest mismatch
-    // (LOW-1, r1 review). Once the tree IS planted the digest gates below
-    // keep their full bite.
+    // Two-stage verification (once-S165, PD-BENCH-03): the ground truth
+    // ships COMMITTED while the corpus *.php files are gitignored, so the
+    // manifest digest is checked whenever the file is on disk — a fresh
+    // checkout included — and the planted-tree digests are checked only
+    // once materialized (presence still mirrors the OSS rule: an
+    // un-materialized tree is [absent] on the tree half, never a 0-files
+    // false mismatch, LOW-1). The manifest half being checked on a clean
+    // checkout is what gives the --verify-only CI leg teeth: a committed
+    // .ground-truth.json that drifts from its pin fails LOUD instead of
+    // passing on a zero-check (the self-invalidation channel closes here).
+    // Once the tree IS planted the digest gates below keep their full bite.
     $gtFile = $dir . '/.ground-truth.json';
-    if (!is_file($gtFile) || countPhpFiles($dir) === 0) {
+    if (!is_file($gtFile)) {
         echo "[absent] synthetic-fuzz not materialized (--verify-only before a real run?)\n";
         return;
     }
-    $gtSha = hash_file('sha256', $gtFile);
-    if (!hash_equals(strtolower($pin['ground-truth-sha256'] ?? ''), $gtSha)) {
+    $gtSha      = hash_file('sha256', $gtFile);
+    $manifestOk = hash_equals(strtolower($pin['ground-truth-sha256'] ?? ''), $gtSha);
+    if (!$manifestOk) {
         echo "[fail] synthetic ground-truth digest mismatch (got {$gtSha}, pinned " . ($pin['ground-truth-sha256'] ?? '') . ")\n";
         $failures[] = 'synthetic-fuzz: .ground-truth.json digest mismatch — planter drift vs committed truth';
+    }
+    if (countPhpFiles($dir) === 0) {
+        if ($manifestOk) {
+            echo "[ok] synthetic-fuzz committed manifest matches the [synthetic-fuzz] pin (tree not materialized — planted-tree digests unchecked)\n";
+        }
+        return;
     }
     $err = verifyPinnedTree($pin, 'synthetic-fuzz', $dir);
     if ($err !== null) {
@@ -1206,9 +1221,12 @@ function textTreeDigest(string $dir): string
 }
 
 /**
- * [text-twins] enforcement — same teeth as verifySynthetic(): committed
- * manifest digest + planted-tree file-list and content digests. An
- * un-materialized tree is [absent], never a false mismatch.
+ * [text-twins] enforcement — same two-stage teeth as verifySynthetic()
+ * (once-S165): the COMMITTED manifest digest is checked whenever the
+ * ground-truth file is on disk (fresh checkout included), and the
+ * planted-tree file-list/content digests are checked once materialized.
+ * An un-materialized tree is [absent] on the tree half, never a false
+ * mismatch or a silent zero-check.
  *
  * @param array<string,array<string,string>> $pins
  * @param list<string> $failures
@@ -1222,14 +1240,21 @@ function verifyTextTwins(array $pins, string $dir, array &$failures): void
         return;
     }
     $gtFile = $dir . '/.ground-truth.json';
-    if (!is_file($gtFile) || collectCorpusTextPaths($dir) === []) {
+    if (!is_file($gtFile)) {
         echo "[absent] text-twins not materialized (--text-twins-only to plant)\n";
         return;
     }
-    $gtSha = hash_file('sha256', $gtFile);
-    if (!hash_equals(strtolower($pin['ground-truth-sha256'] ?? ''), $gtSha)) {
+    $gtSha      = hash_file('sha256', $gtFile);
+    $manifestOk = hash_equals(strtolower($pin['ground-truth-sha256'] ?? ''), $gtSha);
+    if (!$manifestOk) {
         echo "[fail] text-twins ground-truth digest mismatch (got {$gtSha}, pinned " . ($pin['ground-truth-sha256'] ?? '') . ")\n";
         $failures[] = 'text-twins: .ground-truth.json digest mismatch — planter drift vs committed truth';
+    }
+    if (collectCorpusTextPaths($dir) === []) {
+        if ($manifestOk) {
+            echo "[ok] text-twins committed manifest matches the [text-twins] pin (tree not materialized — planted-tree digests unchecked)\n";
+        }
+        return;
     }
     $paths      = collectCorpusTextPaths($dir);
     $listDigest = hash('sha256', implode("\n", $paths) . "\n");

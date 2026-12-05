@@ -861,3 +861,39 @@ jobs:
             exit 1
           fi
           echo "report-path guard holds: zero report-to-config examples across README.md and docs/ (positive controls caught all three shapes)"
+
+  # once-S165 (php-dup-finder-once-121, owner ruling arm a): the corpus
+  # verification leg as a standing CI job. `--verify-only` used to exit 1
+  # on the recording host (home-my-refactor moving-doc pin drift,
+  # PD-BENCH-03) while CI stayed silent — the run-all.sh loop died and
+  # nothing told anyone until the numbers self-invalidated anyway. The
+  # drift is now handled by RETIREMENT (pin deleted, figures restated as
+  # ranges until an optional owner refresh) and this leg closes the
+  # self-invalidation channel: (1) on a fresh checkout the committed
+  # .ground-truth.json manifests are digest-checked against their
+  # [synthetic-fuzz]/[text-twins] pins — an un-materialized tree is
+  # [absent] for the planted half, never a zero-check; (2) the
+  # deterministic synthetic planter is re-planted and fully digest-
+  # verified (--synthetic-only, no network). Any future pin drift fails
+  # LOUD here and on the host loop alike.
+  bench-corpora-verify:
+    name: Corpora pin verification (verify-only leg)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: hash, mbstring
+          tools: composer:v2
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Verify-only on a clean checkout (committed manifests pin-enforced)
+        run: php bench/corpora.php --verify-only
+
+      - name: Re-plant the synthetic corpus under the [synthetic-fuzz] pins (deterministic)
+        run: php bench/corpora.php --synthetic-only
