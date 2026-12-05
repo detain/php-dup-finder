@@ -2548,7 +2548,24 @@ HELP;
         // second press reaps children and exits 130 now; the signal
         // environment returns to as-found before this method returns.
         try {
-            return $tuiRunner->runWatchProgram($program, $model, $loop);
+            $status = $tuiRunner->runWatchProgram($program, $model, $loop);
+
+            // once-S196 (php-dup-finder-once-223): a halt in the FINAL pass
+            // no longer exits as success. The runner's graceful-stop status
+            // stays authoritative when nonzero (today it is the historical
+            // 0 — see TuiRunner::runWatchProgram), and the halt read rides
+            // the ONE TUI exit authority, PhpdupModel::exitCode() — the same
+            // once-S07 tail runWithModel() returns through. beginRun()
+            // clears pipelineError on every restart, so this reads exactly
+            // the final pass's code (halted 1, clean 0). Signal codes never
+            // pass through this return: the second SIGINT press exits 130
+            // inside SignalHandler itself (once-S75 contract), so no second
+            // exit-code grammar is forked here (f137 coordination note).
+            if ($status !== 0) {
+                return $status;
+            }
+
+            return $model->exitCode();
         } finally {
             $teardown();
         }
