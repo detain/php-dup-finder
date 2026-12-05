@@ -126,6 +126,24 @@ use Phpdup\Util\AtomicWriteResult;
  * one expression, refuses the cluster in the loud zero-write taxonomy
  * — an argument is never invented.
  *
+ * output-S01 (php-dup-finder-output-001, the body half — S45 fixed the
+ * call-site half): the optional_block hole now GATES its segment instead
+ * of deleting it. The substitution used to place a bare knob read wherever
+ * the template carried the segment, so the artifact body held
+ * `$includeFee;` — the increment statement was silently gone, and every
+ * member, whichever way its true/false knob went, lost the behavior (the
+ * seed even passed `true`). The substitution now hands the statement slot a
+ * conditional STATEMENT carrying the original node: `if ($includeFee) {
+ * $fee = $fee + 1; }` — {@see optionalGate()} builds it from the slot
+ * content it is about to replace. An optional hole whose slot cannot carry
+ * a gated statement (not a statement — an expression or an empty slot)
+ * refuses the cluster loudly and zero-write through
+ * {@see OptionalBlockApplyRefusal}, the named sibling of
+ * ClassKindApplyRefusal; from the apply surface it rides the summary
+ * `Skipped:` spine. The data was honest (S27 absence rows, S45 knob
+ * arguments): only the rewrite was not, so holes are NOT "fixed" by
+ * marking them degraded in AntiUnifier.
+ *
  * output-S49b (php-dup-finder-output-006, joint landing with S49a): the
  * promoted shared formals reach the code. The planning walk became TWO
  * phases — read/parse/locate (and hydrate unloaded member ASTs from the
@@ -1804,7 +1822,11 @@ final class ApplyExtractor
     }
 
     /**
-     * Replace nodes at hole paths with Variable nodes referencing the parameter name.
+     * Replace nodes at hole paths with the bindings the artifact body runs:
+     * required holes receive a Variable naming their parameter, optional_block
+     * holes receive a GATED STATEMENT — `if ($knob) { <the segment> }` built
+     * at the terminal slot (output-S01; the bare knob read used to DELETE the
+     * segment standing there).
      */
     private function replaceHolesWithParams(Cluster $cluster): Node
     {
@@ -1827,8 +1849,12 @@ final class ApplyExtractor
         // For each hole path, navigate to that position in the cloned AST and replace.
         foreach ($pathKeyToHole as $pathKey => $hole) {
             $path = $cluster->holePaths[$hole->placeholder];
+            $knobName = CodeParam::bareName($hole->suggestedName, $hole->placeholder);
+            $placement = 'optional_block' === $hole->kind
+                ? $this->optionalGate($cluster, $hole, $pathKey, $knobName)
+                : new Node\Expr\Variable($knobName);
             try {
-                $this->setNodeAtPath($root, $path, new Node\Expr\Variable(CodeParam::bareName($hole->suggestedName, $hole->placeholder)));
+                $this->setNodeAtPath($root, $path, $placement);
             } catch (PlacementMiss $miss) {
                 // output-005: the old walker returned SILENTLY on every
                 // miss class, so an unreplaced hole reached disk inside a
@@ -1846,6 +1872,38 @@ final class ApplyExtractor
         }
 
         return $root;
+    }
+
+    /**
+     * The optional_block substitution (output-S01 / php-dup-finder-output-001).
+     *
+     * The knob parameter tells the artifact whether THIS call came from a
+     * member that carried the segment (S45/S27: the delegating call passes
+     * true, the short member passes false) — so the hole position must run
+     * the template's own statement under the knob, not discard it. The
+     * builder is applied at the terminal slot, where the content about to be
+     * replaced is in hand: the statement rides into a new `Stmt\If_` guarded
+     * by the knob Variable, and the printer round-trips it like any other
+     * statement (member-file reprints keep their dominant-EOL leg, S75).
+     *
+     * A slot that does not hold a Node\Stmt cannot carry a gated statement —
+     * the shape AntiUnifier never mints (LCS aligns statement lists and emits
+     * one hole per unmatched POSITION), but a hand-built or future hole must
+     * not resurrect the silent drop, so it refuses the cluster through
+     * {@see OptionalBlockApplyRefusal} before anything is assigned.
+     *
+     * @param string $knobName the artifact parameter the gate reads (bare, no sigil —
+     *                         the same projection the knob formal and the S45 call rows use)
+     */
+    private function optionalGate(Cluster $cluster, Hole $hole, string $pathKey, string $knobName): \Closure
+    {
+        return function (mixed $slot) use ($cluster, $hole, $pathKey, $knobName): Node {
+            if (!$slot instanceof Node\Stmt) {
+                throw OptionalBlockApplyRefusal::forHole($cluster, $hole, $pathKey, $knobName, get_debug_type($slot));
+            }
+
+            return new Node\Stmt\If_(new Node\Expr\Variable($knobName), ['stmts' => [$slot]]);
+        };
     }
 
     /**
@@ -1871,19 +1929,25 @@ final class ApplyExtractor
      * left in this method.
      *
      * Statement-slot honesty: when the slot holds a Node\Stmt and the
-     * replacement is a bare Node\Expr (the optional-block hole is a
-     * Variable), the replacement lands wrapped in Node\Stmt\Expression — a
-     * bare expression printed into a statement list has no terminator (the
-     * probe body `if ($s > 10) { $includeExtra }` failed `php -l`), which
-     * the pre-write re-parse guard would otherwise refuse the whole cluster
-     * for. That is simply how a statement slot must be written.
+     * replacement is a bare Node\Expr, the replacement lands wrapped in
+     * Node\Stmt\Expression — a bare expression printed into a statement list
+     * has no terminator (the probe body `if ($s > 10) { $includeExtra }`
+     * failed `php -l`), which the pre-write re-parse guard would otherwise
+     * refuse the whole cluster for. That is simply how a statement slot must
+     * be written. Since output-S01 the optional_block hole no longer arrives
+     * as a bare knob Variable: it arrives as a builder (below) that reads the
+     * statement it is about to replace and returns a gated `Stmt\If_`
+     * carrying it, so the segment survives the substitution instead of being
+     * deleted by it.
      *
      * @param Node $root the generalized AST clone the holes are placed into
      * @param list<int|string> $path hole path exactly as AntiUnifier produced it
-     * @param Node $replacement the parameter Variable standing in for the hole
+     * @param Node|\Closure(mixed): Node $replacement the parameter Variable standing
+     *                            in for a value hole, or the terminal-slot
+     *                            builder for an optional_block hole
      * @throws PlacementMiss on every miss class
      */
-    private function setNodeAtPath(Node $root, array $path, Node $replacement): void
+    private function setNodeAtPath(Node $root, array $path, Node|\Closure $replacement): void
     {
         $count = count($path);
         if ($count === 0) {
@@ -1937,8 +2001,10 @@ final class ApplyExtractor
                 }
                 if ($i + 2 === $count) {
                     // Terminal pair: replace the SLOT ($prop[$index]),
-                    // not the element currently in it.
-                    $this->placeIntoSlot($owner, (string) $segment, $index, $value[$index], $replacement, $path);
+                    // not the element currently in it. A builder sees the
+                    // element it is about to replace (output-S01 gate).
+                    $this->placeIntoSlot($owner, (string) $segment, $index, $value[$index],
+                        $this->materializeReplacement($replacement, $value[$index]), $path);
                     return;
                 }
                 $owner = $value[$index];
@@ -1966,7 +2032,8 @@ final class ApplyExtractor
 
         if ($slot instanceof Node || $slot === null) {
             // A null slot is still a slot the path legitimately addresses.
-            $this->placeIntoSlot($owner, (string) $terminal, null, $slot, $replacement, $path);
+            $this->placeIntoSlot($owner, (string) $terminal, null, $slot,
+                $this->materializeReplacement($replacement, $slot), $path);
             return;
         }
 
@@ -2020,6 +2087,19 @@ final class ApplyExtractor
     }
 
     /**
+     * Resolve a replacement at its terminal slot: a Node is the placement as
+     * built; a Closure builds it FROM the content the placement is about to
+     * replace (the optional_block gate of output-S01 — refusal happens here,
+     * before any assignment, so an uncarrable hole mutates nothing).
+     *
+     * @param Node|\Closure(mixed): Node $replacement
+     */
+    private function materializeReplacement(Node|\Closure $replacement, mixed $slot): Node
+    {
+        return $replacement instanceof \Closure ? $replacement($slot) : $replacement;
+    }
+
+    /**
      * Assign $replacement into $owner->$prop (one $index of an array
      * property when given) and READ THE SLOT BACK, demanding identity with
      * what was written — then the placement is a fact, not a hope. Typed
@@ -2035,7 +2115,9 @@ final class ApplyExtractor
         $target = $replacement;
         if ($slot instanceof Node\Stmt && $replacement instanceof Node\Expr) {
             // Statement slot + bare expression: wrap or the printed body
-            // lacks its terminator — see setNodeAtPath().
+            // lacks its terminator — see setNodeAtPath(). Since output-S01
+            // the optional-block hole arrives pre-wrapped (a gated Stmt\If_);
+            // this arm still carries every other bare-expression placement.
             $target = new Node\Stmt\Expression($replacement);
         }
 
@@ -2320,9 +2402,11 @@ final class ApplyExtractor
      * `false` constant keyed on whether THIS member actually carried the
      * segment — the row equal to Hole::MISSING (canonical absence, S27)
      * means "the member had nothing here", so the knob is switched off;
-     * any real row means it did, so the knob is switched on. The knob
-     * gates nothing inside the body until S49a's parameter promotion,
-     * but its call value must be honest NOW: a bool parameter accepting a
+     * any real row means it did, so the knob is switched on. Since
+     * output-S01 the value gates a wrapped statement in the artifact body
+     * (`if ($knob) { <segment> }`), so carrier and non-carrier reproduce
+     * their own pre-apply behavior; the call value was already honest
+     * before the wrap existed, because a bool parameter accepting a
      * literal 0 under strict_types is a TypeError class, and the old
      * literal rode on Node\Scalar\LNumber — a deprecated v5 alias.
      *

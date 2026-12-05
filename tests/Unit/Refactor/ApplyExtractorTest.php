@@ -13,6 +13,7 @@ use Phpdup\Normalization\Normalizer;
 use Phpdup\Refactor\AntiUnifier;
 use Phpdup\Refactor\ApplyExtractor;
 use Phpdup\Refactor\Hole;
+use Phpdup\Refactor\OptionalBlockApplyRefusal;
 use Phpdup\Refactor\PlacementMiss;
 use Phpdup\Refactor\SignatureBuilder;
 use Phpdup\Reporting\WritesReportFile;
@@ -1181,9 +1182,11 @@ final class ApplyExtractorTest extends TestCase
         // the greedy old descent broke (the probe's `if (...) { $knob }`
         // body failed php -l; the same statement-eaten shape appears here
         // as a bare un-terminated `$knob` printed into the function
-        // body). SignatureBuilder names the parameters. The artifact now
-        // keeps `send($s);` intact, lands the knob as its own terminated
-        // statement, and passes `php -l`.
+        // body). SignatureBuilder names the parameters. The artifact keeps
+        // `send($s);` intact and CARRIES the optional statement under the
+        // knob gate — `if ($knob) { cleanup(); }` at the hole position
+        // (output-S01: before the wrap the segment was silently deleted
+        // here, leaving a bare knob read in its place) — and passes `php -l`.
         $dir = $this->makeScratchDir();
         $srcA = "<?php\nfunction logIt(\$s) { send(\$s); cleanup(); }\n";
         $srcB = "<?php\nfunction logIt(\$s) { send(\$s); }\n";
@@ -1213,11 +1216,43 @@ final class ApplyExtractorTest extends TestCase
         $artifact = $dir . '/out/Refactored/S48O.php';
         $this->assertFileExists($artifact);
         $body = (string) file_get_contents($artifact);
-        $this->assertStringNotContainsString('cleanup', $body,
-            'the optional statement was holed out of the body, not eaten along with its neighbour');
+        // output-S01 (disclosed era-flip — this expectation MOVED with the
+        // cure, see the commit body): the segment is no longer 'holed out of
+        // the body'. The optional statement rides the body INSIDE the knob
+        // gate, at the hole position, and the carrier's behavior survives.
+        $this->assertStringContainsString("if (\$__O0) {\n    cleanup();\n}", $body,
+            'the optional segment is re-emitted gated by its knob, not deleted (this hand-built '
+            . 'cluster carries no ParameterSynthesizer name, so the knob rides its placeholder — '
+            . 'the real-pipeline leg in ApplyExtractionTest pins the human $includeFee spelling)');
         $this->assertMatchesRegularExpression('/send\(\$s\);/', $body, 'the aligned body survives');
-        $this->assertMatchesRegularExpression('/^\s*\$[A-Za-z_][A-Za-z0-9_]*;\s*$/m', $body,
-            'the knob landed as its own terminated statement (the old placement printed a bare, unparseable line)');
+        // The acceptance grep-gone invariant: a bare knob-read statement is
+        // NEVER what a substituted hole prints. Pre-S01 this exact line
+        // pinned its presence ('$__O0;') as the interim truth.
+        $this->assertDoesNotMatchRegularExpression('/^\s*\$__O0\s*;\s*$/m', $body,
+            'a hole never substitutes to a bare knob read again');
+        $gateStmts = (new AstParser())->parseCode($body);
+        $this->assertNotNull($gateStmts, 'fixture: the artifact parses');
+        $artifactFn = null;
+        $topLevel = [];
+        foreach ($gateStmts as $stmt) {
+            // The artifact carries `namespace Refactored;` — the function
+            // lives one level below the file for a namespaced artifact.
+            $topLevel = $stmt instanceof Node\Stmt\Namespace_ ? $stmt->stmts : [$stmt];
+            foreach ($topLevel as $inner) {
+                if ($inner instanceof Node\Stmt\Function_) {
+                    $artifactFn = $inner;
+                }
+            }
+        }
+        $this->assertInstanceOf(Node\Stmt\Function_::class, $artifactFn);
+        $this->assertCount(2, $artifactFn->stmts, 'send + gated cleanup — the body shape is the wrap');
+        $gate = $artifactFn->stmts[1];
+        $this->assertInstanceOf(Node\Stmt\If_::class, $gate, 'the hole position holds a conditional statement');
+        $this->assertInstanceOf(Node\Expr\Variable::class, $gate->cond);
+        $this->assertSame('__O0', $gate->cond->name, 'the cond is the knob parameter itself');
+        $this->assertInstanceOf(Node\Stmt\Expression::class, $gate->stmts[0]);
+        $this->assertInstanceOf(Node\Expr\FuncCall::class, $gate->stmts[0]->expr,
+            'the ORIGINAL segment rides inside the gate — mutation-reading the wrap-revert');
 
         $lint = shell_exec('php -l ' . escapeshellarg($artifact) . ' 2>&1');
         $this->assertStringContainsString('No syntax errors', (string) $lint,
@@ -1251,6 +1286,64 @@ final class ApplyExtractorTest extends TestCase
             );
             $this->assertNotNull((new AstParser())->parseCode($rewritten), 'the rewritten member still parses');
         }
+    }
+
+    public function testOptionalHoleAddressingANonStatementSlotRefusesLoudlyAndWritesNothing(): void
+    {
+        // output-S01 acceptance-2 door, honest shape: AntiUnifier mints
+        // optional_block holes only at unmatched STATEMENT positions (the
+        // LCS walks statement lists), so a hole addressing a bare-expression
+        // slot cannot arise from the real generator — the test drives one
+        // there deliberately by rewriting the located hole's path
+        // (['stmts', 1] → ['stmts', 0, 'expr']: the slot now holds
+        // `send($s)`, an expression, not a statement). The `if ($knob)`
+        // gate cannot carry that without deleting the segment again, so the
+        // cluster must refuse through the named taxonomy member, zero-write,
+        // with the tree-unchanged clause in the verdict itself.
+        $dir = $this->makeScratchDir();
+        $srcA = "<?php\nfunction logIt(\$s) { send(\$s); cleanup(); }\n";
+        $srcB = "<?php\nfunction logIt(\$s) { send(\$s); }\n";
+        $fileA = $dir . '/a.php';
+        $fileB = $dir . '/b.php';
+        file_put_contents($fileA, $srcA);
+        file_put_contents($fileB, $srcB);
+        $preA = (string) file_get_contents($fileA);
+        $preB = (string) file_get_contents($fileB);
+
+        $blockA = $this->cloneFunctionBlock($fileA, $srcA, 'logIt');
+        $blockB = $this->cloneFunctionBlock($fileB, $srcB, 'logIt');
+
+        $cluster = new Cluster('S01R', [$blockA, $blockB], 0.9, false);
+        (new AntiUnifier())->unify($cluster);
+        (new SignatureBuilder())->buildSignature($cluster);
+        $optional = array_values(array_filter(
+            $cluster->holes,
+            static fn (Hole $hole): bool => $hole->kind === 'optional_block',
+        ));
+        $this->assertCount(1, $optional, 'fixture: exactly the trailing cleanup() is the optional hole');
+        $cluster->holePaths[$optional[0]->placeholder] = ['stmts', 0, 'expr'];
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('an optional hole at an expression slot must refuse, not silently drop the segment');
+        } catch (OptionalBlockApplyRefusal $e) {
+            $message = $e->getMessage();
+            $this->assertStringContainsString('refusing cluster S01R', $message);
+            $this->assertStringContainsString('optional hole ' . $optional[0]->placeholder, $message);
+            $this->assertStringContainsString('(knob $__O0)', $message);
+            $this->assertStringContainsString('addresses stmts/0/expr', $message);
+            $this->assertStringContainsString('PhpParser\Node\Expr\FuncCall', $message,
+                'the verdict names what the slot actually holds');
+            $this->assertStringContainsString('not a statement', $message);
+            $this->assertStringContainsString('The tree is unchanged; no files were written.', $message,
+                'the loud zero-write clause rides the verdict itself');
+        }
+
+        // mutation-reading: any landing at all (window, backup dir, or even a
+        // scratch out/ dir) reddens this leg — the refusal precedes every byte.
+        $this->assertDirectoryDoesNotExist($dir . '/out');
+        $this->assertSame($preA, (string) file_get_contents($fileA), 'the member files are byte-untouched');
+        $this->assertSame($preB, (string) file_get_contents($fileB), 'the member files are byte-untouched');
     }
 
     // ---------------------------------------------------------------

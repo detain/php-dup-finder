@@ -46,8 +46,10 @@ use Symfony\Component\Console\Output\NullOutput;
  *  - `--apply` keeps its gated posture: the F1b branch is opened only with
  *    the explicit `--dry-run=false` caller argument.
  *  - Pins state the chain's CURRENT honest shape, including disclosed
- *    edges: the optional-block knob is evaluated-and-discarded in the
- *    abstraction (S46 F-A), a second cluster over the same file can go
+ *    edges: the optional-block segment rides the abstraction gated by its
+ *    knob (S46 F-A pinned the bare-knob interim truth; output-S01 replaced
+ *    the evaluated-and-discarded read with the `if ($knob) { segment }`
+ *    carry), a second cluster over the same file can go
  *    stale after the first cluster's rewrite (the locate arm then refuses
  *    with zero writes — namespaced_strict/keepMe exists precisely to keep
  *    that law exercised; this suite never applies that second cluster).
@@ -281,9 +283,10 @@ final class ApplyEndToEndTest extends TestCase
         $this->assertSame('0', $voidCalls['LedgerB'], 'LedgerB lacked it — its knob row is false');
 
         // The abstraction: promoted $value first, defaulted-bool knob last;
-        // the shared statements ride verbatim while the knob statement is
-        // evaluated-and-discarded (the S46 F-A disclosure pinned as truth:
-        // stamper() is NOT called from the artifact body).
+        // the shared statements ride verbatim and the optional segment now
+        // rides them INSIDE its knob gate (output-S01 — S46 F-A had pinned
+        // the interim bare-knob-read truth where `stamper()` was
+        // evaluated-and-discarded and never called from the body).
         $artifactPhp = array_values(array_filter((array) glob($dir . '/out/Refactored/*.php'),
             static fn (string $p): bool => basename($p) !== ApplyExtractor::BOOTSTRAP_FILE));
         $this->assertCount(1, $artifactPhp);
@@ -293,8 +296,10 @@ final class ApplyEndToEndTest extends TestCase
             'statements ALL members share stay in the template');
         $this->assertStringContainsString('sealRow($value);', $artifactBytes,
             'the promoted local is what the shared statement consumes');
-        $this->assertStringNotContainsString('stamper(', $artifactBytes,
-            'F-A truth: the optional-block body gates nothing yet — the holed call never fires');
+        $this->assertStringContainsString("if (\$includeStamper) {\n    stamper();\n}", $artifactBytes,
+            'S01 carry: the holed call rides the gate at the hole position — neither deleted nor a bare knob read');
+        $this->assertDoesNotMatchRegularExpression('/^\s*\$includeStamper\s*;\s*$/m', $artifactBytes,
+            'the F-A interim bare-knob print is grep-gone');
         $artifactStmts = (new AstParser())->parseCode($artifactBytes);
         $artifact = $this->findArtifactFunction((array) $artifactStmts);
         $this->assertInstanceOf(Node\Stmt\Function_::class, $artifact);
@@ -306,9 +311,11 @@ final class ApplyEndToEndTest extends TestCase
         $this->assertSame('false', strtolower((string) $artifact->params[1]->default->name));
 
         // Runtime, part one: the delegation FIRES — the artifact's shared
-        // statements run through the rewritten member. But calling a `: void`
-        // member also finishes the artifact's body, whose last statement is
-        // the evaluated-and-discarded knob, so the `: mixed` function falls
+        // statements run, and since output-S01 the seed's knob=true carries
+        // the gated stamper() through the body too (the short row would skip
+        // it — LedgerB's knob is false). Calling a `: void` member still
+        // finishes the artifact's body, whose last statement is the gated
+        // segment, so the `: mixed` function falls
         // off its own end and PHP fatals (pre-S46 landmine disclosed by
         // ApplyExtractionTest's docblock; the return-shape owners output-S49/
         // S54 inherit it). src/** is out of this lane's locks, so the suite
@@ -331,13 +338,13 @@ final class ApplyEndToEndTest extends TestCase
                 '@@KIT@@'  => $fileKit,
             ]);
         $ran = $this->runChildPhp($this->writeDriver($dir, 'kit', $first));
-        $this->assertStringStartsWith("LOG\nSEAL:x\n", $ran,
-            'the delegation resolves and the shared template statements run');
+        $this->assertStringStartsWith("LOG\nSEAL:x\nSTAMP\n", $ran,
+            'the delegation resolves, the shared template statements run, and the seed knob carries the gated stamper()');
         $this->assertMatchesRegularExpression(
             '/^PHP Fatal error:  Uncaught TypeError: Refactored\\\\post\(\): Return value must be of type mixed, '
-            . 'none returned in \S*\/out\/Refactored\/F[0-9a-f]{16}\.php:17\n/s',
-            substr($ran, strlen("LOG\nSEAL:x\n")),
-            'CURRENT TRUTH: the knob-terminated `: mixed` artifact falls off its end (S49/S54 return-shape landmine)');
+            . 'none returned in \S*\/out\/Refactored\/F[0-9a-f]{16}\.php:19\n/s',
+            substr($ran, strlen("LOG\nSEAL:x\nSTAMP\n")),
+            'CURRENT TRUTH: the gate-terminated `: mixed` artifact falls off its end (S49/S54 return-shape landmine)');
         $this->assertStringNotContainsString('SEAL:y', $ran,
             'the uncaught fatal stops the child — the second call never runs');
 

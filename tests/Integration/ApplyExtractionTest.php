@@ -13,6 +13,10 @@ use Phpdup\Pipeline\Stages\PreprocessStage;
 use Phpdup\Pipeline\Stages\RefactorStage;
 use Phpdup\Pipeline\Stages\ScanningStage;
 use Phpdup\Refactor\ApplyExtractor;
+use Phpdup\Refactor\Hole;
+use Phpdup\Reporting\RefactorPatchReporter;
+use Phpdup\Reporting\Report;
+use Phpdup\Reporting\SourceTextStore;
 use PhpParser\Node;
 use Symfony\Component\Console\Output\NullOutput;
 
@@ -143,16 +147,212 @@ final class ApplyExtractionTest extends TestCase
         // then calls the original function — delegation runs through the
         // artifact, and the later declaration is callable at all. Exact
         // stdout: any warning, fatal or redeclare noise fails the match.
+        // output-S01 DISCLOSED MOVED EXPECTATION (see commit body): A's
+        // optional segment `sealOne()` was previously DELETED from the
+        // artifact body (the silent-drop defect php-dup-finder-output-001),
+        // so the seed member's observable silently LOST the SEAL and this
+        // row pinned "LOG\nSTAMP\nLATER-ONE\n". With the wrap the segment
+        // rides `if ($knob) { sealOne(); }` at the hole position and the
+        // seed (knob=true) reproduces its PRE-apply behavior exactly — SEAL
+        // back — while the short member (knob=false) stays SEAL-free: the
+        // differential between the two rows IS the gate working.
         $this->assertSame(
-            "LOG\nSTAMP\nLATER-ONE\n",
+            "LOG\nSTAMP\nSEAL\nLATER-ONE\n",
             $this->runDriver($dir, $fileA, 'laterOne'),
-            'external caller reaches the delegation AND the declaration after it',
+            'external caller reaches the delegation AND the declaration after it; since S01 the seed call path also keeps its gated optional segment',
         );
         $this->assertSame(
             "LOG\nSTAMP\nLATER-TWO\n",
             $this->runDriver($dir, $fileB, 'laterTwo'),
-            'the short member delegates identically',
+            'the short member delegates identically (its false knob skips the gate)',
         );
+    }
+
+    public function testApplyWrapsTheOptionalSegmentAndBothCallPathsReproducePreApplyBehavior(): void
+    {
+        // THE canonical php-dup-finder-output-001 repro, end to end on the
+        // real pipeline: two `charge()` members whose bodies differ by one
+        // optional increment statement. Pre-S01 the --apply artifact
+        // SILENTLY DELETED `$fee = $fee + 1;` at the hole position (a bare
+        // knob-read was the interim broken print); the seed member's call
+        // path then billed without the increment — behavior silently
+        // changed by the "refactor". Now the hole lands as a conditional
+        // STATEMENT carrying the original assignment, and BOTH member call
+        // paths reproduce their PRE-apply observable exactly (true keeps
+        // the increment, false never had it), verified by child-php
+        // drivers whose stdout is pinned byte-exact.
+        $dir = $this->makeScratchDir();
+        [$tree, $cluster] = $this->buildChargeCorpus($dir);
+        $fileSeed = $tree . '/chargeSeed.php';
+        $fileShort = $tree . '/chargeShort.php';
+
+        $optionals = array_values(array_filter(
+            $cluster->holes,
+            static fn (Hole $hole): bool => $hole->kind === 'optional_block',
+        ));
+        $this->assertCount(1, $optionals, 'fixture: the increment is the one optional_block hole');
+        $hole = $optionals[0];
+        $this->assertFalse($hole->isDegraded(), 'fixture: honest optional evidence, not a degraded hole');
+        $this->assertSame('$includeFee', $hole->suggestedName,
+            'the synthesizer hands the knob its dollar-carrying name; CodeParam::bareName strips the sigil for the gate/param projection');
+        $this->assertSame(['stmts', 1], $cluster->holePaths[$hole->placeholder]);
+
+        $returned = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+        $this->assertEqualsCanonicalizing([$fileSeed, $fileShort], $returned);
+
+        $artifacts = array_values(array_filter(
+            (array) glob($dir . '/out/Refactored/*.php'),
+            static fn (string $f): bool => basename($f) !== '_autoload.php',
+        ));
+        $this->assertCount(1, $artifacts, 'fixture: one abstraction artifact');
+        $artifact = (string) file_get_contents($artifacts[0]);
+        $this->assertPhpLints($artifacts[0]);
+        $this->assertPhpLints($fileSeed);
+        $this->assertPhpLints($fileShort);
+
+        // The wrap, byte-exact: the knob default in the signature and the
+        // ORIGINAL statement carried inside the gate at the hole position.
+        $this->assertStringContainsString('function charge(array $row, bool $includeFee = false): mixed', $artifact);
+        $this->assertStringContainsString("if (\$includeFee) {\n    \$fee = \$fee + 1;\n}", $artifact,
+            'the optional segment survives inside the knob gate — not deleted (the output-001 defect)');
+        // The acceptance grep-gone invariant: nowhere in ANY generated or
+        // rewritten file does a substituted hole print as a bare knob read.
+        foreach ([$artifact, (string) file_get_contents($fileSeed), (string) file_get_contents($fileShort)] as $bytes) {
+            $this->assertDoesNotMatchRegularExpression('/^\s*\$includeFee\s*;\s*$/m', $bytes,
+                'a substituted hole is never a bare knob read');
+        }
+
+        // AST pin (mutation-reading the wrap-revert): the gate is an If_
+        // whose cond is the knob Variable and whose single carried
+        // statement is the ORIGINAL assignment.
+        $stmts = (new AstParser())->parseCode($artifact);
+        $this->assertNotNull($stmts);
+        $fn = null;
+        foreach ($stmts as $stmt) {
+            if ($stmt instanceof Node\Stmt\Namespace_) {
+                foreach ($stmt->stmts as $inner) {
+                    if ($inner instanceof Node\Stmt\Function_ && $inner->name->toString() === 'charge') {
+                        $fn = $inner;
+                    }
+                }
+            }
+        }
+        $this->assertInstanceOf(Node\Stmt\Function_::class, $fn);
+        $this->assertCount(2, $fn->params);
+        $this->assertSame('includeFee', (string) $fn->params[1]->var->name);
+        $this->assertInstanceOf(Node\Expr\ConstFetch::class, $fn->params[1]->default);
+        $this->assertSame('false', strtolower($fn->params[1]->default->name->toString()));
+        $gates = array_values(array_filter($fn->stmts, static fn ($s): bool => $s instanceof Node\Stmt\If_));
+        $this->assertCount(1, $gates, 'exactly the one gate stands where the segment used to vanish');
+        $gate = $gates[0];
+        $this->assertInstanceOf(Node\Expr\Variable::class, $gate->cond);
+        $this->assertSame('includeFee', $gate->cond->name);
+        $this->assertCount(1, $gate->stmts);
+        $this->assertInstanceOf(Node\Stmt\Expression::class, $gate->stmts[0]);
+        $this->assertInstanceOf(Node\Expr\Assign::class, $gate->stmts[0]->expr,
+            'the gate carries the original $fee = $fee + 1 assignment');
+
+        // Both call paths, observable == pre-apply, pinned byte-exact on
+        // child-php drivers (seed knob=true keeps the increment; short
+        // knob=false never had it; the direct arms prove the gate itself
+        // admits/declines under the same knob).
+        $this->assertSame(
+            "BILL:11:A\nSTAMP:11\nmember:11\nBILL:11:A\nSTAMP:11\ndirect-true:11\nBILL:10:A\nSTAMP:10\ndirect-false:10\n",
+            $this->runChargeDriver($dir, $fileSeed),
+            'the seed member call path keeps the increment behavior exactly',
+        );
+        $this->assertSame(
+            "BILL:10:A\nSTAMP:10\nmember:10\nBILL:11:A\nSTAMP:11\ndirect-true:11\nBILL:10:A\nSTAMP:10\ndirect-false:10\n",
+            $this->runChargeDriver($dir, $fileShort),
+            'the short member call path skips what it always skipped',
+        );
+    }
+
+    public function testUnwrappableOptionalHoleRidesTheSkippedSpineAndWritesNothing(): void
+    {
+        // acceptance-2 through the REPORTER surface: the same charge corpus
+        // with the located hole's path deliberately rewritten to an
+        // expression slot (['stmts',1] statement → ['stmts',0,'expr'] the
+        // `\$fee = \$row['fee']` assignment's inner expression). The gate
+        // cannot carry that without deleting the segment again, so apply
+        // must refuse loudly — the named verdict rides the '# Skipped:'
+        // spine with its error - prefix and its tree-unchanged clause, and
+        // the tree gains zero bytes (Applied: 0, no artifact directory).
+        $dir = $this->makeScratchDir();
+        [$tree, $cluster] = $this->buildChargeCorpus($dir);
+        $fileSeed = $tree . '/chargeSeed.php';
+        $fileShort = $tree . '/chargeShort.php';
+        $preSeed = (string) file_get_contents($fileSeed);
+        $preShort = (string) file_get_contents($fileShort);
+
+        $optional = array_values(array_filter(
+            $cluster->holes,
+            static fn (Hole $hole): bool => $hole->kind === 'optional_block',
+        ))[0];
+        $cluster->holePaths[$optional->placeholder] = ['stmts', 0, 'expr'];
+
+        $out = $dir . '/patch';
+        $report = new Report(
+            files: 2, blocks: 2, parseErrors: 0, clusters: [$cluster], config: Config::defaults([$tree]),
+        );
+        (new RefactorPatchReporter(new SourceTextStore([$tree])))->writeTo($report, $out, apply: true, dryRun: false);
+
+        $summary = (string) file_get_contents($out . '/' . RefactorPatchReporter::APPLY_SUMMARY_FILE);
+        $this->assertStringContainsString("# Skipped:\n", $summary);
+        $this->assertStringContainsString('error - ', $summary, 'the mid-apply refusal rides the error-prefixed spine row');
+        $this->assertStringContainsString('refusing cluster', $summary);
+        $this->assertStringContainsString('an optional_block hole whose template segment cannot be carried', $summary,
+            'the named taxonomy verdict, not a generic crash line');
+        $this->assertStringContainsString('The tree is unchanged; no files were written.', $summary,
+            'the zero-write clause ships inside the refusal itself');
+        $this->assertStringContainsString('# Applied: 0 clusters', $summary);
+
+        // mutation-reading: any byte landing reddens these legs.
+        $this->assertSame($preSeed, (string) file_get_contents($fileSeed));
+        $this->assertSame($preShort, (string) file_get_contents($fileShort));
+        $this->assertDirectoryDoesNotExist($dir . '/out/Refactored');
+        $this->assertDirectoryDoesNotExist($out . '/Refactored');
+    }
+
+    /**
+     * The php-dup-finder-output-001 repro corpus through the production
+     * stages: seed `charge()` carries `$fee = $fee + 1;`, short member
+     * lacks it; six/five statements keep the pair above the similarity
+     * floor (a leaner shape forms NO cluster — pinned during S01).
+     *
+     * @return array{0: string, 1: Cluster} [treeDir, cluster]
+     */
+    private function buildChargeCorpus(string $dir): array
+    {
+        $tree = $dir . '/tree';
+        mkdir($tree, 0o775, true);
+        file_put_contents($tree . '/chargeSeed.php', "<?php\nfunction charge(array \$row) { \$fee = \$row['fee']; \$fee = \$fee + 1; \$label = bind_label(\$row['who']); bill_row(\$fee, \$label); audit_stamp(\$fee); return \$fee; }\n");
+        file_put_contents($tree . '/chargeShort.php', "<?php\nfunction charge(array \$row) { \$fee = \$row['fee']; \$label = bind_label(\$row['who']); bill_row(\$fee, \$label); audit_stamp(\$fee); return \$fee; }\n");
+        return [$tree, $this->findClusterNamed($this->runPipeline($tree), 'charge', 'function')
+            ?? $this->fail('fixture: the real pipeline must cluster the charge pair')];
+    }
+
+    /**
+     * Child-php driver for the charge corpus: stub, then the rewritten
+     * member, then the member call and both DIRECT artifact arms — the
+     * observable of every path pinned in one stdout.
+     */
+    private function runChargeDriver(string $dir, string $memberFile): string
+    {
+        $driver = $dir . '/driver_' . basename($memberFile, '.php') . '.php';
+        file_put_contents($driver, "<?php\n"
+            . "error_reporting(E_ALL);\n"
+            . "require " . var_export($dir . '/out/Refactored/_autoload.php', true) . ";\n"
+            . "require " . var_export($memberFile, true) . ";\n"
+            . "function bind_label(\$who) { return strtoupper(\$who); }\n"
+            . "function bill_row(\$fee, \$label) { echo \"BILL:{\$fee}:{\$label}\\n\"; }\n"
+            . "function audit_stamp(\$fee) { echo \"STAMP:{\$fee}\\n\"; }\n"
+            . "echo 'member:' . charge(['fee' => 10, 'who' => 'a']) . \"\\n\";\n"
+            . "echo 'direct-true:' . \\Refactored\\charge(['fee' => 10, 'who' => 'a'], true) . \"\\n\";\n"
+            . "echo 'direct-false:' . \\Refactored\\charge(['fee' => 10, 'who' => 'a'], false) . \"\\n\";");
+        $output = shell_exec('php ' . escapeshellarg($driver) . ' 2>&1');
+        $this->assertIsString($output, 'fixture: the child php run produced output');
+        return $output;
     }
 
     public function testVoidClassMethodMembersDelegateInsideTheClassBody(): void
