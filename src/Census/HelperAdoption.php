@@ -223,25 +223,44 @@ final class HelperAdoption
      * null when the group does not occur inside this helper's body or
      * has no copies left over.
      *
+     * roster-S17 (fixes roster-004): the def-membership reject runs on
+     * the CHEAP file-keyed sums BEFORE the wide joins are built. The
+     * first pass accumulates only $sites (the row's own summed counter,
+     * zero census calls) and $def (this ONE file's sealed sample-line
+     * list); the reject — byte-for-byte the old condition, just moved
+     * ahead of the tables it gates — drops every group without a copy
+     * to account. The sitesPerFile merge and the locations loop then
+     * run for survivors ONLY. Survivor set and row fields are
+     * unchanged by the reorder: the gate consumed nothing but $sites
+     * and $def, which the old single loop had fully accumulated before
+     * its tables were ever read (boundary pins in HelperAdoptionTest;
+     * /dev/shm parent-vs-child differential over corpora in the impl).
+     *
      * @param list<IdiomRow> $members exact-ascending (representative first)
      * @param array{callers: int, locations: list<string>}|null $callAnswer the block's roster-S16 memoised callers join (null = call census unarmed)
      */
     private static function groupFor(Block $block, int $stmts, array $members, SubtreeCensus $census, ?array $callAnswer): ?HelperCopy
     {
-        $file      = $block->file;
-        $sites     = 0;
-        $def       = 0;
-        $perFile   = [];
-        $locations = [];
+        $file  = $block->file;
+        $sites = 0;
+        $def   = 0;
         foreach ($members as $row) {
             $sites += $row->sites;
-            foreach ($census->sitesPerFile($row->exactHash) as $f => $count) {
-                $perFile[$f] = ($perFile[$f] ?? 0) + $count;
-            }
             foreach ($census->linesPerFile($row->exactHash)[$file] ?? [] as $line) {
                 if ($line >= $block->range->start && $line <= $block->range->end) {
                     $def++;
                 }
+            }
+        }
+        if ($def === 0 || $sites <= $def) {
+            return null;
+        }
+
+        $perFile   = [];
+        $locations = [];
+        foreach ($members as $row) {
+            foreach ($census->sitesPerFile($row->exactHash) as $f => $count) {
+                $perFile[$f] = ($perFile[$f] ?? 0) + $count;
             }
             foreach ($row->locations as $loc) {
                 $line     = self::lineOf($loc);
@@ -251,9 +270,6 @@ final class HelperAdoption
                 }
                 $locations[] = $loc;
             }
-        }
-        if ($def === 0 || $sites <= $def) {
-            return null;
         }
 
         $copies = [];

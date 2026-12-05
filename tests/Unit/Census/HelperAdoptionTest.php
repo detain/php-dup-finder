@@ -442,4 +442,94 @@ final class HelperAdoptionTest extends TestCase
         self::assertNotNull($censusOnly->helperAdoption());
         self::assertSame([], $censusOnly->helperAdoption()->rows());
     }
+
+    /*
+     | roster-S17 (fixes roster-004): the gate boundary arms. The
+     | reject moved AHEAD of the sitesPerFile merge + locations loop,
+     | so these three shapes pin that WHICH groups survive is untouched
+     | by the reorder: $def === 0 rejects first (the helper's file
+     | carries no occurrence at all), $sites === $def rejects (nobody
+     | re-implemented), $sites === $def + 1 is the leanest survivor
+     | (exactly one inline copy left over).
+     */
+
+    public function testDefMembershipGateBoundaryArms(): void
+    {
+        // Arm 1 — $def === 0, sites > 0: the pattern lives in two other
+        // files; the helper body never occurs in a.php. Cheap reject
+        // must fire on the def pre-check, exactly as the old post-merge
+        // shape did.
+        $absent = self::armedIndex([
+            'b.php' => self::payload([['K', 'A', 6, 'Expr_x', 1, [7]]]),
+            'c.php' => self::payload([['K', 'A', 6, 'Expr_x', 1, [4]]]),
+        ]);
+        $absent->recordList('a.php', ['h1'], 11, 11, 'method');
+        self::assertSame([], HelperAdoption::analyze($absent, [
+            self::block('a.php', 10, 12, 'method', 'M', 'm'),
+        ])->rows(), 'def === 0 rejects first, however many sites exist');
+
+        // Arm 2 — $sites === $def across TWO exacts of one abstract
+        // group: one occurrence each inside the body, none left over.
+        $exact = self::armedIndex([
+            'a.php' => self::payload([
+                ['K1', 'A', 6, 'Expr_x', 1, [11]],
+                ['K2', 'A', 6, 'Expr_x', 1, [13]],
+            ]),
+        ]);
+        $exact->recordList('a.php', ['h1'], 11, 13, 'method');
+        self::assertSame([], HelperAdoption::analyze($exact, [
+            self::block('a.php', 10, 14, 'method', 'M', 'm'),
+        ])->rows(), 'sites === def (boundary tie) rejects: every occurrence is the helper own');
+
+        // Arm 3 — $sites === $def + 1: the leanest survivor pays the
+        // wide joins and accounts exactly one inline copy.
+        $lean = self::armedIndex([
+            'a.php' => self::payload([['K', 'A', 6, 'Expr_x', 1, [11]]]),
+            'b.php' => self::payload([['K', 'A', 6, 'Expr_x', 1, [7]]]),
+        ]);
+        $lean->recordList('a.php', ['h1'], 11, 11, 'method');
+        $rows = HelperAdoption::analyze($lean, [
+            self::block('a.php', 10, 12, 'method', 'M', 'm'),
+        ])->rows();
+        self::assertCount(1, $rows, 'def + 1 sites survives the tie boundary');
+        self::assertSame(2, $rows[0]->sitesTotal);
+        self::assertSame(1, $rows[0]->defSites);
+        self::assertSame(1, $rows[0]->inlineSites);
+        self::assertSame(['b.php' => 1], $rows[0]->inlineFiles);
+        self::assertSame(['b.php:7'], $rows[0]->copyLocations);
+    }
+
+    public function testRejectedGroupsPayNoSitesJoin(): void
+    {
+        // The reorder's cost witness: over one rejected group (R: exact
+        // KR, never in the helper's file) and one survivor (S: exact
+        // KS), the door gauge must show the sites door built for the
+        // SURVIVOR ONLY. Both exacts still pay one lines-door build each
+        // (that is the cheap pre-check itself); total memo builds are
+        // therefore M + 2S = 1 + 2 = 3, and a regression back to the
+        // old merge-before-gate shape would build 4 (both sites).
+        $index = self::armedIndex([
+            'host.php' => self::payload([['KR', 'R', 7, 'Expr_y', 5, [3, 5, 8, 12]]]),
+            'a.php'    => self::payload([['KS', 'S', 6, 'Expr_x', 1, [11]]]),
+            'b.php'    => self::payload([['KS', 'S', 6, 'Expr_x', 2, [7, 9]]]),
+        ]);
+        $index->recordList('a.php', ['h1'], 11, 11, 'method');
+        $census = $index->idiomCensus();
+        self::assertNotNull($census);
+
+        $rows = HelperAdoption::analyze($index, [
+            self::block('a.php', 10, 12, 'method', 'M', 'm'),
+        ])->rows();
+        self::assertCount(1, $rows, 'the KR group has no in-body def — rejected');
+        self::assertSame('KS', $rows[0]->patternExact);
+        self::assertSame(3, $census->perFileMemoBuilt(), 'sites join paid for survivors only (M + 2S)');
+
+        // Re-analysing at the same ingest epoch is memo-served end to
+        // end: identical rows, gauge flat.
+        $again = HelperAdoption::analyze($index, [
+            self::block('a.php', 10, 12, 'method', 'M', 'm'),
+        ])->rows();
+        self::assertSame(json_encode($rows), json_encode($again), 'repeat analysis is byte-stable');
+        self::assertSame(3, $census->perFileMemoBuilt(), 'the second pass builds nothing');
+    }
 }

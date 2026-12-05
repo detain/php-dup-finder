@@ -56,7 +56,9 @@ use Phpdup\Util\ControlText;
  * this means two runs over permuted file order render byte-identical
  * tables: row order, counters AND the per-hash location lists
  * (rows() and maximalRows() — each memoised per instance behind the
- * roster-S14 ingest-version guard, so a full run builds once).
+ * roster-S14 ingest-version guard, so a full run builds once; the two
+ * item-3.2 per-exact doors sitesPerFile()/linesPerFile() ride the
+ * roster-S17 belt memo on the same guard).
  *
  * A corrupt mined-row payload is contained master-side by PreprocessStage
  * (roster-S23, owner ruling arm a): JsonException/InvalidArgumentException
@@ -132,6 +134,30 @@ final class SubtreeCensus
 
     /** Seam gauge for the roster-S14 pins — see rowsConstructed(). */
     private int $rowsConstructed = 0;
+
+    // ---- roster-S17 sitesPerFile/linesPerFile belt memo -----------------
+    // The S14 idiom (see reviews/exec/roster-S14.impl.md '## reuse') on
+    // the two per-exact lookup doors HelperAdoption::groupFor() re-
+    // queried per (block × group) pair: sitesPerFile()'s ksort-per-read
+    // (the cached leg the roster-004 evidence named) and the linesPerFile
+    // map return. ONE guard shared by both slots: recordFile() is the
+    // sole writer of $fileSitesByExact/$fileLinesByExact and bumps
+    // $ingestVersion as its first statement (S14 door law), so a stale
+    // epoch discards both lazily-filled maps wholesale — including a
+    // row that throws mid-payload (partial ingest already applied). At
+    // most one build per (exact, door) per epoch, absent-key empty
+    // answers included; the per-instance perFileMemoBuilt() seam pins it.
+
+    /** @var array<string, array<string,int>> sitesPerFile() memo (valid only while $perFileMemoVersion === $ingestVersion) */
+    private array $sitesPerFileMemo = [];
+
+    /** @var array<string, array<string,list<int>>> linesPerFile() memo (same guard, same epoch reset) */
+    private array $linesPerFileMemo = [];
+
+    private int $perFileMemoVersion = -1;
+
+    /** Seam gauge for the roster-S17 pins — see perFileMemoBuilt(). */
+    private int $perFileMemoBuilt = 0;
 
     public function __construct(public readonly int $sampleCap = self::DEFAULT_SAMPLE_CAP)
     {
@@ -288,13 +314,25 @@ final class SubtreeCensus
      * membership). Determinism: summed ints, order-independent; file
      * keys sorted so renderings never depend on ingest order.
      *
+     * roster-S17: the ksort-on-every-read leg is now the cached leg —
+     * one sorted copy per exact per ingest epoch behind the shared S14
+     * guard (the byte-identical answer the old shape recomputed per
+     * (block × group) pair). PHP value semantics keep the handed-out
+     * array a copy: callers merging it (HelperAdoption) never dent the
+     * memo.
+     *
      * @return array<string,int> file => occurrences
      */
     public function sitesPerFile(string $exact): array
     {
-        $perFile = $this->fileSitesByExact[$exact] ?? [];
-        ksort($perFile);
-        return $perFile;
+        $this->guardPerFileMemo();
+        if (!isset($this->sitesPerFileMemo[$exact])) {
+            $perFile = $this->fileSitesByExact[$exact] ?? [];
+            ksort($perFile);
+            $this->sitesPerFileMemo[$exact] = $perFile;
+            $this->perFileMemoBuilt++;
+        }
+        return $this->sitesPerFileMemo[$exact];
     }
 
     /**
@@ -309,7 +347,40 @@ final class SubtreeCensus
      */
     public function linesPerFile(string $exact): array
     {
-        return $this->fileLinesByExact[$exact] ?? [];
+        $this->guardPerFileMemo();
+        if (!isset($this->linesPerFileMemo[$exact])) {
+            $this->linesPerFileMemo[$exact] = $this->fileLinesByExact[$exact] ?? [];
+            $this->perFileMemoBuilt++;
+        }
+        return $this->linesPerFileMemo[$exact];
+    }
+
+    /**
+     * Cumulative memo-entry constructions by sitesPerFile()/
+     * linesPerFile() on THIS instance (roster-S17 seam gauge, per-
+     * instance — no static, same posture as rowsConstructed() above):
+     * the pins assert it stays flat across re-calls at one ingest
+     * version, that an ingest bump rebuilds only what is next queried,
+     * and that the groupFor() reorder never pays a sites-door build for
+     * a group the def-membership gate rejects.
+     */
+    public function perFileMemoBuilt(): int
+    {
+        return $this->perFileMemoBuilt;
+    }
+
+    /**
+     * Drop both per-file memo slots when the ingest epoch moved (the
+     * one shared S14 version equality; the reset is lazy, on read, so
+     * pure-query instances never touch it twice).
+     */
+    private function guardPerFileMemo(): void
+    {
+        if ($this->perFileMemoVersion !== $this->ingestVersion) {
+            $this->sitesPerFileMemo   = [];
+            $this->linesPerFileMemo   = [];
+            $this->perFileMemoVersion = $this->ingestVersion;
+        }
     }
 
     /**
