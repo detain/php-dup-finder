@@ -52,17 +52,19 @@ use PhpParser\NodeVisitorAbstract;
  * **Recognised save variants**
  *
  *   - Active Record style: `$x->save()`, `$x->update([...])`.
- *   - Doctrine style:      `$em->flush()`, `$em->persist($x)`.
+ *   - Doctrine style:      `$em->flush()` (DB-bound receiver —
+ *     engine-001), `$em->persist($x)`.
  *
  * **Conservative dataflow**
  *
  * The collapser tracks the *bound variable* of the read and only
  * absorbs mutate/save statements that target the same variable. A
  * stray non-mutate statement breaks the chain — the collapser then
- * abandons that read and resumes scanning. Doctrine's `flush()` is
- * accepted as a save terminator regardless of receiver, since by
- * convention it persists everything in the unit-of-work; this is
- * reasonable for the surface patterns we care about.
+ * abandons that read and resumes scanning. Doctrine's `flush()` counts
+ * as a save terminator only when its receiver is DB-bound (engine-001:
+ * the old receiver-blind fold turned `$stream->flush()` into a bogus
+ * save, making a lost update an EXACT clone of the real trinity). See
+ * {@see self::isSaveOf()} for the accepted arms.
  *
  * Two further gates keep the synthetic write honest:
  *
@@ -245,6 +247,14 @@ final class TrinityCollapser extends NodeVisitorAbstract
         $j = $start + 1;
         $n = count($stmts);
 
+        // Variables the trinity itself touches — seeded from the read
+        // statement, extended by every absorbed mutate. The flush()
+        // save arm consults this set plus the lifted evidence oracle
+        // (engine-001); it never grows from a save candidate itself.
+        /** @var array<string,true> $trinityVars */
+        $trinityVars = [];
+        self::collectVariableNames($first, $trinityVars);
+
         while ($j < $n) {
             $next = $stmts[$j];
             if ($this->isMutateOf($next, $varName)) {
@@ -254,10 +264,11 @@ final class TrinityCollapser extends NodeVisitorAbstract
                     return null;
                 }
                 $mutateCount++;
+                self::collectVariableNames($next, $trinityVars);
                 $j++;
                 continue;
             }
-            if ($this->isSaveOf($next, $varName)) {
+            if ($this->isSaveOf($next, $varName, $trinityVars)) {
                 $sawSave = true;
                 $j++;
                 break;
@@ -454,10 +465,57 @@ final class TrinityCollapser extends NodeVisitorAbstract
     }
 
     /**
-     * Whether $stmt is a save terminator: `$x->save()`,
-     * `$x->update()`, `$em->flush()`, or `$em->persist($x)`.
+     * Names of every plain `Variable` node under $stmt, merged into
+     * $into. Dynamic-variable names (`$$x`) are non-string and skipped.
+     * The iterative stack discipline mirrors {@see self::rhsIsEffectful()}
+     * so a wide statement cannot recurse the engine stack.
+     *
+     * @param array<string,true> $into
      */
-    private function isSaveOf(Node\Stmt $stmt, string $varName): bool
+    private static function collectVariableNames(Node\Stmt $stmt, array &$into): void
+    {
+        /** @var list<Node> $stack */
+        $stack = [$stmt];
+        while ($stack !== []) {
+            /** @var Node $node */
+            $node = array_pop($stack);
+            if ($node instanceof Node\Expr\Variable && is_string($node->name)) {
+                $into[$node->name] = true;
+            }
+            foreach ($node->getSubNodeNames() as $sub) {
+                $value = $node->$sub;
+                if ($value instanceof Node) {
+                    $stack[] = $value;
+                } elseif (is_array($value)) {
+                    foreach ($value as $child) {
+                        if ($child instanceof Node) {
+                            $stack[] = $child;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether $stmt is a save terminator: `$x->save()`,
+     * `$x->update()`, a DB-bound `$em->flush()`, or `$em->persist($x)`.
+     *
+     * The flush() arm is receiver-gated (engine-001). It folds only
+     * when the receiver is bound to database work: either a plain
+     * variable the trinity itself touches through its read/mutate
+     * statements ($trinityVars — covers the entity itself and the
+     * manager the read was issued on), or a receiver chain the lifted
+     * {@see DbOpRegistry::hasReceiverEvidence()} oracle reads as
+     * DB-evidenced (`$db->flush()`, `$this->em->flush()`, a
+     * table-seeded builder chain). A foreign `$stream->flush()` is
+     * somebody else's unit of work — accepting it blindly fabricated
+     * a write for a lost update, the PDDETECT `t1` EXACT pair.
+     *
+     * @param array<string,true> $trinityVars Variables touched by the
+     *                                        read and absorbed mutates.
+     */
+    private function isSaveOf(Node\Stmt $stmt, string $varName, array $trinityVars): bool
     {
         if (!$stmt instanceof Node\Stmt\Expression) {
             return false;
@@ -478,9 +536,17 @@ final class TrinityCollapser extends NodeVisitorAbstract
             return $op === DbOpRegistry::OP_WRITE;
         }
 
-        // $em->flush() — accept regardless of receiver.
+        // $em->flush() — DB-bound receiver only (engine-001): trinity-
+        // touched variable, else the lifted receiver-evidence oracle.
         if ($methodName === 'flush') {
-            return true;
+            if (
+                $expr->var instanceof Node\Expr\Variable
+                && is_string($expr->var->name)
+                && isset($trinityVars[$expr->var->name])
+            ) {
+                return true;
+            }
+            return DbOpRegistry::hasReceiverEvidence($expr, $this->receiverEvidenceNames);
         }
 
         // $em->persist($x) — first arg is the variable.

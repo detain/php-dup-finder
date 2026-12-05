@@ -491,11 +491,226 @@ final class TrinityCollapserTest extends TestCase
         yield 'ternary of literals' => ['true ? "a" : "b"'];
     }
 
+    // ------------------------------------------------------------------
+    // engine-001 — flush() save terminator requires receiver evidence
+    // (kills the receiver-blind fold behind PDDETECT `t1` EXACT pair).
+    // The fixtures below mirror /tmp/pddetect/t1{,b} verbatim and are
+    // pinned by CONTENT HASH, not by the temp path existing at exec.
+    // ------------------------------------------------------------------
+
+    /** PDDETECT fixture t1/A.php — the saved trinity, byte-exact. */
+    private const PDDETECT_T1_A = <<<'PHP'
+<?php
+declare(strict_types=1);
+class Alpha
+{
+    public function persist(int $id): string
+    {
+        $user = User::find($id);
+        $user->name = 'Bob';
+        $user->save();
+        return $user->name;
+    }
+}
+PHP . "\n";
+    private const PDDETECT_T1_A_SHA256 = '72d066cf53988b1f42c800f73728e8b2b000c6e6eeb95a5eabab9e7dfff7f477';
+
+    /** PDDETECT fixture t1/B.php — foreign stream flush, byte-exact. */
+    private const PDDETECT_T1_B = <<<'PHP'
+<?php
+declare(strict_types=1);
+class Beta
+{
+    public function persist(int $id): string
+    {
+        $user = User::find($id);
+        $user->name = 'Bob';
+        $stream->flush();
+        return $user->name;
+    }
+}
+PHP . "\n";
+    private const PDDETECT_T1_B_SHA256 = 'c6945827bb4cc65f70c125399ef2446cdfd7336a7cb5cd5c24bf09c41994ee3a';
+
+    /** PDDETECT fixture t1b/C.php — lost update (no terminator), byte-exact. */
+    private const PDDETECT_T1B_C = <<<'PHP'
+<?php
+declare(strict_types=1);
+class NoSave
+{
+    public function persist(int $id): string
+    {
+        $user = User::find($id);
+        $user->name = 'Bob';
+        return $user->name;
+    }
+}
+PHP . "\n";
+    private const PDDETECT_T1B_C_SHA256 = '532e87d7893096446a7464a8d209eaff5f80cf62e4808d70c87a5ed8eae3c736';
+
+    /**
+     * Fixture fidelity (acceptance 1 preamble): the embedded mirrors are
+     * byte-identical to the reviewed PDDETECT sources, so the pins below
+     * prove the same streams the finding was minted on.
+     */
+    public function testPddetectMirrorsAreContentPinned(): void
+    {
+        $this->assertSame(self::PDDETECT_T1_A_SHA256, hash('sha256', self::PDDETECT_T1_A));
+        $this->assertSame(self::PDDETECT_T1_B_SHA256, hash('sha256', self::PDDETECT_T1_B));
+        $this->assertSame(self::PDDETECT_T1B_C_SHA256, hash('sha256', self::PDDETECT_T1B_C));
+    }
+
+    /**
+     * engine-001 regression pin (acceptance 1): under `--mode default
+     * --trinity-collapse` the saved trinity and the foreign-stream twin
+     * must hash DISTINCT. Before the cure both folded to
+     * `__DB_UPSERT__('user')` — the receiver-blind flush() arm turned
+     * `$stream->flush()` (somebody else's unit of work) into this
+     * entity's save, reporting the lost update as a 1.00 EXACT clone.
+     */
+    public function testPddetectSaveVsStreamFlushPairIsNoLongerExact(): void
+    {
+        $saved = $this->pddetectMethod(self::PDDETECT_T1_A, 'default', true);
+        $blind = $this->pddetectMethod(self::PDDETECT_T1_B, 'default', true);
+        $this->assertNotSame(
+            $saved['hash'],
+            $blind['hash'],
+            'no EXACT pair may survive between the saved trinity and the foreign-flush twin',
+        );
+        $this->assertContains('Name|n:__DB_UPSERT__', $saved['tokens'],
+            'the save-side trinity must still fold');
+        $this->assertNotContains('Name|n:__DB_UPSERT__', $blind['tokens'],
+            'a foreign $stream->flush() must not stand in for the save');
+        $this->assertContains('Identifier|id:flush', $blind['tokens'],
+            'the unfolded foreign flush must remain visible in the stream');
+    }
+
+    /**
+     * Control isolation (acceptance 2): the t1b no-terminator fixture
+     * still does not fold — the cure must not resurrect the old
+     * no-save-needed behaviour either.
+     */
+    public function testPddetectNoTerminatorControlStillDoesNotFold(): void
+    {
+        $tokens = $this->pddetectMethod(self::PDDETECT_T1B_C, 'default', true)['tokens'];
+        $this->assertNotContains('Name|n:__DB_UPSERT__', $tokens,
+            'the lost-update control (no terminator) must stay unfolded');
+    }
+
+    /**
+     * DB-evidence control (acceptance 1, arm 2 of the new flush gate):
+     * an evidence-named receiver folds through the lifted S01 oracle.
+     */
+    public function testFlushOnEvidenceReceiverStillFolds(): void
+    {
+        $code = '<?php function f($db, $id) {
+            $user = User::find($id);
+            $user->name = "Bob";
+            $db->flush();
+        }';
+        $this->assertContains('Name|n:__DB_UPSERT__', $this->canonicalTokens($code, trinity: true),
+            '$db->flush() on an evidence-named receiver must still terminate the trinity');
+    }
+
+    /** Same arm via a property hop: `$svc->em->flush()` is `$this->em`-shaped evidence. */
+    public function testFlushOnEvidencePropertyChainStillFolds(): void
+    {
+        $code = '<?php function f($svc, $id) {
+            $user = User::find($id);
+            $user->name = "Bob";
+            $svc->em->flush();
+        }';
+        $this->assertContains('Name|n:__DB_UPSERT__', $this->canonicalTokens($code, trinity: true),
+            'an evidence-named property hop must still carry the flush terminator');
+    }
+
+    /**
+     * Trinity-bound control (acceptance 1, arm 1 of the new flush gate,
+     * isolated): `$a` is neither an evidence name nor the bound read
+     * variable — it is the receiver the trinity's own read was issued
+     * on, so the set collected from the read/mutate run admits it.
+     * (This is the shape testEloquentAndDoctrineTrinitiesClusterTogether
+     * folds via its parameterised manager.)
+     */
+    public function testFlushOnTrinityBoundReceiverStillFolds(): void
+    {
+        $code = '<?php function f($a, $b) {
+            $x = $a->find(User::class, $b);
+            $x->name = "Bob";
+            $a->flush();
+        }';
+        $this->assertContains('Name|n:__DB_UPSERT__', $this->canonicalTokens($code, trinity: true),
+            'a flush receiver among the trinity read/mutate vars must still terminate');
+    }
+
+    /**
+     * Negative face beyond the fixture: `logger` is deliberately absent
+     * from the evidence vocabulary (engine-003), so a logger flush is
+     * foreign work and abandons the fold.
+     */
+    public function testForeignNonEvidenceFlushDoesNotFold(): void
+    {
+        $code = '<?php function f($id, $logger) {
+            $user = User::find($id);
+            $user->name = "Bob";
+            $logger->flush();
+        }';
+        $tokens = $this->canonicalTokens($code, trinity: true);
+        $this->assertNotContains('Name|n:__DB_UPSERT__', $tokens,
+            'a non-evidence, non-trinity receiver must not fake the save');
+        $this->assertContains('Identifier|id:__CALL_flush', $tokens,
+            'the foreign flush must survive unfolded');
+    }
+
+    /**
+     * Acceptance 3 source pin: the receiver-blind arm must never return
+     * (the runtime faces are the PDDETECT pair and the logger control).
+     */
+    public function testReceiverBlindFlushArmIsGone(): void
+    {
+        $source = (string) file_get_contents(
+            dirname(__DIR__, 3) . '/src/Normalization/TrinityCollapser.php',
+        );
+        $this->assertStringNotContainsString(
+            'accept regardless of receiver',
+            $source,
+            'engine-001: isSaveOf() must not document a receiver-blind flush() arm',
+        );
+    }
+
+    /**
+     * PDDETECT mirror harness: replays the reviewer's prove.php pipeline
+     * (whole-file source, method blocks only via minSize 2, explicit
+     * normalisation mode) so the pins hash exactly those streams.
+     *
+     * @return array{name: string, tokens: list<string>, hash: string}
+     */
+    private function pddetectMethod(string $source, string $mode, bool $trinity): array
+    {
+        $parser = new AstParser();
+        $stmts = $parser->parseCode($source);
+        $this->assertNotNull($stmts, 'PDDETECT mirror source must parse');
+        $method = null;
+        foreach ((new BlockExtractor(minSize: 2))->extract('pddetect.php', $stmts) as $block) {
+            if ($block->kind === 'method') {
+                $method = $block;
+            }
+        }
+        $this->assertNotNull($method, 'PDDETECT mirror must yield a method block');
+        (new Normalizer(mode: $mode, dbAware: false, trinityCollapse: $trinity))->normalize($method);
+        return [
+            'name' => (string) $method->name,
+            'tokens' => AstSerializer::tokens($method->canonical),
+            'hash' => (new SubtreeHasher())->hash($method->canonical),
+        ];
+    }
+
     /** @return list<string> */
     private function canonicalTokens(
         string $code,
         bool $trinity = false,
         bool $dbAware = false,
+        string $mode = 'aggressive',
     ): array {
         $parser = new AstParser();
         $stmts = $parser->parseCode($code);
@@ -503,7 +718,7 @@ final class TrinityCollapserTest extends TestCase
         $blocks = $extractor->extract('test.php', $stmts);
         $this->assertNotEmpty($blocks);
         $normalizer = new Normalizer(
-            mode: 'aggressive',
+            mode: $mode,
             dbAware: $dbAware,
             trinityCollapse: $trinity,
         );
@@ -515,6 +730,7 @@ final class TrinityCollapserTest extends TestCase
         string $code,
         bool $trinity = false,
         bool $dbAware = false,
+        string $mode = 'aggressive',
     ): string {
         $parser = new AstParser();
         $stmts = $parser->parseCode($code);
@@ -522,7 +738,7 @@ final class TrinityCollapserTest extends TestCase
         $blocks = $extractor->extract('test.php', $stmts);
         $this->assertNotEmpty($blocks);
         $normalizer = new Normalizer(
-            mode: 'aggressive',
+            mode: $mode,
             dbAware: $dbAware,
             trinityCollapse: $trinity,
         );
