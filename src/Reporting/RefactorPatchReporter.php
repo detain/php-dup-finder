@@ -150,9 +150,14 @@ final class RefactorPatchReporter
      * Hazards that refuse mechanical hoisting (php-dup-finder-output-008),
      * in report order — the FIRST one a member shows wins. The first four
      * strings are byte-identical to the pre-AST gate's verdicts so existing
-     * patch text and pins keep their wording; the last four close the holes
+     * patch text and pins keep their wording; the next four close the holes
      * the regexes missed (by-ref semantics, static/global re-scoping,
-     * break/continue retargeting once the block leaves its loop).
+     * break/continue retargeting once the block leaves its loop). output-S04
+     * appends the 'return' leg LAST (php-dup-finder-output-004: an early
+     * return inside a hoisted statement region is swallowed by the wrapped
+     * call — the applied tree keeps running while the summary counted it
+     * applied) and extends the byref legs to AssignRef/ArrayItem, gaps the
+     * once-008 roster left open for every family since.
      */
     private const UNSAFE_REASONS = [
         'this' => 'member uses $this — needs context-aware extraction',
@@ -163,6 +168,7 @@ final class RefactorPatchReporter
         'static' => 'member declares static local state (hoisting forks the store)',
         'global' => 'member touches global state (hoisting re-scopes it)',
         'escape' => 'member jumps out of the hoisted block (break/continue retargets on extraction)',
+        'return' => 'member hoists a return (the wrapped call cannot exit the enclosing scope)',
     ];
 
     /** output-038 memo: one detectUnsafe verdict per Cluster object. */
@@ -574,14 +580,15 @@ final class RefactorPatchReporter
                . '@@ -0,0 +1,' . count($added) . " @@\n"
                . implode("\n", $added) . "\n";
 
-        // Per-member edit hints — replace body with a single call comment.
-        // M4 fix: hint names the function the patch ACTUALLY declares (the
-        // registry-resolved signature name), never a `f_{clusterId}` ghost
-        // a human could not call. output-003 tightened the fallback: it is
-        // now the SAME `f_{clusterId}` identity ApplyExtractor::apply()
-        // declares for an unparseable signature (one name builder shared
-        // by hint and extraction), so hint and applied bytes can never
-        // point at different names.
+        // Per-member edit hints — output-S04 made them honest per shape:
+        // each hint now prints the rewrite apply ACTUALLY lands for that
+        // member (declaration body delegating with/without its return,
+        // statement region replaced by the wrapped call statement, match
+        // expression replaced in place), or names the refusal where apply
+        // refuses the member outright (closure/arrow). The old posture
+        // always claimed "replace body with: return ..." — a lie over a
+        // region member (there is no body to replace) and over a refused
+        // one (nothing is rewritten at all).
         $declName = FunctionNameRegistry::nameOf((string) $cluster->signature) ?? ('f_' . $cluster->id);
         foreach ($cluster->members as $i => $member) {
             $patch .= $this->memberHint($member, $declName, $i);
@@ -763,7 +770,15 @@ final class RefactorPatchReporter
     {
         /** @var array<string,true> $risks */
         $risks = [];
-        $this->scanMember($root, $risks, 0, 0, true);
+        // output-S04: only a STATEMENT-region root makes a hoisted `return`
+        // a hazard — a declaration member's body returns THROUGH its own
+        // signature and the delegating clone answers it honestly, and a
+        // match is expression-addressed (its arms never hold a Return_).
+        $returnCounts = $root instanceof Node\Stmt\If_ || $root instanceof Node\Stmt\For_
+            || $root instanceof Node\Stmt\Foreach_ || $root instanceof Node\Stmt\While_
+            || $root instanceof Node\Stmt\Do_ || $root instanceof Node\Stmt\TryCatch
+            || $root instanceof Node\Stmt\Switch_;
+        $this->scanMember($root, $risks, 0, 0, true, $returnCounts);
         foreach (self::UNSAFE_REASONS as $key => $reason) {
             if (isset($risks[$key])) {
                 return $reason;
@@ -778,7 +793,7 @@ final class RefactorPatchReporter
      *
      * @param array<string,true> $risks
      */
-    private function scanMember(?Node $node, array &$risks, int $breakDepth, int $continueDepth, bool $isRoot = false): void
+    private function scanMember(?Node $node, array &$risks, int $breakDepth, int $continueDepth, bool $isRoot = false, bool $returnCounts = false): void
     {
         if ($node === null) {
             return;
@@ -798,11 +813,33 @@ final class RefactorPatchReporter
             $risks['global'] = true;
         }
 
+        // output-S04 (php-dup-finder-output-004): a `return` reached from a
+        // statement-region root hands control and a value to the enclosing
+        // function; the wrapped call statement at the member site swallows
+        // both. Nested declarations scope it out below — their returns
+        // answer their OWN scope and ride the hoist untouched.
+        if ($returnCounts && $node instanceof Node\Stmt\Return_) {
+            $risks['return'] = true;
+        }
+
         if (($node instanceof Node\Arg || $node instanceof Node\Param
                 || $node instanceof Node\ClosureUse || $node instanceof Node\Stmt\Foreach_
                 || $node instanceof Node\Stmt\Function_ || $node instanceof Node\Stmt\ClassMethod
                 || $node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction)
             && $node->byRef === true
+        ) {
+            $risks['byref'] = true;
+        }
+
+        // output-S04 byref legs, the roster's two holes: an `$a = &$b`
+        // assignment (AssignRef IS a reference — php-parser v5 carries no
+        // byRef flag on it) and a by-ref array/list item (`list($x, &$y)
+        // = ...`). Both rebind through the hoist's parameter copy at
+        // landing, so the caller-visible write dies silently. The gaps
+        // were live for the whole function/method family since the AST
+        // gate shipped — the plan's consolidation grep names them.
+        if ($node instanceof Node\Expr\AssignRef
+            || ($node instanceof Node\ArrayItem && $node->byRef === true)
         ) {
             $risks['byref'] = true;
         }
@@ -835,16 +872,22 @@ final class RefactorPatchReporter
             $continueDepth = 0;
         }
 
+        // Crossing a declaration boundary ends a region return's reach: a
+        // return inside a nested function/closure answers THAT scope.
+        $childReturnCounts = $returnCounts
+            && !($node instanceof Node\Stmt\Function_ || $node instanceof Node\Stmt\ClassMethod
+                || $node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction);
+
         foreach ($node->getSubNodeNames() as $name) {
             $sub = $node->{$name};
             if ($sub instanceof Node) {
-                $this->scanMember($sub, $risks, $breakDepth, $continueDepth);
+                $this->scanMember($sub, $risks, $breakDepth, $continueDepth, false, $childReturnCounts);
                 continue;
             }
             if (is_array($sub)) {
                 foreach ($sub as $item) {
                     if ($item instanceof Node) {
-                        $this->scanMember($item, $risks, $breakDepth, $continueDepth);
+                        $this->scanMember($item, $risks, $breakDepth, $continueDepth, false, $childReturnCounts);
                     }
                 }
             }
@@ -877,7 +920,18 @@ final class RefactorPatchReporter
     }
 
     /**
-     * Render a unified-diff hint pointing at one cluster member.
+     * Render the edit hint for one cluster member — the words the dry-run
+     * patch gives the human for THIS member's shape.
+     *
+     * M4/003 name purity survives the honesty split: every call-shape hint
+     * is emitted through {@see ApplyExtractor::qualifiedCallName()}, the
+     * SAME name builder the applied call node is built from, so hint and
+     * rewritten site are byte-identical by construction. output-S04 fixed
+     * the SHAPE each hint describes: applied regions hint the wrapped call
+     * statement (no "body", no phantom "return"), a `: void` declaration
+     * hints the body without its return, and refused members (closure/
+     * arrow — no declaration to delegate through) hint the refusal instead
+     * of a body replacement that never lands.
      *
      * @param string $funcName the declared abstraction's name for THIS
      *                         cluster, resolved from the same signature
@@ -888,11 +942,50 @@ final class RefactorPatchReporter
         // Metadata hint row (output-035): the member path is scanned text —
         // defused; the range digits are structural.
         $loc = CsvReporter::defuseFormula($member->file) . ":{$member->range->start}-{$member->range->end}";
-        return "\n# member[{$idx}] @ {$loc}\n"
-             // output-003: emitted through the SAME name builder the
-             // applied call node is built from — the hint text and the
-             // rewritten call site are byte-identical by construction.
-             . "#   replace body with: return " . ApplyExtractor::qualifiedCallName($funcName) . "(...);\n";
+
+        // The call exactly as ApplyExtractor lands it (qualified name + a
+        // '(...)' stand-in argument list, the shape S03's pin kept).
+        $call = ApplyExtractor::qualifiedCallName($funcName) . '(...)';
+
+        $verb = match (true) {
+            // Refused at the extractor door (output-002/S46): replacing a
+            // callable DEFINITION with an immediate call would run the
+            // abstraction where the callable stands and bind its result —
+            // a silent semantic change, so apply refuses and the hint says
+            // so instead of promising a rewrite (php-dup-finder-output-004
+            // honesty law).
+            $member->kind === 'closure', $member->kind === 'arrow' =>
+                '#   apply refused: a ' . $member->kind . ' member has no declaration to delegate through — '
+                . 'wrap a named abstraction and point the callable at it by hand',
+            // Statement regions (the output-S04 implemented arm): apply
+            // hands the slot the wrapped call STATEMENT — the region's
+            // bytes vanish, the call's value is discarded.
+            in_array($member->kind, ['if', 'for', 'foreach', 'while', 'do', 'try', 'switch'], true) =>
+                '#   replace the ' . $member->kind . ' region with the call statement: ' . $call . ';',
+            // match is expression-addressed: the call REPLACES the arms
+            // value in place, so no statement-shape words belong here.
+            $member->kind === 'match' =>
+                '#   replace the match expression in place with: ' . $call,
+            // Declarations keep the M4 body wording; a `: void` one
+            // delegates WITHOUT a return (S46's clone branches on
+            // returnsVoid, and the hint follows the same fact when the
+            // member's AST is loaded).
+            default => '#   replace body with: '
+                . (self::memberDeclaresVoid($member) ? '' : 'return ') . $call . ';',
+        };
+
+        return "\n# member[{$idx}] @ {$loc}\n" . $verb . "\n";
+    }
+
+    /** S46's clone fact, read off the member when its AST is loaded. */
+    private static function memberDeclaresVoid(Block $member): bool
+    {
+        $ast = $member->ast;
+        if (!$ast instanceof Node\Stmt\Function_ && !$ast instanceof Node\Stmt\ClassMethod) {
+            return false;
+        }
+        $type = $ast->returnType;
+        return $type instanceof Node\Identifier && 0 === strcasecmp($type->name, 'void');
     }
 
     /**

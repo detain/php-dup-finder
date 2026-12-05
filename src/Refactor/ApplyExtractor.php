@@ -145,6 +145,27 @@ use Phpdup\Util\AtomicWriteResult;
  * arguments): only the rewrite was not, so holes are NOT "fixed" by
  * marking them degraded in AntiUnifier.
  *
+ * output-S04 (php-dup-finder-output-004, -007 — the ruled arm): the
+ * statement-region apply pipeline is the IMPLEMENTED posture, not a
+ * refusal. The once-S02 seam in {@see buildCallReplacement()} hands a
+ * statement-slot region its wrapped call statement (`Stmt\Expression`), so
+ * php-parser's `Trying to replace statement` fault never arises on the
+ * supported path — a clean `kinds=if,if` cluster lands a correct rewrite
+ * and both trees answer identically (pinned end-to-end in
+ * tests/Integration/ApplyExtractionTest.php). The refusal vocabulary stays
+ * as the door's floor for the residue: {@see RegionKindApplyRefusal}
+ * refuses at collection, zero-write, a region whose hoisted body returns
+ * to the enclosing scope (the wrapped call statement would swallow the
+ * value AND the early exit — the finding's `return $trace;` / "Applied: 1"
+ * counterfactual) or binds a reference across the region edge (the by-ref
+ * rebinds through the artifact parameter copy and the caller-visible write
+ * dies). RefactorPatchReporter's UNSAFE gate refuses the same shapes at
+ * the CLI surface (`return` joins the roster; the byref leg now covers
+ * AssignRef and ArrayItem->$byRef — gaps live for the whole function/
+ * method family since the AST gate shipped); this floor backs the
+ * extractor itself so a direct apply() caller cannot land the dishonest
+ * tree the gate would have skipped.
+ *
  * output-S49b (php-dup-finder-output-006, joint landing with S49a): the
  * promoted shared formals reach the code. The planning walk became TWO
  * phases — read/parse/locate (and hydrate unloaded member ASTs from the
@@ -2116,6 +2137,18 @@ final class ApplyExtractor
             if ($member->ast === null) {
                 $member->ast = $targetNode;
             }
+            // output-S04 door floor: clean statement regions hoist through
+            // the wrapped call (buildCallReplacement), but a region whose
+            // body RETURNS to the enclosing scope or binds a REFERENCE
+            // across its edge would be rewritten into different behavior —
+            // the call statement swallows the value and the early exit
+            // alike, a by-ref rebinds through the artifact parameter copy.
+            // Refused at collection, named, zero writes: this phase runs
+            // long before the write window opens.
+            $hazard = self::regionHoistHazard($member->kind, $targetNode);
+            if ($hazard !== null) {
+                throw RegionKindApplyRefusal::forHazard($cluster, $member, $hazard);
+            }
             $located[] = [$member, $targetNode];
         }
 
@@ -2740,6 +2773,7 @@ final class ApplyExtractor
     private function extractBodyLines(Node $node): array
     {
         // If it's a function or method, use its statements
+        $statementWrap = false;
         if ($node instanceof Node\Stmt\Function_) {
             $stmts = $node->stmts;
         } elseif ($node instanceof Node\Stmt\ClassMethod) {
@@ -2751,6 +2785,16 @@ final class ApplyExtractor
             // It's a statement (if, for, foreach, while, do, try, switch, match, etc.)
             // Wrap it as the sole statement in the function body
             $stmts = [$node];
+            // output-S04 (php-dup-finder-output-004): the region artifact's
+            // body has no inherent terminal return, and under the shipped
+            // `declare(strict_types=1)` + `: mixed` contract PHP makes an
+            // implicit fall-through a TypeError at EXEC ("none returned") —
+            // the pre-S46 landmine the integration doc names. The floor
+            // refuses any region carrying a hoisted `return`, so this body
+            // provably never returns: the explicit `return null;` is the
+            // only exit, the contract becomes honest, and the member-site
+            // call statement (which discards the value) is unaffected.
+            $statementWrap = true;
         } elseif ($node instanceof Node\Expr) {
             // It's an expression - wrap in return statement
             $exprCode = trim($this->printer->prettyPrintExpr($node));
@@ -2760,15 +2804,13 @@ final class ApplyExtractor
         }
 
         if ($stmts === []) {
-            return ['    // (empty body)'];
+            $lines = ['    // (empty body)'];
+        } else {
+            $body = trim($this->printer->prettyPrint($stmts));
+            $lines = $body === '' ? ['    // (empty body)'] : explode("\n", $body);
         }
 
-        $body = trim($this->printer->prettyPrint($stmts));
-        if ($body === '') {
-            return ['    // (empty body)'];
-        }
-
-        return explode("\n", $body);
+        return $statementWrap ? [...$lines, '    return null;'] : $lines;
     }
 
     private function extractParameters(string $signature): string
@@ -2852,7 +2894,10 @@ final class ApplyExtractor
     /**
      * Build the node that takes a member's place: for Function_/ClassMethod
      * members a CLONE of the declaration whose body is the single delegating
-     * call (output-002/S46), otherwise the bare call expression.
+     * call (output-002/S46), for statement-region members the call WRAPPED
+     * as a statement (output-S04's implemented arm, riding the once-S02
+     * seam), and for expression-addressed targets (match) the bare call
+     * expression.
      *
      * output-001 (S45): the delegating call carries THIS member's own
      * observed expressions (buildCallArguments), in the order the emitted
@@ -3065,6 +3110,81 @@ final class ApplyExtractor
     {
         return $returnType instanceof Node\Identifier
             && 0 === strcasecmp($returnType->name, 'void');
+    }
+
+    /**
+     * output-S04: the kinds whose members stand in a STATEMENT slot and
+     * hoist through the wrapped call — buildCallReplacement hands each a
+     * `Stmt\Expression`. 'match' is deliberately absent: it is addressed as
+     * an expression node, and the call REPLACES the match value in place,
+     * so a hoisted arms-body answers its site exactly as before.
+     */
+    private const REGION_STATEMENT_KINDS = ['if', 'for', 'foreach', 'while', 'do', 'try', 'switch'];
+
+    /**
+     * output-S04 door floor: name the hazard that makes one statement-
+     * region member's wrapped-call rewrite dishonest ('return' / 'byref'),
+     * or null when the region can hoist. The 'return' leg scopes nested
+     * declarations — a return inside a nested function/method/closure/
+     * arrow body answers THAT scope and rides the hoist untouched. The
+     * by-ref legs mirror RefactorPatchReporter's flat family roster (the
+     * gate that speaks first on the CLI surface, where it now also covers
+     * the once-S04 AssignRef/ArrayItem pair — AssignRef IS a reference
+     * assignment; php-parser v5 gives it no byRef property).
+     */
+    private static function regionHoistHazard(string $kind, Node $region): ?string
+    {
+        if (!in_array($kind, self::REGION_STATEMENT_KINDS, true)) {
+            return null;
+        }
+        return self::scanRegionNode($region, true);
+    }
+
+    private static function scanRegionNode(Node $node, bool $returnCounts): ?string
+    {
+        if ($returnCounts && $node instanceof Node\Stmt\Return_) {
+            return 'return';
+        }
+        if ($node instanceof Node\Expr\AssignRef
+            || ($node instanceof Node\ArrayItem && $node->byRef === true)
+            || (($node instanceof Node\Arg || $node instanceof Node\Param
+                || $node instanceof Node\ClosureUse || $node instanceof Node\Stmt\Foreach_
+                || $node instanceof Node\Stmt\Function_ || $node instanceof Node\Stmt\ClassMethod
+                || $node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction)
+                && $node->byRef === true)
+        ) {
+            return 'byref';
+        }
+
+        // Crossing a declaration boundary ends the return's reach; the
+        // declaration node itself was admitted to the by-ref roster above
+        // (a `function &helper()` in the region is the hoist's problem too).
+        $childReturnCounts = $returnCounts
+            && !($node instanceof Node\Stmt\Function_ || $node instanceof Node\Stmt\ClassMethod
+                || $node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction);
+
+        foreach ($node->getSubNodeNames() as $name) {
+            $sub = $node->{$name};
+            if ($sub instanceof Node) {
+                $found = self::scanRegionNode($sub, $childReturnCounts);
+                if ($found !== null) {
+                    return $found;
+                }
+                continue;
+            }
+            if (is_array($sub)) {
+                foreach ($sub as $item) {
+                    if (!$item instanceof Node) {
+                        continue;
+                    }
+                    $found = self::scanRegionNode($item, $childReturnCounts);
+                    if ($found !== null) {
+                        return $found;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     /**

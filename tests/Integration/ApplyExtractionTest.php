@@ -19,6 +19,7 @@ use Phpdup\Refactor\ApplyExtractor;
 use Phpdup\Refactor\FreeVariableApplyRefusal;
 use Phpdup\Refactor\FunctionNameRegistry;
 use Phpdup\Refactor\Hole;
+use Phpdup\Refactor\RegionKindApplyRefusal;
 use Phpdup\Refactor\SignatureBuilder;
 use Phpdup\Reporting\RefactorPatchReporter;
 use Phpdup\Reporting\Report;
@@ -594,6 +595,10 @@ final class ApplyExtractionTest extends TestCase
         // name BEFORE apply, and the applied tree must then RETURN exactly
         // what the untouched original tree returns — value equality pinned
         // through child-php drivers on both trees under a hard timeout.
+        // (The tail `$z = 'A1'` carries the members' differing hole: a
+        // region that hoists a `return` is refused by the output-S04 door,
+        // and the require-value this line used to return was inert — the
+        // driver echoes, it never prints require's return.)
         $dir = $this->makeScratchDir();
         $tree = $dir . '/pdr';
         $this->assertTrue(mkdir($tree, 0o775, true));
@@ -604,7 +609,7 @@ final class ApplyExtractionTest extends TestCase
                 $q = audit(7);
                 $s = strrev($q);
                 echo $s;
-                return 'A1';
+                $z = 'A1';
             }
             PHP;
         file_put_contents($tree . '/alpha.php', $regionA . "\n");
@@ -663,6 +668,9 @@ final class ApplyExtractionTest extends TestCase
         // the emitted function file ships fully-qualified, so no future
         // generated function can ever shadow a callee. The byte pin, the
         // AST pin and the value-equality driver each hold their own arm.
+        // (Same tail re-cut as the ballot leg: the differing hole rides
+        // `$z`, not a hoisted `return` — the output-S04 door refuses any
+        // region that would hand control back through the wrapped call.)
         $dir = $this->makeScratchDir();
         $tree = $dir . '/pdrB';
         $this->assertTrue(mkdir($tree, 0o775, true));
@@ -673,7 +681,7 @@ final class ApplyExtractionTest extends TestCase
                 $s = strrev('70');
                 $t = strtoupper($s);
                 echo $t;
-                return 'A1';
+                $z = 'A1';
             }
             PHP;
         file_put_contents($tree . '/alpha.php', $regionA . "\n");
@@ -774,6 +782,257 @@ final class ApplyExtractionTest extends TestCase
         $lint = (string) shell_exec('php -l ' . escapeshellarg($lintFile) . ' 2>&1');
         @unlink($lintFile);
         $this->assertStringContainsString('No syntax errors', (string) $lint, 'the emitted file lints — ' . $lint);
+    }
+
+    // ── output-S04 (php-dup-finder-output-004, -007): the statement-region arm ──
+
+    public function testStatementRegionMembersApplyThroughTheWrappedCallAndBothTreesAnswerIdentically(): void
+    {
+        // Acceptance 1, end to end: a kinds=if,if cluster's apply LANDS a
+        // correct rewrite — the region's bytes are replaced by the wrapped
+        // call STATEMENT (never php-parser's "Trying to replace statement"
+        // fault), and an EXTERNAL run of the applied tree answers exactly
+        // like the untouched original under both env postures. This is the
+        // ruled arm of the plan: statement regions are IMPLEMENTED, not
+        // refused. The artifact's `: mixed` contract is kept honest by the
+        // explicit null tail (a strict_types fall-off is an EXEC TypeError
+        // — the pre-S46 landmine the first behavior run of the region
+        // path stepped on).
+        $dir = $this->makeScratchDir();
+        $tree = $dir . '/regions';
+        mkdir($tree, 0o775, true);
+        $codeA = "<?php\n"
+            . "function gateRegionA(): string {\n"
+            . "    if (getenv('A_SET')) {\n"
+            . "        echo 'head-a';\n"
+            . "        echo 'mid-a';\n"
+            . "    }\n"
+            . "    return 'rest-a';\n"
+            . "}\n";
+        $codeB = str_replace(
+            ['gateRegionA', 'A_SET', 'head-a', 'mid-a', 'rest-a'],
+            ['gateRegionB', 'B_SET', 'head-b', 'mid-b', 'rest-b'],
+            $codeA,
+        );
+        $fileA = $tree . '/gateA.php';
+        $fileB = $tree . '/gateB.php';
+        file_put_contents($fileA, $codeA);
+        file_put_contents($fileB, $codeB);
+        $origA = $dir . '/origA.php';
+        $origB = $dir . '/origB.php';
+        file_put_contents($origA, $codeA);
+        file_put_contents($origB, $codeB);
+
+        $cluster = $this->findPureIfCluster($this->runPipeline($tree));
+        $this->assertNotNull($cluster, 'the real pipeline must cluster the if,if region pair');
+        $this->assertSame(2, $cluster->size());
+
+        // Original tree, both postures, one row each (echoes ride before
+        // the driver's echo of the returns — order is part of the pin).
+        $onSet = $this->runRegionTree($dir, false, [$origA, $origB], "putenv('A_SET=1'); putenv('B_SET=1');");
+        $this->assertSame("head-amid-arest-a|head-bmid-brest-b\n", $onSet, 'fixture: the ORIGINAL trees answer so');
+        $offSet = $this->runRegionTree($dir, false, [$origA, $origB], '');
+        $this->assertSame("rest-a|rest-b\n", $offSet, 'fixture: the ORIGINAL trees answer so with both gates off');
+
+        $returned = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+        $this->assertEqualsCanonicalizing([$fileA, $fileB], $returned,
+            'the S44L contract: exactly the member files, verified');
+
+        foreach ([$fileA, $fileB] as $memberFile) {
+            $this->assertPhpLints($memberFile);
+        }
+        foreach ((array) glob($dir . '/out/Refactored/*.php') as $artifact) {
+            $this->assertPhpLints($artifact);
+        }
+
+        $appliedA = (string) file_get_contents($fileA);
+        $this->assertMatchesRegularExpression(
+            "/\\\\Refactored\\\\\w+\('A_SET', 'head-a', 'mid-a'\);/",
+            $appliedA,
+            'the region stands replaced by the wrapped call statement — its own observed rows, in signature order',
+        );
+        $this->assertStringNotContainsString(
+            'return \Refactored\\',
+            $appliedA,
+            'a statement-region site delegates as a STATEMENT — the memberHint and the applied bytes agree (acceptance 3)',
+        );
+        $this->assertStringContainsString("return 'rest-a';", $appliedA, 'the code around the region rides untouched');
+        $this->assertStringContainsString(
+            '    return null;',
+            $this->onlyArtifact($dir)['bytes'],
+            'the region artifact satisfies its : mixed contract explicitly — no strict_types fall-off at EXEC',
+        );
+
+        // The behavior bar: the APPLIED tree answers IDENTICALLY in both
+        // postures (and against the literal rows, so "equal" can never be
+        // an equal-pair-of-empty-runs lie).
+        $this->assertSame(
+            $onSet,
+            $this->runRegionTree($dir, true, [$fileA, $fileB], "putenv('A_SET=1'); putenv('B_SET=1');"),
+            'applied tree == original tree with both gates on',
+        );
+        $this->assertSame(
+            $offSet,
+            $this->runRegionTree($dir, true, [$fileA, $fileB], ''),
+            'applied tree == original tree with both gates off',
+        );
+    }
+
+    public function testARegionThatReturnsIsRefusedByTheDoorWithZeroBytes(): void
+    {
+        // Acceptance 2's floor at the extractor door: the finding's shape
+        // — a region hoisting an early `return` the wrapped call would
+        // swallow — refuses NAMED, in the family voice with the
+        // tree-unchanged clause, before a single byte exists. A direct
+        // apply() caller cannot land the dishonest tree the CLI gate
+        // already skipped.
+        $dir = $this->makeScratchDir();
+        $tree = $dir . '/returns';
+        mkdir($tree, 0o775, true);
+        $codeA = "<?php\n"
+            . "function runOne(): string {\n"
+            . "    if (getenv('ONE_SET')) {\n"
+            . "        error_log('alpha');\n"
+            . "        return 'early-one';\n"
+            . "    }\n"
+            . "    return 'rest-one';\n"
+            . "}\n";
+        $codeB = str_replace(
+            ['runOne', 'ONE_SET', 'alpha', 'early-one', 'rest-one'],
+            ['runTwo', 'TWO_SET', 'beta', 'early-two', 'rest-two'],
+            $codeA,
+        );
+        $fileA = $tree . '/r1.php';
+        $fileB = $tree . '/r2.php';
+        file_put_contents($fileA, $codeA);
+        file_put_contents($fileB, $codeB);
+
+        $cluster = $this->findPureIfCluster($this->runPipeline($tree));
+        $this->assertNotNull($cluster, 'the real pipeline must cluster the returning if,if pair');
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('the door must refuse a region that hoists a return');
+        } catch (RegionKindApplyRefusal $e) {
+            $this->assertStringContainsString('cannot hoist: a `return`', $e->getMessage());
+            $this->assertStringContainsString('The tree is unchanged; no files were written.', $e->getMessage());
+            $this->assertStringNotContainsString(
+                'Trying to replace',
+                $e->getMessage(),
+                'the named refusal replaces the raw php-parser fault as the operator-facing verdict',
+            );
+        }
+
+        $this->assertFileDoesNotExist($dir . '/out', 'zero writes: the output root never opened');
+        $this->assertSame($codeA, (string) file_get_contents($fileA), 'the member tree is byte-unchanged');
+        $this->assertSame($codeB, (string) file_get_contents($fileB), 'and so is its twin');
+    }
+
+    public function testTheGateSkipsAReturnRegionOnBothSurfacesWithTheSameVerdict(): void
+    {
+        // Acceptance 2/3's CLI worlds, one fixture: the dry-run patch and
+        // the F1b summary must AGREE (same verdict bytes), the summary must
+        // count Applied: 0 (never the finding's 'Applied: 1' over a
+        // swallowed return), and the raw php-parser sentence must be gone
+        // from the emission path — a NAMED row, not a generic error.
+        $dir = $this->makeScratchDir();
+        $tree = $dir . '/gate';
+        mkdir($tree, 0o775, true);
+        $codeA = "<?php\n"
+            . "function runOne(): string {\n"
+            . "    if (getenv('ONE_SET')) {\n"
+            . "        error_log('alpha');\n"
+            . "        return 'early-one';\n"
+            . "    }\n"
+            . "    return 'rest-one';\n"
+            . "}\n";
+        $codeB = str_replace(
+            ['runOne', 'ONE_SET', 'alpha', 'early-one', 'rest-one'],
+            ['runTwo', 'TWO_SET', 'beta', 'early-two', 'rest-two'],
+            $codeA,
+        );
+        file_put_contents($tree . '/r1.php', $codeA);
+        file_put_contents($tree . '/r2.php', $codeB);
+
+        $cluster = $this->findPureIfCluster($this->runPipeline($tree));
+        $this->assertNotNull($cluster, 'the real pipeline must cluster the returning if,if pair');
+
+        $store = new SourceTextStore([$tree]);
+        $patch = (new RefactorPatchReporter($store))->buildPatch($cluster, null, $store);
+        $this->assertStringContainsString('*** MANUAL REVIEW REQUIRED ***', $patch);
+        $this->assertStringContainsString(
+            'member hoists a return (the wrapped call cannot exit the enclosing scope)',
+            $patch,
+            'the dry world names the hazard instead of hinting a rewrite that would lie',
+        );
+
+        $report = new Report(
+            files: 2, blocks: 4, parseErrors: 0, clusters: [$cluster], config: Config::defaults([]),
+        );
+        (new RefactorPatchReporter($store))->writeTo($report, $dir . '/apply', apply: true, dryRun: false);
+        $summary = (string) file_get_contents($dir . '/apply/' . RefactorPatchReporter::APPLY_SUMMARY_FILE);
+        $this->assertStringContainsString("# Applied: 0 clusters\n", $summary);
+        $this->assertStringContainsString(
+            '# cluster ' . $cluster->id . ': member hoists a return (the wrapped call cannot exit the enclosing scope)',
+            $summary,
+            'the real world speaks the SAME verdict bytes as the dry world (acceptance 3 agreement)',
+        );
+        $this->assertStringNotContainsString('# cluster ' . $cluster->id . ': error -', $summary,
+            'a verdict rides Skipped as a verdict, not as a swallowed exception (S50 posture law)');
+        $this->assertStringNotContainsString('Trying to replace', $summary,
+            'the gone-invariant: the php-parser sentence never reaches an apply-summary line');
+        $this->assertFileDoesNotExist($dir . '/apply/Refactored', 'the refused cluster opened no write window');
+    }
+
+    /** The cluster whose members are ALL 'if' blocks (size >= 2). */
+    private function findPureIfCluster(array $clusters): ?Cluster
+    {
+        foreach ($clusters as $cluster) {
+            if ($cluster->size() < 2) {
+                continue;
+            }
+            $allIf = true;
+            foreach ($cluster->members as $member) {
+                if ($member->kind !== 'if') {
+                    $allIf = false;
+                    break;
+                }
+            }
+            if ($allIf) {
+                return $cluster;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Child-php driver for the region pair: (bootstrap stub when asked,)
+     * require both member files, set the env posture, echo the two gates
+     * joined by '|'. Combined stdout verbatim — warnings and fatals ride
+     * it, so an exact-string bar is a hard one. timeout bounds the run.
+     *
+     * @param list<string> $requires
+     */
+    private function runRegionTree(string $dir, bool $autoload, array $requires, string $env): string
+    {
+        static $leg = 0;
+        $driver = $dir . '/drv_s04_' . (++$leg) . '.php';
+        $code = "<?php\nerror_reporting(E_ALL);\n";
+        if ($autoload) {
+            $code .= 'require ' . var_export($dir . '/out/Refactored/_autoload.php', true) . ";\n";
+        }
+        foreach ($requires as $file) {
+            $this->assertFileExists($file, 'fixture: required file exists');
+            $code .= 'require ' . var_export($file, true) . ";\n";
+        }
+        if ($env !== '') {
+            $code .= $env . "\n";
+        }
+        $code .= "echo gateRegionA(), '|', gateRegionB(), \"\\n\";\n";
+        file_put_contents($driver, $code);
+        $output = shell_exec('timeout 30 ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($driver) . ' 2>&1');
+        $this->assertIsString($output, 'fixture: the timed child php run produced output');
+        return $output;
     }
 
     // ── output-S02 fixtures ──────────────────────────────────────────────
