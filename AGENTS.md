@@ -4,10 +4,10 @@ AST-based PHP duplicate-logic detector. Parses PHP, normalizes ASTs, finds param
 
 ## Stack
 
-- PHP 8.1 floor — no standalone `:null` return type.
+- PHP 8.3 floor — no standalone `:null` return type.
 - `nikic/php-parser` `^5.0`, `symfony/console` `^6.4||^7.0`, `sebastian/diff` `^5.1||^6.0`.
 - SugarCraft TUI: `sugarcraft/candy-*` + `sugarcraft/sugar-*` (dev-master, vcs repos block in `composer.json`).
-- QA: PHPUnit `^10.5` · Psalm `6.0.0` · PHPStan `^2.1`.
+- QA: PHPUnit `^10.5` · Psalm `6.20.9` · PHPStan `^2.1`.
 - `composer.lock` is **gitignored** — never stage it.
 
 ## Commands
@@ -57,7 +57,7 @@ php -d phar.readonly=0 build-phar.php                       # build phpdup.phar 
 
 ## Conventions
 
-- **PHP 8.1 floor** — no standalone `:null` return; drop return type on `enterNode`/`leaveNode` overrides (`src/Extraction/BlockExtractor.php`).
+- **PHP 8.3 floor** (`composer.json`: `"php": "^8.3"`) — the two concrete clauses still honoured: no standalone `:null` return type, and untyped `enterNode`/`leaveNode` overrides (`src/Extraction/BlockExtractor.php`); `#[\Override]` is sanctioned for implementations of interface/parent methods (in use across `src/`).
 - **PHP-Parser 5 quirks** — `Node\Stmt\Throw_` does NOT exist; use `Node\Stmt\Expression` with `->expr` as `Node\Expr\Throw_`. `Node\VarLikeIdentifier` extends `Node\Identifier` — check the subclass FIRST.
 - **Strict types everywhere** — `declare(strict_types=1);` first line. Final classes by default.
 - **Constructor promotion + readonly** — see `src/Cli/Config.php`, `src/Reporting/CliReporter.php`. Range-validate in the constructor body.
@@ -66,7 +66,7 @@ php -d phar.readonly=0 build-phar.php                       # build phpdup.phar 
 - **SugarCraft styling** — gate `Style::new()->foreground(...)` behind `$output->isDecorated()` (`Theme::plain()` doesn't neutralize raw `Style`).
 - **Per-directory overrides** — `.phpdup.json` discovered via `ConfigLoader::discoverPerDirectoryOverrides()`; merged longest-prefix-wins, except `exclude`, which appends down the chain (`"exclude_reset": true` opts out). Keys admitted by `ConfigLoader::shapeOverrides()` must be consumed in `Config::withOverrides()` — enforced by `tests/Unit/Cli/PerDirOverrideBeltTest.php`.
 - **PSR-4** — `Phpdup\` → `src/`, `Phpdup\Tests\` → `tests/`.
-- **Mutable Block fields** — `Block::$class/$file/$namespace/$name/$ast/$ngramBag/$id/$rangeHash` are public-mutable by design; do NOT mark `readonly`.
+- **Mutable Block fields** — `Block`'s full public-mutable surface (`src/Extraction/Block.php`): constructor-promoted `$file/$range/$kind/$namespace/$class/$name` plus declared publics `$id/$canonical/$structuralHash/$size/$ngramBag/$irBag/$ast/$repo/$scope/$package/$fragmentKey/$fragmentPrev/$fragmentNext/$fragmentPos/$fragmentSize/$fragmentWhole/$fragmentLineage/$shapeMembers/$shapeMethods/$vendored` — public-mutable by design (the pipeline enriches blocks in place; tests overwrite them post-construction); do NOT mark `readonly`.
 - **Schema bumps** — any `JsonReporter::build()` cluster- or `summary`-shape change (`JsonSchemaSpec::summaryShape()`) requires bumping `JsonSchemaSpec::SCHEMA_VERSION` and regenerating Golden via `UPDATE_SNAPSHOTS=1`.
 
 ## Testing
