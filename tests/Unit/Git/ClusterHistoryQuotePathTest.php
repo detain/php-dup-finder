@@ -34,8 +34,13 @@ use PHPUnit\Framework\TestCase;
  * bytes only. Git STILL quotes control bytes (tab, `"`, `\`) under the
  * flag — measured on this host — so a tab-named twin stays unmatched and
  * its lone-fabrication class is NOT cured here (that family belongs to
- * the NUL-delimited frame, roster-027's territory). The finding raised
- * the non-ASCII cohort; the fix is scoped to it, stated as such.
+ * the NUL-delimited frame, roster-027's territory — since landed by
+ * roster-S30). The finding raised the non-ASCII cohort; the fix is
+ * scoped to it, stated as such.
+ *
+ * roster-S30 re-framed the stream helper below from %x1e to the %x00
+ * record byte (git's new argv) — these pins are S29's non-revert proof
+ * on the new framing: every expectation below is UNCHANGED.
  *
  * The private seam is driven through reflection — the same idiom as
  * ClusterHistoryRelOfTest/ClusterHistoryCutoffTest: widening loneCommit
@@ -151,7 +156,9 @@ final class ClusterHistoryQuotePathTest extends TestCase
 
     /**
      * Build the ONE-record stream the log leg would print: header line,
-     * then the emitted path spellings, framed by the %x1e record byte.
+     * then the emitted path spellings, framed by the %x00 record byte
+     * (roster-S30 switched the argv delimiter; the parse expectations
+     * this helper feeds are unchanged).
      * The record always lists 'ascii.php' first — it is the member whose
      * lone verdict is at stake; the arguments are how git spells the
      * non-ASCII twin (legacy-quoted, raw under the flag, or both plus a
@@ -167,7 +174,7 @@ final class ClusterHistoryQuotePathTest extends TestCase
         foreach ($emittedPaths as $path) {
             $body .= $path . "\n";
         }
-        return "\x1e" . $body;
+        return "\0" . $body;
     }
 
     /**
@@ -176,8 +183,12 @@ final class ClusterHistoryQuotePathTest extends TestCase
     private function parse(string $stdout): array
     {
         $method = new \ReflectionMethod(ClusterHistoryAnalyzer::class, 'parseLog');
-        /** @var list<array{sha: string, time: int, subject: string, files: list<string>}> $records */
+        /** @var list<array{sha: string, time: int, subject: string, files: list<string>}>|null $records */
         $records = $method->invoke($this->analyzer(), $stdout);
+        // roster-S30: parseLog may now REFUSE (null) — these streams are
+        // well-framed, so a refusal here would be the framing law
+        // regressing, not an honest degrade.
+        self::assertIsArray($records, 'a NUL-framed stream must never degrade — parseLog refused the very bytes the S29 pins feed it');
         return $records;
     }
 

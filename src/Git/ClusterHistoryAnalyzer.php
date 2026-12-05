@@ -612,6 +612,18 @@ final class ClusterHistoryAnalyzer
      *    unquote parser (a decode leg would fight git's own quoting law
      *    and the family's other homes have none).
      *
+     * roster-S30 (fixes roster-027) — the record delimiter switched from
+     * RS (%x1e) to NUL (%x00): a commit object cannot carry a NUL byte,
+     * so no subject can forge a record boundary any more (RS was
+     * subject-legal and did exactly that — see parseLog's law). A stream
+     * whose framing is inconsistent degrades the WHOLE leg to the
+     * dates-only law through the null contract below; it is never
+     * half-parsed, because selective record loss is precisely the shape
+     * the forge rode (a twin-touching commit whose file-list evidence
+     * vanished reads as a lone fix). The refusal never enters the cache:
+     * framing kills the source; roster-S37's replay fences close the
+     * other door.
+     *
      * @return list<array{sha: string, time: int, subject: string, files: list<string>}>|null
      */
     private function logFor(string $root): ?array
@@ -633,12 +645,21 @@ final class ClusterHistoryAnalyzer
                     '-c', 'core.quotePath=false',
                     'log', '-M', '--name-only',
                     '--since=@' . $this->cutoffTime,
-                    '--format=%x1e%H %ct %s',
+                    '--format=%x00%H %ct %s',
                     '--',
                 ]);
                 if ($code === 0) {
-                    $records = $this->parseLog($stdout);
-                    $this->cache->storeLog($key, $head, $this->cutoffTime, $records);
+                    $parsed = $this->parseLog($stdout);
+                    if ($parsed !== null) {
+                        $records = $parsed;
+                        $this->cache->storeLog($key, $head, $this->cutoffTime, $records);
+                    }
+                    // roster-S30: null = FRAMING REFUSAL, not an empty log.
+                    // The leg degrades whole to the dates-only law and the
+                    // half-understood stream never reaches the cache (a
+                    // poisoned payload would re-ride every future run —
+                    // roster-S37 fences the replay door, this arm fences
+                    // the write).
                 } elseif ($code !== GitCli::CODE_TIMEOUT) {
                     // e.g. a repository without commits: a real zero answer.
                     $records = [];
@@ -649,32 +670,83 @@ final class ClusterHistoryAnalyzer
         return $records;
     }
 
-    /** @return list<array{sha: string, time: int, subject: string, files: list<string>}> */
-    private function parseLog(string $stdout): array
+    /**
+     * Parse the ONE log stream into records. null = the framing is
+     * inconsistent and the WHOLE stream is refused (logFor's contract
+     * then degrades the leg to the dates-only law); a chunk that is not
+     * a record is never dropped as one selective loss.
+     *
+     * roster-S30 (fixes roster-027) — framing switched from RS to NUL.
+     * A commit subject may carry any byte but newline, and RS (\x1e)
+     * was such a byte: the crafted subject `fix\x1e` forged a record
+     * boundary in the %x1e stream — the header fragment survived without
+     * its file list, the orphan remainder failed the header regex and
+     * was silently skipped, and a carrier can even embed a whole fake
+     * header that re-mints an ALREADY-PARSED sha (bySha is last-wins, so
+     * an older carrier commit rewrote the newer victim's record): the
+     * flagship recent_lone_fix verdict became forgeable from subject
+     * bytes alone. NUL admits no such trick — git's loose-object format
+     * terminates the object header at NUL and its commit parser rejects
+     * NUL bytes in messages outright (`git commit -F -` refuses them;
+     * argv cannot even carry one) — so every byte between two separators
+     * belongs to exactly one record, and delimiter-shaped bytes (RS, US,
+     * any control but \n) ride the header regex's byte-wise `(.*)$`
+     * capture (no /u modifier: `.` is any-but-newline) into the subject
+     * as inert DATA.
+     *
+     * Line-safety adjudication for the \n splitters downstream of the
+     * record explode: %s is git's SUBJECT — the message's first line —
+     * so no \n byte can enter it; multi-line BODIES are never emitted at
+     * all (the format carries no %b), so a body's newlines cannot
+     * interact with %x00 records; --name-only C-quotes \n (and every
+     * control byte) inside path names, so file lines carry no raw \n
+     * either. NUL adds no re-split hazard downstream: parsed fields
+     * cannot contain \0 at all (the commit-object law above), which
+     * keeps the coChange pair-key separator (`$a . "\0" . $b`, rels are
+     * filesystem paths — NUL-free by syscall), the explicit
+     * `trim($chunk, "\n")` charlist, and the default-charset `trim($file)`
+     * (its list names \0, but no field can carry it) all inert.
+     *
+     * @return list<array{sha: string, time: int, subject: string, files: list<string>}>|null
+     */
+    private function parseLog(string $stdout): ?array
     {
+        if ($stdout === '') {
+            return []; // zero commits in the window: a real zero answer, not a refusal
+        }
+        if (!str_starts_with($stdout, "\0")) {
+            // Foreign framing (e.g. the legacy %x1e stream another emitter
+            // produced) or a truncated head: nothing after here is
+            // trustworthy, so refuse it ALL — the dates-only answer is
+            // honest, a partial parse is the forge's new shape.
+            return null;
+        }
+        $chunks = explode("\0", $stdout);
+        array_shift($chunks); // the empty head before the FIRST separator
         $records = [];
-        foreach (explode("\x1e", $stdout) as $chunk) {
+        foreach ($chunks as $chunk) {
             $chunk = trim($chunk, "\n");
             if ($chunk === '') {
-                continue;
+                return null; // two separators, no record between — git never emits this gap
             }
             $lines  = explode("\n", $chunk);
             $header = array_shift($lines);
-            if (is_string($header) && preg_match('/^([0-9a-f]{40}) (\d+) (.*)$/', $header, $m) === 1) {
-                $files = [];
-                foreach ($lines as $file) {
-                    $file = trim($file);
-                    if ($file !== '') {
-                        $files[] = $file;
-                    }
-                }
-                $records[] = [
-                    'sha'     => $m[1],
-                    'time'    => (int)$m[2],
-                    'subject' => $m[3],
-                    'files'   => $files,
-                ];
+            if (!is_string($header) || preg_match('/^([0-9a-f]{40}) (\d+) (.*)$/', $header, $m) !== 1) {
+                return null; // selective loss was the roster-027 failure mode: one bad header condemns the stream, never the neighbours
             }
+            $files = [];
+            foreach ($lines as $file) {
+                $file = trim($file);
+                if ($file !== '') {
+                    $files[] = $file;
+                }
+            }
+            $records[] = [
+                'sha'     => $m[1],
+                'time'    => (int)$m[2],
+                'subject' => $m[3], // raw bytes: legacy RS/US carry through as data (the guard that sees them is this regex's byte-wise capture)
+                'files'   => $files,
+            ];
         }
         return $records;
     }
