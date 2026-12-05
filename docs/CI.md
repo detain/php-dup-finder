@@ -46,27 +46,35 @@ php "$PHPDUP_BIN" --version                        # smoke; failure aborts the j
 ```
 
 Why a **source zip** and not the other delivery channels, per the verified
-publication state in [docs/RELEASE.md](RELEASE.md) ("Current publication
-status"):
+cold-shell probes of 2026-12-05 (the install procedure itself is
+single-homed in [README.md](../README.md#install) — this section carries the
+CI-side consequences only):
 
 - **Packagist / `composer require`** is not a supported integration route:
-  the `sugarcraft/*` deps are pinned `dev-master#<sha>` and pinned dev
-  versions do not resolve transitively. (The zip route sidesteps this —
-  inside the extracted tree those pins *are* root requirements, which is why
-  `composer install --no-dev` there resolves.)
-- **The `phpdup.phar` release asset** is the planned stable route; its URLs
-  404 until the first `v*` tag runs through the release workflow. The GitHub
-  composite already carries a `tool: phar` mode for that day; the download
-  verifies the `phpdup.phar.sha256` sidecar (GNU coreutils two-space format,
-  once-S12) when present and runs the artifact via `php`, not exec.
-- **Do not pin `v1.0.0`**: that tag predates the once-S11 pin migration, and
-  its code references the renamed `SugarCraft\*` packages — it installs but
-  fatals at report time (`Class "SugarCraft\Kit\Theme" not found`, observed
-  from the Packagist dist at once-S14). A full commit SHA at or after that
-  migration is the runnable ref today: since once-S103 the composite's
-  `version` input is REQUIRED with no default, and a moving branch ref passed
-  deliberately only prints a warning (SUPPLY-05 — consumers no longer track
-  `master` by accident).
+  the published `v1.0.0` metadata requires the `sugarcraft/*` deps at plain
+  `dev-master`, and at the repo tip they are pinned `dev-master#<sha>` — dev
+  versions do not resolve transitively into a stable-minimum runner project
+  (measured 2026-12-05: resolution fails before install). (The zip route
+  sidesteps this — inside the extracted tree those pins *are* root
+  requirements, which is why `composer install --no-dev` there resolves.)
+- **The `phpdup.phar` release asset** now exists: attached to `v1.0.0` on
+  2026-12-05 (owner ruling) as a tip (`0bc9a4f`) build, together with its
+  `phpdup.phar.sha256` sidecar (GNU coreutils two-space format, once-S12),
+  so the composite's `tool: phar` mode verifies the sidecar on a real
+  download today and runs the artifact via `php`, not exec. The tag-bound
+  signed manifest + signature remain workflow-only attachments until the
+  next `v*` tag ships through the release workflow. Naming wrinkle created
+  by the attach: under the *same* release name, the phar asset is the
+  December tip build while the git tag still marks the May-era `39b04ec`
+  tree — the asset is runnable, the tag's source archive is not.
+- **Do not pin `v1.0.0` as a source-route `version` ref**: that tag predates
+  the once-S11 pin migration, and its code references the renamed
+  `SugarCraft\*` packages — it installs but fatals at report time
+  (`Class "SugarCraft\Kit\Theme" not found`, observed from the Packagist dist
+  at once-S14). A full commit SHA at or after that migration is the runnable
+  ref today: since once-S103 the composite's `version` input is REQUIRED with
+  no default, and a moving branch ref passed deliberately only prints a
+  warning (SUPPLY-05 — consumers no longer track `master` by accident).
 
 Extension truth (once-S10): `hash` is core, `mbstring` is required, `gmp` is
 an optional accelerator (byte-table fallback when absent) — CI images install
@@ -327,8 +335,9 @@ The action:
   full commit SHA, branch refs print a warning), `tool: zip` (default) fetches
   the source zip of the `version` ref and runs
   `composer install --no-dev` inside it, in `$RUNNER_TEMP`; `tool: phar`
-  fetches the release's `phpdup.phar` asset, verifies the sidecar checksum
-  when one ships, and runs `php phpdup.phar`. Your own `composer.json` /
+  fetches the release's `phpdup.phar` asset, verifies the attached
+  `phpdup.phar.sha256` sidecar (present since the 2026-12-05 attach on
+  `v1.0.0`), and runs `php phpdup.phar`. Your own `composer.json` /
   vendor dir is never involved, and your tree is never mutated. The materialize
   step echoes the `tool-ref` output so the ref your reports were built from is
   recorded per run.

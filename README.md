@@ -102,36 +102,52 @@ notes.
 
 ### Install
 
-> **Status (verified against the live releases API, 2026-11-22):** no tag has
-> been published through the release workflow yet — the only release,
-> `v1.0.0`, predates the signing/publishing chain in
-> [`.github/workflows/release.yml`](.github/workflows/release.yml) and carries
-> **no assets**, so the phar URLs below currently return 404. The workflow
-> attaches them to every `v*` tag pushed from now on.
+> **Status (verified cold-shell, 2026-12-05):** the `v1.0.0` release now
+> carries `phpdup.phar` and its `phpdup.phar.sha256` sidecar — attached
+> 2026-12-05 on owner ruling, built from the tip tree at commit `0bc9a4f`.
+> The phar URLs below work verbatim in a clean shell. The release
+> **workflow**'s additional attachments — the tag-bound signed manifest and
+> signature that `phpdup self:update` verifies
+> ([docs/RELEASE.md](docs/RELEASE.md)) — arrive with the next `v*` tag;
+> until then the upgrade path is re-downloading the two files below, not
+> `self:update`.
 
-**PHAR (recommended once published).** The release workflow builds a
-self-contained phar, signs a tag-bound release manifest, and attaches the
-artifact, its checksum sidecar, the manifest and signature, build metadata
-and release notes to the GitHub release:
+**PHAR (recommended).** The build is self-contained: every runtime
+dependency is bundled and nothing is downloaded at run time. It needs host
+PHP 8.3+ with `ext-hash` and `ext-mbstring` (see Prerequisites above):
 
 ```bash
 curl -sSLO https://github.com/detain/php-dup-finder/releases/latest/download/phpdup.phar
 curl -sSLO https://github.com/detain/php-dup-finder/releases/latest/download/phpdup.phar.sha256
 sha256sum --check phpdup.phar.sha256    # sidecar format: "<hash>  phpdup.phar"
 chmod +x phpdup.phar && sudo mv phpdup.phar /usr/local/bin/phpdup
+phpdup --version                        # sanity check: "phpdup 1.0.0"
 ```
 
-The sidecar confirms the download arrived intact; it authenticates nothing.
-`phpdup self:update` instead verifies the **signed manifest** before
-replacing the phar — see [docs/RELEASE.md](docs/RELEASE.md).
+Without root: `mv phpdup.phar ~/.local/bin/phpdup` — any directory on your
+`PATH` works the same.
 
-**Composer — not supported yet.** `composer require --dev
-detain/php-dup-finder` does not resolve from a fresh stable project: the
-package depends on 16 `sugarcraft/*` libraries pinned to `dev-master#<sha>`,
-and pinned dev-version VCS requirements cannot be pulled in transitively —
-the consuming root would have to declare the repositories and
-`minimum-stability: dev` itself. Until those dependencies ship resolvable
-tags, use **from source** instead:
+The sidecar confirms the download arrived intact; it authenticates nothing.
+On reproducibility: `composer.lock` is tracked (once-S127), and two builds
+of the same tree were compared — every packaged file came out
+byte-identical except the build instant `build-phar.php` stamps into
+`dist-info.json`, so the archive as a whole is **not** byte-reproducible
+across builds. The published hash therefore pins the identity of *the
+attached build*; a rebuild from the same tree reproduces its contents, not
+its checksum.
+
+**Composer — not yet a one-line route (measured 2026-12-05).**
+`composer require detain/php-dup-finder` fails in a fresh stable project
+before anything installs: Packagist lists exactly one version, `v1.0.0`,
+whose metadata requires the `sugarcraft/*` libraries at plain `dev-master`,
+and a `minimum-stability: stable` root refuses them. At the repo tip those
+dependencies are 17 `dev-master#<sha>` pins — pinned dev versions are no
+more transitive than floating ones. Re-syncing Packagist cannot help while
+the only tag's tree is the pre-once-S11 May code, which additionally fatals
+at report time on the renamed `SugarCraft\*` classes (once-S14) — even a
+stability-flagged resolve lands on dead code. The composer channel opens
+when `sugarcraft/*` ships resolvable tags and phpdup is re-tagged on top;
+until then, the choice is the phar above or **from source**:
 
 ```bash
 git clone https://github.com/detain/php-dup-finder.git
