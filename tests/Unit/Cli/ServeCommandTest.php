@@ -1315,6 +1315,66 @@ final class ServeCommandTest extends TestCase
         $this->assertTreePidReaped($pid, 'the stubborn worker tree');
     }
 
+    public function testStoppedWrapperWithIntImmuneChildIsNeverOrphanedByTheKillRung(): void
+    {
+        // once-S135's tree-scope pin. Two stacked hostilities make the OLD
+        // wrapper-only escalation demonstrably orphaning: the wrapper is
+        // SIGSTOPped (its INT/TERM/9 stay pending until the 9 destroys it)
+        // and the child traps INT to SIG_IGN BEFORE forking, so the
+        // foreground sleep inherits the ignore (dispositions survive
+        // fork/exec — the trap settling is the same barrier the sibling
+        // pin above relies on, read here through the child's existence).
+        // Pre-fix, the tree was hunted once with SIGINT only; when the
+        // graces expired, proc_terminate's 9 rung reached JUST the wrapper
+        // — the immune sleep was reparented to init and outlived the
+        // cleanup. The consolidated ladder re-enumerates the tree on EVERY
+        // rung, so the 9 reaches the child before the wrapper dies and
+        // both pids end up dead-and-accounted-for.
+        if (!function_exists('posix_kill')) {
+            $this->markTestSkipped('posix needed to stop the wrapper and census the tree');
+        }
+        $proc = proc_open('trap "" INT; sleep 20; true', [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($proc);
+        $workerPid = proc_get_status($proc)['pid'];
+        $childPid  = $this->waitChildSpawned($workerPid, ['sleep', '20']);
+        $this->assertNotNull($childPid, 'the barrier child must exist before the stop lands');
+
+        // Stop the wrapper AFTER the immune child exists: the cleanup's
+        // first census still sees it (a T-state parent's children stay
+        // enumerable), and every signal aimed at the wrapper is pending.
+        $this->assertTrue(@posix_kill($workerPid, SIGSTOP), 'stopping our own wrapper child must succeed');
+
+        $command = new ServeCommand();
+        $captured = null;
+        $command->signalTerminator = static function (int $code) use (&$captured): void {
+            $captured = $code;
+        };
+        (new \ReflectionProperty(ServeCommand::class, 'workerProcess'))->setValue($command, $proc);
+
+        $start = microtime(true);
+        (new \ReflectionMethod(ServeCommand::class, 'cleanupWorker'))->invoke($command);
+        $elapsed = microtime(true) - $start;
+
+        $this->assertLessThan(
+            15.0,
+            $elapsed,
+            'cleanup must bound through the vendored ladder, never block on the stopped wrapper'
+        );
+        // No fclose($pipes): cleanupWorker's proc_close() already closed
+        // the parent-side descriptors (sibling-pin convention).
+        $this->assertNull(
+            (new \ReflectionProperty(ServeCommand::class, 'workerProcess'))->getValue($command),
+            'the cleanup leg must retire the process handle as it always did'
+        );
+        $this->assertTreePidReaped($workerPid, 'the stopped wrapper the 9-rung finally destroys');
+        // THE once-135 assertion: the INT-immune child must be dead too.
+        // Only a tree-targeted KILL rung can produce this outcome — a
+        // wrapper-only 9 strands the sleep alive under init and reddens
+        // exactly this line.
+        $this->assertTreePidReaped($childPid, 'the INT-immune child behind the stopped wrapper (once-135)');
+        $this->assertNull($captured, 'cleanupWorker itself never exits — terminateOnSignal owns the 130');
+    }
+
     // ------------------------------------------------------------------
     // shell-S04 (shell-007): one stalled client must not freeze the
     // daemon. handleClient installs a per-client read deadline and

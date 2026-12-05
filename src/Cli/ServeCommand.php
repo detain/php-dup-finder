@@ -6,6 +6,7 @@ namespace Phpdup\Cli;
 use Phpdup\Parallel\WorkerPool;
 use Phpdup\Server\AnalysisWorker;
 use Phpdup\Server\Application;
+use SugarCraft\Core\Util\Proc\BoundedShutdown;
 use Symfony\Component\Console\Command\Command as SymfonyCommand;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -1721,11 +1722,11 @@ final class ServeCommand extends SymfonyCommand
      * waits for its child survives SIGINT — the old bare
      * proc_terminate + proc_close therefore hung this method (and the
      * whole signal shutdown) forever whenever the child did not die
-     * (shell-016 live probe). The reap is now total and bounded: signal
-     * the shell's own children first (through /proc where readable),
-     * SIGINT the wrapper, wait one grace, escalate to SIGKILL, wait
-     * again. Worst case the whole leg costs the two graces, never
-     * forever.
+     * (shell-016 live probe). The reap is now total and bounded: both
+     * rungs of the vendored sugar-core BoundedShutdown ladder reach the
+     * shell's own children first (through /proc where readable, freshly
+     * enumerated each rung — once-135's wrapper-only scope) and the
+     * wrapper after; INT-grace, then SIGKILL-grace, never forever.
      *
      * The method is the ONE cleanup chokepoint and guards its own door
      * (once-S01, php-dup-finder-once-003): only the pid stamped at
@@ -1763,18 +1764,44 @@ final class ServeCommand extends SymfonyCommand
         $this->releaseServePidFile();
 
         if (is_resource($this->workerProcess)) {
-            $status = proc_get_status($this->workerProcess);
-            if ($status['running'] && function_exists('posix_kill')) {
-                foreach (self::workerTreePids($status['pid']) as $childPid) {
-                    @posix_kill($childPid, self::SIGNAL_INT);
-                }
+            $process = $this->workerProcess;
+            $status = proc_get_status($process);
+            $wrapperPid = (int) $status['pid'];
+            // once-S106 (php-dup-finder-once-135): one vendored ladder for
+            // the whole leg, and the wrapper-only escalation scope ENDS
+            // here. The pre-fix shape killed only the sh wrapper — a
+            // SIGSTOPped or INT-immune wrapper that took the 9-rung died
+            // while its live child was reparented to init and ORPHANED.
+            // Each rung now signals the freshly enumerated tree FIRST and
+            // the wrapper after, so the shell can never die ahead of a
+            // child the ladder has not reached; the wrapper pid is read
+            // while the child is alive (the vendor groupId doctrine —
+            // a dead pid answers nothing). The budgets stay product
+            // decisions on this side (REAP_GRACE_SECONDS, twice, as
+            // shell-016 defined them); only the sequence, the poll and the
+            // literal-signal doctrine are shared. The terminate rung keeps
+            // the file's documented raw SIGINT: a waiting non-interactive
+            // wrapper survives it — that measured fact is exactly WHY the
+            // ladder exists.
+            if ($status['running']) {
+                BoundedShutdown::escalate(
+                    function (int $rungSignal) use ($process, $wrapperPid): void {
+                        $signal = $rungSignal === 15 ? self::SIGNAL_INT : self::SIGNAL_KILL;
+                        if (function_exists('posix_kill')) {
+                            foreach (self::workerTreePids($wrapperPid) as $childPid) {
+                                @posix_kill($childPid, $signal);
+                            }
+                        }
+                        @proc_terminate($process, $signal);
+                    },
+                    static function () use ($process): bool {
+                        return !proc_get_status($process)['running'];
+                    },
+                    self::REAP_GRACE_SECONDS,
+                    self::REAP_GRACE_SECONDS,
+                );
             }
-            @proc_terminate($this->workerProcess, self::SIGNAL_INT);
-            if (!self::reapedWithin($this->workerProcess, self::REAP_GRACE_SECONDS)) {
-                @proc_terminate($this->workerProcess, self::SIGNAL_KILL);
-                self::reapedWithin($this->workerProcess, self::REAP_GRACE_SECONDS);
-            }
-            @proc_close($this->workerProcess);
+            @proc_close($process);
             $this->workerProcess = null;
         }
 
@@ -1784,24 +1811,6 @@ final class ServeCommand extends SymfonyCommand
         }
 
         $this->sweepResultDir();
-    }
-
-    /**
-     * True once the direct spawn child (the wrapper shell) has stopped
-     * running within `$seconds`; false only after the full window — a
-     * bounded poll, never a blocking wait.
-     *
-     * @param resource $process
-     */
-    private static function reapedWithin($process, float $seconds): bool
-    {
-        $deadline = microtime(true) + $seconds;
-        do {
-            usleep(20000);
-            $stillRunning = proc_get_status($process)['running'];
-        } while ($stillRunning && microtime(true) < $deadline);
-
-        return !$stillRunning;
     }
 
     /**

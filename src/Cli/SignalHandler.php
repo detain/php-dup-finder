@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Cli;
 
 use Phpdup\Pipeline\PipelineState;
+use SugarCraft\Core\Util\Proc\BoundedShutdown;
 
 /**
  * Scoped SIGINT (Ctrl+C) contract for cooperative runs (once-S75,
@@ -47,6 +48,9 @@ final class SignalHandler
      */
     private const SIGNAL_INT = 2;
     private const SIGNAL_TERM = 15;
+
+    /** Bounded window for draining the second-press SIGKILL sweep into exit statuses. */
+    private const ZOMBIE_DRAIN_SECONDS = 0.2;
 
     /**
      * Arm the scoped SIGINT contract for one call site.
@@ -146,15 +150,17 @@ final class SignalHandler
      * process census taken at our exit sees an empty child table
      * (once-S74 no-orphan-children precedent).
      *
-     * once-S166 (UP-05/UP-01 census leg, owner ruling b): the fleet home
-     * for this shape is sugar-core's BoundedShutdown venue
-     * (Util/Proc/BoundedShutdown — the family's bounded teardown ladder,
-     * terminateBounded/terminateAndAwaitExit/hasExited). A
-     * killAllDirectChildren census arm is genuinely MISSING there today,
-     * so the re-fork cannot complete inside this step: the migration of
-     * this private census onto the upstream venue lands with once-S106,
-     * which already locks WorkerPool/ServeCommand/SignalHandler for the
-     * same BoundedShutdown adoption (see ADR-0005 and once-S106's row).
+     * once-S166 (UP-05/UP-01 census leg, owner ruling b) → PARTIALLY
+     * LANDED by once-S106 (owner ruling 5, tree-wide BoundedShutdown
+     * adoption): the bounded drain below now rides the vendor venue's
+     * shared poll (Util/Proc/BoundedShutdown::waitBounded — monotonic
+     * clock, the family's one grace+deadline implementation, joining the
+     * WorkerPool and ServeCommand ladders on the same venue). The /proc
+     * SIGKILL census above STAYS in-tree: a killAllDirectChildren arm is
+     * genuinely missing upstream (once-S166's recorded gap, ADR-0005
+     * UP-05), so the re-fork is deliberately incomplete here — when that
+     * arm lands in sugar-core, the census migrates on its own step
+     * (ride-not-invent; see ADR-0005 and once-S106's row).
      */
     private static function reapDirectChildren(): void
     {
@@ -200,21 +206,20 @@ final class SignalHandler
         }
 
         // Bounded wait so our exiting process leaves no zombies behind its
-        // killed children even for a census taken one read() later:
-        // waitpid(..., WNOHANG) answers 0 while a child is still dying and
-        // -1 once the table is empty — poll until one of the two, capped.
+        // killed children even for a census taken one read() later.
+        // once-S106 (owner ruling 5): the window rides the vendored
+        // ladder's shared poll — waitpid(..., WNOHANG) answers 0 while a
+        // child is still dying and -1 once the table is empty, and
+        // waitBounded caps that question on the monotonic clock instead of
+        // a hand-rolled deadline.
         if (function_exists('pcntl_waitpid')) {
-            $status   = 0;
-            $deadline = microtime(true) + 0.2;
-            while (microtime(true) < $deadline) {
-                $gone = pcntl_waitpid(-1, $status, WNOHANG);
-                if ($gone === -1) {
-                    break; // no children left — table drained
-                }
-                if ($gone === 0) {
-                    usleep(2_000); // one of ours still dying — keep polling
-                }
-            }
+            $status = 0;
+            BoundedShutdown::waitBounded(
+                static function () use (&$status): bool {
+                    return pcntl_waitpid(-1, $status, WNOHANG) === -1;
+                },
+                self::ZOMBIE_DRAIN_SECONDS,
+            );
         }
     }
 

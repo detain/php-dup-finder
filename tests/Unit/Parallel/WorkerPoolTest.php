@@ -999,6 +999,76 @@ final class WorkerPoolTest extends TestCase
         });
     }
 
+    /**
+     * once-S106 (php-dup-finder-once-038): the finally leg of a cancelled
+     * run against a child that CANNOT acknowledge TERM. The pre-fix shape
+     * — WNOHANG probe, SIGTERM, then a bare BLOCKING pcntl_waitpid — hands
+     * the generator's cleanup to a stopped process forever: a self-
+     * SIGSTOPped child sits in the finally with the TERM merely pending,
+     * and the blocking wait will never be answered. The vendored
+     * BoundedShutdown ladder bounds the TERM rung, drives the KILL rung
+     * through the stop (9 is never blocked by T-state), and reaps the
+     * corpse on the poll's own WNOHANG step: bounded return, zero strays.
+     * The sibling batch stays a plain stall, proving the first rung still
+     * clears cooperative children. Grace scale 0.1 keeps the whole
+     * exercise inside the file's hermetic-window note.
+     */
+    public function testCancelledRunWithStoppedChildIsReapedByBoundedFinally(): void
+    {
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        if (!function_exists('posix_kill')) {
+            $this->markTestSkipped('posix unavailable');
+        }
+        $this->withCpuEnv('2', function (): void {
+            $state = new PipelineState(Config::defaults([sys_get_temp_dir()]));
+            $pool  = new WorkerPool(workers: 2);
+            $start = microtime(true);
+            $seen  = [];
+            WorkerPool::setVerifyGraceScale(0.1);
+            try {
+                foreach ($pool->runStreaming(
+                    range(1, 16),
+                    static function (array $batch): \Generator {
+                        if (in_array(1, $batch, true)) {
+                            // The one record that proves streaming was
+                            // live — the frame is on the wire BEFORE the
+                            // generator suspends, so the parent is
+                            // guaranteed to see it and cancel.
+                            yield 'pre-stall';
+                            posix_kill(getmypid(), SIGSTOP);
+                        }
+                        // Both children park here forever: no EOF, no
+                        // sentinel, no further frames — one of them
+                        // stopped, the other TERM-cooperative.
+                        while (true) {
+                            usleep(10000);
+                        }
+                    },
+                    static function () use ($state): bool {
+                        return $state->isCancelled();
+                    },
+                ) as $record) {
+                    $seen[] = $record;
+                    $state->cancellation->cancel();
+                }
+            } catch (\Throwable $e) {
+                $this->fail('a deliberate cancel must end the generator without error, got ' . $e::class . ': ' . $e->getMessage());
+            } finally {
+                WorkerPool::setVerifyGraceScale(null);
+            }
+            $elapsed = microtime(true) - $start;
+            $this->assertSame(['pre-stall'], $seen, 'streaming halts at the cancel, the record before it survives');
+            $this->assertLessThan(15.0, $elapsed, 'the bounded finally returns instead of blocking forever on the stopped child');
+            $this->assertTrue($state->isCancelled(), 'the exercise went through the real state->isCancelled() field');
+            // Discriminating assert: an escalation that SIGNALS the stopped
+            // child but abandons it without the WNOHANG reap would leave a
+            // reappable corpse here — the ladder reaps as it polls.
+            $this->assertPoolLeftNoStrayChildren();
+        });
+    }
+
     public function testSelectTimeoutPulseCarriesTheCancelWithZeroRecords(): void
     {
         if (!WorkerPool::isAvailable()) {

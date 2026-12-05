@@ -5,6 +5,7 @@ namespace Phpdup\Parallel;
 
 use Phpdup\Persistence\SerializedClassAllowList;
 use Phpdup\Util\Framing;
+use SugarCraft\Core\Util\Proc\BoundedShutdown;
 
 /**
  * pcntl_fork-based worker pool for embarrassingly parallel batch work.
@@ -150,9 +151,6 @@ final class WorkerPool
     private const VERIFY_COLLECT_GRACE_SECONDS = 5.0;
     private const VERIFY_TERM_GRACE_SECONDS    = 2.0;
     private const VERIFY_KILL_GRACE_SECONDS    = 2.0;
-
-    /** Poll cadence inside the verification grace windows. */
-    private const VERIFY_POLL_MICROSECONDS = 20000;
 
     /**
      * Test seam shrinking the three verification graces by a factor
@@ -927,19 +925,56 @@ final class WorkerPool
             }
         } finally {
             foreach ($pipes as $sock) @fclose($sock);
-            $status = 0;
             foreach ($pids as $pid) {
                 // Only children NOT already collected by the drain loop or
-                // the verification pass land here — the throw/cancel paths:
-                // SIGTERM the stragglers, then a blocking wait so the finally
-                // never returns a littered process table.
-                $waitResult = @pcntl_waitpid($pid, $status, WNOHANG);
-                if ($waitResult === 0) {
-                    @posix_kill($pid, SIGTERM);
-                    @pcntl_waitpid($pid, $status);
-                }
+                // the verification pass land here — the throw/cancel paths.
+                // once-S106 (php-dup-finder-once-038): this leg's pre-fix
+                // shape was SIGTERM + a BARE BLOCKING pcntl_waitpid, which
+                // handed the finally's return to any child unable to
+                // acknowledge TERM (stopped, or wedged in its own
+                // shutdown). The blocking wait is gone: each straggler now
+                // rides the vendored sugar-core BoundedShutdown ladder —
+                // the shell-S12 comment at the cancel return already named
+                // this leg "the TERM + bounded reap"; the code finally
+                // agrees with the comment.
+                self::terminateStraggler($pid);
             }
         }
+    }
+
+    /**
+     * The finally-leg ladder for one straggler: probe, and only if the
+     * child still answers, the vendored TERM → bounded poll → KILL →
+     * bounded poll sequence over raw signal numbers.
+     *
+     * NO DOUBLE-REAP: the pre-probe and every rung poll are the direct-
+     * child WNOHANG `waitpid` that {@see BoundedShutdown::pidExited()}
+     * doubles as its own reap, so a reaped child is never signalled and a
+     * signalled child is reaped exactly once (the S100 sibling-sweep
+     * posture stays orthogonal — this touches only the pool's own pids).
+     * The budgets are the same scaled verification windows the
+     * post-drain pass uses: the grace is a wait bound, not a patience
+     * timer. A child that somehow survives the literal 9 inside them is
+     * abandoned, never waited on forever — the vendor class reserves that
+     * kernel-wait shape for caller-side judgement, and the hygiene arm of
+     * {@see collectVerificationChild()} already applies the same doctrine.
+     */
+    private static function terminateStraggler(int $pid): void
+    {
+        if (BoundedShutdown::pidExited($pid)) {
+            return; // already gone (the probe's WNOHANG step was the reap)
+        }
+
+        BoundedShutdown::escalate(
+            static function (int $signal) use ($pid): void {
+                @posix_kill($pid, $signal);
+            },
+            static function () use ($pid): bool {
+                return BoundedShutdown::pidExited($pid);
+            },
+            self::verifyGrace(self::VERIFY_TERM_GRACE_SECONDS),
+            self::verifyGrace(self::VERIFY_KILL_GRACE_SECONDS),
+        );
     }
 
     /**
@@ -990,20 +1025,47 @@ final class WorkerPool
      */
     private static function collectVerificationChild(int $idx, int $childPid, int &$status, bool $sentinelSeen): int
     {
-        $graces = [
-            self::verifyGrace(self::VERIFY_COLLECT_GRACE_SECONDS),
-            self::verifyGrace(self::VERIFY_TERM_GRACE_SECONDS),
-            self::verifyGrace(self::VERIFY_KILL_GRACE_SECONDS),
-        ];
-        $signals = [null, SIGTERM, SIGKILL];
-        foreach ($graces as $leg => $grace) {
-            if ($signals[$leg] !== null) {
-                @posix_kill($childPid, $signals[$leg]);
-            }
-            $collected = self::pollVerificationChild($childPid, $status, $grace);
+        // once-S106 (php-dup-finder-once-038): the rungs are the vendored
+        // ladder's now — waitBounded for the signal-free collect grace,
+        // escalate() for the TERM/KILL pair. The three terminal outcomes
+        // this method has always reported are captured by the poll closure
+        // verbatim: reaped pid, -1 vanished (ECHILD), or window-exhausted.
+        // The windows themselves are UNCHANGED product budgets (scaled
+        // through the existing seam), exactly as the vendor doc-block
+        // demands: "Callers bring their own budgets; only the sequence,
+        // the poll and the literal-signal doctrine are shared."
+        /**
+         * @var int $terminal mutated through the by-reference capture in
+         *                  the closure below (0 while the child still
+         *                  answers the polls; the poll tick writes the
+         *                  terminal pid or -1 there) — annotated so the
+         *                  type does not narrow to the initial literal.
+         */
+        $terminal = 0;
+        $isGone = static function () use ($childPid, &$status, &$terminal): bool {
+            $collected = self::verificationTick($childPid, $status);
             if ($collected === $childPid || $collected === -1) {
-                return $collected;
+                $terminal = $collected;
+
+                return true;
             }
+
+            return false;
+        };
+
+        if (!BoundedShutdown::waitBounded($isGone, self::verifyGrace(self::VERIFY_COLLECT_GRACE_SECONDS))) {
+            BoundedShutdown::escalate(
+                static function (int $signal) use ($childPid): void {
+                    @posix_kill($childPid, $signal);
+                },
+                $isGone,
+                self::verifyGrace(self::VERIFY_TERM_GRACE_SECONDS),
+                self::verifyGrace(self::VERIFY_KILL_GRACE_SECONDS),
+            );
+        }
+
+        if ($terminal !== 0) {
+            return $terminal; // reaped pid, or -1 vanished
         }
         if ($sentinelSeen) {
             return 0; // hygiene budget spent; the stream already vouched
@@ -1013,43 +1075,40 @@ final class WorkerPool
             . '(on top of a %.1f s collect grace). Refusing to block the run on a wedged child.',
             $idx,
             $childPid,
-            $graces[1],
-            $graces[2],
-            $graces[0],
+            self::verifyGrace(self::VERIFY_TERM_GRACE_SECONDS),
+            self::verifyGrace(self::VERIFY_KILL_GRACE_SECONDS),
+            self::verifyGrace(self::VERIFY_COLLECT_GRACE_SECONDS),
         ));
     }
 
     /**
-     * WNOHANG-poll one child until it is reaped, vanishes, or the grace runs
-     * out. EINTR from waitpid only means a signal interrupted the call — the
-     * poll continues inside the window; any other -1 (ECHILD) is "vanished".
+     * ONE non-blocking WNOHANG step against a verification child — the
+     * poll the vendored {@see BoundedShutdown::waitBounded()} drives. The
+     * window arithmetic that used to live in a private loop here is the
+     * vendor's monotonic-clock budget now (once-S106); this method answers
+     * only the question for a single tick.
      *
-     * @return int the child's pid (reaped), 0 (grace expired, still
-     *              uncollectable), or -1 (vanished from under the pool)
+     * EINTR from waitpid only means a signal interrupted the call — it is
+     * answered 0 ("still there"), which lets the vendor keep polling
+     * inside the window; any other -1 (ECHILD) is "vanished".
+     *
+     * @return int the child's pid (reaped this tick), 0 (still running or
+     *              interrupted), or -1 (vanished from under the pool)
      */
-    private static function pollVerificationChild(int $childPid, int &$status, float $grace): int
+    private static function verificationTick(int $childPid, int &$status): int
     {
-        $deadline = microtime(true) + $grace;
-        while (true) {
-            $collected = @pcntl_waitpid($childPid, $status, WNOHANG);
-            if ($collected === $childPid) {
-                return $childPid;
-            }
-            if ($collected === -1) {
-                if (function_exists('pcntl_get_last_error') && pcntl_get_last_error() === PCNTL_EINTR) {
-                    if (microtime(true) >= $deadline) {
-                        return 0;
-                    }
-                    usleep(self::VERIFY_POLL_MICROSECONDS);
-                    continue;
-                }
-                return -1;
-            }
-            if (microtime(true) >= $deadline) {
-                return 0;
-            }
-            usleep(self::VERIFY_POLL_MICROSECONDS);
+        $collected = @pcntl_waitpid($childPid, $status, WNOHANG);
+        if ($collected === $childPid) {
+            return $childPid;
         }
+        if ($collected === -1
+            && function_exists('pcntl_get_last_error')
+            && pcntl_get_last_error() === PCNTL_EINTR
+        ) {
+            return 0;
+        }
+
+        return $collected === -1 ? -1 : 0;
     }
 
     /**
