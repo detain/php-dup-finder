@@ -186,6 +186,25 @@ final class ConfigLoader
     ): Config {
         $this->skipNotes = [];
         $this->loadNotes = [];
+        // once-S138 (fixes once-076 / DD-03): the `_description` metadata
+        // strip — ONE law, ONE shared door. Every bundled profile ships a
+        // top-level `_description` (35/35 files under profiles/) and
+        // ProfileRegistry::load() has always unset()ed it before admission
+        // ("Drop the human-readable description so it doesn't leak into the
+        // validator"); the --validate-config probe and the live load() did
+        // NOT, so feeding a profile document through the config admission
+        // refused "Unknown config key '_description'" while the same bytes
+        // loaded fine via --profile. The strip joins the single admit()
+        // entry point once-S53 established, so BOTH legs shed the metadata
+        // key identically — zero-divergence by construction, no parity
+        // fork. KNOWN_KEYS is deliberately untouched: `_description` is
+        // document metadata, never a setting, so it stays out of the
+        // admitted set the ConfigSchema/PayloadRoster belts mirror. Scoped
+        // to the root document tier: per-directory .phpdup.json files are
+        // config documents, not profile documents, and the strict screen
+        // in the discovery leg (its own validate() call) still refuses the
+        // key there — by design.
+        unset($data['_description']);
         $base = Config::defaults($paths);
         if ($source !== null) {
             $this->validate($data, $source);

@@ -108,10 +108,10 @@ Run the full check chain. `phpunit.xml` has `failOnWarning` and `failOnNotice` O
 vendor/bin/phpunit --testsuite Unit --filter ProjectProfileDetectorTest
 vendor/bin/phpstan analyse
 vendor/bin/psalm
-bin/phpdup analyze --config /dev/null --profile db-aware-<name> --validate-config && echo OK
+bin/phpdup analyze --config profiles/db-aware-<name>.json --validate-config && echo OK
 ```
 
-The last command runs ConfigLoader's validator against the new pack (loaded via `ProfileRegistry`). Exit code 0 means the methods/values shape passed `ConfigLoader::validate()` in `src/Cli/ConfigLoader.php`. Exit 2 means a bad value — fix the JSON.
+The last command feeds the pack file itself through `--validate-config`, which drives the ONE admission pipeline (`ConfigLoader::admit()` in `src/Cli/ConfigLoader.php`) that a real `--profile` load shares: the door strips the `_description` metadata key (the same law `ProfileRegistry::load()` applies), the `db_symbols` buckets and every op value are enforced by the validator's db-symbols leg, and the numeric/Config-construction invariants run too. Exit code 0 means the file passed that validator. Exit 2 means a bad key or value — fix the JSON.
 
 ## Examples
 
