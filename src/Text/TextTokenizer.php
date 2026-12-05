@@ -94,6 +94,17 @@ use Phpdup\Util\ControlText;
  * whole literal to 'S' and comments drop whole, so no other arm can emit a
  * raw control punct token either — pinned, with controls and split chars
  * planted inside each literal family, in tests/Unit/Text/TextFoldMintTest.
+ *
+ * Constant doctrine (roster-067, landed as roster-S60): the scanner's
+ * per-byte work is bounded by three guards, all provably semantics-free
+ * — the comment probes run only when $c leads a declared sequence (the
+ * per-profile first-character table), the identifier preg is entered
+ * only on its own opener class [A-Za-z_$], and string bodies are cut by
+ * strcspn straight to the next byte that can close, escape or break the
+ * line. Lex meaning still belongs to the comment/regex/fold doctrines
+ * above alone; every token stream they produce rides byte-for-byte,
+ * pinned across the shipped profile families (plus an empty-profile
+ * control) in tests/Unit/Text/TextTokenizerStreamsTest.
  */
 final class TextTokenizer
 {
@@ -109,6 +120,30 @@ final class TextTokenizer
         }
 
         $keywords = $profile->keywordSet();
+
+        // roster-S60 (fixes roster-067): the per-profile FIRST-CHARACTER
+        // table — every byte that can lead a declared comment sequence.
+        // A comment probe is an anchored substr at $i, so it cannot match
+        // unless $src[$i] leads one of the sequences; for any other byte
+        // BOTH probe loops are skipped outright. Semantics are identical
+        // (the guard sits BEFORE the probes, not inside them — the
+        // roster-057 '#' word-boundary rule, the unguarded '/'-family
+        // match and the roster-058 arms all see exactly what they saw
+        // before); what moves is the per-byte constant: punctuation-dense
+        // input used to pay 2+ heap substr calls per byte even under an
+        // empty profile (measured 39% tax).
+        $commentOpeners = [];
+        foreach ($profile->lineComments as $seq) {
+            if ($seq !== '') {
+                $commentOpeners[$seq[0]] = true;
+            }
+        }
+        foreach ($profile->blockComments as $pair) {
+            if ($pair[0] !== '') {
+                $commentOpeners[$pair[0][0]] = true;
+            }
+        }
+
         $tokens   = [];
         $i        = 0;
         $line     = 1;
@@ -128,43 +163,54 @@ final class TextTokenizer
             }
 
             // comments ---------------------------------------------------
-            $skipped = false;
-            foreach ($profile->lineComments as $seq) {
-                if (substr($src, $i, strlen($seq)) !== $seq) {
-                    continue;
-                }
-                // roster-057: '#' openers fire at a word boundary only —
-                // the preceding byte (when any) must be whitespace. This
-                // is the guard on the '#' arm ONLY: '/'-family sequences
-                // keep their unguarded match above (see the class
-                // docblock's comment doctrine for shell/yaml/css/twig).
-                if ($seq[0] === '#' && $i > 0 && !self::isWhitespaceByte($src[$i - 1])) {
-                    continue;
-                }
-                $nl = strpos($src, "\n", $i);
-                $i  = $nl === false ? $len : $nl; // the \n itself bumps the line next pass
-                $skipped = true;
-                break;
-            }
-            if ($skipped) {
-                continue;
-            }
-            foreach ($profile->blockComments as [$open, $close]) {
-                if (substr($src, $i, strlen($open)) === $open) {
-                    $closePos = strpos($src, $close, $i + strlen($open));
-                    $end      = $closePos === false ? $len : $closePos + strlen($close);
-                    $line    += substr_count($src, "\n", $i, $end - $i);
-                    $i        = $end;
-                    $skipped  = true;
+            // roster-S60 guard: byte cannot lead any declared sequence —
+            // no probe can fire, skip both comment loops (see above).
+            if (isset($commentOpeners[$c])) {
+                $skipped = false;
+                foreach ($profile->lineComments as $seq) {
+                    if (substr($src, $i, strlen($seq)) !== $seq) {
+                        continue;
+                    }
+                    // roster-057: '#' openers fire at a word boundary only —
+                    // the preceding byte (when any) must be whitespace. This
+                    // is the guard on the '#' arm ONLY: '/'-family sequences
+                    // keep their unguarded match above (see the class
+                    // docblock's comment doctrine for shell/yaml/css/twig).
+                    if ($seq[0] === '#' && $i > 0 && !self::isWhitespaceByte($src[$i - 1])) {
+                        continue;
+                    }
+                    $nl = strpos($src, "\n", $i);
+                    $i  = $nl === false ? $len : $nl; // the \n itself bumps the line next pass
+                    $skipped = true;
                     break;
                 }
-            }
-            if ($skipped) {
-                continue;
+                if ($skipped) {
+                    continue;
+                }
+                foreach ($profile->blockComments as [$open, $close]) {
+                    if (substr($src, $i, strlen($open)) === $open) {
+                        $closePos = strpos($src, $close, $i + strlen($open));
+                        $end      = $closePos === false ? $len : $closePos + strlen($close);
+                        $line    += substr_count($src, "\n", $i, $end - $i);
+                        $i        = $end;
+                        $skipped  = true;
+                        break;
+                    }
+                }
+                if ($skipped) {
+                    continue;
+                }
             }
 
             // identifier / keyword ----------------------------------------
-            if (preg_match('/[A-Za-z_$][A-Za-z0-9_$]*/A', $src, $m, 0, $i) === 1) {
+            // roster-S60 first-byte pre-check: the anchored class opens
+            // with EXACTLY [A-Za-z_$], so for any other byte the preg
+            // cannot match at $i — skipping the call is provably
+            // equivalent, and the per-byte preg entry on digit/punct-
+            // dense streams (the finding's backtrack tax) is gone.
+            if ((($c >= 'a' && $c <= 'z') || ($c >= 'A' && $c <= 'Z') || $c === '_' || $c === '$')
+                && preg_match('/[A-Za-z_$][A-Za-z0-9_$]*/A', $src, $m, 0, $i) === 1
+            ) {
                 $text  = $m[0];
                 $start = $i;
                 $i    += strlen($text);
@@ -204,27 +250,45 @@ final class TextTokenizer
                 $start     = $i;
                 $startLine = $line;
                 $i++;
+                // roster-S60 (fixes roster-067): the body is cut with
+                // strcspn — a run of bytes that can neither close the
+                // literal, escape, nor break the line is consumed in one
+                // C call (the finding's 49× class); the single offending
+                // char it stops on is handled exactly as the old per-byte
+                // loop handled it: an escape consumes its pair (bumping
+                // the line on an escaped \n), the quote closes, and a bare
+                // \n ends a ' or " at its line while a backtick carries on.
+                // A lone trailing backslash consumes its byte and stays
+                // unterminated, as before. No newline is ever inside a
+                // skipped run — \n is itself a stop char, so the line
+                // count cannot drift.
+                $stops = $c . '\\' . "\n";
                 while ($i < $len) {
-                    $d = $src[$i];
-                    if ($d === '\\' && $i + 1 < $len) {
+                    $i += strcspn($src, $stops, $i);
+                    if ($i >= $len) {
+                        break;
+                    }
+                    if ($src[$i] === '\\') {
+                        if ($i + 1 >= $len) {
+                            $i++; // lone trailing backslash: consumed, unterminated
+                            break;
+                        }
                         if ($src[$i + 1] === "\n") {
                             $line++;
                         }
                         $i += 2;
                         continue;
                     }
-                    if ($d === $c) {
+                    if ($src[$i] === $c) {
                         $i++;
                         break;
                     }
-                    if ($d === "\n") {
-                        if ($c !== '`') {
-                            break; // unterminated ' " ends at its line; the \n is the next scanner's
-                        }
-                        $line++;
-                        $i++;
-                        continue;
+                    // here: the \n stop — unterminated ' " ends at its
+                    // line; the \n itself is the next scanner's
+                    if ($c !== '`') {
+                        break;
                     }
+                    $line++;
                     $i++;
                 }
                 $tokens[] = new TextToken(TextToken::KIND_STRING, substr($src, $start, $i - $start), $startLine, $start, $i, 'S');

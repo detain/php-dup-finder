@@ -17,6 +17,11 @@ namespace Phpdup\Text;
  * 2-4 bytes (never split across the fold's space-join), and bytes the mint
  * gate erases carry the shared replacement marker in blanked while {@see
  * $text} stays the verbatim byte.
+ * Since roster-S60 the object is the MINT-TIME contract only: the
+ * file-level stream projects {@see $blanked}/{@see $line} at the
+ * {@see TextFileTokens} door and retains no per-byte objects (finding
+ * roster-067: single-char punct, the minified/JSON majority, needs no
+ * 6-field resident; fold and pair outputs are byte-identical).
  * Offsets are 0-based byte offsets into the file; {@see $line} is the
  * 1-based line the token starts on, which is what mints report ranges.
  */
