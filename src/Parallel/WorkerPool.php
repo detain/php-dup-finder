@@ -20,6 +20,14 @@ use Phpdup\Util\Framing;
  * If `pcntl_fork` is unavailable (Windows, restricted PHP build) or
  * `workers` ≤ 1, the pool runs the work serially in the parent.
  *
+ * The schedule is STATIC: {@see chunkInto()} hands every child its fixed
+ * item list up front, cost-weighted by filesize with greedy LPT (shell-S28
+ * / php-dup-finder-shell-029). The finding's dynamic alternative — feed
+ * the next chunk to whichever child goes idle first — is DEFERRED: it
+ * needs a parent→child task-pump (new wire frames in both directions)
+ * while the fixed-chunk protocol exists precisely so children never ask
+ * for more work. LPT bounds the makespan without touching the dialect.
+ *
  * Children inherit the parent's loaded autoloader, so the closure can
  * use any class without re-bootstrapping. Closures must be
  * Serializable-compatible: no references to non-serializable objects
@@ -111,6 +119,18 @@ final class WorkerPool
      * it is an intentional, documented floor after every portable probe.
      */
     public const CPU_FALLBACK_COUNT = 4;
+
+    /**
+     * shell-S28 (php-dup-finder-shell-029): the weight floor {@see
+     * chunkInto()} costs every UNMEASURABLE item at — a non-path item, a
+     * vanished path, an unreadable path, or a zero-byte file. One unit is
+     * the honest statement 'this is about as cheap as work gets here',
+     * which is exactly what the empty/near-empty files are; it also keeps
+     * the all-floor case (the integer/pair/cluster lanes) degenerating to
+     * equal-count round-robin, i.e. the pre-step protocol for lanes that
+     * never had a filesize to read.
+     */
+    public const UNMEASURABLE_ITEM_WEIGHT = 1;
 
     /**
      * shell-S10 fix (review L-2): how long the exit-status verification pass
@@ -1425,13 +1445,103 @@ final class WorkerPool
     }
 
     /**
+     * shell-S28 (php-dup-finder-shell-029): cost-weighted chunking replaces
+     * the old `array_chunk` count split.
+     *
+     * Equal counts of UNEQUAL files made one child the straggler the whole
+     * select-loop waits out: on a corpus where one path is 100× the bytes
+     * of its neighbours, a contiguous slice that lands on the fat files
+     * runs long after its siblings have sent their sentinels. LPT (longest
+     * processing time first) greedy walks the items in descending weight
+     * and hands each to the lightest-loaded bin — the classic static
+     * schedule, within a 4/3 factor of optimal, and every item still goes
+     * to exactly one child.
+     *
+     * Determinism: the descending sort breaks weight ties on original
+     * position (a total order, so sort stability cannot leak into the
+     * schedule), the lightest-bin scan takes the LOWEST index on a
+     * load tie, and each bin is re-emitted in original order. Same items +
+     * same worker count ⇒ byte-identical assignment, pinned in tests.
+     *
+     * Weights are honest costs, never guesses: a readable path weighs its
+     * filesize (zero-byte floors to UNMEASURABLE_ITEM_WEIGHT like every
+     * other floor), and anything the parent cannot stat — integers, pair
+     * arrays, Cluster objects, vanished or unreadable paths — floors to the
+     * same constant. All-equal weights degenerate to round-robin: the
+     * equal-COUNT protocol the non-path lanes always had, bin for bin.
+     *
+     * The wire protocol is untouched: children still receive a fixed item
+     * list (through the forked memory — there was never a parent→child
+     * frame and none is added), no per-item cost frames travel anywhere,
+     * and Framing's caps stay in single truth. Only which items SHARE a
+     * chunk moves; the multiset union of all chunks is the input.
+     *
      * @template T
      * @param list<T> $items
-     * @return list<list<T>>
+     * @param int $n worker count (≥ 2 by the time runStreaming gets here)
+     * @return list<list<T>> non-empty chunks; empty bins are dropped rather
+     *         than forked (the count-split never produced an empty chunk,
+     *         and a child with no items is a child with nothing to sentine)
      */
     private static function chunkInto(array $items, int $n): array
     {
-        $size = (int)max(1, ceil(count($items) / $n));
-        return array_chunk($items, $size);
+        $weights = [];
+        foreach ($items as $index => $item) {
+            $weights[$index] = self::chunkWeight($item);
+        }
+
+        // Descending weight; an equal-weight pair keeps input order. The
+        // index tie-break makes this a TOTAL order, so usort's (stable)
+        // behaviour and any future re-sort cannot shift the schedule.
+        $order = array_keys($weights);
+        usort($order, static fn (int $a, int $b): int => $weights[$b] <=> $weights[$a] ?: $a <=> $b);
+
+        $loads = array_fill(0, $n, 0);
+        $bins  = array_fill(0, $n, []);
+        foreach ($order as $index) {
+            $lightest = 0;
+            for ($bin = 1; $bin < $n; $bin++) {
+                if ($loads[$bin] < $loads[$lightest]) {
+                    $lightest = $bin;
+                }
+            }
+            $bins[$lightest][] = $index;
+            $loads[$lightest] += $weights[$index];
+        }
+
+        $chunks = [];
+        foreach ($bins as $bin) {
+            if ($bin === []) {
+                continue; // only possible when $n outruns the items
+            }
+            sort($bin); // original order inside the chunk
+            $chunk = [];
+            foreach ($bin as $index) {
+                $chunk[] = $items[$index];
+            }
+            $chunks[] = $chunk;
+        }
+        return $chunks;
+    }
+
+    /**
+     * shell-S28: the per-item cost a chunk is weighted by — filesize() for
+     * a path the parent can stat, the documented floor for everything else.
+     * The floor is a HONEST cost statement, not a guess: an unreadable or
+     * vanished path will fail (or skip) near-instantly in the child, and a
+     * zero-byte file parses empty, so weighing any of them as one unit
+     * keeps the fat files off the straggler's pile without pretending to
+     * know a size the filesystem will not give.
+     */
+    private static function chunkWeight(mixed $item): int
+    {
+        if (!is_string($item)) {
+            return self::UNMEASURABLE_ITEM_WEIGHT;
+        }
+        $size = @filesize($item);
+        if ($size === false) {
+            return self::UNMEASURABLE_ITEM_WEIGHT;
+        }
+        return max(self::UNMEASURABLE_ITEM_WEIGHT, $size);
     }
 }

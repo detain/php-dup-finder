@@ -461,7 +461,8 @@ final class WorkerPoolTest extends TestCase
         $this->withCpuEnv('2', function (): void {
             // PHPDUP_WORKERS=2 ⇒ ceiling 8. 24 items with a 100000 request:
             // unclamped that is 24 size-1 children ALL AT ONCE (shell-038);
-            // clamped: exactly 8 children, chunks of ceil(24/8) = 3.
+            // clamped: exactly 8 children. Int items weigh the shell-S28
+            // floor, so LPT degenerates to equal counts: 24/8 = 3 each.
             $pool = new WorkerPool(workers: 100000);
             $rows = iterator_to_array(
                 $pool->runStreaming(range(1, 24), static fn(array $batch): array => [getmypid() . ':' . count($batch)]),
@@ -2025,7 +2026,8 @@ final class WorkerPoolTest extends TestCase
     public function testSiblingWorkersHoldDisjointReadableSocketSets(): void
     {
         // Acceptance leg 2: the multi-worker disjointness pin. Three real
-        // children (16 items, chunks 6/6/4) present pairwise DISJOINT
+        // children (16 int items — the shell-S28 floor weighs them equal,
+        // so LPT hands out 6/5/5) present pairwise DISJOINT
         // filtered readable sets — pre-fix, the third child carried copies
         // of both earlier parent ends and its set intersected every other
         // child's, so both the singleton and the unique-union arms bite.
