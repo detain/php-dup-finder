@@ -309,10 +309,13 @@ final class NormalizerTest extends TestCase
         $this->assertNotEmpty($this->canonicalHash($b));
 
         // match and switch are both normalised to __MATCH__ FuncCall form.
-        // They cannot produce structurally identical canonical hashes because
-        // Match_ arms are expression-bodied (passed directly) while Switch_ cases
-        // are statement-bodied (Closure-wrapped). The normalised forms are
-        // both used for clustering via the shared __MATCH__ FuncCall token shape.
+        // Before engine-S07 they could NEVER share a hash here because Match_
+        // arms were expression-bodied (passed directly) while Switch_ cases
+        // were unconditionally Closure-wrapped; S07 folds lone-expression
+        // bodies (see testEngineS07* below). This pair still stays distinct —
+        // for shape reasons that survive the fold: `case 1:` is a bare
+        // fall-through marker (empty body, never emptied to an arm) and the
+        // multi-cond arm OR-chains. Both legs must at least normalise.
         $match = '<?php function f($x) { return match($x) { 1, 2 => 1, default => 2 }; }';
         $switch = '<?php function g($x) { switch ($x) { case 1: case 2: return 1; default: return 2; } }';
         $this->assertNotEmpty($this->canonicalHash($match), 'match must normalise without crashing');
@@ -351,6 +354,142 @@ final class NormalizerTest extends TestCase
             $this->canonicalHash($match, 'aggressive'),
             $this->canonicalHash($switch, 'aggressive'),
             'aggressive mode keeps the __MATCH__ fold',
+        );
+    }
+
+    // ---------------------------------------------------------------
+    // engine-S07 (engine-008): switch↔match fold — strip the trailing
+    // bare break/continue terminator and unwrap single-expression case
+    // bodies before the Closure wrap, so the docblock's own example
+    // finally shares a structuralHash.
+    // ---------------------------------------------------------------
+
+    public function testEngineS07BreakTerminatedCaseFoldsToMatchArmDocblockExample(): void
+    {
+        // The docblock's own example: `case 1: foo(); break;` vs
+        // `1 => foo()`. Pre-S07 the switch arm serialised as
+        // Closure([Stmt_Expression(foo()), Stmt_Break_]) against the match's
+        // bare FuncCall — the de95256c0ed8/6195cc50a859 class of divergence
+        // the finding names. The Switch_ fold rewrites to Return_(__MATCH__),
+        // so the match twin sits in return position (the t4b control's shape).
+        $switch = '<?php function t($x) { switch ($x) { case 1: foo(); break; default: baz(); break; } }';
+        $match  = '<?php function t($x) { return match($x) { 1 => foo(), default => baz() }; }';
+
+        $this->assertSame(
+            $this->canonicalHash($switch, 'default'),
+            $this->canonicalHash($match, 'default'),
+            'default mode must fold `expr; break;` case bodies onto bare match arms',
+        );
+        $this->assertSame(
+            $this->canonicalHash($switch, 'aggressive'),
+            $this->canonicalHash($match, 'aggressive'),
+            'aggressive mode keeps the cross-parity fold',
+        );
+        $this->assertNotSame(
+            $this->canonicalHash($switch, 'strict'),
+            $this->canonicalHash($match, 'strict'),
+            'strict mode must never fold across parity (engine-036 posture unchanged)',
+        );
+    }
+
+    public function testEngineS07ContinueTerminatorFoldsLikeBreak(): void
+    {
+        // A top-level `continue;` in a case body targets the switch (PHP
+        // counts the switch as the first nesting level; continue-targeting-
+        // switch is the documented break-equivalent), so it is the same
+        // surface noise and the same fold.
+        $switch  = '<?php function t($x) { switch ($x) { case 1: foo(); continue; default: baz(); continue; } }';
+        $match   = '<?php function t($x) { return match($x) { 1 => foo(), default => baz() }; }';
+        $byBreak = '<?php function t($x) { switch ($x) { case 1: foo(); break; default: baz(); break; } }';
+
+        $this->assertSame(
+            $this->canonicalHash($match, 'default'),
+            $this->canonicalHash($switch, 'default'),
+            'continue-terminated bodies fold onto match arms like break-terminated ones',
+        );
+        $this->assertSame(
+            $this->canonicalHash($byBreak, 'default'),
+            $this->canonicalHash($switch, 'default'),
+            'break and switch-target continue are the same terminator under the fold',
+        );
+    }
+
+    public function testEngineS07T4ProofShapeAssignArmFolds(): void
+    {
+        // The `$r = 'one'; break;` proof shape from the finding's t4
+        // fixture, expressed at arm level: a case body that assigns and
+        // breaks contributes its bare Expr_Assign — equal to a match whose
+        // arm carries the same assignment. (The literal t4 B.php instead
+        // routes the value through the match RESULT — `$r = match(...) {
+        // 1 => 'one' }` — which is a different value-flow program and stays
+        // separate by design; see reviews/exec/engine-S07.impl.md.)
+        $switch = '<?php function t($v) { $r = "init"; switch ($v) { case 1: $r = "one"; break; default: $r = "other"; break; } return $r; }';
+        $match  = '<?php function t($v) { $r = "init"; return match($v) { 1 => ($r = "one"), default => ($r = "other") }; return $r; }';
+
+        $this->assertSame(
+            $this->canonicalHash($switch, 'default'),
+            $this->canonicalHash($match, 'default'),
+            'the t4 assign-then-break arm shape folds onto the assignment-arm match',
+        );
+    }
+
+    public function testEngineS07ReturnBodyControlStillFolds(): void
+    {
+        // The t4b control (`case 1: return "one";`, no terminator) keeps
+        // folding: the lone Return_->expr unwrap is untouched by S07.
+        $switch = '<?php function t($v) { $r = "init"; switch ($v) { case 1: return "one"; default: return "other"; } }';
+        $match  = '<?php function t($v) { $r = "init"; return match($v) { 1 => "one", default => "other" }; }';
+
+        $this->assertSame(
+            $this->canonicalHash($switch, 'default'),
+            $this->canonicalHash($match, 'default'),
+            'the pre-existing return-body control keeps folding after S07',
+        );
+    }
+
+    public function testEngineS07MultiStatementBodyStaysSeparate(): void
+    {
+        // The non-fold pin: a genuinely multi-statement body (not the
+        // single-expression-plus-terminator shape) keeps the Closure wrapper
+        // after the trailing-break strip and stays SEPARATE from a match
+        // arm pair.
+        $multi = '<?php function t($x) { switch ($x) { case 1: foo(); bar(); break; default: baz(); break; } }';
+        $match = '<?php function t($x) { return match($x) { 1 => foo(), default => baz() }; }';
+
+        $this->assertNotSame(
+            $this->canonicalHash($multi, 'default'),
+            $this->canonicalHash($match, 'default'),
+            'multi-statement case bodies must not fold onto single match arms',
+        );
+    }
+
+    public function testEngineS07LevelCarryingTerminatorIsStructural(): void
+    {
+        // `break 2;` escapes an OUTER loop (switch counts as level one), so
+        // it is not the exclusive-case terminator: it survives the strip and
+        // keeps the body distinct from the bare-`break;` fold.
+        $bare  = '<?php function t($x) { for (;;) { switch ($x) { case 1: foo(); break; } } }';
+        $level = '<?php function t($x) { for (;;) { switch ($x) { case 1: foo(); break 2; } } }';
+
+        $this->assertNotSame(
+            $this->canonicalHash($bare, 'default'),
+            $this->canonicalHash($level, 'default'),
+            'a level-carrying break must not be folded away as case-terminator noise',
+        );
+    }
+
+    public function testEngineS07PureTerminatorBodyIsNotEmptied(): void
+    {
+        // `case 1: break;` (no-op arm) and the bare fall-through marker
+        // `case 1:` are different programs; the strip refuses to empty a
+        // body made only of terminators, so they stay distinct.
+        $breakOnly = '<?php function t($x) { switch ($x) { case 1: break; case 2: foo(); } }';
+        $fallThru  = '<?php function t($x) { switch ($x) { case 1: case 2: foo(); } }';
+
+        $this->assertNotSame(
+            $this->canonicalHash($breakOnly, 'default'),
+            $this->canonicalHash($fallThru, 'default'),
+            'a terminator-only case body must not be emptied into a fall-through marker',
         );
     }
 

@@ -54,7 +54,10 @@ use Phpdup\Util\CanonicalNodePool;
  *                 __MATCH__ sentinel, and a __FN declaration wipe that
  *                 ran ahead of the strict bail-out.)
  *   default     — #1 + #2, plus the match/switch fold (a cross-parity
- *                 near-dup heuristic, never active under strict)
+ *                 near-dup heuristic, never active under strict; since
+ *                 engine-S07 the switch side first drops its trailing
+ *                 bare break/continue terminator and unwraps lone-
+ *                 expression case bodies before arm wrapping)
  *   aggressive  — #1 + #2 + #3   (default for the tool)
  *
  * The original AST is not mutated; the canonical AST lives at
@@ -528,6 +531,16 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
      * cond1, body1, cond2, body2, ...)` FuncCall so they produce identical
      * serialized tokens and can cluster.
      *
+     * engine-S07 (engine-008): the example above only folds if the switch's
+     * surface noise is normalised first — a bare trailing `break;`/
+     * `continue;` (the exclusive-case terminator; a top-level continue in a
+     * switch targets the switch itself) is stripped from the case body, and
+     * a lone-expression body (single `return <expr>;` or single expression
+     * statement) is unwrapped to that expression, so `case 1: foo(); break;`
+     * contributes the same bare `foo()` arg that `1 => foo()` already does.
+     * Anything genuinely multi-statement keeps the Closure wrapper and stays
+     * distinct from a single match arm.
+     *
      * Known limitation, accepted under its mode gate (engine-036): a
      * fall-through switch case (`case 1: foo(); case 2: bar(); break;`)
      * folds as if its cases were exclusive arms, so the normalised form
@@ -583,24 +596,46 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
                 $args[] = new Node\Arg($case->cond);
             }
 
-            // For case body: a lone `return <expr>;` contributes the value
-            // directly; everything else is wrapped as a statement list. The
-            // `->expr !== null` arm matters twice over: a bare `return;`
+            // For case body: a trailing bare `break;`/`continue;` is the
+            // exclusive-case terminator, not part of the arm's value, so it
+            // is stripped first (engine-S07/engine-008); a level-carrying
+            // `break 2;` escapes an OUTER structure and is kept. After the
+            // strip, a lone `return <expr>;` or a lone expression statement
+            // contributes its expression directly — the same bare Expr a
+            // match arm passes through — so `case 1: foo(); break;` and
+            // `1 => foo()` share tokens. A body of pure terminators is left
+            // intact: `case 1: break;` has no match-side twin, and emptying
+            // it would alias it with the bare fall-through marker `case 1:`.
+            // The `->expr !== null` arm matters twice over: a bare `return;`
             // carries a null expr (which Arg::__construct rejects — the BUG-A
             // TypeError behind every worker-poison crash on switch-shaped
             // code), and letting it fall into the statement-list branch
             // encodes it EXPLICITLY as Closure{stmts:[Return_(null)]} instead
             // of silently aliasing it to the value-return form it never was.
-            // $case->stmts here belongs to Normalizer::normalize()'s deep
-            // clone, so wrapping it never mutates the cached original AST.
-            if (
-                count($case->stmts) === 1
-                && $case->stmts[0] instanceof Node\Stmt\Return_
-                && $case->stmts[0]->expr !== null
+            // The $stmts array here belongs to Normalizer::normalize()'s deep
+            // clone, so stripping and wrapping never mutate the cached
+            // original AST.
+            $stmts = $case->stmts;
+            while (
+                count($stmts) > 1
+                && self::isBareSwitchTerminator($stmts[count($stmts) - 1])
             ) {
-                $body = $case->stmts[0]->expr;
+                array_pop($stmts);
+            }
+
+            if (
+                count($stmts) === 1
+                && $stmts[0] instanceof Node\Stmt\Return_
+                && $stmts[0]->expr !== null
+            ) {
+                $body = $stmts[0]->expr;
+            } elseif (
+                count($stmts) === 1
+                && $stmts[0] instanceof Node\Stmt\Expression
+            ) {
+                $body = $stmts[0]->expr;
             } else {
-                $body = new Node\Expr\Closure(['stmts' => $case->stmts]);
+                $body = new Node\Expr\Closure(['stmts' => $stmts]);
             }
 
             $args[] = new Node\Arg($body);
@@ -610,6 +645,21 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
             new Node\Name('__MATCH__'),
             $args,
         );
+    }
+
+    /**
+     * A bare `break;` / `continue;` sitting at the top level of a switch
+     * case body terminates the switch itself (PHP counts the switch as the
+     * first nesting level for both forms, and continue-targeting-switch is
+     * the documented break-equivalent) — surface noise the match arm has no
+     * twin of, so the fold strips it. `break 2;` / `continue 3;` carry a
+     * level (non-null ->num) and escape an outer loop, so they are structural
+     * and never stripped.
+     */
+    private static function isBareSwitchTerminator(Node $stmt): bool
+    {
+        return ($stmt instanceof Node\Stmt\Break_ || $stmt instanceof Node\Stmt\Continue_)
+            && $stmt->num === null;
     }
 
     /**
