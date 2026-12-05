@@ -27,6 +27,8 @@ use SugarCraft\Core\View;
 use SugarCraft\Cli\Theme;
 use SugarCraft\Flexbox\Flex\FlexBox;
 use SugarCraft\Flexbox\Flex\FlexItem;
+use SugarCraft\Widgets\Paginator\Paginator;
+use SugarCraft\Widgets\Paginator\Type as PagerType;
 
 /**
  * SugarCraft TUI model for phpdup.
@@ -121,6 +123,27 @@ final class PhpdupModel implements Model, ProgressListener
 
     /** Reload counter shown in the dashboard when watch-mode triggers RestartPipelineMsg. */
     public int $reloadCount = 0;
+
+    /**
+     * once-S04 (php-dup-finder-once-010): posture of the detail pane. The
+     * collapsed posture folds a long signature behind a "… +N rows · Enter
+     * expand" row; the expanded posture pages the body through the upstream
+     * {@see Paginator}'s slice arithmetic. Held on the model (this step's
+     * lock is PhpdupModel.php) — the model is the live object across paints.
+     */
+    private bool $detailExpanded = false;
+
+    /** Zero-based page cursor into the expanded detail body (geometry re-clamps it each paint). */
+    private int $detailPage = 0;
+
+    /**
+     * [total signature body rows, rows per page] as painted on the last
+     * frame — the geometry the key handler pages against; a resize
+     * re-clamps the cursor through {@see Paginator::withPage()} on paint.
+     *
+     * @var array{0: int, 1: int}|null
+     */
+    private ?array $detailWindow = null;
 
     /**
      * Raw halt fact of the live pipeline (once-S07): the message of the
@@ -506,8 +529,16 @@ final class PhpdupModel implements Model, ProgressListener
             KeyType::Down  => $this->mutate(fn() => $this->viewState->cyclePaneFocus(1)),
             KeyType::Left  => $this->mutate(fn() => $this->cycleClusterDetail(-1)),
             KeyType::Right => $this->mutate(fn() => $this->cycleClusterDetail(1)),
-            KeyType::Enter => $this->mutate(fn() => $this->openDetail()),
-            KeyType::Escape => $this->mutate(fn() => $this->viewState->detailClusterId = null),
+            // once-S04 (php-dup-finder-once-010): Enter on an open detail
+            // toggles the expand posture the help row always advertised;
+            // Esc steps down from expanded before it dismisses; the page
+            // keys walk a folded signature through the upstream Paginator.
+            KeyType::Enter  => $this->mutate(fn() => $this->enterDetail()),
+            KeyType::Escape => $this->mutate(fn() => $this->dismissDetail()),
+            KeyType::PageUp   => $this->mutate(fn() => $this->stepDetailPage(-1)),
+            KeyType::PageDown => $this->mutate(fn() => $this->stepDetailPage(1)),
+            KeyType::Home     => $this->mutate(fn() => $this->jumpDetailPage(false)),
+            KeyType::End      => $this->mutate(fn() => $this->jumpDetailPage(true)),
             default => [$this, null],
         };
     }
@@ -527,6 +558,9 @@ final class PhpdupModel implements Model, ProgressListener
         $count = count($ids);
         $next  = (($idx + $delta) % $count + $count) % $count;
         $this->viewState->detailClusterId = $ids[$next];
+        // once-S04: walking to another cluster starts that cluster's fold
+        // at its first page — a stale cursor would hide the new head rows.
+        $this->detailPage = 0;
     }
 
     private function openDetail(): void
@@ -535,6 +569,65 @@ final class PhpdupModel implements Model, ProgressListener
         if ($sorted !== []) {
             $this->viewState->detailClusterId = $sorted[0]->id;
         }
+    }
+
+    /**
+     * once-S04 (php-dup-finder-once-010): Enter opens the frontmost cluster
+     * from no detail; on an already-open detail it toggles the expand
+     * posture — the affordance the help row advertises as "Enter expand"
+     * was dead until the pane grew a bounded fold to expand out of.
+     */
+    private function enterDetail(): void
+    {
+        $this->detailPage = 0;
+        if ($this->viewState->detailClusterId === null) {
+            $this->detailExpanded = false;
+            $this->openDetail();
+            return;
+        }
+        $this->detailExpanded = !$this->detailExpanded;
+    }
+
+    /**
+     * once-S04: Esc steps down before it dismisses — from the expanded
+     * posture it collapses the fold, from collapsed it closes the pane
+     * (the pre-existing one-tap dismissal for the default posture).
+     */
+    private function dismissDetail(): void
+    {
+        if ($this->detailExpanded) {
+            $this->detailExpanded = false;
+            $this->detailPage     = 0;
+            return;
+        }
+        $this->viewState->detailClusterId = null;
+    }
+
+    /**
+     * once-S04: walk the folded signature body one page at a time. The
+     * page-end arithmetic is the upstream {@see Paginator}'s (gate-11's
+     * adoption arm, once-142's homesteading ruling) — the model only holds
+     * the cursor; geometry lives in {@see self::$detailWindow} from paint.
+     */
+    private function stepDetailPage(int $delta): void
+    {
+        if (!$this->detailExpanded || $this->detailWindow === null) {
+            return;
+        }
+        [$total, $perPage] = $this->detailWindow;
+        $pager = Paginator::new()->withPerPage($perPage)->withTotalItems($total)->withPage($this->detailPage);
+        $this->detailPage = ($delta > 0 ? $pager->nextPage() : $pager->prevPage())->page;
+    }
+
+    /** once-S04: Home/End jump to the first/last detail page (same upstream arithmetic). */
+    private function jumpDetailPage(bool $last): void
+    {
+        if (!$this->detailExpanded || $this->detailWindow === null) {
+            return;
+        }
+        [$total, $perPage] = $this->detailWindow;
+        $pager = Paginator::new()->withPerPage($perPage)->withTotalItems($total)->withPage($this->detailPage);
+        $this->detailPage = ($last ? $pager->lastPage() : $pager->firstPage())->page;
     }
 
     /**
@@ -614,10 +707,6 @@ final class PhpdupModel implements Model, ProgressListener
 
         $statusLine = $this->viewState->analysisComplete ? '' : $this->renderStatusLine($cols);
 
-        $detail = $this->viewState->detailClusterId !== null
-            ? $this->renderDetail($cols)
-            : $this->tipLine($cols);
-
         $help = $this->viewState->helpExpanded ? $this->helpLine($cols) : '';
 
         // once-S96 (php-dup-finder-once-120 U-08): a completed run must SAY
@@ -641,15 +730,32 @@ final class PhpdupModel implements Model, ProgressListener
         // screen. Computing it BEFORE the clamp arms means the drain happens
         // even on frames where the rows are later dropped: eviction is a
         // queue duty, not a decoration.
-        $toasts    = $this->renderToasts($cols);
+        $toasts = $this->renderToasts($cols);
 
-        $compose   = fn(string $status, string $spark, string $helpRow, string $toastRows): string =>
+        $spark = $this->renderTimingsSparkline($cols);
+
+        $compose = fn(string $detail, string $status, string $sparkRow, string $helpRow, string $toastRows): string =>
             $banner . "\n\n"
             . $errPanel
             . $paneBlock . "\n"
-            . $verdict . $status . $spark . $detail . $toastRows . $helpRow;
+            . $verdict . $status . $sparkRow . $detail . $toastRows . $helpRow;
 
-        $body = $compose($statusLine, $this->renderTimingsSparkline($cols), $help, $toasts);
+        // once-S04 (php-dup-finder-once-010): the detail region is BUDGETED
+        // before it is rendered, never counted as one row while its body
+        // emitted as many rows as the signature wanted (33-row 8-param repro
+        // at rows=24 tore the chrome — the clamp below could not help, the
+        // detail fragment is not droppable content). The frame census is the
+        // exact line count of every other region as painted; what the screen
+        // leaves, floored at one honest head row, is the detail budget, and
+        // renderDetail fits inside it by fold or by page.
+        $frame        = $compose('', $statusLine, $spark, $help, $toasts);
+        $detailBudget = max(1, $rows - $this->countRows($frame));
+
+        $detail = $this->viewState->detailClusterId !== null
+            ? $this->renderDetail($cols, $detailBudget)
+            : $this->tipLine($cols);
+
+        $body = $compose($detail, $statusLine, $spark, $help, $toasts);
 
         // Vertical clamp that CLAMPS (once-070): too many rows scrolls the
         // terminal and tears the layout below just as badly as too-wide rows
@@ -661,20 +767,23 @@ final class PhpdupModel implements Model, ProgressListener
         // detail head + continuation, plus one per error-panel row) and are
         // never dropped; below that floor the terminal scrolls by physical
         // necessity, disclosed in the census as max($rows, 5 + err rows).
+        // The detail's share of the frame is now bounded at its own door
+        // (once-S04 above), so the cascade can no longer be outrun by an
+        // unbounded signature body growing past every arm it has.
         $errRows = $this->countRows($errPanel);
         $census  = static fn(string $b): int => $b === '' ? 0 : count(explode("\n", rtrim($b, "\n")));
         $floor   = 5 + $errRows + ($verdict !== '' ? 1 : 0); // verdict row is never droppable (once-S96)
         if ($census($body) > max($rows, $floor)) {
-            $body = $compose($statusLine, $this->renderTimingsSparkline($cols), '', $toasts);
+            $body = $compose($detail, $statusLine, $spark, '', $toasts);
         }
         if ($census($body) > max($rows, $floor)) {
-            $body = $compose($statusLine, $this->renderTimingsSparkline($cols), '', '');
+            $body = $compose($detail, $statusLine, $spark, '', '');
         }
         if ($census($body) > max($rows, $floor)) {
-            $body = $compose($statusLine, '', '', '');
+            $body = $compose($detail, $statusLine, '', '', '');
         }
         if ($census($body) > max($rows, $floor)) {
-            $body = $compose('', '', '', '');
+            $body = $compose($detail, '', '', '', '');
         }
         return $body;
     }
@@ -768,7 +877,7 @@ final class PhpdupModel implements Model, ProgressListener
     private function helpLine(int $cols): string
     {
         return "\n" . $this->theme->muted->render(ViewState::clipToCells('  ' .
-            'Keys: ↑/↓ cycle focused pane · ←/→ navigate detail · Enter expand · Esc dismiss · t cycle sort (impact/members/block-size/lines/similarity/confidence/name) · T flip asc/desc · h toggle help · Ctrl+C / q quit',
+            'Keys: ↑/↓ cycle focused pane · ←/→ navigate detail · Enter expand · PgUp/PgDn page detail · Esc dismiss · t cycle sort (impact/members/block-size/lines/similarity/confidence/name) · T flip asc/desc · h toggle help · Ctrl+C / q quit',
             $cols,
         ));
     }
@@ -996,37 +1105,124 @@ final class PhpdupModel implements Model, ProgressListener
         return sprintf("%d refactored\n%.2fs", $refactored, $duration);
     }
 
-    private function renderDetail(int $cols): string
+    /**
+     * Detail region: the cluster head row plus the signature body, painted
+     * inside a hard budget of at most {@see self::$detailBudget}-many screen
+     * rows (once-S04, php-dup-finder-once-010 — the pane used to count as
+     * one frame row while an 8-parameter signature emitted 33 and tore the
+     * chrome below it). Overflow is never silently truncated: the collapsed
+     * posture shows the budget's head rows plus a "… +N rows · Enter expand"
+     * fold row; the expanded posture pages the body through the upstream
+     * {@see Paginator}'s slice arithmetic (gate-11's adoption arm, once-142's
+     * homesteading ruling — src/Cli/Pager itself is the $PAGER subprocess
+     * spawner and cannot window rows; once-S166 UP-04 settled its fate as
+     * retain-in-tree, so this pane builds on the widgets Paginator instead).
+     */
+    private function renderDetail(int $cols, int $maxRows): string
     {
         $id = $this->viewState->detailClusterId;
         foreach ($this->state->clusters as $c) {
-            if ($c->id === $id) {
-                // The signature is composed from SCANNED source (member
-                // names, parameter lists): it crosses the display door and
-                // is clipped in cells like every other region — escape
-                // first, then measure (php-dup-finder-once-070,
-                // once-024's boundary contract).
-                $sig      = $c->signature ?? '<no signature>';
-                $head     = ViewState::clipToCells(ViewState::displaySafe(sprintf(
-                    '  Cluster %s — %d members, similarity %.2f, impact %d',
-                    $c->id,
-                    count($c->members),
-                    $c->similarity,
-                    $c->impact,
-                )), $cols);
-                $sigCells = max(1, $cols - 2);
-                $sigLines = [];
-                foreach (explode("\n", $sig) as $sigLine) {
-                    // Outer clip covers the indent at sub-3-col viewports,
-                    // where a fixed 2-space pad is itself an overflow row.
-                    $sigLines[] = ViewState::clipToCells(
-                        "  " . ViewState::displayLabel($sigLine, $sigCells),
-                        $cols,
-                    );
-                }
-                return $head . "\n" . implode("\n", $sigLines);
+            if ($c->id !== $id) {
+                continue;
             }
+            // The signature is composed from SCANNED source (member
+            // names, parameter lists): it crosses the display door and
+            // is clipped in cells like every other region — escape
+            // first, then measure (php-dup-finder-once-070,
+            // once-024's boundary contract).
+            $sig  = $c->signature ?? '<no signature>';
+            $head = ViewState::displaySafe(sprintf(
+                '  Cluster %s — %d members, similarity %.2f, impact %d',
+                $c->id,
+                count($c->members),
+                $c->similarity,
+                $c->impact,
+            ));
+            $sigCells = max(1, $cols - 2);
+            $sigLines = [];
+            foreach (explode("\n", $sig) as $sigLine) {
+                // Outer clip covers the indent at sub-3-col viewports,
+                // where a fixed 2-space pad is itself an overflow row.
+                $sigLines[] = ViewState::clipToCells(
+                    "  " . ViewState::displayLabel($sigLine, $sigCells),
+                    $cols,
+                );
+            }
+            return $this->composeDetail($head, $sigLines, $cols, $maxRows);
         }
+        $this->detailWindow = null;
         return ViewState::clipToCells('  (cluster not found)', $cols);
+    }
+
+    /**
+     * Assemble the bounded detail region (once-S04): head, window, one
+     * honest indicator row — never more than $maxRows screen rows in any
+     * posture, at any viewport size. The indicator is dropped ONLY when the
+     * full body already fits, so a hidden row is always disclosed.
+     *
+     * @param list<string> $sigLines body rows, already display-sanitized and cell-clipped
+     */
+    private function composeDetail(string $head, array $sigLines, int $cols, int $maxRows): string
+    {
+        $headClip = ViewState::clipToCells($head, $cols);
+        $total    = count($sigLines);
+
+        if ($total <= max(0, $maxRows - 1)) {
+            // The whole body fits — no fold, no page, no cursor to carry.
+            $this->detailWindow = null;
+            $this->detailPage   = 0;
+            return $total === 0 ? $headClip : $headClip . "\n" . implode("\n", $sigLines);
+        }
+
+        // Overflowing. Count of body rows this frame may show: the budget
+        // minus the head, minus the indicator row the law requires.
+        $bodyRows = $maxRows - 2;
+
+        if ($maxRows <= 1) {
+            // Only the head row fits: the disclosure rides inline on it —
+            // one screen row, still never a silent truncation.
+            $this->detailWindow = null;
+            $this->detailPage   = 0;
+            return ViewState::clipToCells($head . ' · +' . $total . ' rows hidden', $cols);
+        }
+
+        if (!$this->detailExpanded || $bodyRows <= 0) {
+            // Collapsed posture (and any geometry too short to page — the
+            // cursor is not even consulted): first rows + a fold disclosure.
+            $shown   = $bodyRows > 0 ? array_slice($sigLines, 0, $bodyRows) : [];
+            $hidden  = $total - count($shown);
+            $fold    = '  … +' . $hidden . ' rows' . ($bodyRows > 0 ? ' · Enter expand' : ' hidden');
+            $this->detailWindow = null;
+            $this->detailPage   = 0;
+            $out = $headClip;
+            if ($shown !== []) {
+                $out .= "\n" . implode("\n", $shown);
+            }
+            return $out . "\n" . ViewState::clipToCells($fold, $cols);
+        }
+
+        // Expanded posture: a page of the body, windowed by the upstream
+        // Paginator — slice bounds, page clamping and the "2/6" view are
+        // all ITS arithmetic, not a re-implemention (once-142 adopt law).
+        $pager = Paginator::new()
+            ->withPerPage($bodyRows)
+            ->withTotalItems($total)
+            ->withPage($this->detailPage);
+        $this->detailPage   = $pager->page;                 // clamp to live geometry
+        $this->detailWindow = [$total, $bodyRows];          // arithmetic for the key handler
+        [$start, $end]      = $pager->sliceBounds();
+        $shown              = array_slice($sigLines, $start, $end - $start);
+        $indicator          = sprintf(
+            '  rows %d-%d of %d · page %s · PgUp/PgDn · Esc collapse',
+            $start + 1,
+            $end,
+            $total,
+            $pager->withType(PagerType::Arabic)->view(),
+        );
+        $out = $headClip;
+        if ($shown !== []) {
+            $out .= "\n" . implode("\n", $shown);
+        }
+        return $out . "\n" . ViewState::clipToCells($indicator, $cols);
     }
 }
