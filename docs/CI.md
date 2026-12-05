@@ -108,6 +108,87 @@ docs tree — the target file must exist and any `#fragment` must match a
 GitHub-style slug of a real heading outside fenced code. A docs edit
 that breaks an href turns this leg red before merge.
 
+### Spelling register (once-S130c)
+
+The `spelling-register` job enforces the ONE-register law of the
+2026-12-03 owner ruling (arm b): message text and prose are American
+English — the sweeps landed as once-S130a (src/tests strings,
+`423be9d` + fix1 `0863066`) and once-S130b (docs corpus, `6c18abd`).
+This leg is the enforcement half (once-052): a step runs
+`npx --yes cspell@8 lint -c .cspell.json src tests docs README.md
+CONTRIBUTING.md` on `ubuntu-latest` with `setup-node@v7` (Node 24);
+no npm dependency is vendored into the repo and the repo ships no
+`package.json`. The step is blocking: any finding exits 1 with the
+offending `file:line` and the AmE fix suggestion.
+
+**Config name.** The words list lives at `.cspell.json` (repo root) —
+the name is kept because it is cspell's own default discovery name:
+an editor integration or a bare `npx cspell` run picks the project
+rules up with no path argument.
+
+**Shape of the gate (verified against cspell 8.19.4, not assumed).**
+The forbidden register is `flagWords` — v8 has no `blockWords` key —
+and the schema-and-lab-verified precedence is
+`ignoreWords` > `flagWords` > `words` > dictionaries. `flagWords`
+matches case-insensitively (a planted `Analyse` fails like `analyse`).
+Two mechanisms keep the leg a register check rather than a general
+spell check: an `includeRegExpList` firewall restricts checking to
+regions containing a blocked stem (`behaviou|analys|initialis|
+normalis|canonicalis|colou|honou`, case-insensitive), so project
+vocabulary outside those regions is never reported; and every entry
+carries its AmE suggestion in `flagWords` format (`word:suggestion`),
+which is what prints in the CI log. The blocked roster is the DW-12 §B
+family set the sweeps adjudicated: **analyse, behaviour, initialise,
+normalise, canonicalise, colour, honour** plus inflections
+(-ised/-ises/-ising/-isation/-isations, -our/-ours, the re-/un-
+compounds, `analyses`-the-verb excepted — see below). Out-of-DW-12
+BrE families the S130a/b reports flagged but the ruling does not
+(`recognise`, `organisation`, `defence`, `prioritise`, `summarise`)
+are deliberately NOT blocked: they are on disk today (held by the
+ruling's wording) and would break the tip tree if listed.
+
+**Admitted vocabulary (owner ruling 14b, global).** The shipped
+scorer/tier spelling `behavioural` — MatchTier's backed value, the
+TIER_BEHAVIOURAL wire literal, the `Config.php:710` refusal roster,
+the `config-schema` enum, and every docs quoting them — plus the
+substantive plural `behaviourals` stay allowed everywhere: they are
+vocabulary, not register errors. The noun plural `analyses` (of
+`analysis`) is AmE-neutral and admitted the same way — S130b R2
+named it as the gate's noun/verb false-positive class, so it is
+never blocked despite containing the `analys` stem.
+
+**Per-file admissions (overrides).** Three adjudicated survivors are
+admitted only where they actually live, so a plant elsewhere still
+fails: `CONTRIBUTING.md` quotes phpstan's own subcommand literal
+`phpstan analyse`; `docs/glossary.md:42` quotes the section NAME
+`Watch-behaviour` from untracked review material; and this file
+quotes the blocked words themselves — a register rule has to be able
+to name what it blocks.
+
+**src/ + tests/: the held comment corpus, with drift teeth.** S130a
+R1/R2 ruled the comment/docblock register UNruled (arm-b governs
+"string sites"), so src/tests hold ~340 + ~250 adjudicated BrE word
+hits in comments, docblocks and identifiers. They are admitted by a
+per-directory `ignoreWords` roster listing exactly the surviving
+forms. The roster is teeth-aware: a NEW off-register form in src/tests
+(anything not on the survivor list — `honourable`, `analysed`,
+`renormalising`, …) fails the leg and forces an explicit survivor-table
+update, so the held corpus cannot silently grow.
+
+**One disclosure — post-sweep drift:** `docs/PLUGINS.md:86` carries
+`renormalising` in a changelog row added after the S130b sweep
+(exec-era once-S69); S130b's `\b`-anchored census missed embedded
+`ren-` compounds. It is admitted per-file to keep the tip tree green
+and is report-rowed for a follow-up one-word sweep (the word should
+read `renormalizing`; then the override retires).
+
+**Non-vacuity proofs (local, cspell 8.19.4 / Node 24.22.3).** At the
+tip checkout: 893 files, `Issues found: 0`, exit 0. In a clean clone
+with a planted scratch `docs/GATE-DEMAND.md`: 12 Forbidden-word
+findings across all seven families, exit 1 — and the same run left
+the planted exception control (`behavioural`, `behaviourals`,
+`analyses`) and every docs quoting `--scorer=behavioural` green.
+
 The `text-tier-bench` job (JLEG, item 7.1 interim comparator) gates the
 native text tier's keyed recall on `bench/corpora/text-twins`:
 `php bench/corpora.php --text-twins-only` materializes the deterministic

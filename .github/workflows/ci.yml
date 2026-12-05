@@ -990,3 +990,35 @@ jobs:
 
       - name: Re-plant the synthetic corpus under the [synthetic-fuzz] pins (deterministic)
         run: php bench/corpora.php --synthetic-only
+
+  # once-S130c (php-dup-finder-once-052) — spelling register, leg c: the
+  # enforcement for the one-AmE-register law (owner ruling 2026-12-03
+  # arm-b; sweeps landed as S130a message text 423be9d/0863066 and S130b
+  # docs corpus 6c18abd). The words list is .cspell.json at the repo root
+  # (name kept: it is cspell's own default discovery name); this leg runs
+  # the gate over src/ tests/ docs/ README.md CONTRIBUTING.md. A planted
+  # off-register word fails the step with rc=1; the admitted-vocabulary
+  # exception roster (owner ruling-14b shipped 'behavioural' tier/value
+  # spellings + the per-file survivor quotes adjudicated by the S130a/b
+  # survivor tables) keeps the tip tree green. Mechanism, proofs and the
+  # held-corpus posture: docs/CI.md §Spelling register.
+  spelling-register:
+    name: Spelling register (cspell AmE gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Run the register gate (cspell@8 — npx cache lives outside the checkout)
+        # Blocking by design: a register breach reddens the leg with each
+        # offending file:line and the AmE fix suggestion (flagWords format
+        # 'brE:AmE'). No npm dependency is vendored into the repo — the
+        # tool is fetched per run by npx, like the jscpd comparator is.
+        run: |
+          set -euo pipefail
+          npx --yes cspell@8 lint --no-progress -c .cspell.json src tests docs README.md CONTRIBUTING.md
