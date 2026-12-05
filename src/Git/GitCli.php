@@ -31,6 +31,17 @@ namespace Phpdup\Git;
  * returns code 124 (the conventional timeout exit) with whatever stdout
  * arrived before the deadline.
  *
+ * roster-S26 (fixes roster-050): that 'whatever stdout arrived' clause is
+ * the promise the pre-S66 pump broke — its deadline leg returned null and
+ * run() mapped null to '', discarding the bytes this paragraph had always
+ * promised. once-S66's [outcome, buffer] shape restored honest carriage;
+ * this step WELDS code = doc = pin: a deterministic write-then-hang child
+ * must get its arrived stdout back inside the 124 answer, and the timeout
+ * arm's stderr scratch read-and-drop stays as documented — the scratch is
+ * read, discarded and replaced by the canonical 'git timed out after Xs'
+ * grammar (a timed-out answer never reclassifies: it is 124, partial
+ * bytes and all). Pinned in tests/Unit/Git/GitCliDeadlineTest.php.
+ *
  * once-S66 (fixes once-136): the deadline is evaluated on EVERY
  * iteration of the read pump — a child that streams without pausing is
  * cut at the deadline, not on stream end; the old posture only looked

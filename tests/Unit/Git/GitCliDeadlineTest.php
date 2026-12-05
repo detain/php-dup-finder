@@ -166,6 +166,45 @@ final class GitCliDeadlineTest extends TestCase
     }
 
     /**
+     * roster-S26 (fixes roster-050) — the 124 arm CARRIES the partial
+     * stdout, deterministically. A child writes a known stdout prefix and
+     * a known stderr payload, then hangs quietly past the deadline: slot 0
+     * must hold EXACTLY the arrived stdout bytes (the class docblock's
+     * 'with whatever stdout arrived before the deadline' promise — the
+     * value leg once-S66's [outcome, buffer] pump restored over the
+     * pre-S66 null-discarding arm), and slot 1 must hold the canonical
+     * timeout grammar: the scratch read-and-drop reads the stderr file,
+     * discards its bytes and replaces them with the message (consumers
+     * route on that text; the child's stderr is refused by design). The
+     * code stays 124 — timed-out-with-partial never reclassifies.
+     *
+     * Why this pin exists next to the trickler's census: the steady-
+     * streamer test deliberately admits a zero-byte answer on a
+     * pathologically slow boot ('0 is admissible'), so reverting the
+     * deadline arm to discard the buffer would leave it GREEN. Strict
+     * byte equality here is what makes carriage load-bearing: mutation
+     * M1 (deadline arm returns '' — the roster-050 shape) reddens ONLY
+     * this pin, proving the hole this step plugs.
+     */
+    public function testTimedOutChildCarriesArrivedStdoutAndDropsScratchStderr(): void
+    {
+        $script = 'echo "partial-prefix-A";'
+            . ' fwrite(STDERR, "scratch-payload-B");'
+            . ' sleep(10);';
+
+        [$stdout, $stderr, $code] = self::runFakeGit($script, 1.5);
+
+        self::assertSame(GitCli::CODE_TIMEOUT, $code,
+            'a child that writes then hangs stays in the 124 class — carriage never reclassifies the timeout');
+        self::assertSame('partial-prefix-A', $stdout,
+            'the 124 arm carries exactly the stdout bytes that arrived before the kill (docblock contract, roster-050)');
+        self::assertSame('git timed out after 1.5s', $stderr,
+            'the timeout arm reads the stderr scratch and DROPS it: the canonical grammar is the answer, not the child payload');
+        self::assertStringNotContainsString('scratch-payload-B', $stderr,
+            'the dropped scratch payload must not leak through the timeout grammar');
+    }
+
+    /**
      * roster-S25 (roster-048) harness shape: the transport is git-only now,
      * so the stall/stream children ride a fixture binary named exactly
      * 'git' (shebang + PHP_BINARY) through a test-scoped PATH swap, driven
