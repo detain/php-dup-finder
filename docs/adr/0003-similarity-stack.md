@@ -138,11 +138,20 @@ Two budget gates bound the expensive leg (engine-S10 era, verified
   the ways forward — halt BEFORE paying, never truncating
   mid-corpus. The clock never enters the accumulator, so below the
   cap the edge list is pair-for-pair identical to the unguarded
-  loop. Scope: the serial surface only (library direct API and the
-  in-process fallback). The fork `PairScoreWorker` loop has no
-  aggregate counterpart yet — a report-only row carried since
-  engine-S10; the transport legs (once-S33 budget story, once-S74
-  framing caps) decide when and how the fork side inherits it.
+  loop. Scope (restated 2026-12-05 to the once-S39 truth; the
+  engine-S10 text claimed the serial surface alone): both lanes
+  guard. The serial accumulator above is run-wide and serves the
+  library direct API; every CLI leg — fork pool and in-process twin
+  — scores through `PairScoreWorker`, which charges the same
+  `size(a) × size(b)` per verdict BEFORE payment on a per-instance
+  ledger (the once-S45 scalar pattern; exactly run-wide on the
+  single-instance twin), shares the constant, the
+  `Clusterer::UNLIMITED_TED_COST` sentinel and the shared
+  `Clusterer::aggregateBudgetHalt()` text authority — a fork-twin
+  breach reads byte-identical to the serial halt (parity pinned), the
+  text riding the pool's `__error` frame on the fork-pool leg. The
+  worker rides the built-in default: ClusterStage passes no override
+  (the operator-key leg is once-S39's recorded follow-up row).
 
 ## Tier-3 fallbacks
 
