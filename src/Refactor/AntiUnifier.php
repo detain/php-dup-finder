@@ -64,6 +64,11 @@ use Phpdup\Util\StmtHash;
  *      (holes are template-relative); when such extras exist the
  *      optional segments born from that alignment are degraded — the
  *      boolean params understate what the member drops (output-018).
+ *      Since output-S12 (fixes output-013) the per-statement template
+ *      hashes are memoized once per walked template, the segment-cap
+ *      refusal is decided before any alignment work it will discard, and
+ *      the LCS runs on two rolling rows with a packed backtrace trace
+ *      instead of a dense (n+1)×(m+1) matrix.
  *   4. Every hole is padded to the full member count with explicit gap
  *      rows, then observed values are remapped from the seed-first
  *      internal order back to the original cluster order so reporters
@@ -93,6 +98,26 @@ final class AntiUnifier
     private array $lastHolePaths = [];
     /** @var int full anti-unification walks performed by the most recent unify() call */
     private int $lastWalkCount = 0;
+    /**
+     * Per-unify memo of template statement-hash lists (output-S12, fixes
+     * php-dup-finder-output-013): keyed by the spl_object_id of the
+     * TEMPLATE node owning the diverging stmt array, subnode name =>
+     * the array_values-ordered hash list. A seed walked against N
+     * members hashed each template statement once per member visit
+     * before this memo existed; now each (template, list) pair folds
+     * exactly once per unify() call and every later member visit rides
+     * the memo. The entry keeps the node itself: while the window lives
+     * the parent is referenced, so its id cannot be recycled around
+     * behind the memo's back, and the identity arm below is the belt
+     * against any future call pattern that hands in a same-id object.
+     * The window is one unify() call — opened at its top, GC'd at the
+     * next (same discipline as {@see self::$lastWalkCount}).
+     *
+     * @var array<int, array{node: Node, lists: array<string, list<string>>}>
+     */
+    private array $templateHashMemo = [];
+    /** Template hash lists actually built during the most recent unify() call. */
+    private int $lastTemplateHashBuilds = 0;
 
     public function __construct(
         private readonly ?BlockAstLoader $astLoader = null,
@@ -130,6 +155,22 @@ final class AntiUnifier
     }
 
     /**
+     * Number of template statement-hash lists actually built (memo
+     * misses) by the most recent unify() call — the output-S12
+     * regression seam for php-dup-finder-output-013. Pre-memo the count
+     * grew as walked-templates × members × diverging-list-sites; it is
+     * now walked-templates × list-sites at most, and the pin is the
+     * scaling law: N members walked against one template still build
+     * that template's list exactly once. Auto-reset at the top of every
+     * unify() (the per-unify window), so a reader always sees the last
+     * call's honest compute count — memo hits never inflate it.
+     */
+    public function getLastTemplateHashBuilds(): int
+    {
+        return $this->lastTemplateHashBuilds;
+    }
+
+    /**
      * Maximum cluster members fed to anti-unification. Beyond this the
      * cluster is routed through {@see self::representativeCount()}
      * representatives and the rest becomes a counted tail (output-S57).
@@ -159,6 +200,11 @@ final class AntiUnifier
         $members = $cluster->members;
         $count   = count($members);
         $this->lastWalkCount = 0;
+        // output-S12: the template-hash memo window is exactly one unify()
+        // call — a fresh array here drops every prior cluster's entries (and
+        // their AST refs) before any walk can key into them.
+        $this->templateHashMemo = [];
+        $this->lastTemplateHashBuilds = 0;
         if ($count === 0) {
             return;
         }
@@ -649,7 +695,7 @@ final class AntiUnifier
                 // back to the legacy whole-array hole when disabled, when the
                 // contents aren't statements, or when too many segments would
                 // diverge.
-                if (!$this->unifyDivergentArray($tVal, $mVal, $memberIdx, $ctx, $path, $sub)) {
+                if (!$this->unifyDivergentArray($template, $tVal, $mVal, $memberIdx, $ctx, $path, $sub)) {
                     $clean = false;
                 }
                 continue;
@@ -677,6 +723,14 @@ final class AntiUnifier
      * emit one optional_block hole per unmatched template position. Otherwise
      * fall back to a whole-array subtree hole — the legacy v0.3 behaviour.
      *
+     * The segment-cap refusal is decided as early as its evidence allows
+     * (output-S12, fixes php-dup-finder-output-013): a sound lower bound
+     * on the newly-unmatched count is derivable from the list lengths and
+     * the holed-path census BEFORE any hashing or alignment work, so the
+     * guaranteed-overflow shape refuses immediately; every other pair
+     * still faces the exact post-alignment check, byte-identical, so the
+     * refused SET is unchanged — only the wasted spend moved out.
+     *
      * Returns true only when this member's list agrees with the template
      * list outright — every template position matched and its walk stayed
      * clean (output-018). Member-side statements with no template
@@ -686,10 +740,12 @@ final class AntiUnifier
      * boolean params understate this member — the full re-pin is routed to
      * the S27/S45 chain.
      *
+     * @param Node $template the template node owning the diverging array — memo key subject
      * @param array<int, mixed> $tList
      * @param array<int, mixed> $mList
      */
     private function unifyDivergentArray(
+        Node $template,
         array $tList,
         array $mList,
         int $memberIdx,
@@ -702,9 +758,36 @@ final class AntiUnifier
             return false;
         }
 
-        $tList = array_values($tList);
-        $mList = array_values($mList);
-        $tHashes = array_map(fn(Node $s) => $this->stmtHash($s), $tList);
+        $subPath = $path->child($sub);
+
+        $existingOptional = 0;
+        foreach ($ctx->holes as $h) {
+            if ($h->kind === 'optional_block') $existingOptional++;
+        }
+
+        // output-S12 cap pre-check, ahead of ALL hash/LCS spend: every LCS
+        // match consumes a member slot, so at least count(tList) - count(mList)
+        // template positions are unmatched no matter how the alignment runs,
+        // and at most count($ctx->holesByPath) of those can sit on already-
+        // holed paths (which do not count as new). The floor below is therefore
+        // never above the exact $newOptionalCount the post-alignment check
+        // computes — if existing + floor overflows, the post-alignment check
+        // would overflow too, and this refusal is a refusal this method would
+        // have made anyway. Accepts are NOT decided here: they still need the
+        // alignment, and anything the pre-check waves through meets the same
+        // exact check below (nothing previously refused is ever admitted).
+        $newOptionalFloor = count($tList) - count($mList) - count($ctx->holesByPath);
+        if ($newOptionalFloor > 0 && $existingOptional + $newOptionalFloor > $ctx->optionalBlocksMaxPerCluster) {
+            // Too many optional segments would fall out of this alignment —
+            // safer to wrap the whole array as a subtree hole and let the user
+            // resolve manually than to ship a 7-boolean signature.
+            $this->createHole($subPath, null, null, $memberIdx, $ctx, 'subtree');
+            return false;
+        }
+
+        $tList   = array_values($tList);
+        $mList   = array_values($mList);
+        $tHashes = $this->templateStmtHashes($template, $sub, $tList);
         $mHashes = array_map(fn(Node $s) => $this->stmtHash($s), $mList);
         $matchT  = $this->lcsAlignTemplate($tHashes, $mHashes);
 
@@ -721,17 +804,14 @@ final class AntiUnifier
 
         // Check we wouldn't blow past the optional-segment cap. Counting only the
         // newly-unmatched positions on this iteration; existing optional holes at
-        // these paths reuse their slot.
+        // these paths reuse their slot. ($existingOptional was hoisted above the
+        // alignment for the pre-check; nothing between the two reads can mutate
+        // $ctx->holes, so the post-alignment check sees the same census.)
         $newOptionalCount = 0;
-        $subPath          = $path->child($sub);
         foreach ($matchT as $i => $j) {
             if ($j !== -1) continue;
             $childKey = $subPath->child($i)->key();
             if (!isset($ctx->holesByPath[$childKey])) $newOptionalCount++;
-        }
-        $existingOptional = 0;
-        foreach ($ctx->holes as $h) {
-            if ($h->kind === 'optional_block') $existingOptional++;
         }
         if ($existingOptional + $newOptionalCount > $ctx->optionalBlocksMaxPerCluster) {
             // Too many optional segments would fall out of this alignment —
@@ -787,6 +867,36 @@ final class AntiUnifier
         return true;
     }
 
+    /**
+     * Hash list for one template statement array — built at most once per
+     * (template node, subnode) pair per unify() call (output-S12, fixes
+     * php-dup-finder-output-013: the seed's statements were re-folded once
+     * per walked member). Keyed by the template node's spl_object_id with
+     * the node held in the entry, so id recycling is impossible while the
+     * memo lives and a same-id-different-object hand-in rebuilds honestly
+     * (BlockAstLoader re-parses on reload — new object, new key by
+     * construction, mirroring PatternRecognizer's facts-memo law).
+     *
+     * @param list<Node\Stmt> $tList
+     * @return list<string>
+     */
+    private function templateStmtHashes(Node $template, string $sub, array $tList): array
+    {
+        $id    = spl_object_id($template);
+        $entry = $this->templateHashMemo[$id] ?? null;
+        if ($entry === null || $entry['node'] !== $template) {
+            $this->templateHashMemo[$id] = ['node' => $template, 'lists' => []];
+        }
+        $memoized = $this->templateHashMemo[$id]['lists'][$sub] ?? null;
+        if ($memoized !== null) {
+            return $memoized;
+        }
+        $hashes = array_map(fn(Node $s): string => $this->stmtHash($s), $tList);
+        $this->templateHashMemo[$id]['lists'][$sub] = $hashes;
+        $this->lastTemplateHashBuilds++;
+        return $hashes;
+    }
+
     private function stmtHash(Node $stmt): string
     {
         // §5c single fold-key law: the formula is exactly one function
@@ -799,6 +909,26 @@ final class AntiUnifier
      * Longest common subsequence on two hash sequences. Returns, for each
      * template index i, the matched member index or -1.
      *
+     * Output-S12 replaced the dense (n+1)×(m+1) integer matrix with two
+     * rolling rows plus a packed 1-bit-per-cell backtrace trace (the up-
+     * versus-left decision is exactly `prev[j] >= curr[j-1]` at fill time,
+     * so the trace stores in bits what the old matrix stored in ints, and
+     * the diagonal arm needs no bit at all — equality decides it in the
+     * backtrace just as it did in the old fill). The alignment produced is
+     * OUTPUT-IDENTICAL to the dense implementation on every input, tie
+     * behaviour included (the "first-match" up-preference is carried by
+     * the bit): differentially proven against a verbatim dense oracle in
+     * tests/Unit/Refactor/AntiUnifierTest.php.
+     *
+     * The greedy COMMON SUFFIX trim is the one sound prefix of this walk:
+     * the backtrace starts at (n, m) and commits a trailing diagonal
+     * whenever both tails are equal, no dp value consulted — so trailing
+     * equal cells are identity-aligned before any table exists and cost
+     * nothing. A PREFIX trim would NOT be tie-safe: dense prefers the
+     * rightmost member occurrence per template row, so an equal leading
+     * cell can be re-anchored later ([A,B] × [A,A,B] aligns [1,2], not
+     * the naive [0,2]) — deliberately not trimmed.
+     *
      * @param list<string> $tHashes
      * @param list<string> $mHashes
      * @return array<int, int>
@@ -810,27 +940,86 @@ final class AntiUnifier
         if ($n === 0 || $m === 0) {
             return array_fill(0, $n, -1);
         }
-        $dp = array_fill(0, $n + 1, array_fill(0, $m + 1, 0));
-        for ($i = 1; $i <= $n; $i++) {
-            for ($j = 1; $j <= $m; $j++) {
-                if ($tHashes[$i - 1] === $mHashes[$j - 1]) {
-                    $dp[$i][$j] = $dp[$i - 1][$j - 1] + 1;
+
+        // provably-safe trailing-diagonal commit (see docblock)
+        $s = 0;
+        for ($ti = $n - 1, $mi = $m - 1; $ti >= 0 && $mi >= 0 && $tHashes[$ti] === $mHashes[$mi]; $ti--, $mi--) {
+            $s++;
+        }
+        $matchT = array_fill(0, $n, -1);
+        for ($k = 0; $k < $s; $k++) {
+            $matchT[$n - 1 - $k] = $m - 1 - $k;
+        }
+        $tn = $n - $s; // trimmed template rows
+        $tm = $m - $s; // trimmed member cols
+        if ($tn === 0 || $tm === 0) {
+            return $matchT;
+        }
+
+        // Rolling two-row fill, remembering per mismatch cell whether the
+        // old dense backtrace would have moved up (bit 1) or left (bit 0).
+        /** @var list<int> $prev */
+        $prev = array_fill(0, $tm + 1, 0);
+        /** @var list<int> $curr */
+        $curr = array_fill(0, $tm + 1, 0);
+        /** @var list<string> $traces one packed row per template row */
+        $traces = [];
+        for ($i = 1; $i <= $tn; $i++) {
+            $ti     = $tHashes[$i - 1];
+            $curr[0] = 0;
+            $bits   = '';
+            $acc    = 0;
+            $accN   = 0;
+            for ($j = 1; $j <= $tm; $j++) {
+                if ($ti === $mHashes[$j - 1]) {
+                    $curr[$j] = $prev[$j - 1] + 1;
+                    $bit      = 0; // diagonal arm — the equality test decides it at backtrace
                 } else {
-                    $dp[$i][$j] = max($dp[$i - 1][$j], $dp[$i][$j - 1]);
+                    // same comparison the dense backtrace used to consult
+                    // dp[i-1][j] vs dp[i][j-1] — done once, here
+                    $up   = $prev[$j];
+                    $left = $curr[$j - 1];
+                    if ($up >= $left) {
+                        $curr[$j] = $up;
+                        $bit      = 1;
+                    } else {
+                        $curr[$j] = $left;
+                        $bit      = 0;
+                    }
+                }
+                $acc = ($acc << 1) | $bit;
+                if (++$accN === 8) {
+                    $bits .= chr($acc);
+                    $acc  = 0;
+                    $accN = 0;
                 }
             }
+            if ($accN > 0) {
+                $bits .= chr($acc << (8 - $accN));
+            }
+            $traces[] = $bits;
+            $swap     = $prev;
+            $prev     = $curr;
+            $curr     = $swap;
         }
-        // Backtrace to find the alignment for each template index.
-        $matchT = array_fill(0, $n, -1);
-        $i = $n; $j = $m;
+
+        // Backtrace over the trimmed region, consuming the packed trace
+        // exactly where the dense matrix consulted dp.
+        $i = $tn;
+        $j = $tm;
         while ($i > 0 && $j > 0) {
             if ($tHashes[$i - 1] === $mHashes[$j - 1]) {
                 $matchT[$i - 1] = $j - 1;
-                $i--; $j--;
-            } elseif ($dp[$i - 1][$j] >= $dp[$i][$j - 1]) {
                 $i--;
-            } else {
                 $j--;
+            } else {
+                $pos = $j - 1;
+                $up  = ((ord($traces[$i - 1][$pos >> 3]) >> (7 - ($pos & 7))) & 1) === 1;
+                if ($up) {
+                    $i--;
+                } else {
+                    $j--;
+                }
             }
         }
         return $matchT;

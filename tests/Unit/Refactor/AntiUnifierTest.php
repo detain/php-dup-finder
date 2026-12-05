@@ -1403,5 +1403,416 @@ final class AntiUnifierTest extends TestCase
         $this->assertGreaterThan(0, $antiUnifier->getLastWalkCount());
     }
 
+    // ── output-S12: template-hash memo, cap pre-check, rolling LCS ───────────
+    //
+    // Three legs, three pin families. (a) the per-unify template statement-
+    // hash memo (counter seam: N members walked against one template build
+    // that template's diverging list exactly ONCE); (b) the optional-segment
+    // cap refusal moved AHEAD of any hash/LCS spend via a sound floor — the
+    // exit shape stays the legacy whole-array subtree hole, and the exact
+    // post-alignment check keeps owning every case the floor cannot see;
+    // (c) lcsAlignTemplate on two rolling rows + packed backtrace trace +
+    // suffix trim, differentially pinned against the verbatim dense oracle
+    // below so tie resolution (up-on-tie "first-match") is byte-identical.
+    // The alignment oracle used by the differential pin — the pre-output-S12
+    // dense implementation, kept VERBATIM on the test side. Production owns
+    // only the rolling+trim path; this is the reference it must reproduce,
+    // tie behaviour included.
+    //
+    // @param list<string> $tHashes
+    // @param list<string> $mHashes
+    // @return array<int, int>
+    private static function denseLcsAlignOracle(array $tHashes, array $mHashes): array
+    {
+        $n = count($tHashes);
+        $m = count($mHashes);
+        if ($n === 0 || $m === 0) {
+            return array_fill(0, $n, -1);
+        }
+        $dp = array_fill(0, $n + 1, array_fill(0, $m + 1, 0));
+        for ($i = 1; $i <= $n; $i++) {
+            for ($j = 1; $j <= $m; $j++) {
+                if ($tHashes[$i - 1] === $mHashes[$j - 1]) {
+                    $dp[$i][$j] = $dp[$i - 1][$j - 1] + 1;
+                } else {
+                    $dp[$i][$j] = max($dp[$i - 1][$j], $dp[$i][$j - 1]);
+                }
+            }
+        }
+        // Backtrace to find the alignment for each template index.
+        $matchT = array_fill(0, $n, -1);
+        $i = $n; $j = $m;
+        while ($i > 0 && $j > 0) {
+            if ($tHashes[$i - 1] === $mHashes[$j - 1]) {
+                $matchT[$i - 1] = $j - 1;
+                $i--; $j--;
+            } elseif ($dp[$i - 1][$j] >= $dp[$i][$j - 1]) {
+                $i--;
+            } else {
+                $j--;
+            }
+        }
+        return $matchT;
+    }
+
+    /** Invoke the production rolling alignment through reflection (private seam). */
+    private function rollingAlign(array $tHashes, array $mHashes): array
+    {
+        $ref = new \ReflectionMethod(AntiUnifier::class, 'lcsAlignTemplate');
+        $aligner = static fn(array $t, array $m): array
+            => $ref->invoke(new AntiUnifier(), $t, $m);
+        return $aligner($tHashes, $mHashes);
+    }
+
+    /** @param list<string> $alpha @return \Generator<list<string>> */
+    private static function wordsUpTo(array $alpha, int $maxLen): \Generator
+    {
+        yield [];
+        $frontier = [[]];
+        for ($len = 1; $len <= $maxLen; $len++) {
+            $next = [];
+            foreach ($frontier as $word) {
+                foreach ($alpha as $sym) {
+                    $grown   = $word;
+                    $grown[] = $sym;
+                    $next[]  = $grown;
+                    yield $grown;
+                }
+            }
+            $frontier = $next;
+        }
+    }
+
+    public function testRollingLcsAlignReproducesDenseOracleExactly(): void
+    {
+        // Differential pin (the plan's hardest-trap defence): the rolling
+        // two-row + bit-trace + suffix-trim alignment must equal the dense
+        // matrix's alignment on EVERY pair, ties included. Exhaustive small
+        // alphabets are tie-rich by construction (equal-run alternatives,
+        // alternating matches); a seeded random pass adds long-shape drift,
+        // and the crafted set pins the wide plan-cited shapes. Fixed seed:
+        // mt_srand(20261205).
+        $checks    = 0;
+        $failures  = 0;
+        $firstFail = '';
+        $compare   = function (array $t, array $m) use (&$checks, &$failures, &$firstFail): void {
+            $checks++;
+            $want = self::denseLcsAlignOracle($t, $m);
+            $got  = $this->rollingAlign($t, $m);
+            if ($want !== $got) {
+                $failures++;
+                if ($firstFail === '') {
+                    $firstFail = json_encode($t) . ' x ' . json_encode($m)
+                        . ': dense ' . json_encode($want) . ' rolling ' . json_encode($got);
+                }
+            }
+        };
+
+        foreach ([['A', 'B'], ['A', 'B', 'C'], ['A', 'B', 'C', 'D']] as $alpha) {
+            $maxLen = count($alpha) === 2 ? 5 : (count($alpha) === 3 ? 4 : 3);
+            foreach (self::wordsUpTo($alpha, $maxLen) as $t) {
+                foreach (self::wordsUpTo($alpha, $maxLen) as $m) {
+                    $compare($t, $m);
+                }
+            }
+        }
+
+        mt_srand(20261205);
+        $alpha5 = ['A', 'B', 'C', 'D', 'E'];
+        for ($round = 0; $round < 1200; $round++) {
+            $t = [];
+            for ($i = 0, $n = mt_rand(0, 12); $i < $n; $i++) {
+                $t[] = $alpha5[mt_rand(0, 4)];
+            }
+            $m = [];
+            for ($i = 0, $n = mt_rand(0, 12); $i < $n; $i++) {
+                $m[] = $alpha5[mt_rand(0, 4)];
+            }
+            $compare($t, $m);
+        }
+
+        // wide crafted shapes (to 40): full equality, subset, disjoint,
+        // single-element, long runs, alternation, and suffix drift — the
+        // regions the trim commits plus the regions it must never touch.
+        foreach ([1, 2, 3, 8, 20, 40] as $len) {
+            $seq = [];
+            for ($i = 0; $i < $len; $i++) {
+                $seq[] = $alpha5[$i % 5];
+            }
+            $compare($seq, $seq);                                        // full equality
+            $compare($seq, array_slice($seq, 0, max(0, $len - 1)));      // prefix subset
+            $compare($seq, array_slice($seq, 1));                        // suffix subset
+            $compare(array_fill(0, $len, 'A'), array_fill(0, $len, 'B')); // disjoint
+            $compare(array_fill(0, $len, 'A'), array_fill(0, $len, 'A')); // equal-run tie
+            $compare(array_fill(0, $len, 'A'), ['A']);                   // single member col
+            $compare(['A'], array_fill(0, $len, 'A'));                   // single member row
+            $alt = [];
+            for ($i = 0; $i < $len; $i++) {
+                $alt[] = $i % 2 === 0 ? 'A' : 'B';
+            }
+            $compare($alt, array_reverse($alt));                         // alternating mirror
+            $compare($alt, $alt);                                        // alternating equality
+        }
+
+        $this->assertGreaterThanOrEqual(25000, $checks, 'differential census must stay large');
+        $this->assertSame(0, $failures, 'rolling vs dense oracle divergence: ' . $firstFail);
+    }
+
+    public function testLcsAlignmentEdgeAndTiePinsAreLiteral(): void
+    {
+        // Plan-named edges, pinned as literals (computed from the old dense
+        // tree, independent of the rolling implementation): empty template,
+        // empty member, full equality, single-element lists, no-intersection,
+        // and the tie families where multiple same-length alignments exist —
+        // the dense walk prefers UP (drops the later template row) and takes
+        // the RIGHTMOST member slot on a diagonal.
+        $this->assertSame([], $this->rollingAlign([], ['A']), 'empty template');
+        $this->assertSame([-1], $this->rollingAlign(['A'], []), 'empty member — all -1');
+        $this->assertSame([-1, -1], $this->rollingAlign(['A', 'B'], ['C', 'D']), 'empty intersection');
+        $this->assertSame([0, 1], $this->rollingAlign(['A', 'B'], ['A', 'B']), 'full equality');
+        $this->assertSame([0], $this->rollingAlign(['A'], ['A']), 'single-element equal');
+        $this->assertSame([2], $this->rollingAlign(['A'], ['A', 'A', 'A']), 'tie: rightmost member slot');
+        $this->assertSame([-1, -1, 0], $this->rollingAlign(['A', 'A', 'A'], ['A']), 'tie: up drops later rows');
+        $this->assertSame([-1, 0], $this->rollingAlign(['A', 'A'], ['A']), 'tie: same, shorter');
+        $this->assertSame([1, -1], $this->rollingAlign(['A', 'B'], ['B', 'A']), 'same-length alternatives');
+        $this->assertSame([1, 2], $this->rollingAlign(['A', 'B'], ['A', 'A', 'B']), 'equal-run re-anchor');
+        $this->assertSame([0, 1, 2, 3], $this->rollingAlign(['A', 'B', 'A', 'B'], ['A', 'B', 'A', 'B']), 'alternating equality');
+        $this->assertSame([1, 2, 3], $this->rollingAlign(['B', 'A', 'B'], ['A', 'B', 'A', 'B']), 'alternating subset');
+        $this->assertSame([1, 2, -1], $this->rollingAlign(['A', 'B', 'C'], ['C', 'A', 'B']), 'rotation');
+    }
+
+    public function testLcsAlignTemplateCarriesNoDenseMatrix(): void
+    {
+        // grep-as-spy structure pin (the :487 bodyOf idiom): the rolling
+        // rewrite must own NO (n+1)×(m+1) matrix — the memory the old
+        // implementation paid per diverging site (measured +78 MiB on a
+        // 2000×2000 pair, see reviews/exec/output-S12.impl.md).
+        $file   = (new \ReflectionClass(AntiUnifier::class))->getFileName();
+        $this->assertIsString($file);
+        $source = (string)file_get_contents($file);
+        $ref    = new \ReflectionMethod(AntiUnifier::class, 'lcsAlignTemplate');
+        $body   = implode("\n", array_slice(
+            explode("\n", $source),
+            (int)$ref->getStartLine() - 1,
+            (int)$ref->getEndLine() - (int)$ref->getStartLine() + 1,
+        ));
+
+        $this->assertStringNotContainsString('$dp = array_fill(0, $n + 1', $body, 'no dense matrix rows');
+        $this->assertStringNotContainsString('$dp[$i][$j]', $body, 'no matrix cell indexing');
+        $this->assertStringContainsString('array_fill(0, $tm + 1, 0)', $body, 'two rolling rows of width min+1');
+        $this->assertSame(2, substr_count($body, 'array_fill(0, $tm + 1, 0)'), 'exactly the $prev/$curr pair');
+        $this->assertStringContainsString('$tHashes[$ti] === $mHashes[$mi]', $body, 'greedy common-suffix trim');
+    }
+
+    public function testTemplateHashMemoBuildsTemplateListOncePerWalk(): void
+    {
+        // Leg (a) literal acceptance seam: N members walked against one
+        // template ⇒ exactly one template-hash build. Two members, one
+        // diverging list site, one walk.
+        $cluster = $this->clusterFor([
+            'function long()  { a(); b(); c(); d(); e(); }',
+            'function short() { a(); b(); c(); }',
+        ]);
+
+        $antiUnifier = new AntiUnifier(optionalBlocksEnabled: true);
+        $antiUnifier->unify($cluster);
+
+        $this->assertSame(1, $antiUnifier->getLastWalkCount());
+        $this->assertSame(1, $antiUnifier->getLastTemplateHashBuilds());
+    }
+
+    public function testTemplateHashBuildsDoNotScaleWithMemberCount(): void
+    {
+        // The scaling law: with 8 members and one diverging list shape, the
+        // pre-memo code rebuilt the template's hash list once per member per
+        // walk (21 visits-worth); the memo holds it to one build per walked
+        // template — exactly the seed-trial walk count, never more.
+        $codes = [];
+        for ($i = 4; $i <= 11; $i++) {
+            $stmts = [];
+            for ($k = 0; $k < $i; $k++) {
+                $stmts[] = "s{$k}();";
+            }
+            $codes[] = 'function m' . $i . '() { ' . implode(' ', $stmts) . ' }';
+        }
+        $cluster = $this->clusterFor($codes);
+
+        $antiUnifier = new AntiUnifier();
+        $antiUnifier->unify($cluster);
+
+        $walks = $antiUnifier->getLastWalkCount();
+        $this->assertSame(3, $walks, 'three seed trials at >=3 members (SEED_CANDIDATES)');
+        $this->assertSame($walks, $antiUnifier->getLastTemplateHashBuilds(), 'one build per walked template — independent of member count');
+        $optionals = array_values(array_filter(
+            $cluster->holes,
+            static fn($h) => $h->kind === 'optional_block',
+        ));
+        $this->assertGreaterThan(0, $optionals, 'alignment really ran (anti-vacuity)');
+    }
+
+    public function testTemplateHashMemoWindowIsOneUnify(): void
+    {
+        // The memo is a per-unify window: the second unify() of the same
+        // cluster rebuilds (counter never accumulates across calls, stale
+        // spl_object_id keys never survive a window boundary), and the hole
+        // output repeats identically.
+        $cluster = $this->clusterFor([
+            'function long()  { a(); b(); c(); d(); e(); }',
+            'function short() { a(); b(); c(); }',
+        ]);
+        $antiUnifier = new AntiUnifier(optionalBlocksEnabled: true);
+
+        $antiUnifier->unify($cluster);
+        $firstHoles = array_map(
+            static fn($h) => [$h->placeholder, $h->kind, $h->observedValues, $h->isDegraded()],
+            $cluster->holes,
+        );
+        $this->assertSame(1, $antiUnifier->getLastTemplateHashBuilds());
+
+        $antiUnifier->unify($cluster);
+        $this->assertSame(1, $antiUnifier->getLastTemplateHashBuilds(), 'window reset — builds are per-unify, not cumulative');
+
+        $secondHoles = array_map(
+            static fn($h) => [$h->placeholder, $h->kind, $h->observedValues, $h->isDegraded()],
+            $cluster->holes,
+        );
+        $this->assertSame($firstHoles, $secondHoles, 're-unify is deterministic');
+    }
+
+    public function testTemplateHashMemoKeysPerListSite(): void
+    {
+        // Two diverging statement lists under one walked template are two
+        // memo entries — keyed by (template node, sub) — so one template
+        // with k list sites pays k builds, never k×members. Hole output is
+        // the old tree's (captured from the pre-S12 dense implementation).
+        $cluster = $this->clusterFor([
+            'function wide() { if ($x) { a(); b(); c(); } if ($y) { p(); q(); r(); } }',
+            'function slim() { if ($x) { a(); b(); } if ($y) { p(); q(); } }',
+        ]);
+
+        $antiUnifier = new AntiUnifier(optionalBlocksEnabled: true, optionalBlocksMaxPerCluster: 5);
+        $antiUnifier->unify($cluster);
+
+        $this->assertSame(1, $antiUnifier->getLastWalkCount());
+        $this->assertSame(2, $antiUnifier->getLastTemplateHashBuilds(), 'two list sites, one walked template — two builds');
+        $this->assertSame([
+            ['__O0', 'optional_block', ['c();', Hole::MISSING], false],
+            ['__O1', 'optional_block', ['r();', Hole::MISSING], false],
+        ], array_map(
+            static fn($h) => [$h->placeholder, $h->kind, $h->observedValues, $h->isDegraded()],
+            $cluster->holes,
+        ));
+        $this->assertSame(['__O0' => ['stmts', 0, 'stmts', 2], '__O1' => ['stmts', 1, 'stmts', 2]], $cluster->holePaths);
+    }
+
+    public function testCapPrecheckRefusesWithoutPayingAlignment(): void
+    {
+        // Leg (b): the 7-vs-2 cap-of-2 storm refuses on the sound floor —
+        // at least count(t)-count(m) template positions can never match —
+        // BEFORE any hash build or LCS. Proof of the savings: zero template
+        // hash builds. Proof of the outcome: the refusal is byte-identical
+        // to the disabled-arm's whole-array subtree hole (same exit shape
+        // the post-alignment check produced pre-S12).
+        $storm = $this->clusterFor([
+            'function long()  { a(); b(); c(); d(); e(); f(); g(); }',
+            'function short() { a(); b(); }',
+        ]);
+        $antiUnifier = new AntiUnifier(optionalBlocksEnabled: true, optionalBlocksMaxPerCluster: 2);
+        $antiUnifier->unify($storm);
+
+        $this->assertSame(0, $antiUnifier->getLastTemplateHashBuilds(), 'floor refusal precedes every hash build');
+        $this->assertSame([
+            ['__P0', 'subtree', [Hole::MISSING, Hole::MISSING], true],
+        ], array_map(
+            static fn($h) => [$h->placeholder, $h->kind, $h->observedValues, $h->isDegraded()],
+            $storm->holes,
+        ));
+        $this->assertSame(['__P0' => ['stmts']], $storm->holePaths);
+
+        $disabled = $this->clusterFor([
+            'function long()  { a(); b(); c(); d(); e(); f(); g(); }',
+            'function short() { a(); b(); }',
+        ]);
+        (new AntiUnifier(optionalBlocksEnabled: false))->unify($disabled);
+        $this->assertSame(
+            array_map(static fn($h) => [$h->placeholder, $h->kind, $h->observedValues, $h->isDegraded()], $disabled->holes),
+            array_map(static fn($h) => [$h->placeholder, $h->kind, $h->observedValues, $h->isDegraded()], $storm->holes),
+            'cap refusal keeps the legacy whole-array exit shape',
+        );
+    }
+
+    public function testCapExactCheckStillRefusesWhatTheFloorCannotSee(): void
+    {
+        // The floor is silent when |t|-|m| underestimates: 5 template stmts
+        // vs 4 member stmts share only ONE hash, so the alignment strands
+        // four positions and only the exact post-alignment check sees it.
+        // The leg must NOT become the sole gate — this pins the retained
+        // post-check, and its refusal output stays the identical exit shape
+        // (literal captured from the old dense tree).
+        $cluster = $this->clusterFor([
+            'function p0() { a(); b(); b(); b(); b(); }',
+            'function p1() { a(); q(); q(); q(); }',
+        ]);
+
+        $antiUnifier = new AntiUnifier(optionalBlocksEnabled: true, optionalBlocksMaxPerCluster: 3);
+        $antiUnifier->unify($cluster);
+
+        $this->assertSame(1, $antiUnifier->getLastTemplateHashBuilds(), 'floor stayed silent, alignment ran');
+        $this->assertSame([
+            ['__P0', 'subtree', [Hole::MISSING, Hole::MISSING], true],
+        ], array_map(
+            static fn($h) => [$h->placeholder, $h->kind, $h->observedValues, $h->isDegraded()],
+            $cluster->holes,
+        ));
+        $this->assertSame(['__P0' => ['stmts']], $cluster->holePaths);
+    }
+
+    public function testDenseTieResolutionSurvivesRollingBacktraceAtClusterLevel(): void
+    {
+        // End-to-end tie pin: [a,a,b] × [a,b] has two maximal alignments
+        // ({0→0,2→1} or {1→0,2→1}); dense takes the second (up-on-tie drops
+        // the LATER template row, leaving stmts/0 stranded). The hole path
+        // [stmts,0] is the fingerprint — a re-anchored alignment would emit
+        // it at [stmts,1] instead. Literal captured from the old dense tree.
+        $cluster = $this->clusterFor([
+            'function t0() { a(); a(); b(); }',
+            'function t1() { a(); b(); }',
+        ]);
+
+        $antiUnifier = new AntiUnifier(optionalBlocksEnabled: true, optionalBlocksMaxPerCluster: 3);
+        $antiUnifier->unify($cluster);
+
+        $this->assertSame([
+            ['__O0', 'optional_block', ['a();', Hole::MISSING], false],
+        ], array_map(
+            static fn($h) => [$h->placeholder, $h->kind, $h->observedValues, $h->isDegraded()],
+            $cluster->holes,
+        ));
+        $this->assertSame(['__O0' => ['stmts', 0]], $cluster->holePaths);
+    }
+
+    public function testOptionalBlockHolePathsShapeUnchangedForConsumers(): void
+    {
+        // NON-REVERT rider (once-S75/S49): the $holePaths surface the ApplyExtractor
+        // and release-seam consumers read must keep the exact pre-S12 shape.
+        // Literal captured from the old dense tree for the 5-vs-3 optional
+        // family — rows, flags, ids, and paths byte-for-byte.
+        $cluster = $this->clusterFor([
+            'function long()  { a(); b(); c(); d(); e(); }',
+            'function short() { a(); b(); c(); }',
+        ]);
+
+        (new AntiUnifier(optionalBlocksEnabled: true))->unify($cluster);
+
+        $this->assertSame([
+            ['__O0', 'optional_block', ['d();', Hole::MISSING], false],
+            ['__O1', 'optional_block', ['e();', Hole::MISSING], false],
+        ], array_map(
+            static fn($h) => [$h->placeholder, $h->kind, $h->observedValues, $h->isDegraded()],
+            $cluster->holes,
+        ));
+        $this->assertSame(['__O0' => ['stmts', 3], '__O1' => ['stmts', 4]], $cluster->holePaths);
+    }
+
 }
 
