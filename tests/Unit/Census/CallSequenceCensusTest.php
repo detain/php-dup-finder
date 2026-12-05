@@ -316,4 +316,102 @@ final class CallSequenceCensusTest extends TestCase
         ]]);
         self::assertSame(2, $census->sitesOf("café\0b"), 'the multibyte name joins the key spine intact');
     }
+
+    // ---- roster-S06 belt (fixes roster-034/-014): the NUL-join key law
+    // is enforced, not asserted — no NUL in names (the spine byte), no
+    // line below 1 (the ascending-sample eviction vector), and the
+    // three fields must be POSITIONAL lists, never object decodes. ----
+
+    public function testNulJoinReproPairCannotCollideWindowKey(): void
+    {
+        // The roster-034 repro: implode(['a', "b\0c"]) is byte-identical
+        // to implode(['a', 'b', 'c']) — the two-name forged record joins
+        // the real 3-chain's key, fabricating cross-file support for a
+        // protocol that never occurred. Pre-guard this reddens: the craft
+        // is admitted and sitesOf/filesOf jump to 2/2.
+        $census = new CallSequenceCensus();
+        $census->recordFileJson('clean.php', self::record(['a', 'b', 'c'], [1, 2, 3], [[], [], []]));
+        try {
+            $census->recordFileJson('forged.php', self::record(['a', "b\0c"], [4, 5], [[], []]));
+            self::fail('a NUL-bearing name must be refused at admission');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('calls record names must be UTF-8-clean and control-free', $e->getMessage());
+        }
+        self::assertSame(1, $census->sitesOf("a\0b\0c"), 'the collision key stays the clean family\'s alone');
+        self::assertSame(1, $census->filesOf("a\0b\0c"), 'the forged file never joined the protocol\'s site set');
+    }
+
+    public function testNegativeLineRefusedAndSampleEvictionSurvives(): void
+    {
+        // roster-014: lines sort into the capped ascending sample, whose
+        // overflow evicts the HIGHEST key — a single 'lines=[-9,…]'
+        // record permanently pushed real locations out of the surviving
+        // window (locations were 'site.php:-9' + 'site.php:5', the 7
+        // evicted). Post-guard the record is refused at admission and
+        // the sample is untouched. Pre-guard this reddens on both the
+        // refusal and the surviving-pair bytes.
+        $census = new CallSequenceCensus(sampleCap: 2);
+        foreach ([[5, 6], [7, 8], [9, 10]] as [$lo, $hi]) {
+            $census->recordFileJson('site.php', self::record(['dup', 'dup'], [$lo, $hi], [[], []], $lo, $hi));
+        }
+        try {
+            $census->recordFileJson('site.php', self::record(['dup', 'dup'], [-9, 8], [[], []], -9, 8));
+            self::fail('a negative call line must be refused at admission');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('calls record lines must be >= 1', $e->getMessage());
+        }
+        self::assertSame(3, $census->sitesOf("dup\0dup"), 'support counted only the clean sightings');
+        $rows = $census->rows();
+        self::assertCount(1, $rows);
+        self::assertSame(['site.php:5', 'site.php:7'], $rows[0]->locations,
+            'the real locations survived: nothing was evicted by a line outside the file');
+    }
+
+    public function testZeroLineRefusedAtTheSameFloor(): void
+    {
+        // The law is '>= 1' — line 0 (and a pre-first-statement drift
+        // forgery) rides the same ascending-sample vector below every
+        // real location.
+        $census = new CallSequenceCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('calls record lines must be >= 1');
+        $census->recordFileJson('z.php', self::record(['dup', 'dup'], [0, 1], [[], []], 0, 1));
+    }
+
+    public function testObjectDecodedFieldsRefusedAtAdmission(): void
+    {
+        // A JSON-object decode passes is_array but is not positional:
+        // with matching string keys the historic admission accepted it
+        // and paired names/lines by KEY EQUALITY (insertion order is
+        // payload-writable). array_is_list refuses. Pre-guard this
+        // reddens: window "a\0b" would carry the object's support.
+        $census = new CallSequenceCensus();
+        $payload = json_encode([[
+            'names' => (object) ['p' => 'a', 'q' => 'b'],
+            'lines' => (object) ['p' => 1, 'q' => 2],
+            'args'  => (object) ['p' => [], 'q' => []],
+        ]], JSON_THROW_ON_ERROR);
+        try {
+            $census->recordFileJson('obj.php', $payload);
+            self::fail('an object-decoded record must not pass positional-list admission');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('calls record names/lines/args must be positional lists', $e->getMessage());
+        }
+        self::assertSame(0, $census->windowCount(), 'nothing ingested from the refused record');
+        self::assertSame(0, $census->tokenCount());
+    }
+
+    public function testObjectDecodedArgRowRefused(): void
+    {
+        // The per-call arg row's message already claimed "lists"; the
+        // claim is now enforced — an object row used to flow through the
+        // positional $tokens rebuild (key-loss by silent relabelling).
+        $census = new CallSequenceCensus();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('calls record args must be lists');
+        $census->recordFile('r.php', [[
+            'names' => ['a', 'b'], 'lines' => [1, 2],
+            'args'  => [['k' => 'v'], []], 'firstLine' => 1, 'lastLine' => 2,
+        ]]);
+    }
 }

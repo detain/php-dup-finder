@@ -40,6 +40,10 @@ use Phpdup\Util\ControlText;
  * Rows are ordered sites desc, files desc, then key asc (the
  * FindingId-law tie-break); keys join names with NUL — a byte no
  * qualified PHP name can contain — so the sort is pure content order.
+ * The claim is ENFORCED at admission (roster-S06): recordList refuses
+ * NUL-bearing (indeed any forge-byte) names, lines below 1, and
+ * non-positional fields, so no wire record can join a key family it
+ * never occurred in.
  *
  * The name index (per distinct callee token: sites + per-file lines
  * bounded below) additionally answers the item 3.2 follow-on: helper
@@ -139,6 +143,16 @@ final class CallSequenceCensus
         if (!is_array($names) || !is_array($lines) || !is_array($args)) {
             throw new \InvalidArgumentException('calls record needs names/lines/args arrays in ' . $file);
         }
+        // roster-S06 belt (fixes roster-034): positional-list law. The
+        // window-key spine joins NAMES with NUL and the loops below pair
+        // names/lines/args by index, so a JSON-OBJECT decode (string
+        // keys) must never ride in: it would pair the fields by key
+        // equality instead of position, and object insertion order is
+        // payload-writable. Honest-minimal choice: refuse at admission
+        // (not normalise-at-decode-with-key-loss) — see the step impl.
+        if (!array_is_list($names) || !array_is_list($lines) || !array_is_list($args)) {
+            throw new \InvalidArgumentException('calls record names/lines/args must be positional lists in ' . $file);
+        }
         $n = count($names);
         if ($n === 0 || count($lines) !== $n || count($args) !== $n) {
             throw new \InvalidArgumentException('calls record fields must be index-parallel in ' . $file);
@@ -151,11 +165,28 @@ final class CallSequenceCensus
             // roster-S01 belt (fixes roster-001/-013): names ride the
             // window-key spine (a forge byte there would collide the
             // "\0"-joined keys) — the same refusal grammar as tokens.
+            // This is also the arm that MAKES the class-docblock claim
+            // ("a byte no qualified PHP name can contain") load-bearing
+            // on the wire: NUL is in ControlText::FORGE_BYTES, so a
+            // crafted name can never merge two window families into one
+            // support counter (roster-S06 / roster-034).
             if (ControlText::containsForgeBytes($name) || !mb_check_encoding($name, 'UTF-8')) {
                 throw new \InvalidArgumentException('calls record names must be UTF-8-clean and control-free in ' . $file);
             }
+            // roster-S06 belt (fixes roster-014): a line below 1 is
+            // outside any file the census describes — and the capped
+            // location sample insert-ascends while evicting the HIGHEST
+            // key, so one forged negative line permanently pushes real
+            // locations out of the surviving window. Floor at 1 (the
+            // miner already honours it: max(1, getStartLine())).
+            if ($lines[$i] < 1) {
+                throw new \InvalidArgumentException('calls record lines must be >= 1 in ' . $file);
+            }
             $argRow = $args[$i];
-            if (!is_array($argRow)) {
+            if (!is_array($argRow) || !array_is_list($argRow)) {
+                // roster-S06: the message already claimed "lists" —
+                // now the claim is enforced, same admission law as the
+                // top-level fields (an object row is key-order data).
                 throw new \InvalidArgumentException('calls record args must be lists in ' . $file);
             }
             $tokens = [];
