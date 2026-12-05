@@ -170,7 +170,11 @@ final class CacheKeyKnobReplayTest extends TestCase
             'non-vacuity: the key must be a pure function of the config');
 
         $blocks = [self::stubBlock('a', 'h1')];
-        $cluster = new Cluster('Cbeef123', $blocks, 1.0, true);
+        // output-S08: id re-pinned to the live content-derived mint shape
+        // (F + 16 lowercase hex) — the load boundary now refuses ids no
+        // writer of this build can produce, so the fixture carries a real
+        // one; this test's discriminator stays the config key alone.
+        $cluster = new Cluster('F0123456789abcdef', $blocks, 1.0, true);
         $dir = $this->tmpDir();
         (new ClusterCache($dir, $keyDefault))->save($blocks, [$cluster]);
 
@@ -178,7 +182,7 @@ final class CacheKeyKnobReplayTest extends TestCase
             'a snapshot from the other side of the knob flip must never be served');
         $served = (new ClusterCache($dir, $keyDefault))->load($blocks);
         $this->assertNotNull($served, 'same-knob serve still works (non-vacuity)');
-        $this->assertSame('Cbeef123', $served[0]->id);
+        $this->assertSame('F0123456789abcdef', $served[0]->id);
     }
 
     // ------------------------------------------------------------------

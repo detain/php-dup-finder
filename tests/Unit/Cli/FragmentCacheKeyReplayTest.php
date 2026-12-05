@@ -149,7 +149,9 @@ final class FragmentCacheKeyReplayTest extends TestCase
     public function testClusterCacheRefusesCrossRosterServe(): void
     {
         $blocks  = [self::fragBlock('a', 'h1', 'k', '', '', 0, 3, false), self::stubMethod('b', 'h2')];
-        $cluster = new Cluster('Cfrag001', $blocks, 1.0, true);
+        // output-S08: live mint shape (F + 16 hex) — the load boundary now
+        // refuses ids no writer can produce; discriminator stays the roster key.
+        $cluster = new Cluster('F0123456789abcdef', $blocks, 1.0, true);
         $dir     = $this->tmpDir();
 
         (new ClusterCache($dir, 'key-on'))->save($blocks, [$cluster]);
@@ -157,7 +159,7 @@ final class FragmentCacheKeyReplayTest extends TestCase
             'a cluster snapshot from the other side of the roster must never replay');
         $served = (new ClusterCache($dir, 'key-on'))->load($blocks);
         $this->assertNotNull($served, 'own-side serve still works (non-vacuity)');
-        $this->assertSame('Cfrag001', $served[0]->id);
+        $this->assertSame('F0123456789abcdef', $served[0]->id);
     }
 
     private static function stubMethod(string $id, string $hash): Block

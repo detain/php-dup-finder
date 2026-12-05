@@ -157,4 +157,118 @@ final class PlantumlReporterTest extends TestCase
             clusters: [$cluster], config: Config::defaults([]),
         );
     }
+
+    // ── output-S08 (php-dup-finder-output-012 / once-128): id + pattern
+    //    tags ride the SAME quoted-label grammar as the member-path leg
+    //    above. Forge bytes refuse at the boundary naming the field; a
+    //    surviving bare quote is softened. No `"` or \n from these fields
+    //    can reach the rendered document. ────────────────────────────────
+
+    public function testPlantumlRefusesForgedClusterId(): void
+    {
+        // The acceptance's canonical payload: the id closes the package
+        // label and opens a top-level !include at render time.
+        $report = $this->taggedReport("x\"\n!include /etc/passwd\n\"", [], 1.0);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches(
+            '/PlantumlReporter refused to embed cluster id containing a newline \(0x0A\)/',
+        );
+        (new PlantumlReporter())->build($report);
+    }
+
+    public function testPlantumlRefusalDoesNotReEmbedForgedBytes(): void
+    {
+        // Belt on the diagnostic itself: the refusal must render the
+        // newline visibly (\x0A), never re-embed it raw.
+        $report = $this->taggedReport("x\"\n!include /etc/passwd\n\"", [], 1.0);
+        try {
+            (new PlantumlReporter())->build($report);
+            $this->fail('forged id must refuse');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('\\x0A', $e->getMessage());
+            $this->assertStringNotContainsString("\n", $e->getMessage());
+        }
+    }
+
+    public function testPlantumlRefusesForgeByteInPatternTag(): void
+    {
+        // Same grammar for stereotypes: a tag with a newline forges a
+        // statement line exactly as a path does — recognizer vocabulary
+        // is plain slugs, so the reject arm is the honest treatment.
+        $report = $this->taggedReport('F0123456789abcdef', ["sql\n!include /etc/passwd"], 1.0);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches(
+            '/PlantumlReporter refused to embed pattern tag containing a newline \(0x0A\)/',
+        );
+        (new PlantumlReporter())->build($report);
+    }
+
+    public function testPlantumlSoftensQuoteInIdAndTags(): void
+    {
+        // No forge bytes, only the quote-closure vector, in BOTH fields:
+        // the labels must render softened (apostrophe) and the document
+        // can never carry a top-level directive.
+        $report = $this->taggedReport('F0123456789abcde"X', ['evil"!include'], 1.0);
+        $puml   = (new PlantumlReporter())->build($report);
+
+        $this->assertDoesNotMatchRegularExpression('/^!/m', $puml);
+        $this->assertStringNotContainsString('"!include', $puml);
+        $this->assertStringContainsString("F0123456789abcde'X", $puml, 'softened id stays honest');
+        $this->assertStringContainsString("evil'!include", $puml, 'softened tag stays honest');
+
+        foreach (explode("\n", $puml) as $line) {
+            if (str_starts_with($line, 'package "')) {
+                $this->assertSame(2, substr_count($line, '"'), $line);
+            }
+        }
+    }
+
+    public function testPlantumlMintableIdAndSlugTagsRenderVerbatim(): void
+    {
+        // Acceptance 2 (byte-identity): what the live pipeline actually
+        // emits — F + 16-hex id, plain slug tags — must render exactly as
+        // before the guards, character for character.
+        $report = $this->taggedReport('F0123456789abcdef', ['sql-builder', 'db-op'], 13.0);
+        $puml   = (new PlantumlReporter())->build($report);
+
+        $this->assertStringContainsString(
+            'package "F0123456789abcdef · impact 13" << sql-builder db-op >> {',
+            $puml,
+        );
+    }
+
+    public function testPlantumlSinkGuardsAreWiredSourceBelt(): void
+    {
+        // Acceptance 3 (grep-gone invariant): the sprintf that assembles
+        // the package line may only ever see the rejected-then-softened
+        // locals, never the raw $c->id / raw tag list.
+        $src = file_get_contents(__DIR__ . '/../../../src/Reporting/PlantumlReporter.php');
+        $this->assertStringContainsString(
+            "ControlText::reject(\$c->id, 'PlantumlReporter', 'cluster id');", $src);
+        $this->assertStringContainsString(
+            "ControlText::reject(\$tag, 'PlantumlReporter', 'pattern tag');", $src);
+        $this->assertStringContainsString('$idLabel, $c->impact, $stereotype,', $src);
+        $this->assertStringNotContainsString('$c->id, $c->impact, $tags', $src,
+            'raw sprintf args reintroduced — the sink boundary is open again');
+    }
+
+    /** @param list<string> $tags */
+    private function taggedReport(string $id, array $tags, float $impact): Report
+    {
+        $stmts   = (new AstParser())->parseCode('<?php $x;');
+        $members = [new Block(
+            file: '/scan/alpha.php',
+            range: new LineRange(1, 1),
+            kind: 'method',
+            namespace: null, class: null, name: null,
+            ast: $stmts[0],
+        )];
+        $cluster              = new Cluster($id, $members, 1.0, false);
+        $cluster->impact      = (int) $impact; // public int field, Ranker-filled
+        $cluster->patternTags = $tags;
+        return new Report(
+            files: 1, blocks: 1, parseErrors: 0,
+            clusters: [$cluster], config: Config::defaults([]),
+        );
+    }
 }

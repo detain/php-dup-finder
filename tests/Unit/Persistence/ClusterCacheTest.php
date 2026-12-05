@@ -31,6 +31,15 @@ final class ClusterCacheTest extends TestCase
     /** Current on-wire parser_version stamp (mirrors ClusterCache's private const). */
     private const LIVE_VERSION = 'cluster-cache-v4';
 
+    /**
+     * output-S08: the load boundary now admits only ids a live writer can
+     * mint (F + 16 lowercase hex, or the documented bare-16-hex digest), so
+     * every fixture that expects a round-trip HIT carries the real shape.
+     * Save-only fixtures may keep legacy literals where the test never
+     * reaches load().
+     */
+    private const LIVE_ID = 'F0123456789abcdef';
+
     private string $tmp;
 
     protected function setUp(): void
@@ -65,7 +74,7 @@ final class ClusterCacheTest extends TestCase
     public function testRoundTripReturnsEquivalentClusters(): void
     {
         $blocks = [$this->mkblock('a', 'h1'), $this->mkblock('b', 'h2')];
-        $clusters = [new Cluster('C1', $blocks, 1.0, true)];
+        $clusters = [new Cluster(self::LIVE_ID, $blocks, 1.0, true)];
 
         $cache = new ClusterCache($this->tmp, 'cfg-key-1');
         $cache->save($blocks, $clusters);
@@ -73,14 +82,14 @@ final class ClusterCacheTest extends TestCase
         $loaded = $cache->load($blocks);
         $this->assertNotNull($loaded);
         $this->assertCount(1, $loaded);
-        $this->assertSame('C1', $loaded[0]->id);
+        $this->assertSame(self::LIVE_ID, $loaded[0]->id);
     }
 
     public function testCorpusChangeInvalidatesCache(): void
     {
         $blocks = [$this->mkblock('a', 'h1')];
         $cache = new ClusterCache($this->tmp, 'cfg-key-1');
-        $cache->save($blocks, [new Cluster('C1', $blocks, 1.0, true)]);
+        $cache->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
 
         // Change one block's structuralHash.
         $blocks[0]->structuralHash = 'h1-modified';
@@ -90,14 +99,14 @@ final class ClusterCacheTest extends TestCase
     public function testConfigKeyChangeInvalidatesCache(): void
     {
         $blocks = [$this->mkblock('a', 'h1')];
-        (new ClusterCache($this->tmp, 'cfg-A'))->save($blocks, [new Cluster('C', $blocks, 1.0, true)]);
+        (new ClusterCache($this->tmp, 'cfg-A'))->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
         $this->assertNull((new ClusterCache($this->tmp, 'cfg-B'))->load($blocks));
     }
 
     public function testGeneralizedAstStrippedFromSerializedPayload(): void
     {
         $blocks = [$this->mkblock('a', 'h1')];
-        $cluster = new Cluster('C', $blocks, 1.0, true);
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
         // The raw Cluster has generalizedAst possibly set; the cache
         // should never round-trip a heavy AST through serialize().
         $cache = new ClusterCache($this->tmp, 'cfg');
@@ -193,7 +202,7 @@ final class ClusterCacheTest extends TestCase
     public function testOldRawSerializeBlobMissesCleanlyThenSelfHeals(): void
     {
         $blocks  = [$this->mkblock('a', 'h1')];
-        $cluster = new Cluster('C1', $blocks, 1.0, true);
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
 
         // Exact pre-S18 writer bytes: one raw serialize() of meta+clusters,
         // every field up to date — under the old loader this was a HIT.
@@ -217,7 +226,7 @@ final class ClusterCacheTest extends TestCase
 
         $loaded = (new ClusterCache($this->tmp, 'cfg-key-1'))->load($blocks);
         $this->assertNotNull($loaded, 'cache must self-heal: one miss, then hits again');
-        $this->assertSame('C1', $loaded[0]->id);
+        $this->assertSame(self::LIVE_ID, $loaded[0]->id);
     }
 
     public function testFreshCacheDirAndBlobsArePrivate(): void
@@ -226,7 +235,7 @@ final class ClusterCacheTest extends TestCase
         $deep   = $this->tmp . '/nested/deeper';
 
         $cache = new ClusterCache($deep, 'cfg');
-        $cache->save($blocks, [new Cluster('C1', $blocks, 1.0, true)]);
+        $cache->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
 
         $this->assertDirectoryExists($deep);
         $this->assertSame('0700', substr(sprintf('%o', (int) fileperms($deep)), -4),
@@ -262,7 +271,7 @@ final class ClusterCacheTest extends TestCase
         // skip-to-reject mutation leaving the whole filter green (F-4) —
         // this pins both halves in both directions.
         $blocks  = [$this->mkblock('a', 'h1')];
-        $cluster = new Cluster('C1', $blocks, 1.0, true);
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
         $cache   = new ClusterCache($this->tmp, 'cfg-key-1');
         $cache->save($blocks, [$cluster]);
 
@@ -274,7 +283,7 @@ final class ClusterCacheTest extends TestCase
         file_put_contents($file, substr($bytes, 0, $sep) . "\nfuture_key:whatever" . substr($bytes, $sep));
         $loaded = $cache->load($blocks);
         $this->assertNotNull($loaded, 'an unknown header key must be skipped, not rejected');
-        $this->assertSame('C1', $loaded[0]->id);
+        $this->assertSame(self::LIVE_ID, $loaded[0]->id);
 
         file_put_contents($file, substr($bytes, 0, $sep) . "\nno colon here" . substr($bytes, $sep));
         $this->assertNull($cache->load($blocks),
@@ -291,7 +300,7 @@ final class ClusterCacheTest extends TestCase
         // shape that reaches the arm: the clone/strip loop copies the
         // slot happily, serialize() is what refuses it.
         $blocks  = [$this->mkblock('a', 'h1')];
-        $cluster = new Cluster('C1', $blocks, 1.0, true);
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
         $cluster->holes = [function (): int { return 1; }];
 
         $cache = new ClusterCache($this->tmp, 'cfg-key-1');
@@ -317,7 +326,7 @@ final class ClusterCacheTest extends TestCase
         // exit-255 TypeError. The recursive walk now names the smuggled
         // class at the load boundary.
         $blocks  = [$this->mkblock('a', 'h1')];
-        $cluster = new Cluster('C1', $blocks, 1.0, true);
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
         $cluster->holes = [new \stdClass()];
 
         $this->forgeClusterBlob($this->liveMeta($blocks), serialize(['clusters' => [$cluster]]));
@@ -375,14 +384,14 @@ final class ClusterCacheTest extends TestCase
         // provable violations, never legitimate snapshots. The empty set
         // stays a HIT too (FingerprintMode posture pinned above).
         $blocks  = [$this->mkblock('a', 'h1')];
-        $cluster = new Cluster('C1', $blocks, 1.0, true);
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
         $this->assertNull(IndexStore::findIncompleteClass(['clusters' => [$cluster]]));
 
         $cache = new ClusterCache($this->tmp, 'cfg-key-1');
         $cache->save($blocks, [$cluster]);
         $loaded = $cache->load($blocks);
         $this->assertNotNull($loaded, 'honest snapshots keep hitting after the guards landed');
-        $this->assertSame('C1', $loaded[0]->id);
+        $this->assertSame(self::LIVE_ID, $loaded[0]->id);
     }
 
     public function testConcurrentSaveSerializesBehindExclusiveLock(): void
@@ -462,7 +471,7 @@ final class ClusterCacheTest extends TestCase
         // corpus the child saved must replay for a fresh reader.
         $loaded = (new ClusterCache($dir, 'cfg-key-1'))->load($this->lockChildCorpusBlocks());
         $this->assertNotNull($loaded, 'a locked save must leave a readable snapshot');
-        $this->assertSame('C1', $loaded[0]->id);
+        $this->assertSame(self::LIVE_ID, $loaded[0]->id);
     }
 
     public function testPoisonedClusterCacheRefusesAtTheCliWithExitOne(): void
@@ -593,7 +602,7 @@ $block = new Phpdup\Extraction\Block(
 $block->id = 'a';
 $block->structuralHash = 'h1';
 $blocks = [$block];
-$clusters = [new Phpdup\Clustering\Cluster('C1', $blocks, 1.0, true)];
+$clusters = [new Phpdup\Clustering\Cluster('F0123456789abcdef', $blocks, 1.0, true)];
 echo "READY\n";
 (new Phpdup\Persistence\ClusterCache($dir, 'cfg-key-1'))->save($blocks, $clusters);
 echo "SAVED\n";
@@ -751,10 +760,10 @@ PHP;
         $this->assertNull($cache->load($blocks),
             'a content-free empty envelope must be an ordinary miss, never a hit, never a refusal');
 
-        $cache->save($blocks, [new Cluster('C1', $blocks, 1.0, true)]);
+        $cache->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
         $healed = (new ClusterCache($this->tmp, 'cfg-key-1'))->load($blocks);
         $this->assertNotNull($healed, 'the miss must self-heal: save rewrites the slot and it hits again');
-        $this->assertSame('C1', $healed[0]->id);
+        $this->assertSame(self::LIVE_ID, $healed[0]->id);
 
         // Discrimination: foreign bytes still refuse (the S19 pin for
         // this shape is testMissingClustersSectionIsRefused; the twin
@@ -875,7 +884,7 @@ PHP;
         self::assertTrue(symlink($ccTarget, $ccLink));
         $cc = new ClusterCache($ccLink, 'k');
         self::assertFalse($cc->isEnabled(), 'precondition: cluster store on a symlink is off');
-        $cc->save($blocks, [new Cluster('C1', $blocks, 1.0, true)]);
+        $cc->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
         self::assertNull($cc->load($blocks));
         self::assertSame([], array_values(array_filter(
             scandir($ccTarget) ?: [],
@@ -919,7 +928,7 @@ PHP;
         try {
             $clusterCache = new ClusterCache($shared, 'cfg-key-1');
             $indexStore   = new IndexStore($shared, 'cfg-key-1');
-            $clusterCache->save($blocks, [new Cluster('C1', $blocks, 1.0, true)]);
+            $clusterCache->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
             $indexStore->save($src, $blocks);
         } finally {
             umask($previous);
@@ -965,5 +974,170 @@ PHP;
         } finally {
             umask($previous);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // output-S08 (php-dup-finder-output-012 / once-128): load-side
+    // id-shape and tag-string guards — the enabling condition that lets
+    // PlantumlReporter refuse instead of launder. Both arms speak the
+    // established refusal grammar (shell-S19/once-S64): proven shape
+    // contradictions refuse loudly, name the boundary, name the remedy.
+    // ------------------------------------------------------------------
+
+    public function testBareLegacyHexIdIsAdmitted(): void
+    {
+        // The plan's parenthetical made the bare 16-hex digest shape part
+        // of the admitted set (it is a real content-derived recipe even
+        // though the live mint uses the F-prefixed one). A round-trip
+        // through the actual writer proves admission end-to-end.
+        $blocks  = [$this->mkblock('a', 'h1')];
+        $cluster = new Cluster('a1b2c3d4e5f60718', $blocks, 1.0, true);
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        $cache->save($blocks, [$cluster]);
+
+        $loaded = $cache->load($blocks);
+        $this->assertNotNull($loaded, 'the documented bare-digest id must never be refused');
+        $this->assertSame('a1b2c3d4e5f60718', $loaded[0]->id);
+    }
+
+    public function testForgedClusterIdShapeIsRefused(): void
+    {
+        // 'Cbeef123' is the hand-written fixture shape the guard kills:
+        // decodable, header-perfect, and no mint path can ever produce
+        // it — the cache would launder a foreign finding id into
+        // renderers that trust the boundary.
+        $blocks  = [$this->mkblock('a', 'h1')];
+        $cluster = new Cluster('Cbeef123', $blocks, 1.0, true);
+
+        $this->forgeClusterBlob($this->liveMeta($blocks), serialize(['clusters' => [$cluster]]));
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        try {
+            $served = $cache->load($blocks);
+            $this->fail('non-mintable id must refuse; got ' . ($served === null ? 'a miss' : 'a served cluster list'));
+        } catch (\RuntimeException $e) {
+            $this->assertMatchesRegularExpression(
+                '/phpdup: refusing corrupt cluster cache entry .*cluster #0 has an id "Cbeef123", which is not a content-derived finding id/',
+                $e->getMessage(),
+            );
+            $this->assertStringContainsString('delete the cache directory', $e->getMessage());
+        }
+    }
+
+    public function testForgedClusterIdWithControlBytesRefusesWithVisibleHex(): void
+    {
+        // SEC-05-class payload smuggled through the cache: the id IS the
+        // preprocessor-injection string from the sink acceptance, yet the
+        // load guard is shape-first, so it refuses on the mintable-id
+        // rule — and the refusal text renders the control bytes as
+        // printable hex, never raw, so the refusal itself cannot forge a
+        // log line.
+        $blocks  = [$this->mkblock('a', 'h1')];
+        $cluster = new Cluster("x\"\n!include /etc/passwd\n\"", $blocks, 1.0, true);
+
+        $this->forgeClusterBlob($this->liveMeta($blocks), serialize(['clusters' => [$cluster]]));
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        try {
+            $cache->load($blocks);
+            $this->fail('control-byte id must refuse');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('\\x0A', $e->getMessage(),
+                'the refusal must render the newline as a printable hex stand-in');
+            $this->assertStringNotContainsString("\n", $e->getMessage(),
+                'no raw newline may leak into the refusal text');
+        }
+    }
+
+    public function testGhostClusterWithoutIdIsRefused(): void
+    {
+        // unserialize() can hand back a Cluster whose only typed,
+        // defaultless field never arrived — an isset-less bare read would
+        // be an exit-255 Error. The isset() arm turns that state into
+        // the same exit-1 refusal grammar.
+        $blocks = [$this->mkblock('a', 'h1')];
+        $ghost  = unserialize(
+            'O:' . strlen(Cluster::class) . ':"' . Cluster::class . '":0:{}',
+            ['allowed_classes' => [Cluster::class]],
+        );
+        $this->assertInstanceOf(Cluster::class, $ghost, 'fixture must decode to a real Cluster shell');
+
+        $this->forgeClusterBlob($this->liveMeta($blocks), serialize(['clusters' => [$ghost]]));
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        try {
+            $cache->load($blocks);
+            $this->fail('uninitialized id must refuse');
+        } catch (\RuntimeException $e) {
+            $this->assertMatchesRegularExpression(
+                '/cluster #0 has an id absent entirely, which is not a content-derived finding id/',
+                $e->getMessage(),
+            );
+        }
+    }
+
+    public function testNonStringPatternTagIsRefused(): void
+    {
+        $blocks  = [$this->mkblock('a', 'h1')];
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
+        $cluster->patternTags = [42];
+
+        $this->forgeClusterBlob($this->liveMeta($blocks), serialize(['clusters' => [$cluster]]));
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        try {
+            $cache->load($blocks);
+            $this->fail('non-string tag must refuse');
+        } catch (\RuntimeException $e) {
+            $this->assertMatchesRegularExpression(
+                '/cluster #0 pattern tag #0 is int, not a plain string/',
+                $e->getMessage(),
+            );
+        }
+    }
+
+    public function testPatternTagWithControlBytesIsRefusedNamingByte(): void
+    {
+        // The sink's own injection vector replayed through a cache blob:
+        // a tag carrying a newline forges a `!include` statement line at
+        // render time. Reject posture (loud refusal), bytes rendered
+        // visibly.
+        $blocks  = [$this->mkblock('a', 'h1')];
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
+        $cluster->patternTags = ["sql\n!include /etc/passwd"];
+
+        $this->forgeClusterBlob($this->liveMeta($blocks), serialize(['clusters' => [$cluster]]));
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        try {
+            $cache->load($blocks);
+            $this->fail('control-byte tag must refuse');
+        } catch (\RuntimeException $e) {
+            $this->assertMatchesRegularExpression(
+                '/pattern tag contains a newline \(0x0A\): sql\\\\x0A!include/',
+                $e->getMessage(),
+            );
+            $this->assertStringNotContainsString("\n", $e->getMessage());
+        }
+    }
+
+    public function testHonestSlugTagsRoundTripUnharmed(): void
+    {
+        // Negative control (the acceptance's explicit requirement):
+        // recognizer vocabulary is plain slugs and the live sink mints F
+        // + 16 hex — that traffic must sail through the new guards
+        // untouched, tags byte-identical on replay.
+        $blocks  = [$this->mkblock('a', 'h1')];
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
+        $cluster->patternTags = ['sql-builder', 'db-op', 'controller-action'];
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        $cache->save($blocks, [$cluster]);
+
+        $loaded = $cache->load($blocks);
+        $this->assertNotNull($loaded);
+        $this->assertSame(self::LIVE_ID, $loaded[0]->id);
+        $this->assertSame(['sql-builder', 'db-op', 'controller-action'], $loaded[0]->patternTags);
     }
 }

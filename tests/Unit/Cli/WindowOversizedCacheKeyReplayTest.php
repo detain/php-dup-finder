@@ -122,7 +122,9 @@ final class WindowOversizedCacheKeyReplayTest extends TestCase
     public function testClusterCacheRefusesCrossPostureServe(): void
     {
         $blocks  = [self::stubBlock('a', 'h1'), self::stubBlock('b', 'h2')];
-        $cluster = new Cluster('Cdead001', $blocks, 1.0, true);
+        // output-S08: live mint shape (F + 16 hex) — the load boundary now
+        // refuses ids no writer can produce; discriminator stays the posture key.
+        $cluster = new Cluster('F0123456789abcdef', $blocks, 1.0, true);
         $dir     = $this->tmpDir();
 
         (new ClusterCache($dir, 'key-on'))->save($blocks, [$cluster]);
@@ -130,7 +132,7 @@ final class WindowOversizedCacheKeyReplayTest extends TestCase
             'a cluster snapshot from the other side of the posture must never replay');
         $served = (new ClusterCache($dir, 'key-on'))->load($blocks);
         $this->assertNotNull($served, 'own-side serve still works (non-vacuity)');
-        $this->assertSame('Cdead001', $served[0]->id);
+        $this->assertSame('F0123456789abcdef', $served[0]->id);
     }
 
     // ── layer 3: behavioral replay with a genuinely giant corpus ────────

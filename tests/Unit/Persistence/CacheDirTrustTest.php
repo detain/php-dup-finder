@@ -88,7 +88,9 @@ final class CacheDirTrustTest extends TestCase
             'construct' => static fn (string $dir): ClusterCache => new ClusterCache($dir, 'S34-cfg'),
             'plant'     => static function (ClusterCache $store, string $src): void {
                 $blocks = self::fixtureBlocks();
-                $store->save($blocks, [new Cluster('C-S34', $blocks, 1.0, true)]);
+                // output-S08: the planted snapshot is replayed by the load leg, so
+                // it must carry the mintable id shape the boundary now admits.
+                $store->save($blocks, [new Cluster('F0123456789abcdef', $blocks, 1.0, true)]);
             },
             'read'      => static fn (ClusterCache $store, string $src): ?array => $store->load(self::fixtureBlocks()),
         ];

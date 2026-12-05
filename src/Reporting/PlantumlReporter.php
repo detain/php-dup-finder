@@ -56,12 +56,35 @@ final class PlantumlReporter
         $out .= "\n";
 
         foreach ($report->clusters as $c) {
-            $tags = $c->patternTags
-                ? '<< ' . implode(' ', $c->patternTags) . ' >>'
-                : '';
+            // output-S08 (php-dup-finder-output-012 / once-128): the id and
+            // the stereotype tags ride the SAME quoted-label grammar the
+            // member-path leg above was hardened for — a `"` closes the
+            // package label and a newline hands the renderer a top-level
+            // `!` directive (the SEC-05 file-read/SSRF shape). Same venue,
+            // same recipe: forge bytes refuse at the boundary naming the
+            // field, and a surviving bare quote is softened to an
+            // apostrophe (belt behind reject, mirroring label()) — so no
+            // raw `"` or `\n` from these fields can ever reach the
+            // rendered document. The load-side sibling arm that keeps
+            // cached snapshots mintable-shaped lives in
+            // {@see \Phpdup\Persistence\ClusterCache::ID_SHAPE}.
+            ControlText::reject($c->id, 'PlantumlReporter', 'cluster id');
+            $idLabel = ControlText::substitute(str_replace('"', "'", $c->id));
+
+            $tags = [];
+            foreach ($c->patternTags as $tag) {
+                // A tag with a newline forges a statement line exactly the
+                // way a path does; recognizer vocabulary is plain slugs, so
+                // the reject arm (not a laundering escape) is the honest
+                // treatment, with the same quote-soften belt behind it.
+                ControlText::reject($tag, 'PlantumlReporter', 'pattern tag');
+                $tags[] = ControlText::substitute(str_replace('"', "'", $tag));
+            }
+            $stereotype = $tags !== [] ? '<< ' . implode(' ', $tags) . ' >>' : '';
+
             $out .= sprintf(
                 "package \"%s · impact %d\" %s {\n",
-                $c->id, $c->impact, $tags,
+                $idLabel, $c->impact, $stereotype,
             );
             $seen = [];
             foreach ($c->members as $m) {

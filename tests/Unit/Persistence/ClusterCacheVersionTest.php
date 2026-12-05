@@ -34,6 +34,12 @@ use Phpdup\Util\LineRange;
  */
 final class ClusterCacheVersionTest extends TestCase
 {
+    /**
+     * output-S08: fixtures whose load() leg expects a HIT carry the mintable
+     * F + 16-hex id shape (the boundary now refuses non-mintable ids).
+     * Header-gate-miss fixtures keep legacy literals on purpose — their
+     * payloads are never opened, so they also prove the gate ordering.
+     */
     private string $tmp;
 
     protected function setUp(): void
@@ -141,7 +147,7 @@ final class ClusterCacheVersionTest extends TestCase
     public function testSamePayloadLoadsUnderCurrentVersion(): void
     {
         $blocks = [$this->block('a', 'h1'), $this->block('b', 'h2')];
-        $cluster = new Cluster('Ccafe1234', $blocks, 0.90, false);
+        $cluster = new Cluster('F0123456789abcdef', $blocks, 0.90, false);
 
         $this->forgePayload('cluster-cache-v4', 'cfg-current', $blocks, [$cluster]);
 
@@ -149,7 +155,7 @@ final class ClusterCacheVersionTest extends TestCase
         $loaded = $cache->load($blocks);
         $this->assertNotNull($loaded, 'the only difference is the version stamp — v4 is the live contract');
         $this->assertCount(1, $loaded);
-        $this->assertSame('Ccafe1234', $loaded[0]->id);
+        $this->assertSame('F0123456789abcdef', $loaded[0]->id);
     }
 
     /**
@@ -187,7 +193,7 @@ final class ClusterCacheVersionTest extends TestCase
     public function testPreS18RawFormatBlobMissesWholesale(): void
     {
         $blocks = [$this->block('a', 'h1')];
-        $cluster = new Cluster('Cfeedface', $blocks, 1.0, true);
+        $cluster = new Cluster('F0123456789abcdef', $blocks, 1.0, true);
 
         // The exact pre-S18 envelope: raw serialize() of meta+clusters,
         // stamped v4, keys matching. The format magic refuses it before
@@ -209,13 +215,13 @@ final class ClusterCacheVersionTest extends TestCase
         $cache->save($blocks, [$cluster]);
         $loaded = (new ClusterCache($this->tmp, 'cfg-current'))->load($blocks);
         $this->assertNotNull($loaded, 'legacy miss must be one-time: the rewrite heals the snapshot');
-        $this->assertSame('Cfeedface', $loaded[0]->id);
+        $this->assertSame('F0123456789abcdef', $loaded[0]->id);
     }
 
     public function testRoundTripPreservesMedoidIdAcrossTheCacheBoundary(): void
     {
         $blocks = [$this->block('a', 'h1'), $this->block('b', 'h2')];
-        $cluster = new Cluster('Cab12345', $blocks, 0.93, false);
+        $cluster = new Cluster('F0123456789abcdef', $blocks, 0.93, false);
         $cluster->medoidId = 'a';
 
         $cache = new ClusterCache($this->tmp, 'cfg');
@@ -273,13 +279,13 @@ final class ClusterCacheVersionTest extends TestCase
         // matching corpus must MISS under the flipped key — and still hit
         // under its own key (so the refusal is about the knob alone).
         $blocks = [$this->block('a', 'h1')];
-        $cluster = new Cluster('Cbeef123', $blocks, 1.0, true);
+        $cluster = new Cluster('F0123456789abcdef', $blocks, 1.0, true);
         (new ClusterCache($this->tmp, $keyDefault))->save($blocks, [$cluster]);
 
         $this->assertNull((new ClusterCache($this->tmp, $keyFlipped))->load($blocks),
             'a snapshot from the other side of the knob flip must never be served');
         $served = (new ClusterCache($this->tmp, $keyDefault))->load($blocks);
         $this->assertNotNull($served, 'same-knob serve still works (non-vacuity)');
-        $this->assertSame('Cbeef123', $served[0]->id);
+        $this->assertSame('F0123456789abcdef', $served[0]->id);
     }
 }

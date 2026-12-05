@@ -5,6 +5,7 @@ namespace Phpdup\Persistence;
 
 use Phpdup\Clustering\Cluster;
 use Phpdup\Parsing\CacheBlob;
+use Phpdup\Util\ControlText;
 
 /**
  * On-disk cache of the final cluster set for a given corpus shape.
@@ -51,7 +52,18 @@ use Phpdup\Parsing\CacheBlob;
  * array level; a stdClass hidden in a Cluster's `holes` rode straight
  * through to the pipeline). The bounded walk is the ONE implementation
  * shared with the block store — {@see IndexStore::findIncompleteClass()}
- * (hoist to SerializedClassAllowList once shell-S11 lands). Saves take
+ * (hoist to SerializedClassAllowList once shell-S11 lands). The same
+ * walk then checks the id/tag STRING shapes a live writer can mint
+ * (output-S08, the enabling condition the PlantUML/DOT sink guards
+ * lean on): a cluster id must be the content-derived FindingId form
+ * (`F` + 16 lowercase hex) or the finding's documented bare-16-hex
+ * digest, and every pattern tag must be a plain string carrying none
+ * of the forge bytes — a snapshot that passed the class screen yet
+ * holds a forged directive in one of these fields would ride warm
+ * into the quoted-label renderers and split a package label there
+ * (SEC-05 class). Proven violations refuse loudly like every other
+ * shape breach; the remedy stays the same (delete the cache dir, the
+ * run rebuilds). Saves take
  * LOCK_EX: concurrent writers can no longer interleave a torn blob.
  * The one content-free payload — a bare `serialize([])` — is not a
  * refusal but an ordinary miss (once-S64, php-dup-finder-once-073):
@@ -82,6 +94,19 @@ final class ClusterCache
 
     /** Bound of the header read; this writer's header is ~130 bytes. */
     private const HEADER_READ_BYTES = 4096;
+
+    /**
+     * The cluster-id shapes a live writer can mint into a snapshot
+     * (output-S08, php-dup-finder-output-012 once-128 leg): the canonical
+     * {@see \Phpdup\Reporting\FindingId::forMembers()} recipe is `F` + the
+     * first 16 hex digits of a sha256; the finding documents the bare
+     * 16-hex content digest as the hand-built shape. Nothing else may come
+     * back from a blob that passed every header gate — an id carrying a
+     * quote or a newline is the SEC-05 sink-injection vector, refused at
+     * the load boundary so no downstream renderer has to trust this field
+     * blindly (the sink-side ControlText guards stay as the belt).
+     */
+    private const ID_SHAPE = '/^(?:F[0-9a-f]{16}|[0-9a-f]{16})$/';
 
     // cluster-cache-v3 (item 4.4, hazard-4): v2 corpus hashes baked the
     // scan-index block id into every token, so an unchanged corpus
@@ -191,6 +216,52 @@ final class ClusterCache
                     sprintf('cluster #%d is %s, not a Cluster snapshot', $position, get_debug_type($cluster)),
                     $file,
                 );
+            }
+            // output-S08 (enabling condition for the sink guards): the
+            // instanceof screen proves the CLASS; these arms prove the
+            // string shapes that class's fields can carry in a snapshot
+            // this build wrote. Both are decodable-data truths an
+            // attacker-supplied blob can violate while every header gate
+            // still passes, so they belong to the refusal grammar, not to
+            // a silent miss (once-S64 drew that line: content-free
+            // envelopes miss, proven contradictions refuse).
+            // isset() rather than a bare read: unserialize() can hand back
+            // an instance whose ONLY declared-defaultless property ($id,
+            // and $members which this screen does not touch) is absent
+            // from the blob — that state is "uninitialized typed", and a
+            // read would be an exit-255 Error. A snapshot that cannot
+            // even name its id contradicts the writer just as loudly.
+            if (!isset($cluster->id) || preg_match(self::ID_SHAPE, $cluster->id) !== 1) {
+                throw self::corrupt(
+                    sprintf(
+                        'cluster #%d has an id %s, which is not a content-derived finding id this build can mint '
+                        . '(the recipes are F + 16 lowercase hex, or the bare 16-hex digest)',
+                        $position,
+                        isset($cluster->id) ? '"' . ControlText::visible($cluster->id) . '"' : 'absent entirely',
+                    ),
+                    $file,
+                );
+            }
+            foreach ($cluster->patternTags as $tagPosition => $tag) {
+                if (!is_string($tag)) {
+                    throw self::corrupt(
+                        sprintf('cluster #%d pattern tag #%d is %s, not a plain string', $position, $tagPosition, get_debug_type($tag)),
+                        $file,
+                    );
+                }
+                $byte = ControlText::firstForgeByte($tag);
+                if ($byte !== null) {
+                    throw self::corrupt(
+                        sprintf(
+                            'cluster #%d pattern tag contains a %s: %s — recognizer vocabulary is plain slugs, '
+                            . 'and these bytes forge quoted-label lines in the graph renderers',
+                            $position,
+                            ControlText::forgeByteName($byte),
+                            ControlText::visible($tag),
+                        ),
+                        $file,
+                    );
+                }
             }
         }
 
