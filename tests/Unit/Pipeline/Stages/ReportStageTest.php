@@ -18,6 +18,7 @@ use Phpdup\Refactor\HoleCoverage;
 use Phpdup\Reporting\JsonReporter;
 use Phpdup\Reporting\ReportWriteException;
 use Phpdup\Reporting\WritesReportFile;
+use PhpParser\Node;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\NullOutput;
 
@@ -523,18 +524,63 @@ final class ReportStageTest extends TestCase
      * The refactor seam detaches non-final members' ASTs; the architectural
      * analyzers (SolidAnalyzer reads $m->ast) must still see the attached
      * set — served by ReportStage's BlockAstLoader re-load leg — and the
-     * release must be handed back afterwards. The second run over the SAME
-     * corpus without RefactorStage pins that the re-load is a transparent
-     * re-serve, not a new evidence source: identical SRP verdicts.
+     * release must be handed back afterwards.
+     *
+     * The corpus is shaped so the re-load leg is LOAD-BEARING (r1 M-1):
+     *  - the carrier cluster is a NEAR-DUP pair under DEFAULT clustering
+     *    (ClusterStage exactOnly:false): the retained template body is
+     *    persistence-only ($db->insert, the SRP scan's PERSIST verb) while
+     *    the released twin adds one side-effect call ($mailer->notify) —
+     *    identical bodies would leave the attached template carrying the
+     *    mixed-concerns evidence by itself, the exact vacuity M-1 named;
+     *  - the medoid is pinned to the clean template BEFORE the report so
+     *    the mixed body is provably the released (ledger, null pre-report)
+     *    member — the sole evidence carrier;
+     *  - five verb-free filler families size the release ledger to exactly
+     *    8: the re-load loop pumps every 8 resolves, and the injectable
+     *    pumpClock (the once-S72 seam) makes the pump after the 8th resolve
+     *    fire deterministically — the mid-window attach census (every
+     *    ledger member instanceof Node, analyzers not yet drained) rides
+     *    that yield without touching any production seam.
+     *  - the second run over the SAME corpus without RefactorStage pins
+     *    that the re-load is a transparent re-serve, not a new evidence
+     *    source (presence parity; the dip/tag evidence legitimately needs
+     *    the refactor enrichment and is not comparable here).
+     * Removing the resolve() leg reddens BOTH the presence assert (the
+     * analyzers then never see the mixed body) and the mid-window census.
      */
     public function testAnalyzersSeeReleasedMembersReloadedThroughTheLoader(): void
     {
         $tmp = sys_get_temp_dir() . '/phpdup-s49-' . uniqid();
         mkdir($tmp . '/cache', 0o775, true);
         try {
-            $body = "<?php\nfunction handle(\$x)\n{\n    \$db->insert(\$x);\n    \$mailer->notify(\$x);\n    return 1;\n}\n";
-            file_put_contents($tmp . '/a.php', $body);
-            file_put_contents($tmp . '/b.php', $body);
+            $wrap = static fn(string $inner): string =>
+                "<?php\nfunction process(\$x)\n{\n    \$total = 0;\n" . $inner . "    \$db->insert(\$x);\n    return \$total;\n}\n";
+            $carrierStem = '';
+            for ($i = 1; $i <= 10; $i++) {
+                $carrierStem .= '    $col' . $i . ' = $db->fetchCol' . $i . '($x);' . "\n";
+            }
+            // The carrier pair: the ONLY mixed-concerns body in the corpus
+            // is the twin (notify), and it is the member the seam releases.
+            file_put_contents($tmp . '/aa_clean.php', $wrap($carrierStem));
+            file_put_contents($tmp . '/ab_mixed.php', $wrap($carrierStem . '    $mailer->notify($x);' . "\n"));
+            // Verb-free fillers, one structural shape per family so only
+            // within-family grams stay rare (df 2-3) and the exact/near-dup
+            // lanes mint exactly five more clusters; 1+2+2+1+1+1 = 8 released.
+            $dimFetch = '    $z1 = $bag[1];' . "\n" . '    $z2 = $bag[2];' . "\n";
+            $ternary  = '    $z1 = $x ? 1 : 2;' . "\n" . '    $z2 = $x ? 3 : 4;' . "\n";
+            $coalesce = '    $flag1 ??= true;' . "\n" . '    $flag2 ??= false;' . "\n";
+            $listAssign = '    [$p1, $q1] = $pair1;' . "\n" . '    [$p2, $q2] = $pair2;' . "\n";
+            $unsetPair  = '    unset($gone1);' . "\n" . '    unset($gone2);' . "\n";
+            foreach ([
+                'ba' => $dimFetch, 'bb' => $dimFetch, 'bc' => $dimFetch,
+                'ca' => $ternary,  'cb' => $ternary,  'cc' => $ternary,
+                'da' => $coalesce, 'db' => $coalesce,
+                'ea' => $listAssign, 'eb' => $listAssign,
+                'fa' => $unsetPair,  'fb' => $unsetPair,
+            ] as $name => $inner) {
+                file_put_contents($tmp . '/' . $name . '.php', $wrap($inner));
+            }
 
             $mkState = static fn(): PipelineState => new PipelineState(new Config(
                 paths: [$tmp],
@@ -550,19 +596,80 @@ final class ReportStageTest extends TestCase
             $a = $mkState();
             (new ScanningStage())->run($a, $out);
             (new PreprocessStage(useCache: false))->run($a, $out);
-            (new ClusterStage(exactOnly: true, useClusterCache: false))->run($a, $out);
+            (new ClusterStage(exactOnly: false, useClusterCache: false))->run($a, $out);
+
+            // Locate the carrier cluster: the near-dup pair the clean
+            // template clustered into under DEFAULT thresholds.
+            $carrierCluster = null;
+            $template       = null;
+            foreach ($a->clusters as $cluster) {
+                foreach ($cluster->members as $member) {
+                    if (basename($member->file) === 'aa_clean.php') {
+                        $carrierCluster = $cluster;
+                        $template       = $member;
+                    }
+                }
+            }
+            $this->assertNotNull($template, 'the persistence-only template must cluster near-dup with the mixed twin under default thresholds');
+            $this->assertCount(2, $carrierCluster->members, 'the carrier cluster is the pair — no filler may bleed in');
+            $carrier = null;
+            foreach ($carrierCluster->members as $member) {
+                if ($member !== $template) {
+                    $carrier = $member;
+                }
+            }
+            $this->assertSame('ab_mixed.php', basename((string) $carrier->file), 'the near-dup counterpart is the side-effect body');
+
+            // Direction pin (r1 M-1b): BEFORE the report, the retained
+            // template is the clean member, so the mixed body is released.
+            $carrierCluster->medoidId = $template->id;
+            $this->assertSame($template, HoleCoverage::canonicalTemplate($carrierCluster),
+                'the medoid pin keeps the persistence-only template — the SRP carrier sits on the released side');
+
             (new RefactorStage(useCache: false))->run($a, $out);
 
             $released = RefactorStage::releaseLedger();
-            $this->assertNotEmpty($released, 'the seam detached the non-final member of the clone pair');
+            $this->assertCount(8, $released, 'the corpus sizes the release ledger to the re-load pump (a yield every 8 resolves)');
+            $this->assertContains($carrier, $released, 'the sole SRP evidence carrier is a released member');
+            $this->assertNotContains($template, $released, 'the retained template never enters the ledger');
             foreach ($released as $block) {
                 $this->assertNull($block->ast, 'released into the window before the report runs');
             }
 
-            (new ReportStage(limit: 50, showStats: false))->run($a, $out);
-
+            // Mid-window belt (r1 M-1e): drive the generator with the
+            // once-S72 pump-clock seam so the re-load leg's every-8-resolves
+            // pump fires; at that yield every ledger member must be an
+            // attached Node while no cluster has drained findings yet — the
+            // re-serve is observed strictly BEFORE the analyzers run.
+            $clock = 0.0;
+            $stage = new ReportStage(
+                limit: 50,
+                showStats: false,
+                pumpClock: static function () use (&$clock): float { return $clock += 0.1; },
+            );
+            $servedBeforeDrain = false;
+            foreach ($stage->iter($a, $out) as $_) {
+                $allAttached = true;
+                foreach ($released as $block) {
+                    if (!$block->ast instanceof Node) {
+                        $allAttached = false;
+                        break;
+                    }
+                }
+                $drained = false;
+                foreach ($a->clusters as $cluster) {
+                    if ($cluster->architecturalFindings !== []) {
+                        $drained = true;
+                        break;
+                    }
+                }
+                $servedBeforeDrain = $servedBeforeDrain || ($allAttached && !$drained);
+            }
             $this->assertSame(['srp-mixed-concerns'], $this->srpCodes($a),
-                'SolidAnalyzer still flags the mixed-concerns cluster: the release was served transparently by the re-load leg');
+                'SolidAnalyzer finds the mixed concerns ONLY through the re-served carrier: the released body is the sole side-effect member, the attached template is persistence-only — removing the resolve() leg reddens this');
+
+            $this->assertTrue($servedBeforeDrain,
+                'at a re-load-window pump every ledger member was re-attached and the analyzers had not drained yet');
 
             foreach ($released as $block) {
                 $this->assertNull($block->ast, 'the release is handed back after the analyzers — the report tail runs detached');
@@ -574,21 +681,20 @@ final class ReportStageTest extends TestCase
             }
 
             // Run 2: the SAME corpus with no RefactorStage — members reach
-            // the analyzers attached the classic way. The SRP evidence is
-            // identical across the seam+re-load posture and it (presence
-            // parity; the dip/tag evidence legitimately needs the refactor
-            // enrichment and is not comparable here).
+            // the analyzers attached the classic way (the stale run-1 ledger
+            // holds other objects, so the re-load leg has nothing to serve).
             $b = $mkState();
             (new ScanningStage())->run($b, $out);
             (new PreprocessStage(useCache: false))->run($b, $out);
-            (new ClusterStage(exactOnly: true, useClusterCache: false))->run($b, $out);
+            (new ClusterStage(exactOnly: false, useClusterCache: false))->run($b, $out);
             (new ReportStage(limit: 50, showStats: false))->run($b, $out);
 
             $this->assertSame($this->srpCodes($b), $this->srpCodes($a),
                 'the re-load does not mint or drop any SRP finding versus the never-released posture');
         } finally {
-            @unlink($tmp . '/a.php');
-            @unlink($tmp . '/b.php');
+            foreach (glob($tmp . '/*.php') ?: [] as $f) {
+                @unlink($f);
+            }
             foreach (glob($tmp . '/cache/*') ?: [] as $c) {
                 @unlink($c);
             }
