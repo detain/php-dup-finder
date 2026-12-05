@@ -56,9 +56,27 @@ use Phpdup\Util\LineRange;
  *    file + range alone), so raw bytes planted in scanned sources reach
  *    those artifacts through the SINK, and no mint-side scrub can cure
  *    them — that substitution leg is the once-127 sink family's own
- *    step, not a claim this door can honestly make. $block->file and
- *    the basename name arm stay raw by design for the same reason: the
- *    disk re-readers need the real path (name scrubbing is roster-S62).
+ *    step, not a claim this door can honestly make. $block->file stays
+ *    raw by design: the disk re-readers key on the real path;
+ *  - roster-S62 (fixes roster-064) scrubs the basename NAME arm at this
+ *    door: {@see \Phpdup\Util\ControlText::substitute()} wraps the
+ *    basename — the SAME venue arm S61 rides (FORGE_BYTES → U+FFFD, no
+ *    invented vocabulary; clean, é/CJK and marker-form basenames ride
+ *    byte-identical, so the minted name is a pure function of the run,
+ *    never the raw path). POSTURE, chosen over the `text-run-N`
+ *    placeholder alternative: substitute PRESERVES identity — the
+ *    scrubbed basename still names the run for PlacementAdvisor, the
+ *    TUI panel, the report labels and SignatureBuilder's name leg —
+ *    where a placeholder erases it and would force a mint counter into
+ *    this stateless factory. The name is the tree's public data and
+ *    obeys the FORGE_BYTES doctrine AT SOURCE; the consumer scrubs
+ *    (ViewState's display arm, CliReporter's label scrub) STAY as
+ *    second layers — defense in depth, never weakened. One honest
+ *    consequence: U+FFFD is a legal PHP label byte, so a substituted
+ *    suggestion (e.g. `notify<U+FFFD>`) can survive the output-S23
+ *    compilability guard and PRINT the marker where the raw ESC form
+ *    collapsed the suggestion to `extractedFunction` — a visible
+ *    substitution instead of silent identity loss is the point.
  *
  * $size is the token count — the tier's honest stand-in for node count
  * (the doc's 'size = token count proxy'); impact stays line-based via
@@ -80,6 +98,10 @@ final class TextBlockFactory
         // tokenizer-minted streams this call is byte-identical to the
         // old pass-through — the roster-063 gate already erased every
         // forge byte (substitute leaves clean text alone).
+        // roster-S62 extends the same door to the NAME arm: the minted
+        // member name is substitute(basename(...)) — posture reasoned in
+        // the class docblock; $block->file stays raw for the disk
+        // re-readers.
         $blanked = array_map(
             static fn(string $token): string => ControlText::substitute($token),
             $run->blankedTokens(),
@@ -93,7 +115,7 @@ final class TextBlockFactory
             kind: BlockExtractor::TEXT_KIND,
             namespace: null,
             class: null,
-            name: basename($run->file()),
+            name: ControlText::substitute(basename($run->file())),
             ast: $node,
         );
         $block->canonical      = $node;
