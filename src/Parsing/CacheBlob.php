@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Parsing;
 
 use PhpParser\Node;
+use Phpdup\Persistence\SerializedClassAllowList;
 use Phpdup\Util\Framing;
 
 /**
@@ -28,7 +29,10 @@ use Phpdup\Util\Framing;
  *    level deep; {@see self::decode()} catches both (engine-017a), and
  *    since engine-S23b it screens the token stream's plain value
  *    objects the same way, so {@see TokenCache} reaches full parity
- *    (engine-018).
+ *    (engine-018). The AST walk itself is bounded (engine-S04,
+ *    E-FUZZ-01): a cyclic or over-shared poison graph spends an
+ *    identity revisit or the edge budget and comes back as a cold
+ *    miss — never a hang, never a "clean" verdict it did not earn.
  *  - **Private file mode.** Fresh dirs are 0700 and blobs are written
  *    0600: a cached AST embeds every string literal of the scanned
  *    source, so on a shared runner group-readable cache files leak
@@ -109,6 +113,27 @@ final class CacheBlob
      * gigabytes just to let {@see self::unframe()} reject the shape.
      */
     public const MAX_BLOB_BYTES = Framing::MAX_FRAME_BYTES;
+
+    /**
+     * Edge budget for the {@see self::isCleanTree()} decode walk
+     * (engine-S04, engine-003/E-FUZZ-01): the cycle guard's companion —
+     * a poison graph that dodges the identity set by growing instead of
+     * closing must still hit a bounded refusal, never an unbounded spin.
+     *
+     * Deliberately NOT a local invention: it names the one shape-scan
+     * budget the framed stores already spend on their side of the same
+     * allow-list ({@see SerializedClassAllowList::SHAPE_SCAN_EDGES},
+     * canonically homed beside the walk it gates). The ceiling is
+     * unreachable by construction on this venue: every admitted blob is
+     * already size-screened at {@see self::MAX_BLOB_BYTES}, and each
+     * walkable edge costs more serialized bytes than the budget times
+     * the cap allows, so an honest payload under the cap cannot spend
+     * five million edges. Budget-out is therefore always a pathological
+     * or hostile graph — and the walk answers it FALSE (cold miss),
+     * never "clean" (same doctrine as the stores' SCAN_UNRESOLVED arm:
+     * an unchecked remainder is not a passed inspection).
+     */
+    private const CLEAN_TREE_EDGES = SerializedClassAllowList::SHAPE_SCAN_EDGES;
 
     private function __construct()
     {
@@ -407,33 +432,82 @@ final class CacheBlob
      * slot — fails the walk. Iterative on purpose: a hostile blob must
      * not be able to blow the stack of the checker that is supposed to
      * survive it.
+     *
+     * engine-S04 (engine-003, E-FUZZ-01): the walk is also CYCLE-SAFE.
+     * Before this step a blob whose object graph closed on itself
+     * (`serialize()` stores the back-edge as an `R:` reference, so a
+     * poisoned cache entry can decode a self-cycle) spun the stack
+     * forever — the cache DECODE path, which must be the most defensive
+     * code in the pipeline, hung on hostile bytes it was about to
+     * reject. Two bounded arms now decide every non-honest graph:
+     *
+     *  - an `spl_object_id` seen-set: an AST an honest writer produced
+     *    is an object TREE (php-parser mints fresh nodes per slot, and
+     *    {@see self::exceedsDepth()} refused deep chains on the write
+     *    side), so any identity REVISIT — a closing cycle or a shared
+     *    alias — is refused as a screening failure. The refusal
+     *    direction is the safe one: the entry degrades to a cold miss
+     *    and the re-parse rebuilds identical semantics, never poisoned
+     *    data;
+     *  - the {@see self::CLEAN_TREE_EDGES} pushed-edge budget, mirroring
+     *    {@see SerializedClassAllowList::findIncompleteClass()} /
+     *    `IndexStore::SHAPE_SCAN_EDGES`: a graph that somehow outruns
+     *    the identity bookkeeping is stopped mid-walk, and budget-out
+     *    returns FALSE — an incomplete inspection is never "clean".
+     *
+     * @param int $edgeBudget traversal cap; the public signature lets
+     *                        the shape tests inject a small budget and
+     *                        exercise the refusal arm in microseconds.
+     *                        Production readers always use the default.
      */
-    public static function isCleanTree(Node $root): bool
+    public static function isCleanTree(Node $root, int $edgeBudget = self::CLEAN_TREE_EDGES): bool
     {
         $stack = [$root];
+        /** @var array<int,true> $seen walked object identities */
+        $seen = [];
+        $edges = 0;
         while ($stack !== []) {
             $value = array_pop($stack);
             if ($value === null || is_scalar($value)) {
                 continue;
             }
             if ($value instanceof Node) {
+                $id = spl_object_id($value);
+                if (isset($seen[$id])) {
+                    return false; // cycle/alias: cold miss, never hang
+                }
+                $seen[$id] = true;
                 foreach ($value->getSubNodeNames() as $name) {
+                    if (++$edges > $edgeBudget) {
+                        return false; // budget-out is a screening failure
+                    }
                     $stack[] = $value->$name;
                 }
                 // Attributes are not a sub-node list — a forged blob can
                 // hide there, so the screen walks them too (engine-S23a r1 M-1).
                 foreach ($value->getAttributes() as $attrValue) {
+                    if (++$edges > $edgeBudget) {
+                        return false;
+                    }
                     $stack[] = $attrValue;
                 }
                 continue;
             }
             if (is_array($value)) {
                 foreach ($value as $item) {
+                    if (++$edges > $edgeBudget) {
+                        return false;
+                    }
                     $stack[] = $item;
                 }
                 continue;
             }
             if ($value instanceof \PhpParser\Comment) {
+                $id = spl_object_id($value);
+                if (isset($seen[$id])) {
+                    return false; // same identity law on the leaf objects
+                }
+                $seen[$id] = true;
                 // Real comments ride the attributes as value objects —
                 // accept the leaf only after its own properties prove
                 // null-or-scalar, or a smuggled dynamic property passes

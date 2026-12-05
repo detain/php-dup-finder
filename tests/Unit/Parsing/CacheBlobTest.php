@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Phpdup\Tests\Unit\Parsing;
 
+use PhpParser\Node;
+use Phpdup\Persistence\SerializedClassAllowList;
 use Phpdup\Parsing\CacheBlob;
 use Phpdup\Util\Framing;
 use PHPUnit\Framework\TestCase;
@@ -22,6 +24,12 @@ use PHPUnit\Framework\TestCase;
  * write), the mode leg provably running BEFORE publication, a forked
  * concurrent reader that must never observe a torn frame, and the
  * refused-publish arm keeping the family's once-S52 count law.
+ *
+ * engine-S04 (engine-003, E-FUZZ-01): the recursive decode screen is
+ * cycle-bounded — a self-cyclic or branching-cyclic poison blob is a
+ * cold miss that completes, never an infinite spin of the stack walk,
+ * and an exhausted edge budget is a screening FAILURE, never a "clean"
+ * verdict. The pins below drive the verbatim byte shapes of the finding.
  */
 final class CacheBlobTest extends TestCase
 {
@@ -265,5 +273,93 @@ final class CacheBlobTest extends TestCase
             . '(exit 1 = torn read, exit 2 = too few samples)',
         );
         self::assertSame([], glob($this->dir . '/*.tmp'));
+    }
+
+    // ------------------------------------------------------------------
+    // engine-S04 (engine-003, E-FUZZ-01): cyclic blob = bounded cold miss
+    // ------------------------------------------------------------------
+
+    public function testSelfCyclicBlobDecodesToNullBoundedly(): void
+    {
+        // The finding's verbatim shape: a Class_ whose own stmts slot
+        // holds itself. serialize() stores the back-edge as an `R:`
+        // reference; before engine-S04 the decode walk spun that cycle
+        // forever (hang reproduced on 275-byte payloads, AstCache and
+        // TokenCache feeding every cached run).
+        $c = new Node\Stmt\Class_('C');
+        $c->stmts = [$c];
+        $payload = serialize([$c]);
+
+        // Completes: reaching this line IS the bounded-time half of the
+        // contract (a pre-step build hangs the test process here).
+        self::assertNull(
+            CacheBlob::decode($payload, SerializedClassAllowList::parserClasses(), Node\Stmt::class),
+            'a self-cyclic AST blob must degrade to a cold miss, never be served or stall the screen',
+        );
+        self::assertFalse(
+            CacheBlob::isCleanTree($c),
+            'the identity revisit alone (default budget) must refuse the screen — the mutant is the unbounded walk',
+        );
+    }
+
+    public function testBranchingCyclicBlobDecodesToNullBoundedly(): void
+    {
+        // The cycle closes through a branch: each turn of the old walk
+        // fanned the stack wider as well as deeper (the pre-step walk
+        // grew per lap, not just looped).
+        $a = new Node\Stmt\Class_('A');
+        $b = new Node\Stmt\Class_('B');
+        $a->stmts = [$b, $b, new Node\Stmt\Class_('C')];
+        $b->stmts = [$a, $b];
+        $payload = serialize([$a]);
+
+        self::assertNull(
+            CacheBlob::decode($payload, SerializedClassAllowList::parserClasses(), Node\Stmt::class),
+            'a branching poison cycle must cold-miss within bounded time',
+        );
+    }
+
+    public function testAliasedSubtreeIsRefusedNotServed(): void
+    {
+        // The seen-set's documented strictness: an honest php-parser
+        // tree mints fresh nodes per slot, so even a shared ALIAS (no
+        // cycle at all) is outside anything the writer could produce.
+        // Refusing it keeps the revisit rule airtight against graphs
+        // that would only grow the stack — the direction is a cold miss,
+        // which cannot poison a run.
+        $shared = new Node\Stmt\Class_('S');
+        $root = new Node\Stmt\Class_('A');
+        $root->stmts = [$shared, $shared];
+
+        self::assertFalse(CacheBlob::isCleanTree($root));
+        self::assertNull(
+            CacheBlob::decode(serialize([$root]), SerializedClassAllowList::parserClasses(), Node\Stmt::class),
+        );
+    }
+
+    public function testEdgeBudgetExhaustionIsScreeningFailureNeverClean(): void
+    {
+        // Acceptance #2's pin: budget-out answers FALSE (cold miss) —
+        // an inspection that did not finish did not pass, mirroring the
+        // stores' SCAN_UNRESOLVED doctrine. The same tree under a
+        // sufficient budget proves the false below is caused by the
+        // budget ALONE, not by the shape.
+        $root = new Node\Stmt\Class_('R');
+        $stmts = [];
+        for ($i = 0; $i < 40; $i++) {
+            $child = new Node\Stmt\Class_('K' . $i);
+            $child->stmts = [new Node\Stmt\Nop()];
+            $stmts[] = $child;
+        }
+        $root->stmts = $stmts;
+
+        self::assertTrue(
+            CacheBlob::isCleanTree($root, 100_000),
+            'the honest wide tree walks clean under a sufficient budget — the discriminator',
+        );
+        self::assertFalse(
+            CacheBlob::isCleanTree($root, 10),
+            'a graph wider than the budget must be refused, never declared clean',
+        );
     }
 }
