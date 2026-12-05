@@ -41,6 +41,17 @@ use Phpdup\Parsing\CacheBlob;
  * editing one existing file invalidates only that file's snapshot — the
  * rest replay verbatim.
  *
+ * Cache-semantics & hook-contract epoch (once-S99, php-dup-finder-once-211):
+ * the contract page for these semantics and for plugin authorship is
+ * docs/PLUGINS.md. Its §5 states the persistence semantics-relocation
+ * venue correctly: the note was minted by finding php-dup-finder-once-023
+ * (BlockAstLoader::relocationDegrades() skip notes → scan_notes carrier,
+ * exec-era step once-S07, seam reused by once-140/once-S69) — NOT by the
+ * rerun's once-029, which is the SUPPLY-01 composer-lock finding. The
+ * "php-dup-finder-once-029" cites inside src/Normalization/ spell that
+ * finding's FIRST-RUN-era numbering (plugin-invocation relocation, commit
+ * ee25b84); the erratum is disclosed in reviews/exec/once-S99.impl.md.
+ *
  * Deserialization is restricted to the phpdup value-object classes
  * (Block / LineRange / Cluster / Hole) plus the PhpParser node
  * namespace via {@see SerializedClassAllowList::blockCacheClasses()}.

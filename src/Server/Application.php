@@ -192,8 +192,60 @@ final class Application
      * identical gate to every RUN frame ({@see AnalysisWorker::admitFrame()}).
      * ML-URL admission itself stays on the CLI/config path behind
      * MlClient::isAllowedUrl()'s fail-closed validation gate.
+     *
+     * once-S99 (php-dup-finder-once-211 / PLUG-04): the roster is now the
+     * WHOLE inert-key family, not just its founding member. The wire
+     * consumes exactly `paths` + the optional `exact_only` posture key;
+     * every other root-config key (ConfigLoader::KNOWN_KEYS minus `paths`)
+     * evaporated silently after a green 202 — the vehicle docs/CLI.md's
+     * own loud-refusal lesson names. A client that believed it set plugins,
+     * a cache dir, or --apply on a job got a report that quietly meant
+     * something else. The family is refused with the existing grammar at
+     * both layers instead; `tests/Unit/Server/ApplicationTest.php` pins
+     * roster ≡ KNOWN_KEYS ∖ {paths} mechanically, mirroring the
+     * per-directory totality belt (ConfigLoader::REFUSED_PER_DIRECTORY +
+     * PerDirOverrideBeltTest), so a future config key cannot join the
+     * silent family without a roster decision failing the suite.
+     * `POST /analyze` is the disclosed NOT-yet-gated leg (this step's lock
+     * is the roster): it keeps decoding `paths`/`exact_only` and ignoring
+     * the rest — recorded in docs/PLUGINS.md §"serve wire contract".
      */
-    public const REFUSED_PAYLOAD_KEYS = ['ml_pair_url'];
+    public const REFUSED_PAYLOAD_KEYS = [
+        // Founding member (pre-S99 roster): the ML endpoint family must
+        // never be pointed at a remote by a job payload. All three keys
+        // stay fully functional in root config / CLI — the refusal is
+        // wire-scoped, not feature-scoped.
+        'ml_pair_url', 'ml_pair_threshold', 'ml_pair_allow_private',
+        // Audit/LLM endpoint family (root-config-armed; never wire-armed).
+        'llm_url', 'llm_model', 'llm_max_findings', 'llm_allow_private',
+        // Trust-boundary keys: plugin class loaders, cache/output/dangerous
+        // write targets, the suppression register (shell-S22 family).
+        'normalization', 'cache_dir', 'report', 'baseline', 'baseline_out',
+        'diff_base', 'apply', 'accepted', 'debug_log',
+        // Scan-shape and admission-posture keys (root/CLI/override-chosen).
+        'exclude', 'exclude_reset', 'kinds', 'honor_gitignore',
+        'low_memory', 'optional_blocks',
+        // Extraction thresholds (inert by design: the wire run builds
+        // Config::defaults($paths)). NB: a config key arriving on HEAD's
+        // KNOWN_KEYS must join this roster in the same change — the belt
+        // test fails loudly until it does (wire decision owed, once-S99).
+        'min_block_size', 'max_block_size', 'max_ted_size',
+        'max_hole_coverage', 'window_oversized',
+        // Clustering/scoring stances chosen once per run.
+        'normalization_mode', 'similarity_threshold', 'tree_threshold',
+        'min_cluster_impact', 'max_df', 'ngram_size', 'scorer',
+        'ir_threshold', 'fingerprint_id_mode', 'db_aware',
+        'trinity_collapse', 'db_symbols', 'ted_weights', 'scope',
+        'score_mode', 'lsh_tier', 'symbols_forced', 'candidate_budget',
+        'candidate_mass_filter',
+        // Run posture / ordering.
+        'parallelism', 'workers', 'incremental', 'lazy_ast', 'sort',
+        // Demand-armed census/report passives.
+        'idiom_mining', 'helper_adoption', 'call_sequence',
+        'literal_census', 'drift_flags', 'history',
+        'history_window_months', 'corpus_rollups', 'themes',
+        'scope_labels', 'fail_on_impact', 'max_clusters',
+    ];
 
     /**
      * Serial worker count for the synchronous `/analyze` (and worker-less

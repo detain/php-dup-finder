@@ -655,6 +655,106 @@ final class ApplicationTest extends TestCase
     }
 
     // ------------------------------------------------------------------
+    // once-S99 (php-dup-finder-once-211 / PLUG-04): the wire refuses the
+    // WHOLE inert-key family, not just ml_pair_url. Before this step a
+    // `POST /jobs` carrying normalization/cache_dir/apply got a green 202
+    // and the keys silently evaporated (the worker runs
+    // Config::defaults($paths)); docs/CLI.md's loud-refusal lesson now
+    // speaks at both admission layers, from one shared roster.
+    // ------------------------------------------------------------------
+
+    public function testInertConfigFamilyRefusedAtJobsBeforeAnyJobIsMinted(): void
+    {
+        $root = $this->repoRoot();
+        $cwd  = getcwd();
+        chdir($root);
+        try {
+            $app = new Application(new JobQueue(), $root, null);
+
+            // Paths pass confinement, so the refusal below can only come
+            // from the admission roster. Presence decides, value-agnostic —
+            // hence the explicit `workers: null` leg, mirroring the
+            // ml_pair_url:null discipline pinned above.
+            $response = $app->handle('POST', '/jobs', json_encode([
+                'paths'         => ['tests/Fixtures/notify'],
+                'normalization' => ['plugins' => ['Evil\\NotAPlugin']],
+                'cache_dir'     => '/tmp/phpdup-inert-gate',
+                'apply'         => true,
+                'workers'       => null,
+            ]), []);
+
+            $this->assertSame(400, $response['status']);
+            $this->assertStringContainsString('job payload must not set:', $response['body']);
+            foreach (['normalization', 'cache_dir', 'apply', 'workers'] as $key) {
+                $this->assertStringContainsString($key, $response['body'], $key . ' is in the inert family');
+            }
+
+            // 400-before-mint posture: the queue holds nothing — no row,
+            // no eviction accounting, nothing to poll.
+            $list = $app->handle('GET', '/api/jobs', '', []);
+            $this->assertSame(200, $list['status']);
+            $this->assertSame([], json_decode($list['body'], true));
+        } finally {
+            chdir($cwd);
+        }
+    }
+
+    public function testPayloadRosterIsEveryAdmittedConfigKeyExceptPaths(): void
+    {
+        // Mechanical admission-totality belt, mirroring the per-directory
+        // posture (ConfigLoader::REFUSED_PER_DIRECTORY + PerDirOverrideBeltTest)
+        // and the schema parity pin: the wire consumes only `paths` +
+        // `exact_only`, so every OTHER key ConfigLoader::KNOWN_KEYS admits
+        // must sit in the refused roster. A future config key that skips a
+        // wire decision fails HERE instead of joining the silent family.
+        $expected = array_values(array_diff(\Phpdup\Cli\ConfigLoader::KNOWN_KEYS, ['paths']));
+        $refused  = Application::REFUSED_PAYLOAD_KEYS;
+        sort($expected);
+        sort($refused);
+
+        $this->assertSame($expected, $refused, 'REFUSED_PAYLOAD_KEYS must equal KNOWN_KEYS minus paths');
+        $this->assertNotContains('exact_only', $refused, 'the posture key the wire DOES consume stays admitted');
+    }
+
+    public function testWorkerRefusesInertConfigFamilyOnRunFrame(): void
+    {
+        // The worker's RUN-frame gate reads the SAME shared roster — a
+        // hand-fed frame refuses identically to HTTP admission.
+        $root = sys_get_temp_dir() . '/phpdup-inertframe-' . uniqid();
+        mkdir($root);
+        file_put_contents($root . '/a.php', '<?php echo 1;');
+        $cwd = getcwd();
+        chdir($root);
+
+        try {
+            $worker = new AnalysisWorker(
+                '/tmp/phpdup-worker-defence-unused.sock',
+                sys_get_temp_dir(),
+                $root
+            );
+
+            $admit = new \ReflectionMethod(AnalysisWorker::class, 'admitFrame');
+
+            $result = $admit->invoke($worker, [
+                'paths'         => ['a.php'],
+                'normalization' => ['plugins' => ['Evil\\NotAPlugin']],
+                'cache_dir'     => '/tmp/phpdup-inert-gate',
+                'accepted'      => ['id1'],
+            ]);
+
+            $this->assertSame(400, $result['status']);
+            $this->assertStringContainsString('RUN frame must not set', $result['error']);
+            foreach (['normalization', 'cache_dir', 'accepted'] as $key) {
+                $this->assertStringContainsString($key, $result['error'], $key . ' rides the shared roster');
+            }
+        } finally {
+            chdir($cwd);
+            @unlink($root . '/a.php');
+            @rmdir($root);
+        }
+    }
+
+    // ------------------------------------------------------------------
     // shell-S02 (shell-022): job-id hardening on the RUN frame. The id
     // names `<result-dir>/<id>.json`, so only the queue's own mint shape
     // reaches the filesystem; anything else is refused with an error ack
@@ -1710,7 +1810,12 @@ final class ApplicationTest extends TestCase
         $cwd  = getcwd();
         chdir($root);
         try {
-            $payload = json_encode(['paths' => ['tests/Fixtures/notify'], 'min_cluster_impact' => 5]);
+            // once-S99: this pin used to ride a `min_cluster_impact` key to
+            // demonstrate wire inertness; the inert family is now refused
+            // outright, so the payload carries only what the wire consumes.
+            // The once-003 subject (real counters, never {0,0,0}) is
+            // untouched — tuning keys were never consumed here anyway.
+            $payload = json_encode(['paths' => ['tests/Fixtures/notify']]);
             $app = new Application(new JobQueue(), $root, null);
 
             $response = $app->handle('POST', '/jobs', $payload, []);
@@ -1894,9 +1999,11 @@ final class ApplicationTest extends TestCase
         try {
             $handleClient = new \ReflectionMethod(AnalysisWorker::class, 'handleClient');
 
-            // Frame 1: no posture key → full report lands.
+            // Frame 1: no posture key → full report lands. (once-S99: the
+            // inert `min_cluster_impact` this frame used to ride is now
+            // refused on the wire; the once-065 posture legs are unaffected.)
             [$client, $controller] = $this->makeWorkerPair();
-            fwrite($controller, "RUN 0000000000000001 {\"paths\":[\"tests/Fixtures/optional\"],\"min_cluster_impact\":5}\n");
+            fwrite($controller, "RUN 0000000000000001 {\"paths\":[\"tests/Fixtures/optional\"]}\n");
             $handleClient->invoke(new AnalysisWorker(
                 '/tmp/phpdup-worker-defence-unused.sock',
                 $this->workerResultDir,
@@ -1963,7 +2070,10 @@ final class ApplicationTest extends TestCase
             $this->assertSame('ok', $health['body']);
 
             // The headline async admission over the wire.
-            $submit = $this->s94Http($serve['port'], 'POST', '/jobs', '{"paths":["tests/Fixtures/notify"],"min_cluster_impact":5}');
+            // once-S99: the inert `min_cluster_impact` key this leg used to
+            // ride would now be refused (400) — the async admission is
+            // pinned on the wire-consumed shape only.
+            $submit = $this->s94Http($serve['port'], 'POST', '/jobs', '{"paths":["tests/Fixtures/notify"]}');
             $this->assertSame(202, $submit['status'], 'live async POST /jobs must answer 202: ' . $submit['body']);
             $decodedSubmit = json_decode($submit['body'], true);
             $this->assertSame(['job_id'], array_keys($decodedSubmit), 'ordinary 202 shape survives the live transport');
