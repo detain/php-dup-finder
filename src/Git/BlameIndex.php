@@ -75,6 +75,20 @@ use Phpdup\Util\ControlText;
  * the pre-run (per-line) cache rows retire through the honest version
  * gate rather than replaying raw at all.
  *
+ * roster-S39 (fixes roster-052) — the metadata block parses through a
+ * cheap first-word dispatch (strpos/substr + one switch) instead of an
+ * up-to-12-regex cascade per line. This is a COST change, never a grammar
+ * change: every stream the cascade accepted parses to the same
+ * runs/commits/paths with the same captured values, and every stream it
+ * rejected (prefix traps, bare keywords, empty required values, bad digit
+ * shapes) still returns null — pinned byte-for-byte by
+ * BlameIndexParseEquivalenceTest over captured REAL `git blame
+ * --porcelain` output committed as a fixture (tests/Unit/Git/fixtures/,
+ * captured at authoring time from a planted repo, no git execution inside
+ * the unit test) plus the adversarial keyword/trap corpus. Ordering note
+ * kept from the plan: land before roster-S41, whose narrower -L output
+ * makes the cascade's per-line tax measurable.
+ *
  * @property-read array<int, string|null> $lineSha roster-S38 BC window —
  *             the pre-run per-line map, expanded on access (see __get).
  */
@@ -222,54 +236,105 @@ final class BlameIndex
             if ($curSha === null) {
                 return null; // metadata before any header — not porcelain
             }
-            if (preg_match('/^author (.+)$/', $raw, $m) === 1) {
-                // roster-S32: forge bytes in an author identity (real git
-                // transports ESC/CR here) become the visible marker at
-                // capture — never smuggled onward as raw bytes.
-                $pendingAuthor = ControlText::substitute($m[1]);
-                continue;
+            // roster-S39 (fixes roster-052): cheap first-word dispatch
+            // replaces the historic up-to-12-regex cascade on every
+            // metadata line. The switch admits EXACTLY the grammar the
+            // cascade admitted, with the same captured values: keyword +
+            // one space, then the value to end of line (values may hold
+            // spaces/tabs/CR — byte-identical substrates of the old PCRE
+            // captures, whose subjects never contained the \n splitter
+            // already removed). Trap lines reject identically: 'authorX '
+            // and 'author' bare and ' author …' (leading space) and
+            // 'Author …' (uppercase) match no case; 'author-time 1x' /
+            // 'author-time -5' fail the ASCII-digit screen; 'author ' /
+            // 'filename ' (empty value) fail the non-empty screen while
+            // 'summary ' / 'committer ' (empty value) stay accepted, just
+            // as (.+) vs (.*) / a bare prefix regex decided before. The
+            // keyword roster is the cascade's complete set; ORDER CANNOT
+            // MATTER here because every branch claims a distinct first
+            // word — the space-terminated keywords are pairwise
+            // non-prefixing (author/author-mail/author-time/author-tz and
+            // the committer family differ before the separator; a hyphen
+            // is not a space). The `previous` line is the one arm that
+            // keeps its regex: the sha is the variable MIDDLE (roster-S31
+            // {40,64} law, same as the header site above), it rides rename
+            // boundaries only — never the per-line tax — and the inert
+            // 'previous boundary ' arm keeps its byte-prefix test.
+            $sep = strpos($raw, ' ');
+            $word = $sep === false ? $raw : substr($raw, 0, $sep);
+            switch ($word) {
+                case 'author':
+                    if ($sep === false || ($value = substr($raw, $sep + 1)) === '') {
+                        return null; // '/^author (.+)$/' demanded a non-empty value
+                    }
+                    // roster-S32: forge bytes in an author identity (real git
+                    // transports ESC/CR here) become the visible marker at
+                    // capture — never smuggled onward as raw bytes.
+                    $pendingAuthor = ControlText::substitute($value);
+                    break;
+                case 'author-time':
+                case 'committer-time':
+                    if ($sep === false || !ctype_digit($value = substr($raw, $sep + 1))) {
+                        return null; // '/^…(\d+)$/' was ASCII digits, one or more
+                    }
+                    $pendingTime = (int)$value; // committer-time answers "last changed"
+                    break;
+                case 'summary':
+                    if ($sep === false) {
+                        return null; // '/^summary (.*)$/' required the space, not the value
+                    }
+                    // roster-S32: same capture scrub on the summary leg (the
+                    // OSC-52 class finding rode this line into msg). A
+                    // summary carrying keyword-like text ('author fake
+                    // summary …') is one opaque value here, exactly as the
+                    // greedy (.*) made it.
+                    $pendingSummary = ControlText::substitute(substr($raw, $sep + 1));
+                    break;
+                case 'previous':
+                    // The sha sits in the MIDDLE of this line, so the
+                    // roster-S31 {40,64} positional law stays ONE regex,
+                    // verbatim from the retired cascade — a cold line
+                    // (rename boundaries only) is not where the tax was,
+                    // and re-implementing its backtracking would trade a
+                    // proven grammar for an invented one.
+                    if (preg_match('/^previous [0-9a-f]{40,64} (.+)$/', $raw, $m) === 1) {
+                        $prevPaths[$m[1]] = true;
+                        break;
+                    }
+                    if (str_starts_with($raw, 'previous boundary ')) {
+                        break; // inert boundary-crossing form we do not consume
+                    }
+                    return null; // neither shape — the whole stream is suspect
+                case 'filename':
+                    // `filename <path>` states the path this content lived
+                    // under AT THE BLAMED COMMIT. When blame crossed a
+                    // rename it differs from the blamed file's current
+                    // path — that is exactly the old name the co-change leg
+                    // must keep credit for (the `previous` header covers
+                    // boundary-style crossings; this covers plain rename
+                    // following, which git reports only here).
+                    if ($sep === false || ($value = substr($raw, $sep + 1)) === '') {
+                        return null; // '/^filename (.+)$/' demanded a non-empty path
+                    }
+                    $prevPaths[$value] = true;
+                    break;
+                case 'committer':
+                case 'author-mail':
+                case 'author-tz':
+                case 'committer-mail':
+                case 'committer-tz':
+                    if ($sep === false) {
+                        return null; // the old prefix regexes required the space
+                    }
+                    break; // inert metadata we do not consume
+                case 'boundary':
+                    if ($raw !== 'boundary') {
+                        return null; // the old pin was an exact-string match
+                    }
+                    break;
+                default:
+                    return null; // unknown grammar — treat the whole stream as suspect
             }
-            if (preg_match('/^author-time (\d+)$/', $raw, $m) === 1) {
-                $pendingTime = (int)$m[1];
-                continue;
-            }
-            if (preg_match('/^committer-time (\d+)$/', $raw, $m) === 1) {
-                $pendingTime = (int)$m[1]; // landing time answers "last changed"
-                continue;
-            }
-            if (preg_match('/^summary (.*)$/', $raw, $m) === 1) {
-                // roster-S32: same capture scrub on the summary leg (the
-                // OSC-52 class finding rode this line into msg).
-                $pendingSummary = ControlText::substitute($m[1]);
-                continue;
-            }
-            // roster-S31: same {40,64} hex law as the header site above.
-            if (preg_match('/^previous [0-9a-f]{40,64} (.+)$/', $raw, $m) === 1) {
-                $prevPaths[$m[1]] = true;
-                continue;
-            }
-            // `filename <path>` states the path this content lived under AT
-            // THE BLAMED COMMIT. When blame crossed a rename it differs from
-            // the blamed file's current path — that is exactly the old name
-            // the co-change leg must keep credit for (the `previous` header
-            // covers boundary-style crossings; this covers plain rename
-            // following, which git reports only here).
-            if (preg_match('/^filename (.+)$/', $raw, $m) === 1) {
-                $prevPaths[$m[1]] = true;
-                continue;
-            }
-            if (
-                preg_match('/^committer /', $raw) === 1
-                || preg_match('/^author-mail /', $raw) === 1
-                || preg_match('/^author-tz /', $raw) === 1
-                || preg_match('/^committer-mail /', $raw) === 1
-                || preg_match('/^committer-tz /', $raw) === 1
-                || preg_match('/^previous boundary /', $raw) === 1
-                || $raw === 'boundary'
-            ) {
-                continue; // inert metadata we do not consume
-            }
-            return null; // unknown grammar — treat the whole stream as suspect
         }
 
         if (!$seenAnything) {
