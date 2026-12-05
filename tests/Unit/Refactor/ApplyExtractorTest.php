@@ -2236,8 +2236,9 @@ final class ApplyExtractorTest extends TestCase
         $this->assertContains(WritesReportFile::class, class_uses(ApplyExtractor::class));
         $source = file_get_contents(dirname(__DIR__, 3) . '/src/Refactor/ApplyExtractor.php');
         $this->assertIsString($source);
-        $this->assertStringContainsString('$this->writeFileAtomic(', $source,
-            'the apply window places through the tmp+rename venue method (once-S32)');
+        $this->assertStringContainsString('AtomicFileWriter::writeTempAtomic(', $source,
+            'the apply window publishes through the family\'s one tmp+rename+chmod home — once-S32\'s '
+            . 'atomic landing law, re-homed on the shared seam by once-S108 (the venue stays tmp+rename)');
         $this->assertSame(2, substr_count($source, '$this->placeLanding('),
             'both landing legs — the window loop and the rollback restore — route through placeLanding');
         $this->assertSame(1, substr_count($source, '$this->writeFile($path'),

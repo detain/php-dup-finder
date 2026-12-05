@@ -5,6 +5,7 @@ namespace Phpdup\Persistence;
 
 use Phpdup\Extraction\Block;
 use Phpdup\Parsing\CacheBlob;
+use Phpdup\Util\AtomicFileWriter;
 
 /**
  * Disk-backed snapshot of the per-file block list, used for
@@ -402,15 +403,38 @@ final class IndexStore
             'source_path_b64' => base64_encode($filePath),
         ]) . CacheBlob::frame($blob);
 
-        if (@file_put_contents($cacheFile, $bytes, LOCK_EX) === false) {
+        // once-S108 (php-dup-finder-once-230): the publish leg rides
+        // the family's one tmp+rename+chmod home. The old direct
+        // file_put_contents($cacheFile, ..., LOCK_EX) left the corrupt-
+        // tail window OPEN: a crash between the truncate and the last
+        // byte parked torn bytes at the trusted name, where the next
+        // load met them as a permanent-looking poison candidate (the
+        // header gate + framing refuse them, but every reader pays the
+        // walk until a re-save heals it). tmp+rename closes the window
+        // by construction: readers observe either the whole previous
+        // snapshot or the whole new one; a refused publish strands only
+        // a .tmp no sweep and no reader mistakes for an entry. The
+        // shell-S19 LOCK_EX law (concurrent writers must never
+        // interleave) is SUPERSEDED, not dropped: interleave is now
+        // impossible at the inode level — two racing saves settle
+        // last-rename-wins, each side a whole file. The mode leg stays
+        // CacheBlob::lockMode (once-S89: the family's one counting
+        // chmod venue, seam and aggregate warning included), now run on
+        // the temp BEFORE publication — the entry never stands at its
+        // final name under the umask mode (engine-025 geometry, which
+        // the direct write could not offer).
+        $outcome = AtomicFileWriter::writeTempAtomic(
+            $cacheFile,
+            $bytes,
+            0o600,
+            static fn (string $temp): bool => CacheBlob::lockMode($temp),
+        );
+        if (!$outcome->contentOk) {
             // once-S52: silent as before (a cache never aborts a run),
             // but counted into the family's one aggregate warning.
             CacheBlob::noteWriteFailure();
             return;
         }
-        // once-S89: the privacy leg rides the shared venue — a refused
-        // chmod lands in the same aggregate warning, never in silence.
-        CacheBlob::lockMode($cacheFile);
     }
 
     /**

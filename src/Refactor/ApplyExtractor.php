@@ -15,6 +15,8 @@ use Phpdup\Reporting\ReportWriteException;
 use Phpdup\Reporting\Slug;
 use Phpdup\Reporting\WritesReportFile;
 use Phpdup\Util\AstSerializer;
+use Phpdup\Util\AtomicFileWriter;
+use Phpdup\Util\AtomicWriteResult;
 
 /**
  * Extracts a refactored function from a cluster and rewrites member call sites.
@@ -1021,8 +1023,10 @@ final class ApplyExtractor
 
     /**
      * once-S32 (php-dup-finder-once-056): the window's landing posture —
-     * every local placement goes through the {@see writeFileAtomic()}
-     * tmp+rename venue method instead of a truncating in-place write.
+     * every local placement goes through the {@see writeTempLanding()}
+     * tmp+rename venue method (homed on the shared
+     * {@see \Phpdup\Util\AtomicFileWriter::writeTempAtomic()} since
+     * once-S108) instead of a truncating in-place write.
      *
      * The finding's dead-end: the direct whole-file write opens with
      * truncation, so
@@ -1101,7 +1105,7 @@ final class ApplyExtractor
             $preservedMode = $perms & 0o777;
         }
 
-        $this->writeFileAtomic($path, $bytes);
+        $this->writeTempLanding($path, $bytes);
 
         if ($preservedMode !== null) {
             error_clear_last();
@@ -1114,6 +1118,57 @@ final class ApplyExtractor
                 ));
             }
         }
+    }
+
+    /**
+     * once-S108 (php-dup-finder-once-230): the landing publish rides the
+     * family's ONE shared tmp+rename+chmod home,
+     * {@see AtomicFileWriter::writeTempAtomic()}, with the mode leg
+     * deliberately OFF (mode null, no leg): a rewritten member keeps the
+     * mode it arrived with — that promise (once-S33) is window logic,
+     * re-applied by {@see placeLanding()} right after this call inside
+     * the rollback arm, not publish logic. The exclusive-claim temp now
+     * also makes the once-S32 probe belt-and-braces: an unwritable
+     * member still refuses identically (the r+b probe stays the DAC
+     * gate rename would bypass), and the success-path bytes are
+     * byte-identical to the old {@see writeFileAtomic()} venue's —
+     * temp beside the target, whole-file handover by rename, temp
+     * removed on every failure, litter named in the raised exception
+     * exactly as before. The failure sentences are the historical ones,
+     * rendered leg-by-leg from the venue's result record.
+     */
+    private function writeTempLanding(string $path, string $bytes): void
+    {
+        $outcome = AtomicFileWriter::writeTempAtomic($path, $bytes, mode: null, chmodLeg: null, fsync: false);
+        if ($outcome->contentOk) {
+            return;
+        }
+
+        $failure = $outcome->failedLeg === AtomicWriteResult::LEG_PUBLISH
+            ? new ReportWriteException(sprintf(
+                'renaming %s over %s failed: %s — the target keeps its previous bytes',
+                $outcome->temp,
+                $path,
+                $outcome->diagnostic !== '' ? $outcome->diagnostic : 'no diagnostic recorded',
+            ))
+            : ReportWriteException::writeFailed(
+                $outcome->temp,
+                $outcome->diagnostic,
+                strlen($bytes),
+                $outcome->written,
+            );
+
+        if ($outcome->tempLittered) {
+            $failure = new ReportWriteException(
+                $failure->getMessage()
+                    . '; the temporary file ' . $outcome->temp . ' could not be removed either ('
+                    . ($outcome->litterDiagnostic !== '' ? $outcome->litterDiagnostic : 'no diagnostic recorded') . ')',
+                0,
+                $failure,
+            );
+        }
+
+        throw $failure;
     }
 
     /**

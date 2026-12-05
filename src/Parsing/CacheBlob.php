@@ -5,6 +5,7 @@ namespace Phpdup\Parsing;
 
 use PhpParser\Node;
 use Phpdup\Persistence\SerializedClassAllowList;
+use Phpdup\Util\AtomicFileWriter;
 use Phpdup\Util\Framing;
 
 /**
@@ -46,8 +47,8 @@ use Phpdup\Util\Framing;
  *    A failed {@see self::write()} still returns false and the stores
  *    still answer it silently — "a cache must never abort a run" — but
  *    the swallow is no longer invisible: every false-returning disk
- *    write in the cache family (this method, plus the hand-rolled
- *    framed arms in IndexStore/ClusterCache) increments one
+ *    write in the cache family (this method, plus the once-S108
+ *    seam-published arms in IndexStore/ClusterCache) increments one
  *    process-wide counter the run reports ONCE as an aggregate scan
  *    note ({@see self::failureNote()}), never one note per entry. A
  *    permanently-cold cache — unwritable dir, full disk — ends the run
@@ -60,6 +61,10 @@ use Phpdup\Util\Framing;
  *    privacy leg did not, so the blob can sit 0644 on a umask-zero
  *    fs — is no more silent than a refused write. One venue, one
  *    aggregate warning; the run still never aborts on a cache leg.
+ *    Since once-S108 the publishes themselves ride
+ *    {@see AtomicFileWriter::writeTempAtomic()} with THIS venue's
+ *    {@see self::lockMode()} as the mode leg, so the chmod primitive
+ *    and its counting seam stay one home for the whole family.
  *  - **Size admission before buffering** (engine-S16, engine-018).
  *    {@see self::read()} refuses a file whose `filesize()` exceeds the
  *    shared frame ceiling {@see self::MAX_BLOB_BYTES} before allocating
@@ -183,9 +188,17 @@ final class CacheBlob
      * path resolves the old inode or the new one, never a half state,
      * and a second write replaces the entry without ever reopening it
      * (even over a destination mode that would refuse an in-place
-     * write). This is the proven discipline of
-     * {@see \Phpdup\Ml\LlmPackCache::put()} and HistoryCache's
-     * writeJson arm, now applied to the venue itself.
+     * write).
+     *
+     * once-S108 (php-dup-finder-once-230): the mechanism now rides the
+     * family's one shared home, {@see AtomicFileWriter::writeTempAtomic()}
+     * — the exclusive-claim/fsync-free publish of a framed payload with
+     * the mode leg still executed by {@see self::lockMode()} (passed as
+     * the leg callable), so the once-S89 counting, the test seam, and
+     * "one chmod venue for the disk-cache family" all stay exactly
+     * where the S89 pins read them. The tmp name gains a random suffix
+     * (two publishers of one key can no longer even race on the temp);
+     * the '.tmp' tail is unchanged for the once-S36 sweeps.
      *
      * The bool contract is unchanged: false = the entry did not land
      * (temp write or rename refused — both counted per once-S52); a
@@ -195,25 +208,21 @@ final class CacheBlob
      */
     public static function write(string $file, string $payload): bool
     {
-        $tmp = $file . '.' . getmypid() . '.tmp';
-        if (@file_put_contents($tmp, self::frame($payload)) === false) {
+        $result = AtomicFileWriter::writeTempAtomic(
+            $file,
+            self::frame($payload),
+            0o600,
+            // once-S89: the mode leg rides the shared lockdown venue —
+            // a refused chmod counted, never silent — and it runs on
+            // the temp BEFORE publication, which is exactly the window
+            // engine-025 closes. lockMode owns its own counting, so the
+            // venue result below answers only the content question.
+            static fn (string $temp): bool => self::lockMode($temp),
+        );
+        if (!$result->contentOk) {
             // once-S52: the false return stays the caller's business,
             // but the swallow is counted — see self::$writeFailures.
             self::noteWriteFailure();
-            @unlink($tmp); // the failed open may still have created it
-            return false;
-        }
-        // once-S89 (php-dup-finder-once-198): the mode leg rides the
-        // shared lockdown venue — a refused chmod counted, never
-        // silent — and it runs on the temp BEFORE publication, which is
-        // exactly the window engine-025 closes.
-        self::lockMode($tmp);
-        if (!@rename($tmp, $file)) {
-            // Directory refuses the publish, or the final name is not a
-            // replaceable file: the entry did not land — count, sweep
-            // the temp, and answer false like any other refused write.
-            self::noteWriteFailure();
-            @unlink($tmp);
             return false;
         }
         return true;
@@ -266,9 +275,11 @@ final class CacheBlob
      * Record one failed cache write (the shared counter venue).
      *
      * Called by {@see self::write()} and {@see self::lockMode()}, and —
-     * until they adopt this method's framing — by the hand-rolled write
-     * arms of IndexStore and ClusterCache. Failures count; they never
-     * throw.
+     * since once-S108 homed the five store writers on
+     * {@see AtomicFileWriter} — by the publish legs of IndexStore and
+     * ClusterCache, which pass their mode leg through this class so the
+     * one family counter keeps answering "did ANY write land".
+     * Failures count; they never throw.
      */
     public static function noteWriteFailure(): void
     {

@@ -6,6 +6,8 @@ namespace Phpdup\Reporting;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
 use Phpdup\Git\GitCli;
+use Phpdup\Util\AtomicFileWriter;
+use Phpdup\Util\AtomicWriteResult;
 use Phpdup\Util\Json;
 use Phpdup\Util\PathCanonical;
 
@@ -66,10 +68,13 @@ use Phpdup\Util\PathCanonical;
  * byte-frozen v3 consumers (and the Golden corpus) never observe the
  * new key until a decision is actually recorded.
  *
- * Write posture (once-056, step once-S50): writeBaseline() replaces the
- * file atomically — exclusive temp in the target directory, LOCK_EX
- * while its bytes land, fsync before the rename, short-write refusal
- * after close. A reader (or a second CI writer) never observes a
+ * Write posture (once-056, step once-S50; mechanism re-homed onto the
+ * family's shared {@see AtomicFileWriter} at once-S108): writeBaseline()
+ * replaces the file atomically — exclusive temp in the target
+ * directory, LOCK_EX while its bytes land, fsync before the rename,
+ * short-write refusal after close, and an absolute 0644 lockdown of the
+ * gate artifact (read by other CI jobs; declared, never umask-
+ * inherited). A reader (or a second CI writer) never observes a
  * truncated baseline, and a failed write leaves the previous file
  * intact with no temp residue.
  *
@@ -189,58 +194,52 @@ final class BaselineStore
      * any arm discards the temp and leaves the previous baseline
      * standing. The flock serializes temp handling belt-and-braces:
      * rename() atomicity alone already guarantees whole-file readers.
+     *
+     * once-S108 (php-dup-finder-once-230): the mechanism is now the
+     * family's shared {@see AtomicFileWriter::writeTempAtomic()} with
+     * the fsync leg armed and the gate-artifact mode fixed at 0644 —
+     * the document is read by other CI jobs (and re-accepted by other
+     * operators), so its visibility is declared, not inherited from a
+     * umask that can silently starve the gate's readers. Every failure
+     * sentence below is the historical one, rendered per leg from the
+     * venue's result record; the throw posture (a baseline failure is
+     * a loud run failure, never a counted cache miss) is unchanged.
      */
     private function writeAtomically(string $json, string $path): void
     {
-        $tmp = dirname($path) . DIRECTORY_SEPARATOR . '.' . basename($path)
-            . '.' . getmypid() . '.' . bin2hex(random_bytes(6)) . '.tmp';
-
-        $handle = @fopen($tmp, 'x');
-        if ($handle === false) {
-            throw new \RuntimeException("Failed to create temp baseline file: $tmp");
+        $outcome = AtomicFileWriter::writeTempAtomic(
+            $path,
+            $json,
+            0o644,
+            chmodLeg: null,
+            fsync: true,
+        );
+        if ($outcome->contentOk) {
+            return;
         }
 
-        if (@flock($handle, LOCK_EX) === false) {
-            fclose($handle);
-            @unlink($tmp);
-            throw new \RuntimeException("Failed to lock temp baseline file: $tmp");
-        }
-
-        $written = fwrite($handle, $json);
-        $flushed = fflush($handle);
-        $synced = $flushed && fsync($handle);
-        flock($handle, LOCK_UN);
-        fclose($handle);
-
-        $expected = strlen($json);
-        if (!$flushed || !$synced || $written !== $expected) {
-            @unlink($tmp);
-            throw new \RuntimeException(sprintf(
-                'Failed to write baseline file %s: temp stream took %d of %d bytes%s',
-                $path,
-                $written === false ? 0 : $written,
-                $expected,
-                $synced ? '' : ' and fsync failed (the bytes never reached stable storage)',
-            ));
-        }
-
-        $landed = @filesize($tmp);
-        if ($landed !== $expected) {
-            // The write count is not the truth until the closed file
-            // agrees: a full-count return can still sit on a stream that
-            // lost bytes at close.
-            @unlink($tmp);
-            throw new \RuntimeException(sprintf(
-                'Failed to write baseline file %s: temp landed %d of %d bytes',
-                $path,
-                $landed === false ? 0 : $landed,
-                $expected,
-            ));
-        }
-
-        if (@rename($tmp, $path) === false) {
-            @unlink($tmp);
-            throw new \RuntimeException("Failed to write baseline file: $path");
+        switch ($outcome->failedLeg) {
+            case AtomicWriteResult::LEG_CREATE:
+                throw new \RuntimeException("Failed to create temp baseline file: {$outcome->temp}");
+            case AtomicWriteResult::LEG_LOCK:
+                throw new \RuntimeException("Failed to lock temp baseline file: {$outcome->temp}");
+            case AtomicWriteResult::LEG_STREAM:
+                throw new \RuntimeException(sprintf(
+                    'Failed to write baseline file %s: temp stream took %d of %d bytes%s',
+                    $path,
+                    $outcome->written,
+                    $outcome->expected,
+                    $outcome->fsyncFailed ? ' and fsync failed (the bytes never reached stable storage)' : '',
+                ));
+            case AtomicWriteResult::LEG_LANDED:
+                throw new \RuntimeException(sprintf(
+                    'Failed to write baseline file %s: temp landed %d of %d bytes',
+                    $path,
+                    $outcome->landed,
+                    $outcome->expected,
+                ));
+            default: // LEG_PUBLISH — the handover itself, e.g. a directory at the final name.
+                throw new \RuntimeException("Failed to write baseline file: $path");
         }
     }
 

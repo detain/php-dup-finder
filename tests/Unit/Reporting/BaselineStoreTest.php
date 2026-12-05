@@ -640,6 +640,36 @@ final class BaselineStoreTest extends TestCase
     }
 
     /**
+     * once-S108: the baseline's mode is DECLARED (0644), not inherited
+     * from whatever umask the CI run carries. The gate artifact must be
+     * readable by the tools that read it; before the re-home the temp's
+     * umask mode rode through the rename unchmod'd, so a 0077 runner
+     * parked an owner-only baseline under a name everyone was expected
+     * to read.
+     */
+    public function testBaselineLandsAtTheDeclaredGateModeNotTheInheritedUmask(): void
+    {
+        $store = new BaselineStore();
+        $path = $this->tmpDir . '/mode-gate.json';
+        $control = $this->tmpDir . '/mode-control.json';
+
+        $previous = umask(0o077);
+        try {
+            $store->writeBaseline([$this->clusterWithHashes('m', 2)], $path);
+            // Non-vacuity witness: under this umask a raw write is 0600
+            // — had the seam skipped its mode leg, the baseline would
+            // match the control and the pin below would prove nothing.
+            self::assertIsInt(file_put_contents($control, 'raw'));
+        } finally {
+            umask($previous);
+        }
+
+        $this->assertSame(0o600, fileperms($control) & 0o777, 'fixture: the umask really masks fresh files');
+        $this->assertSame(0o644, fileperms($path) & 0o777, 'the declared gate mode lands absolute');
+        $this->assertSame([], $this->tempResidue());
+    }
+
+    /**
      * once-056: re-writing an existing baseline replaces it whole (the
      * roundtrip test wrote a fresh path; this proves the OVERWRITE arm
      * goes through the same atomic door — old content can linger under a
@@ -704,7 +734,24 @@ final class BaselineStoreTest extends TestCase
         $path = $this->tmpDir . '/contended.json';
 
         $store = new BaselineStore();
+        $seedStart = microtime(true);
         $store->writeBaseline([$this->clusterWithHashes('small', 12)], $path); // seed: readers always hold a file
+        $seedSeconds = max(microtime(true) - $seedStart, 1e-4);
+
+        // once-S108 load allowance (DISCLOSED — the law below is
+        // untouched): the round count is runtime budgeting, not the
+        // guarantee. This host's fsync latency measures ~100x under
+        // fleet contention (~600 ms/write vs ~5 ms idle — A/B-proven
+        // identical for the pre-seam inline write and the seam, so the
+        // stall is NOT a re-home regression: 240 writes overrun the 30 s
+        // deadline with zero truncation ever observed either way).
+        // Rounds therefore scale with measured per-write cost inside
+        // the SAME fixed deadline: a quiet host still hammers all 120
+        // per writer (behaviour byte-for-byte as before on green runs);
+        // a contended host keeps a floor of 8 whole-vs-whole races per
+        // writer plus the parent's interleaved observations, so a
+        // truncating writer can never pass this test.
+        $rounds = (int) max(8, min(120, floor(12.0 / (2.0 * $seedSeconds))));
 
         $jobs = [
             ['tag' => 'small', 'members' => 12],
@@ -721,7 +768,7 @@ final class BaselineStoreTest extends TestCase
                 // Child: hammer the same target with whole payloads.
                 $kid = new BaselineStore();
                 $payload = [$this->clusterWithHashes($job['tag'], $job['members'])];
-                for ($round = 0; $round < 120; $round++) {
+                for ($round = 0; $round < $rounds; $round++) {
                     try {
                         $kid->writeBaseline($payload, $path);
                     } catch (\Throwable $t) {

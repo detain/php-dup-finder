@@ -5,6 +5,7 @@ namespace Phpdup\Persistence;
 
 use Phpdup\Clustering\Cluster;
 use Phpdup\Parsing\CacheBlob;
+use Phpdup\Util\AtomicFileWriter;
 use Phpdup\Util\ControlText;
 
 /**
@@ -70,8 +71,10 @@ use Phpdup\Util\ControlText;
  * into the quoted-label renderers and split a package label there
  * (SEC-05 class). Proven violations refuse loudly like every other
  * shape breach; the remedy stays the same (delete the cache dir, the
- * run rebuilds). Saves take
- * LOCK_EX: concurrent writers can no longer interleave a torn blob.
+ * run rebuilds). Saves publish through the family's one
+ * tmp+rename+chmod home (once-S108, php-dup-finder-once-230):
+ * concurrent writers can never interleave a torn blob, and a reader
+ * can never observe one mid-write.
  * The one content-free payload — a bare `serialize([])` — is not a
  * refusal but an ordinary miss (once-S64, php-dup-finder-once-073):
  * zero bytes can hide zero poison, the slot simply recomputes and
@@ -347,22 +350,32 @@ final class ClusterCache
             'corpus_hash'    => $this->hashCorpus($blocks),
         ]) . CacheBlob::frame($blob);
 
-        // shell-S19 (finding shell-031): LOCK_EX — concurrent saves must
-        // never interleave. Torn bytes between the length prefix and the
-        // payload defeat even the framing codec's miss posture (a partly
-        // overwritten longer snapshot can frame-decode into a shorter
-        // corrupt one); the exclusive lock closes the window at the
-        // writer instead of hoping the reader notices.
-        $target = $this->cacheDir . '/clusters.idx';
-        if (@file_put_contents($target, $bytes, LOCK_EX) === false) {
+        // once-S108 (php-dup-finder-once-230): the publish leg rides
+        // the family's one tmp+rename+chmod home, exactly as in
+        // IndexStore::save. The old direct write left the corrupt-tail
+        // window open at 'clusters.idx' — the shell-S19 answer (hold
+        // LOCK_EX on the target) serialized WRITERS but a reader racing
+        // the still-open final name saw the truncate-then-fill middle;
+        // tmp+rename closes BOTH shapes: interleave is impossible at
+        // the inode level (racing saves settle last-rename-wins, each
+        // side whole) and readers never observe a torn blob. The mode
+        // leg stays CacheBlob::lockMode (once-S89 counting), now on the
+        // temp before publication. This file's name is gc-exempt by
+        // shape (see the class posture); the publish temp carries a
+        // .tmp tail no sweep pattern can name.
+        $target  = $this->cacheDir . '/clusters.idx';
+        $outcome = AtomicFileWriter::writeTempAtomic(
+            $target,
+            $bytes,
+            0o600,
+            static fn (string $temp): bool => CacheBlob::lockMode($temp),
+        );
+        if (!$outcome->contentOk) {
             // once-S52: counted into the family's one aggregate
             // warning; the run stays silent per-entry by design.
             CacheBlob::noteWriteFailure();
             return;
         }
-        // once-S89: the privacy leg rides the shared venue — a refused
-        // chmod lands in the same aggregate warning, never in silence.
-        CacheBlob::lockMode($target);
     }
 
     /**

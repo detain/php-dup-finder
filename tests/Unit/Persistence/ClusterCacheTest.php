@@ -394,15 +394,24 @@ final class ClusterCacheTest extends TestCase
         $this->assertSame(self::LIVE_ID, $loaded[0]->id);
     }
 
-    public function testConcurrentSaveSerializesBehindExclusiveLock(): void
+    public function testConcurrentSavePublishesWholeDespiteAHeldTargetLock(): void
     {
-        // The save() half of finding shell-031, deterministic: this
-        // process holds flock(LOCK_EX) on the target path while a REAL
-        // ClusterCache::save() runs in another PHP process. The
-        // production write must block on our lock — a save that
-        // completed inside the hold window proves the flag is gone
-        // (mutation-demonstrated in the lane report). After release the
-        // child finishes and the snapshot loads intact.
+        // once-S108 SUPERSEDES the shell-031 save() answer, and this
+        // pin reads the mutation both ways. The old writer was a direct
+        // file_put_contents(LOCK_EX) on clusters.idx: it serialized
+        // writers behind an flock on the target inode — the assertion
+        // below used to demand that a child save STALLED while this
+        // process held the lock. Under the tmp+rename+chmod home the
+        // bytes land on a private temp and the publish is a rename,
+        // which an inode lock cannot stall: the child now COMPLETES
+        // inside the hold window (restore the old direct LOCK_EX write
+        // and SAVED never arrives -> this leg reddens). The property
+        // shell-031 actually cared about — no torn observation between
+        // truncate and last byte — is now enforced structurally: a
+        // reader either sees the whole previous file or the whole new
+        // one, pinned by AtomicPublishWindowTest (corrupt-tail refusal
+        // + temp-before-final legs) and CacheBlobTest's forked-reader
+        // leg, not by writer serialization any more.
         $dir    = $this->tmp . '/lock';
         mkdir($dir, 0o700, true);
         $target = $dir . '/clusters.idx';
@@ -430,48 +439,36 @@ final class ClusterCacheTest extends TestCase
 
         $buf      = '';
         $deadline = microtime(true) + 15.0;   // cold php + autoload + corpus build
-        while (!str_contains($buf, 'READY')) {
+        while (!str_contains($buf, 'SAVED')) {
             if (microtime(true) > $deadline) {
-                $this->fail('lock child never reached READY: ' . $buf . "\n" . (string) stream_get_contents($pipes[2]));
+                $this->fail('lock child never published past the held lock: ' . $buf . "\n" . (string) stream_get_contents($pipes[2]));
             }
             $buf .= $this->pump($pipes[1], 1.0);
         }
-        $readyAt = strpos($buf, 'READY') + 5;
 
-        // The child is at (or inside) save() now. Bytes it flushed past
-        // READY still count against the hold window — over-reading above
-        // is exactly how an unguarded write would sneak past.
-        $windowEnd = microtime(true) + 0.7;
-        while (microtime(true) < $windowEnd) {
-            $buf .= $this->pump($pipes[1], 0.1);
-        }
-        $status = proc_get_status($proc);
-        $this->assertStringNotContainsString(
-            'SAVED',
-            substr($buf, $readyAt),
-            'save() completed while another process held LOCK_EX — the write is not lock-protected',
+        // The child published WHILE the hold was ours — and the hold is
+        // demonstrably still held at that moment (LOCK_NB on our own fd
+        // re-affirms it: rename does not ask the old inode's permission).
+        $this->assertTrue(
+            flock($handle, LOCK_EX | LOCK_NB),
+            'the target lock was held for the child\'s entire publish window',
         );
-        $this->assertTrue($status['running'], 'the child must still be alive, blocked on the held lock');
 
         flock($handle, LOCK_UN);
         fclose($handle);
-
-        $deadline = microtime(true) + 10.0;
-        while (!str_contains($buf, 'SAVED')) {
-            if (microtime(true) > $deadline) {
-                $this->fail('lock child never finished after the release: ' . $buf . "\n" . (string) stream_get_contents($pipes[2]));
-            }
-            $buf .= $this->pump($pipes[1], 1.0);
-        }
         fclose($pipes[1]);
         fclose($pipes[2]);
         $this->assertSame(0, proc_close($proc), 'the lock child must exit cleanly');
 
-        // The lock serialized the write — it did not lose it: the exact
-        // corpus the child saved must replay for a fresh reader.
+        // The rename did not lose the write — it replaced the entry
+        // whole: the exact corpus the child saved replays for a fresh
+        // reader, and no half state was ever the observable.
         $loaded = (new ClusterCache($dir, 'cfg-key-1'))->load($this->lockChildCorpusBlocks());
-        $this->assertNotNull($loaded, 'a locked save must leave a readable snapshot');
+        $this->assertNotNull($loaded, 'a published save must leave a readable snapshot');
         $this->assertSame(self::LIVE_ID, $loaded[0]->id);
+        foreach (scandir($dir) ?: [] as $name) {
+            $this->assertFalse(str_ends_with($name, '.tmp'), 'the publish consumed its temp: ' . $name);
+        }
     }
 
     public function testPoisonedClusterCacheRefusesAtTheCliWithExitOne(): void
