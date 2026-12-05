@@ -5,6 +5,8 @@ namespace Phpdup\Tests\Unit\Cli;
 
 use PHPUnit\Framework\TestCase;
 use Phpdup\Cli\UpdateCommand;
+use Phpdup\Util\AtomicFileWriter;
+use Phpdup\Util\AtomicWriteResult;
 use Phpdup\Util\Version;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -70,6 +72,19 @@ use Symfony\Component\Console\Style\SymfonyStyle;
  * so there is no EXDEV fallback to exercise and no mount is faked; the
  * move-failure refusal that pins the fallback decision is the once-S38
  * dir-squat leg above (target untouched, zero residue).
+ *
+ * once-S102 legs (php-dup-finder-once-215): both landing legs re-home
+ * through the ONE atomic venue (Util\AtomicFileWriter) behind a new
+ * protected seam, publishStagedPhar() — the seam doubles as the injection
+ * dial: a pre-publish crash leaves the old phar byte-intact, the Windows
+ * rename-locked refusal is unit-pinned (off-Linux runtime unverifiable —
+ * the raiser's own disclosed posture), the backup is a copy with its own
+ * refusal branch, a refused publish leaves the old bytes standing, and a
+ * refused RESTORE still leaves the good bytes on disk for the printed
+ * manual-recovery move. Source belts keep the dead inline shapes (the
+ * '@rename($tmpFile, $outPath)' leg, the post-rename chmod, the
+ * rename-away backup sentence) from returning; the venue's genuine
+ * LEG_PUBLISH record shape is proven by a direct real-filesystem call.
  */
 final class UpdateCommandTest extends TestCase
 {
@@ -1899,23 +1914,249 @@ final class UpdateCommandTest extends TestCase
         self::assertStringContainsString('$this->downloadFile($pharUrl, $tmpFile, $io)', $source);
         self::assertStringNotContainsString('downloadFile($pharUrl, $outPath', $source);
 
-        // (d) No other write sink ever names $outPath: the only open-for-write
-        // on the user-visible path is the rename itself (the chmod states a
-        // mode, it opens nothing — once-S38 posture, preserved).
+        // (d) No other write sink ever names $outPath: the only landing dial
+        // on the user-visible path is the venue publish itself (once-S102: the
+        // mode rides the venue's temp-before-final leg — no chmod call site
+        // remains, and none may open $outPath; once-S38 posture preserved).
         self::assertStringNotContainsString('fopen($outPath', $source);
         self::assertStringNotContainsString('file_put_contents($outPath', $source);
 
-        // (e) Ordering: the manifest-hash refusal text precedes the rename —
-        // verification decides before the target is touched. (The first hit of
-        // both strings is inside execute(); the same-dir temp placement is the
-        // law that makes a cross-device EXDEV fallback unobservable, so the
-        // belt pins the placement instead of faking a second mount.)
-        $verifyPos = strpos($source, 'does not match the signed manifest');
-        $renamePos = strpos($source, '@rename($tmpFile, $outPath)');
+        // (e) Ordering: the manifest-hash refusal text precedes the landing
+        // dial — verification decides before the target is touched. The
+        // once-S102 re-home moved the '@rename($tmpFile, $outPath)' inline leg
+        // INTO the venue; the caller-side dial replaces the pin, and the dead
+        // inline shape must not return (the same-dir temp placement inside the
+        // venue keeps a cross-device EXDEV fallback unobservable — the belt
+        // pins placement, it does not fake a second mount).
+        $verifyPos  = strpos($source, 'does not match the signed manifest');
+        $publishPos = strpos($source, '$this->publishStagedPhar($tmpFile, $outPath)');
         self::assertIsInt($verifyPos);
-        self::assertIsInt($renamePos);
-        self::assertLessThan($renamePos, $verifyPos, 'the target is moved onto only after the verification legs');
-        self::assertSame(1, substr_count($source, '@rename($tmpFile, $outPath)'), 'one install dial onto the visible path, exactly');
+        self::assertIsInt($publishPos);
+        self::assertLessThan($publishPos, $verifyPos, 'the target is moved onto only after the verification legs');
+        self::assertSame(1, substr_count($source, '$this->publishStagedPhar($tmpFile, $outPath)'), 'one install dial onto the visible path, exactly');
+        self::assertStringNotContainsString('@rename($tmpFile', $source, 'the inline rename leg stays re-homed through the venue');
+    }
+
+    // ------------------------------------------------------------------
+    // once-S102 (php-dup-finder-once-215) — the landing re-home through the
+    // ONE atomic venue (Util\AtomicFileWriter, once-S108) behind the new
+    // publishStagedPhar() seam: the crash window between staging and publish
+    // never touches the running phar, the Windows rename-locked case is a
+    // captured REFUSAL instead of a raw fatal (its off-Linux runtime is
+    // disclosed-unverifiable — the raiser's own posture — and the branch is
+    // unit-pinned through the seam), the backup is a copy that never vacates
+    // $pharPath, and every refusal grammar keeps its S12 discipline (venue
+    // owns the mechanism, the caller owns the sentence).
+    // ------------------------------------------------------------------
+
+    public function testCrashBetweenStagingAndPublishLeavesTheOldPharByteIntact(): void
+    {
+        // Acceptance-1 pin #1: staged + verified, then the process dies at
+        // the landing boundary BEFORE the venue swaps. The running phar must
+        // still hold its exact old bytes — the old inline flow could only
+        // claim that by renaming the binary out and back; the venue flow
+        // never opens the trusted name as a sink at all.
+        $artifact = $this->makeArtifact('s102-crash-remote.phar');
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        $command = $this->s102Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+        $command->throwPublishAt = 1; // the install dial dies after the backup leg
+
+        $this->expectException(\RuntimeException::class);
+        try {
+            $command->run(new ArrayInput([]), new BufferedOutput());
+        } finally {
+            $this->assertStringEqualsFile(
+                $this->fakePharPath(),
+                'OLD-PHAR-CONTENT',
+                'once-S102: a crash at the publish boundary never disturbs the running phar',
+            );
+        }
+    }
+
+    public function testLockedPublishRefusesWithTheOldPharUntouchedAndNoResidue(): void
+    {
+        // Acceptance-2 pin: the once-215 Windows branch. rename() of the
+        // staged bytes onto a LOADED/MAPPED phar answers 'Access is denied'
+        // on that platform; here the seam returns exactly that venue-shaped
+        // refusal (a genuine AtomicWriteResult with failedLeg=publish). The
+        // raiser's own disclosure travels with the pin: the runtime
+        // experience of a locked target is UNVERIFIABLE off-Windows — this
+        // unit pin replaces the missing platform, it does not fake one.
+        $artifact = $this->makeArtifact('s102-locked-remote.phar');
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        $command = $this->s102Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+        $command->refusePublishAt[2] = new AtomicWriteResult(
+            contentOk: false,
+            failedLeg: AtomicWriteResult::LEG_PUBLISH,
+            diagnostic: 'rename(/tmp/…/phpdup-running.phar.9.00112233aabb.tmp -> …): Access is denied',
+        );
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput([]), $output);
+        $flat   = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('Failed to install the new phar', $flat);
+        $this->assertStringContainsString('the old phar is untouched', $flat, 'the rename-only venue never displaced the trusted name');
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+        $this->assertSame([], $this->scratchGlob('*.tmp.*'), 'the staged download is consumed by the refusal');
+        $this->assertSame([], $this->scratchGlob('*.backup.*'), 'surplus insurance does not litter a refused install');
+        $this->assertSame([], $this->scratchGlob('*.phar.*.tmp'), 'no venue temp survives the refused publish');
+    }
+
+    public function testVenueMintsTheGenuineRefusedPublishRecordTheSeamSimulates(): void
+    {
+        // Anti-vacuity for the seam injection above: the record the lock
+        // simulation returns is the SAME shape the real venue mints when
+        // rename() refuses the handover — driven here on a real filesystem
+        // (a directory squatting the target, the once-S38 trick). The venue
+        // cleans its own temp; the trusted name is never opened.
+        $dir = $this->outMirror('s102-venue-record');
+        $target = $dir . '/squatted.phar';
+        mkdir($target);
+
+        $result = AtomicFileWriter::writeTempAtomic($target, 'VENUE-BYTES', 0755);
+
+        $this->assertFalse($result->contentOk);
+        $this->assertSame(AtomicWriteResult::LEG_PUBLISH, $result->failedLeg);
+        $this->assertStringContainsString('rename', $result->diagnostic, 'the venue names the leg that refused');
+        $this->assertNotSame('', $result->temp);
+        $this->assertFileDoesNotExist($result->temp, 'the venue removes its own temp on a refused publish');
+        $this->assertSame([], glob($dir . '/*.phar.*'), 'zero residue around a venue-leg refusal');
+    }
+
+    public function testPublishRefusalLeavesPreexistingTargetBytesUntouched(): void
+    {
+        // Acceptance-1 on the --output surface: the user's owned file stands
+        // byte-identical when the landing refuses; the S12 refusal sentence
+        // ('Could not move downloaded phar to: …') survives the re-home
+        // verbatim; the staged temp is consumed.
+        $outDir   = $this->outMirror('s102-out-refuse');
+        $out      = $outDir . '/phpdup.phar';
+        $original = 'USER-OWNED-BEFORE-THE-REFUSAL-' . str_repeat('u', 300);
+        file_put_contents($out, $original);
+
+        $artifact = $this->makeArtifact('s102-out-remote.phar');
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        $command = $this->s102Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+        $command->refusePublishAt[1] = new AtomicWriteResult(
+            contentOk: false,
+            failedLeg: AtomicWriteResult::LEG_PUBLISH,
+            diagnostic: 'rename(...): Access is denied',
+        );
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput(['--output' => $out]), $output);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('Could not move downloaded phar to: ' . $out, self::flatten($output->fetch()));
+        $this->assertStringEqualsFile($out, $original);
+        $this->assertSame([], glob($outDir . '/*.phar.*'), 'the refused dial leaves zero *.phar.* residue beside the target');
+    }
+
+    public function testThePublishWindowIsOnlyEverFullyOldOrFullyNew(): void
+    {
+        // Acceptance-1 pin #2, REAL venue on /tmp (no seam injection): the
+        // observable states of the trusted name around the swap are exactly
+        // two. Before: the old bytes whole. After the rename-only publish:
+        // the new bytes whole (hash-verified at the final path by the real
+        // smoke). No third state exists because no leg opens the target.
+        $artifact = $this->makeArtifact('s102-window-remote.phar');
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        $command = $this->s05Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT', 'fully old before the run');
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput([]), $output);
+
+        $this->assertSame(0, $exit);
+        $landed = (string)file_get_contents($this->fakePharPath());
+        $this->assertSame(hash('sha256', (string)file_get_contents($artifact)), hash('sha256', $landed), 'fully new after the run');
+        $this->assertSame(0755 & ~umask(), fileperms($this->fakePharPath()) & 0777, 'the venue mode leg lands the same bits the old post-rename chmod set');
+        $this->assertSame([], $this->scratchGlob('*.tmp.*'));
+        $this->assertSame([], $this->scratchGlob('*.backup.*'));
+        $this->assertSame([], $this->scratchGlob('*.phar.*.tmp'), 'the venue mint leaves nothing after the swap');
+    }
+
+    public function testRefusedRestoreStillLeavesTheBackupBytesForManualRecovery(): void
+    {
+        // The restore leg of the same venue: the install passes the swap but
+        // fails the smoke, the backup is published back, and THAT dial is
+        // refused (a locked target on restore). The once-S91 grammar holds —
+        // 'Could not restore old phar either.' + a manual recovery that names
+        // a backup which really exists with the old bytes.
+        $artifact = $this->makeArtifact('s102-restore-remote.phar');
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        $command = $this->s102Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+        $command->smokeFailure = 'simulated post-install failure (once-S102 restore pin)';
+        $command->refusePublishAt[3] = new AtomicWriteResult(
+            contentOk: false,
+            failedLeg: AtomicWriteResult::LEG_PUBLISH,
+            diagnostic: 'rename(...): Access is denied',
+        );
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput([]), $output);
+        $flat   = self::flatten($output->fetch());
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('failed its post-install check', $flat);
+        $this->assertStringContainsString('Automatic restore FAILED.', $flat);
+        $this->assertStringContainsString('Could not restore old phar either.', $flat);
+        $this->assertStringContainsString('Manual recovery: move', $flat);
+        $backups = $this->scratchGlob('*.backup.*');
+        $this->assertCount(1, $backups, 'the refused restore keeps the good bytes where the printed recovery can reach them');
+        $this->assertStringEqualsFile($backups[0], 'OLD-PHAR-CONTENT');
+        $this->assertSame([], $this->scratchGlob('*.tmp.*'));
+    }
+
+    public function testBackupCopyRefusalIsCapturedAndRefusesHonestly(): void
+    {
+        // The insurance leg, injected as a genuine venue create refusal
+        // (LEG_CREATE: the target dir is unwritable). Pre-fix this position
+        // was the UNSUPPRESSED rename that fatal-flooded the once-215
+        // Windows path; now it is a captured record and one honest sentence,
+        // and the dead 'Could not rename old phar to' wording must not
+        // return to the source.
+        $artifact = $this->makeArtifact('s102-backup-remote.phar');
+        [$manifest, $sig] = $this->makeSignedManifestPair($artifact, self::TAG, self::RAW_KEY);
+        $command = $this->s102Command($artifact, $manifest, $sig);
+        $command->keyOverride = self::RAW_KEY;
+        $command->refusePublishAt[1] = new AtomicWriteResult(
+            contentOk: false,
+            failedLeg: AtomicWriteResult::LEG_CREATE,
+            diagnostic: 'fopen(/tmp/…): Failed to open stream: Permission denied',
+        );
+
+        $output = new BufferedOutput();
+        $exit   = $command->run(new ArrayInput([]), $output);
+
+        $this->assertSame(1, $exit);
+        $flat = self::flatten($output->fetch());
+        $this->assertStringContainsString('Could not back up the old phar to:', $flat);
+        $this->assertStringEqualsFile($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+        $this->assertSame([], $this->scratchGlob('*.tmp.*'));
+        $this->assertSame([], $this->scratchGlob('*.backup.*'));
+
+        $source = file_get_contents(dirname(__DIR__, 3) . '/src/Cli/UpdateCommand.php');
+        self::assertIsString($source);
+        // Statement-level pins (not raw substrings): the re-home narrative
+        // comments quote the dead shapes as history, so the belt asserts no
+        // CALL SITE carries them any more.
+        self::assertStringNotContainsString('rename($pharPath, $backupPath);', $source, 'the rename-away backup never returns');
+        self::assertStringNotContainsString('@rename($tmpFile, $outPath);', $source, 'the inline --out rename never returns');
+        self::assertStringNotContainsString('Could not rename old phar', $source, 'the superseded sentence stays dead');
+        self::assertStringNotContainsString('old phar has been restored', $source, 'no leg displaces the old bytes before the swap — nothing to restore');
+        self::assertStringNotContainsString('chmod($outPath', $source, 'the post-rename chmod rides the venue mode leg');
+        self::assertStringNotContainsString('chmod($pharPath', $source);
+        self::assertSame(4, substr_count($source, '$this->publishStagedPhar('), 'exactly four landing dials: --out, backup, install, restore');
+        self::assertStringNotContainsString('temp rename', strtolower((new UpdateCommand())->getHelp()), 'help states the venue posture, not the dead inline mechanism');
     }
 
     // ------------------------------------------------------------------
@@ -2340,6 +2581,42 @@ final class UpdateCommandTest extends TestCase
         file_put_contents($this->fakePharPath(), 'OLD-PHAR-CONTENT');
 
         $command = new S05UpdateCommand();
+        $command->fakePharPath = $this->fakePharPath();
+
+        $assets = [['name' => 'phpdup.phar', 'browser_download_url' => 'file://' . $artifactPath]];
+        if ($manifestPath !== null) {
+            $command->manifestUrl = 'file://' . $manifestPath;
+            $assets[] = ['name' => 'phpdup.release.json', 'browser_download_url' => $command->manifestUrl];
+        }
+        if ($sigPath !== null) {
+            $assets[] = ['name' => 'phpdup.release.json.sig', 'browser_download_url' => 'file://' . $sigPath];
+        }
+        $command->releasePayload = [
+            'tag_name'     => $tag,
+            'prerelease'   => false,
+            'draft'        => false,
+            'published_at' => '2026-01-01T00:00:00Z',
+            'assets'       => $assets,
+        ];
+
+        $app = new Application('phpdup', '0.0.0');
+        $app->add($command);
+        return $command;
+    }
+
+    /**
+     * once-S102 harness: same real-verify transport as s05Command, with the
+     * landing seam's dial steered per call position (see S102UpdateCommand).
+     */
+    private function s102Command(
+        string $artifactPath,
+        ?string $manifestPath,
+        ?string $sigPath,
+        string $tag = self::TAG,
+    ): S102UpdateCommand {
+        file_put_contents($this->fakePharPath(), 'OLD-PHAR-CONTENT');
+
+        $command = new S102UpdateCommand();
         $command->fakePharPath = $this->fakePharPath();
 
         $assets = [['name' => 'phpdup.phar', 'browser_download_url' => 'file://' . $artifactPath]];
@@ -2792,6 +3069,43 @@ class S05UpdateCommand extends UpdateCommand
             return false;
         }
         return parent::downloadFile($url, $dest, $io);
+    }
+}
+
+/**
+ * once-S102 harness: the landing seam as a pure dial. Overrides
+ * publishStagedPhar() per CALL POSITION (the flow's dials are 1=backup copy
+ * / install publish, 2=install publish / restore publish, 3=restore
+ * publish), so the Windows rename-locked refusal and the crash window can
+ * be simulated at the filesystem boundary WITHOUT Windows (php-dup-
+ * finder-once-215, runtime-unverifiable — disclosed). A steered call moves
+ * no bytes: the venue is never reached, exactly the property the pins
+ * verify. Everything else rides the real S05 execute()/verify path.
+ */
+class S102UpdateCommand extends S05UpdateCommand
+{
+    /** @var array<int,AtomicWriteResult> refusal record keyed by 1-based call index */
+    public array $refusePublishAt = [];
+
+    public ?int $throwPublishAt = null;
+
+    /** @var list<string> target paths the seam was dialed with, in order */
+    public array $publishTargets = [];
+
+    #[\Override]
+    protected function publishStagedPhar(string $sourcePath, string $targetPath): AtomicWriteResult
+    {
+        $index = count($this->publishTargets) + 1;
+        $this->publishTargets[] = $targetPath;
+
+        if ($this->throwPublishAt === $index) {
+            throw new \RuntimeException('simulated landing-boundary crash (once-S102 pin)');
+        }
+        if (isset($this->refusePublishAt[$index])) {
+            return $this->refusePublishAt[$index];
+        }
+
+        return parent::publishStagedPhar($sourcePath, $targetPath);
     }
 }
 

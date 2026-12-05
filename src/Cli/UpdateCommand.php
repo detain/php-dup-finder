@@ -10,6 +10,8 @@ use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Phpdup\Ml\LegacyStreamPost;
+use Phpdup\Util\AtomicFileWriter;
+use Phpdup\Util\AtomicWriteResult;
 use Phpdup\Util\Http;
 use Phpdup\Util\Version;
 use Phar;
@@ -57,13 +59,21 @@ use Phar;
  *      coreutils checksum format (`<hash>  phpdup.phar`, two spaces)
  *      so manual installs can verify it with `sha256sum --check`
  *      verbatim (once-S12); this command still ignores it.
- *   7. Replace the running phar atomically (temp rename), keeping the
- *      previous phar as a backup.
+ *   7. Land the artifact through the shared atomic venue
+ *      (`Util\AtomicFileWriter`, once-S108 — the once-S102 re-home of the
+ *      once-S38/shell-S38 inline rename): staged bytes are PUBLISHED by an
+ *      exclusive temp + rename-only swap that never truncates the trusted
+ *      name, and the mode leg runs on the temp before the handover. The
+ *      previous phar is insured as a whole-file COPY, never a rename-away
+ *      (the old rename is the once-215 Windows lock fatal: a loaded phar
+ *      cannot be moved; the copy reads it — locked files read fine).
  *   8. Run the post-install check over the file at its FINAL path and
  *      only then discard the backup (once-S91). A failed check restores
  *      the previous phar automatically — rollback is honest because it
  *      is sequenced: the good binary outlives the check, not the other
- *      way around.
+ *      way around. A refused publish leaves the previous bytes standing
+ *      at the trusted path untouched (rename-only venue), so the old
+ *      binary outlives the install attempt as well.
  *
  * Target selection is gated (once-S99, php-dup-finder-once-124): stable
  * only, forward only. The former `--pre` flag was dead code — the
@@ -261,8 +271,13 @@ Steps performed:
      asset is never trusted for verification (same-response checksums
      prove nothing). It ships in <fg=yellow>sha256sum --check</> format
      ("<hash>  phpdup.phar", two spaces) for manual spot-checks only.
-  4. Replace the running phar atomically (temp rename), keeping the
-     previous phar as a backup.
+  4. Land the artifact through the shared atomic replace venue
+     (<fg=yellow>Util\AtomicFileWriter</>): a staged exclusive temp, the
+     executable mode set before the handover, and a rename-only publish
+     that never truncates the target — a refused landing leaves the
+     previous bytes standing untouched. The previous phar is insured as a
+     whole-file COPY, never a rename-away (a locked Windows phar can be
+     read, never moved — php-dup-finder-once-215).
   5. Check the installed file at its final path (readable, non-empty,
      and on a verified install still hashing to the manifest pin) —
      only then is the backup removed. If the check fails, the previous
@@ -787,64 +802,102 @@ HELP
         // -----------------------------------------------------------------
         $io->section('Installing…');
 
+        // once-S102 (php-dup-finder-once-215): both landing legs used to be
+        // inline rename()/@rename() twins (once-S38 e174bcf, shell-S38
+        // db15c50) predating the shared atomic venue. They now route through
+        // publishStagedPhar() → Util\AtomicFileWriter (once-S108 2205222):
+        // exclusive temp minted in the TARGET's own directory, the executable
+        // mode leg run on the TEMP before the handover (final bits match the
+        // old post-rename chmod), rename-only publish, every filesystem
+        // diagnostic captured under a scoped handler. The venue never
+        // truncates the trusted name: contentOk=false means the previous
+        // bytes stand there UNTOUCHED, so no failure mode half-writes the
+        // target. The shell-S38 decision below still holds verbatim — the
+        // same-directory mint keeps EXDEV unreachable by construction and the
+        // venue carries the same refuse-only posture (no copy/link fallback
+        // exists, or may be added). This is also the Windows half of once-215
+        // (php-dup-finder-once-215, REL-08/XPLAT-08: 'self:update in-place
+        // rename of the running phar is POSIX-only (Windows: rename-locked-
+        // file fatal; runtime-unverifiable, disclosed)'): the old UNSUPPRESSED
+        // rename of a loaded/mapped phar emitted a raw warning — fatal under
+        // error-handler conversion — and had already moved the running binary
+        // out from under itself. The venue's publish leg simply REFUSES, and
+        // the previous phar is now insured as a whole-file COPY (reading is
+        // exactly what a locked phar still allows) instead of a rename-away,
+        // so $pharPath keeps valid bytes through the whole install window —
+        // either fully old or fully new at every observable moment. The
+        // off-Linux runtime experience stays DISCLOSED-UNVERIFIABLE here,
+        // the raiser's own posture; the locked-publish branch is unit-pinned
+        // through the seam instead (once-S102 acceptance 2).
         if ($outPath !== null) {
-            // @-suppressed: the refusal below is the user-facing signal — the
-            // raw PHP warning over a handled rename failure is noise (the
-            // once-S38 leg forces this branch on a real filesystem).
-            // shell-S38 fallback decision: a failed move REFUSES and leaves the
-            // existing target byte-intact. No copy/link fallback: the temp is
-            // same-directory (rename cannot EXDEV), and a write-through-copy
-            // onto the target would be exactly the non-atomic clobber that
-            // shell-039 was raised against.
-            if (!@rename($tmpFile, $outPath)) {
-                @unlink($tmpFile); // once-S38: a refused install leaves no *.phar.* temp
+            $landing = $this->publishStagedPhar($tmpFile, $outPath);
+            @unlink($tmpFile); // once-S38: a refused install leaves no *.phar.* temp
+            if (!$landing->contentOk) {
+                // shell-S38 fallback decision, now enforced by the venue:
+                // a failed move REFUSES and leaves the existing target
+                // byte-intact. The refusal below is the user-facing signal —
+                // the raw PHP warning the old inline leg @-suppressed can no
+                // longer surface (the venue captures diagnostics itself).
                 return $this->failed($io, "Could not move downloaded phar to: {$outPath}");
             }
-            chmod($outPath, 0755 & ~umask());
+            if ($landing->modeRefused) {
+                $io->warning('The written file could not be made executable — fix its mode by hand before running it.');
+            }
             $io->success("phpdup {$tagName} written to: {$outPath}");
             $io->text("  Run: <fg=yellow>{$outPath} --version</>  to verify.");
             return 0;
         }
 
         $backupPath = $pharPath . '.backup.' . bin2hex(random_bytes(4));
-        if (!rename($pharPath, $backupPath)) {
+
+        // Insurance first: the previous bytes are COPIED (read + venue
+        // publish to a fresh name) instead of renamed away. The superseded
+        // move-failure branch dies with the rename-away — the copy fails
+        // honestly (unreadable source / refused publish) and the staged temp
+        // is unlinked exactly as before.
+        $backed = $this->publishStagedPhar($pharPath, $backupPath);
+        if (!$backed->contentOk) {
             @unlink($tmpFile);
-            return $this->failed($io, "Could not rename old phar to: {$backupPath}");
+            return $this->failed($io, "Could not back up the old phar to: {$backupPath}");
         }
 
-        if (!rename($tmpFile, $pharPath)) {
-            $restored = rename($backupPath, $pharPath);
-            @unlink($tmpFile);
+        $installed = $this->publishStagedPhar($tmpFile, $pharPath);
+        @unlink($tmpFile); // once-S38: a refused install leaves no *.phar.* temp
+        if (!$installed->contentOk) {
+            // Rename-only publish refused ⇒ $pharPath was never opened as a
+            // sink; the old bytes stand. Nothing to restore (the old flow
+            // had renamed the running phar away first and renamed it back —
+            // its "restored" promise is superseded by the honest, stronger
+            // fact), and the backup copy is surplus insurance, so
+            // it goes — the once-S91 residue law holds (zero *.backup.*).
+            @unlink($backupPath);
             $io->error([
-                'Failed to install the new phar — old phar has been restored.',
+                'Failed to install the new phar — the old phar is untouched.',
                 'Recovery: check permissions / disk space.',
             ]);
-            if ($restored) {
-                $io->text("  (restored {$pharPath})");
-            } else {
-                $io->error([
-                    "Could not restore old phar either.",
-                    "  Manual recovery: move {$backupPath} → {$pharPath}",
-                ]);
-            }
             return 1;
         }
-
-        chmod($pharPath, 0755 & ~umask());
+        if ($installed->modeRefused) {
+            $io->warning('The installed phar could not be made executable — fix its mode by hand before running it.');
+        }
 
         // once-S91 (php-dup-finder-once-114): the previous phar is STILL on
         // disk at $backupPath and stays there until the freshly installed
         // one passes a post-install check at its final path. The old order
         // deleted the backup the instant the rename succeeded — whatever the
-        // result — so the "old phar has been restored" promise held only for
+        // result — so its restore promise held only for
         // the rename failure above, never for a bad-but-installed artifact
         // (the finding's inverted-rollback complaint). Now the sequence makes
-        // the promise true: check first, then discard or restore.
+        // the promise true: check first, then discard or restore. The restore
+        // itself rides the SAME venue (backup published back over $pharPath
+        // by rename — once-S102 re-home of the inline rename($backupPath, …)).
         $smokeFailure = $this->smokeInstalledPhar($pharPath, $pinnedSha256);
         if ($smokeFailure !== null) {
             @unlink($pharPath);
-            $restored = rename($backupPath, $pharPath);
-            @unlink($tmpFile);
+            $restored = $this->publishStagedPhar($backupPath, $pharPath)->contentOk;
+            if ($restored) {
+                @unlink($backupPath); // the venue read it; the caller retires it
+            }
             $io->error([
                 "The installed phar failed its post-install check ({$smokeFailure}).",
                 $restored
@@ -1775,6 +1828,50 @@ HELP
             return 'its SHA-256 no longer matches the signed manifest';
         }
         return null;
+    }
+
+    /**
+     * The landing seam (once-S102, php-dup-finder-once-215): publish the
+     * whole file at $sourcePath onto $targetPath through the ONE atomic
+     * venue — {@see AtomicFileWriter::writeTempAtomic()} (once-S108). The
+     * venue mints its exclusive temp in the target's own directory (the
+     * shell-S38 same-directory law: EXDEV unreachable, refuse-only), sets
+     * `0755 & ~umask()` on the TEMP before the handover (the final bits are
+     * exactly the old post-rename chmod's), and publishes by rename alone —
+     * a refused publish leaves the previous bytes standing under the trusted
+     * name UNTOUCHED and cleans (or reports) its own temp. The venue also
+     * captures every filesystem diagnostic under a scoped error handler, so
+     * no raw PHP warning ever surfaces from a refused landing: this is the
+     * leg where the Windows locked-target case stops being a fatal and
+     * becomes a refusal the caller renders in its own grammar (the venue/
+     * caller split, shell-S12 433c2f1 discipline).
+     *
+     * The staged source is READ, never renamed — the venue writes fresh
+     * bytes — so the caller keeps ownership of $sourcePath and unlinks it
+     * itself. The read is bounded by the MAX_DOWNLOAD_BYTES download cap
+     * (or, for the backup leg, by whatever phar this client could have
+     * installed in the first place).
+     *
+     * Protected seam (the downloadFile()/smokeInstalledPhar() discipline):
+     * tests steer the publish outcome — including the once-215 Windows
+     * rename-locked refusal — by returning a venue-shaped AtomicWriteResult
+     * without needing Windows. The off-Linux runtime experience of that
+     * branch is disclosed-unverifiable here, the raiser's own posture; the
+     * branch is unit-pinned through this seam instead (once-S102,
+     * acceptance 2).
+     */
+    protected function publishStagedPhar(string $sourcePath, string $targetPath): AtomicWriteResult
+    {
+        $bytes = @file_get_contents($sourcePath);
+        if ($bytes === false) {
+            return new AtomicWriteResult(
+                contentOk: false,
+                failedLeg: AtomicWriteResult::LEG_STREAM,
+                diagnostic: "could not read {$sourcePath}",
+            );
+        }
+
+        return AtomicFileWriter::writeTempAtomic($targetPath, $bytes, 0755 & ~umask());
     }
 
     /**
