@@ -277,10 +277,11 @@ repo.
 The sixteen direct `sugarcraft/*` deps are pinned `dev-master#<sha>` in the
 root manifest, and the audit census above prints every resolved source ref
 against those pins — so a resolve that *ignores a root pin* turns visible.
-What no CI leg can prove while `composer.lock` stays gitignored is that an
-*installed tree* matches a chart record: no committed lock exists to compare
-against, and a dev host's `vendor/` can legitimately disagree with any lock it
-was not produced from. That drift is live on this repo's own box: the on-disk
+The lock is tracked now (once-S127, owner ruling #7b); while it
+stayed gitignored no CI leg could prove an *installed tree* matches a
+chart record, because no committed lock existed to compare against
+— and a dev host's `vendor/` can still legitimately disagree with any
+lock it was not produced from. That drift is live on this repo's own box: the on-disk
 Nov-27 lock records `sugarcraft/sugar-charts` at `56b0c395` as requiring
 cellbuffer/core/style (dashboard only in `suggest`), while the installed
 `vendor/sugarcraft/sugar-charts/composer.json` at that same ref additionally
