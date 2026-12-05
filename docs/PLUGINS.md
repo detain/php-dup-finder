@@ -50,7 +50,7 @@ behavior, pinned by `tests/Unit/Normalization/`):
   `phpdup.json` — the only admitted sub-key of `normalization`
   (`docs/config-schema.json`; `Config::normalizationPlugins`).
 - **Root-only**: a per-directory `.phpdup.json` carrying `normalization`
-  (or any of the ~60 run-stance keys) is REFUSED loudly at discovery —
+  (or any of the 45 run-stance keys) is REFUSED loudly at discovery —
   `ConfigLoader::REFUSED_PER_DIRECTORY` + the refusal loop, belt
   `tests/Unit/Cli/PerDirOverrideBeltTest.php`. A scanned tree can never
   name plugin classes, cache dirs, write targets or suppression lists.
@@ -62,7 +62,8 @@ behavior, pinned by `tests/Unit/Normalization/`):
   leak ctor side effects. Constructors must take **no arguments**; every
   failure is a `RuntimeException` naming the entry.
 - The CLI's parent-process screen `PluginRegistry::screenClassNames()`
-  (php-dup-finder-once-075, step once-S66) runs the identical gate order
+  (first-run-era numbering — see §5: php-dup-finder-once-075, step
+  once-S66, commit `b5fe197`) runs the identical gate order
   once up front and COLLECTS failing entries — the run is rebuilt on the
   surviving names alone (degrade, never rc-255).
 - The plugin roster is bound into the per-worker tooling key
@@ -94,8 +95,11 @@ pipeline stages, block kinds, pattern tags and `db_symbols` packs are
 source-tree contributions (the "Adding things" recipes in `AGENTS.md`), not
 runtime plugins. `db_symbols` and `profiles/db-aware-*.json` extend the
 DATABASE-op vocabulary through data only — no code execution — and custom
-op entries are consumed as written today (op-name validation is an OPEN
-finding, once-210 — not a guarantee this page can make). The MCP surface
+op entries are validated, not consumed as written: `DbOpRegistry`'s
+constructor routes every `customMethodOps`/`customFunctionOps` value
+through `requireCanonicalOp()` — a non-canonical op throws, naming the
+entry and listing the five valid ops (once-210, CLOSED in the exec era by
+step once-S98, commit `afe3dfd`). The MCP surface
 (`src/Server/ToolServer.php`, `docs/adr/0004-agent-tool-surface.md`) is a
 built-in agent API, not an extension point.
 
@@ -127,7 +131,8 @@ Why loudly and not silently (the program's own lesson,
 any of those keys got a green `202` and the keys evaporated — the client
 believed it had set plugins/cache/apply on a job, while the worker ran
 `Config::defaults($paths)`. Silent inertness was the vehicle of the
-once-076 exploit class; the roster closes the same belief gap on the wire.
+once-076 exploit class (first-run-era numbering — see §5); the roster
+closes the same belief gap on the wire.
 
 `ml_pair_url` and friends **stay fully functional where they were always
 functional**: root `phpdup.json`, profiles and CLI flags. The refusal is
