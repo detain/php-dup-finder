@@ -1014,11 +1014,11 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Run the register gate (cspell@8 — npx cache lives outside the checkout)
+      - name: Run the register gate (cspell@8.19.4 — npx cache lives outside the checkout)
         # Blocking by design: a register breach reddens the leg with each
         # offending file:line and the AmE fix suggestion (flagWords format
         # 'brE:AmE'). No npm dependency is vendored into the repo — the
         # tool is fetched per run by npx, like the jscpd comparator is.
         run: |
           set -euo pipefail
-          npx --yes cspell@8 lint --no-progress -c .cspell.json src tests docs README.md CONTRIBUTING.md
+          npx --yes cspell@8.19.4 lint --no-progress -c .cspell.json src tests docs README.md CONTRIBUTING.md

@@ -115,7 +115,7 @@ The `spelling-register` job enforces the ONE-register law of the
 English — the sweeps landed as once-S130a (src/tests strings,
 `423be9d` + fix1 `0863066`) and once-S130b (docs corpus, `6c18abd`).
 This leg is the enforcement half (once-052): a step runs
-`npx --yes cspell@8 lint -c .cspell.json src tests docs README.md
+`npx --yes cspell@8.19.4 lint -c .cspell.json src tests docs README.md
 CONTRIBUTING.md` on `ubuntu-latest` with `setup-node@v7` (Node 24);
 no npm dependency is vendored into the repo and the repo ships no
 `package.json`. The step is blocking: any finding exits 1 with the
@@ -153,7 +153,9 @@ TIER_BEHAVIOURAL wire literal, the `Config.php:710` refusal roster,
 the `config-schema` enum, and every docs quoting them — plus the
 substantive plural `behaviourals` stay allowed everywhere: they are
 vocabulary, not register errors. The noun plural `analyses` (of
-`analysis`) is AmE-neutral and admitted the same way — S130b R2
+`analysis`) is AmE-neutral and admitted through the dictionary
+channel instead — a `words` entry rather than `ignoreWords`; same
+outcome, different door — S130b R2
 named it as the gate's noun/verb false-positive class, so it is
 never blocked despite containing the `analys` stem.
 
@@ -168,12 +170,18 @@ to name what it blocks.
 **src/ + tests/: the held comment corpus, with drift teeth.** S130a
 R1/R2 ruled the comment/docblock register UNruled (arm-b governs
 "string sites"), so src/tests hold ~340 + ~250 adjudicated BrE word
-hits in comments, docblocks and identifiers. They are admitted by a
-per-directory `ignoreWords` roster listing exactly the surviving
-forms. The roster is teeth-aware: a NEW off-register form in src/tests
-(anything not on the survivor list — `honourable`, `analysed`,
-`renormalising`, …) fails the leg and forces an explicit survivor-table
-update, so the held corpus cannot silently grow.
+hits in comments, docblocks and identifiers. They are admitted by
+per-directory `ignoreWords` rosters listing exactly each
+directory's own surviving forms — currently 33 in src, 28 in tests —
+derived by a per-directory word-exact findings census (fix1 trimmed
+the original rosters, which were the cross-directory union: 6
+src-side and 10 tests-side forms lived only in the other tree and
+were quietly admitting drift). The roster is teeth-aware: a NEW
+off-register form in src/tests — anything not on THAT directory's
+survivor list — fails the leg and forces an explicit survivor-table
+update, so the held corpus cannot silently grow (`honourable` and
+`renormalising` fail in both dirs; `analysed` fails in
+src but passes in tests, its real home).
 
 **One disclosure — post-sweep drift:** `docs/PLUGINS.md:86` carries
 `renormalising` in a changelog row added after the S130b sweep
@@ -181,6 +189,17 @@ update, so the held corpus cannot silently grow.
 `ren-` compounds. It is admitted per-file to keep the tip tree green
 and is report-rowed for a follow-up one-word sweep (the word should
 read `renormalizing`; then the override retires).
+
+**A second disclosure — scope, not silence:** the root guides
+`AGENTS.md`, its Caliber twin `CLAUDE.md` and `CALIBER_LEARNINGS.md`
+carry live off-register prose today (`behaviourally`, `honoured`,
+`canonicalis*`, `normalis*`), as do `bench/*` prose and
+`bin/golden-*.php` — they escaped S130a (string sites) and S130b
+(docs tree) by scope and sit outside this leg's target set, together
+with the `.github/` header quote. Widening the target set is an
+owner/closeout decision that first needs the survivor-admission
+audit the trim above proves exists; recorded here so the audit has a
+map.
 
 **Non-vacuity proofs (local, cspell 8.19.4 / Node 24.22.3).** At the
 tip checkout: 893 files, `Issues found: 0`, exit 0. In a clean clone
