@@ -67,9 +67,37 @@ fabricated paths. See `LLM-PASS.md` for the stage-2 operator work orders.
 ## Consumers
 
 `bench/score-audit.php` reads a truth payload (this shape) and a phpdup `--json`
-report. Matching is member-overlap ONLY — bucketed ±LINE_TOLERANCE lines
-mirroring `Phpdup\Testing\BenchmarkScoreCalculator::LINE_TOLERANCE` — never by
-cluster id. It gates on `schema_version` major/minor tolerance (N/N−1).
+report; clusters and findings are linked by member overlap ONLY — cluster ids are
+display-only, never match keys. The matching predicate mirrors
+`Phpdup\Testing\BenchmarkScoreCalculator` (private there, re-derived locally in
+`score-audit.php`): two members match when their files are equal AND BOTH
+endpoints lie within ±`LINE_TOLERANCE` lines (2 — BenchmarkScoreCalculator.php:44;
+`auditWithinTolerance()`, score-audit.php:103), and the link test is the
+one-to-one tolerance-Kuhn maximum. The retired `floor(line/tol)` bucketing is
+NOT used — it forgave 1-line parity errors while rejecting genuine ±2 shifts,
+and quantized keys re-introduced straddle loss and inflation
+(score-audit.php:13–16; BenchmarkScoreCalculator.php:31–33).
+
+Obligation and admission gates, as the live scorer computes them: a member
+creates a recall obligation only when `verified` is not `false`
+(verified:false = truth-side path error at the scan pin — excluded from every
+denominator, reported as a truth gap; score-audit.php:292–295), and RECALL is
+ranged-only — a cluster merely touching a cited file is a file-level graze in
+its own population. A ranged finding is detected when the tolerance-Kuhn
+match reaches k, where k = ceil(n/2) for n ≥ 6 admitted ranged-unique members,
+else max(1, min(2, n)) (score-audit.php:335).
+
+Posture divergence (PD-BENCH-10 / once-204, stated rule once-S193): this k is
+DELIBERATELY laxer than the synthetic bench's detection floor — `bench/score.php`
+certifies a planted family only at ≥ `OVERLAP_FLOOR` = 60% one-to-one member
+matches (BenchmarkScoreCalculator.php:45) — so audit recall and bench recall are
+NOT comparable figures; cite each with its posture. Both postures are printed on
+every run by the score-audit.md header `- rule:` / `- posture:` bullets
+(score-audit.php:575–576) and argued in its file docblock.
+
+The report's `schema_version` must carry the same major as
+`JsonSchemaSpec::SCHEMA_VERSION` (hard error, exit 2); a differing minor only
+warns and continues — N/N−1 bump survival (score-audit.php:222–231).
 
 ## FUTURE (reserved, f15 §7)
 

@@ -65,7 +65,7 @@ N/A = not applicable.
 | TUI / live progress                     | ✓ (SugarCraft) | ✗ | ✗ | partial (spinner) | ✗ |
 | Parallel scan (multi-core)              | ✓ (`pcntl_fork` worker pool) | ✗ | ✓ | partial | ✓ |
 | Incremental indexing                    | ✓ per-file snapshot cache | ✗ | ✗ | ✗ | ✗ |
-| ORM-aware dedup                         | ✗ (planned)   | ✗ | ✗ | ✗ | ✗ |
+| ORM-aware dedup                         | ✓ (`--db-aware`) | ✗ | ✗ | ✗ | ✗ |
 | Configurable normalization (strict/aggr)| ✓      | partial (`--fuzzy`) | partial | partial | partial |
 | User-defined normalization plugins      | ✓      | ✗      | ✗       | ✗     | ✗      |
 | Per-directory config overrides          | ✓ (.phpdup.json) | ✗ | ✗ | ✗ | ✗ |
@@ -87,6 +87,12 @@ N/A = not applicable.
 - Type-3 detection. `--optional-blocks` finds clones that differ in
   optional segments — phpcpd / pmd-cpd / jscpd require contiguous
   identical token runs and miss this entirely.
+- ORM-aware dedup. `--db-aware` (`src/Cli/Command.php:317`, opt-in)
+  rewrites recognised database calls to canonical `__DB_<OP>__("table", …)`
+  tokens during normalisation via `DbOpCanonicalizer` + `DbOpRegistry`,
+  so equivalent ORM/raw-SQL variants of the same operation cluster
+  together; 29 `profiles/db-aware-*.json` symbol packs ship (flag
+  reference: docs/CLI.md). None of the compared tools has an equivalent.
 - Reporter coverage. phpdup ships 12 output formats including SARIF,
   GitLab SAST, Prometheus, Graphviz, and time-series JSONL. None of
   the others ship more than three.
