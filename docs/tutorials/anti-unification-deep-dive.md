@@ -69,6 +69,16 @@ __P1 → ["stmts", 0, "stmts", 0, "expr", "args", 0, "value"]  → 'admin' / 'mo
 The template AST itself is untouched — divergences live in the
 `UnifyContext::$holes` side table.
 
+Naming guard (once-020 — planted so the phantom never re-grows on this
+side of the family): where prose needs the node the hole sits in, it is
+`PhpParser\Node\Expr\BinaryOp\Greater` — no trailing underscore, which
+marks only php-parser's reserved-word classes (`Stmt\If_` is real;
+`BinaryOp\Greater_` exists in no major). Class segments can never
+appear in `holePaths` rows anyway — the sub-node-name + int-index
+grammar above is exhaustive (`NodePath::toPathList()` contract) — and
+the family-wide memory of the adjudication lives in the dated notes of
+`docs/algorithms/anti-unification.md`.
+
 ### 3. Optional-segment LCS
 
 When subtrees are arrays of statements with **different lengths**,
@@ -95,6 +105,18 @@ function commonShape(bool $includeD = false, bool $includeE = false) {
 ```
 
 without forcing a brittle whole-array hole on the difference.
+
+The `commonShape` block is an illustrative target shape, not emitted
+output. Hand the `long`/`short` pair as written to the refactor stage
+(`AntiUnifier` → `ParameterSynthesizer` → `SignatureBuilder`) at HEAD
+and the signature reads
+`function long(bool $includeOptionalBlock = false, bool $includeOptionalBlock1 = false): mixed`
+— the knob-name mint (`camelCaseFromSegment`) reaches for the first
+identifier of ≥3 characters in the absent segment, so the one-letter
+verbs `d()` / `e()` fall through to the role tail, and the second hole
+takes a collision digit. Their paths surface as `__O0 → ["stmts", 3]`
+and `__O1 → ["stmts", 4]`: optional segments key `__O`, synthesized
+parameters key `__P`, both off one counter per run.
 
 ## Hole post-processing
 
