@@ -40,13 +40,17 @@ namespace Phpdup\Persistence;
  *
  * **shell-S11 (php-dup-finder-shell-011, shell-034):** the blocked-class
  * machinery lives HERE as one shared home with three screens.
- * {@see self::firstUnallowlistedClassHeader()} is the WIRE hot-path gate:
- * a single C-speed pass names the first class header the list cannot
- * vouch for, and a frame it calls clean provably cannot decode an
- * `__PHP_Incomplete_Class` — so it skips the graph walk the pre-S11
- * decode ran over every frame (2.13x the cost it gated).
+ * {@see self::firstUnallowlistedClassHeader()} is the hot-path gate —
+ * shipped for the WIRE by S11 and extended to the two framed disk
+ * stores by shell-S12 (php-dup-finder-shell-012): a single C-speed pass
+ * names the first class header the list cannot vouch for, and a payload
+ * it calls clean provably cannot decode an `__PHP_Incomplete_Class` —
+ * so the decode skips the graph walk the pre-S11 paths ran over every
+ * frame / every warm load (2.13x the cost it gated).
  * {@see self::findIncompleteClass()} stays the authoritative graph walk
- * (the moved shell-S19 screen) for every frame the gate cannot clear.
+ * (the moved shell-S19 screen) for every payload the gate cannot clear —
+ * it never lost a verdict to the gate: the gate REFUSES nothing, doubt
+ * routes here, by envelope contract on all three call sites.
  * {@see self::findBlockedClassInPayload()} is the stricter byte-grammar
  * screen over raw payload bytes — kept as the tested store-side utility
  * shell-S39's allow-list leg consumes. The allow-list itself is
@@ -158,6 +162,35 @@ final class SerializedClassAllowList
 
     /** @var array<string,true>|null */
     private static ?array $unresolvableNames = null;
+
+    /**
+     * shell-S12 (php-dup-finder-shell-012) seam counters — pure
+     * observability in the Ranker/output-S14 idiom. The disk stores now
+     * run the graph walk ONLY for payloads the byte gate cannot clear;
+     * that ordering is a load-path property no output assertion can
+     * see (the verdict is identical either way), so the screens count
+     * their own invocations and {@see
+     * \Phpdup\Tests\Unit\Persistence\CacheLoadGateTest} reset-and-reads
+     * around one load for the exact per-call census. Production pays
+     * two int increments per screen — the walk already costs orders of
+     * magnitude more; the gate's increment rides with the preg pass.
+     * (Declaration idiom per the Ranker/output-S14 counters: a generic
+     * string-keyed map, since array_fill_keys re-mints the shape.)
+     *
+     * @var array<string,int>
+     */
+    private static array $seamCounters = ['headerGate' => 0, 'graphWalk' => 0];
+
+    public static function resetSeamCounters(): void
+    {
+        self::$seamCounters = array_fill_keys(array_keys(self::$seamCounters), 0);
+    }
+
+    /** @return array<string,int> call totals per screen since the last reset */
+    public static function seamCounters(): array
+    {
+        return self::$seamCounters;
+    }
 
     /**
      * The phpdup value-object classes that can appear inside a cached
@@ -359,6 +392,7 @@ final class SerializedClassAllowList
      */
     public static function firstUnallowlistedClassHeader(string $payload, array $allowList): ?string
     {
+        ++self::$seamCounters['headerGate'];
         $count = preg_match_all('/[OCE]:(\d+):"([^"]*)"/', $payload, $m);
         if ($count === false) {
             return self::SCAN_UNDECIDABLE;
@@ -451,6 +485,7 @@ final class SerializedClassAllowList
      */
     public static function findIncompleteClass(mixed $root, int $edgeBudget = self::SHAPE_SCAN_EDGES): ?string
     {
+        ++self::$seamCounters['graphWalk'];
         /** @var list<mixed> $pending */
         $pending = [$root];
         /** @var array<int,true> $expanded */

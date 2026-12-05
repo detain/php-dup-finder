@@ -43,8 +43,14 @@ use Phpdup\Util\ControlText;
  * required for downstream reporting) — RefactorStage rebuilds them
  * on-demand from the cached members + holes when needed.
  *
- * The payload shape is guarded recursively on read (shell-S19, finding
- * shell-031): a disallowed class smuggled in at any depth, or a
+ * The payload shape is guarded on read, two-tier (shell-S12,
+ * php-dup-finder-shell-012): a C-speed class-header pass over the raw
+ * payload bytes
+ * ({@see SerializedClassAllowList::firstUnallowlistedClassHeader()})
+ * proves a cleared blob cannot spell an incomplete class, so the
+ * recursive graph screen runs only for flagged payloads. What that
+ * screen then enforces is the shell-S19 contract (finding shell-031):
+ * a disallowed class smuggled in at any depth, or a
  * non-Cluster element in a payload that passed every header gate, is a
  * provable contract violation and the entry is REFUSED with a
  * `phpdup: refusing corrupt ...` runtime error instead of being served
@@ -52,8 +58,9 @@ use Phpdup\Util\ControlText;
  * array level; a stdClass hidden in a Cluster's `holes` rode straight
  * through to the pipeline). The bounded walk is the ONE implementation
  * shared with the block store — {@see IndexStore::findIncompleteClass()}
- * (hoist to SerializedClassAllowList once shell-S11 lands). The same
- * walk then checks the id/tag STRING shapes a live writer can mint
+ * (hoisted to SerializedClassAllowList by shell-S11). The guards that
+ * run after the walk then check the id/tag STRING shapes a live writer
+ * can mint
  * (output-S08, the enabling condition the PlantUML/DOT sink guards
  * lean on): a cluster id must be the content-derived FindingId form
  * (`F` + 16 lowercase hex) or the finding's documented bare-16-hex
@@ -170,6 +177,19 @@ final class ClusterCache
         if ($blob === null) {
             return null;   // truncated or appended write → miss
         }
+        // shell-S12 (php-dup-finder-shell-012): the class-header byte
+        // gate, same envelope as the block store and the wire (see
+        // IndexStore::load() for the full rationale). A payload whose
+        // every header is allow-listed and resolvable provably cannot
+        // decode an __PHP_Incomplete_Class, so the graph walk below is
+        // skipped for it; any doubt routes to the walk, which keeps
+        // owning every verdict exactly as before S12 — the walk-first
+        // ordering against the output-S08 id/tag screens is unchanged,
+        // those shape guards run on decoded-graph facts either way.
+        $suspect = SerializedClassAllowList::firstUnallowlistedClassHeader(
+            $blob,
+            SerializedClassAllowList::blockCacheClasses(),
+        );
         $payload = @unserialize($blob, [
             'allowed_classes' => SerializedClassAllowList::blockCacheClasses(),
         ]);
@@ -199,15 +219,21 @@ final class ClusterCache
             throw self::corrupt(sprintf('the "clusters" section is %s, not a list', get_debug_type($clusters)), $file);
         }
 
-        $poison = IndexStore::findIncompleteClass($payload);
-        if ($poison === IndexStore::SCAN_UNRESOLVED) {
-            return null;   // not provable — miss, never serve unchecked
-        }
-        if ($poison !== null) {
-            throw self::corrupt(
-                sprintf('a "%s" object hides inside the decoded graph — no writer of this format ever serializes it', $poison),
-                $file,
-            );
+        // shell-S19's graph screen, reached only for payloads the S12
+        // header gate could not clear (see the gate note above the
+        // decode): the walk, not the gate, owns the verdict, exactly as
+        // before S12.
+        if ($suspect !== null) {
+            $poison = IndexStore::findIncompleteClass($payload);
+            if ($poison === IndexStore::SCAN_UNRESOLVED) {
+                return null;   // not provable — miss, never serve unchecked
+            }
+            if ($poison !== null) {
+                throw self::corrupt(
+                    sprintf('a "%s" object hides inside the decoded graph — no writer of this format ever serializes it', $poison),
+                    $file,
+                );
+            }
         }
 
         foreach ($clusters as $position => $cluster) {

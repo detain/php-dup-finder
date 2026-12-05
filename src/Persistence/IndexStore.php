@@ -44,15 +44,20 @@ use Phpdup\Parsing\CacheBlob;
  * Deserialization is restricted to the phpdup value-object classes
  * (Block / LineRange / Cluster / Hole) plus the PhpParser node
  * namespace via {@see SerializedClassAllowList::blockCacheClasses()}.
- * Any other class lands as `__PHP_Incomplete_Class`; the shell-S19
- * shape guard (finding shell-031) then walks the decoded graph
- * recursively — every header gate has passed, so this build's writer
+ * The poison screen is two-tier (shell-S12, php-dup-finder-shell-012,
+ * riding shell-S11's wire envelope): a C-speed pass of
+ * {@see SerializedClassAllowList::firstUnallowlistedClassHeader()}
+ * over the raw payload bytes proves a cleared blob cannot spell an
+ * incomplete class at all — the walk never runs for it. Anything the
+ * gate cannot vouch for decodes normally and the shell-S19 shape
+ * guard (finding shell-031) walks the graph recursively for the
+ * verdict — every header gate has passed, so this build's writer
  * produced the file, and a smuggled class or a non-Block element is a
  * provable contract violation: the entry is REFUSED with a
  * `phpdup: refusing corrupt ...` runtime error (a clean exit 1 at the
- * CLI, never a downstream exit-255 TypeError). A graph too large to
- * walk inside the bounded budget is the unprovable case: ordinary miss
- * semantics, nothing served unchecked. The one content-free shape —
+ * CLI, never a downstream exit-255 TypeError). A flagged graph too
+ * large to walk inside the bounded budget is the unprovable case:
+ * ordinary miss semantics, nothing served unchecked. The one content-free shape —
  * a payload that is just `serialize([])` — lands there too (once-S64):
  * it carries no bytes that could poison, so missing it (recompute and
  * overwrite) is honest, while the defect it descends from — an empty
@@ -195,6 +200,31 @@ final class IndexStore
         $blob = CacheBlob::unframe($framed);
         if ($blob === null) return null;               // truncated or appended write → miss
 
+        // shell-S12 (php-dup-finder-shell-012): the class-header byte
+        // gate — the same envelope WorkerPool::decodeFrame has run on
+        // the wire since shell-S11. One C-speed pass over the raw
+        // payload bytes names the first class header the allow-list
+        // cannot vouch for; a payload it clears PROVABLY decodes with
+        // no __PHP_Incomplete_Class anywhere (the serializer spells an
+        // O:/C:/E: header for every instance it writes — every
+        // incomplete originates from exactly one), so the shell-S19
+        // graph walk below — measured at 2.13x the cost of the decode
+        // it gates — runs only for flagged payloads. The gate mints no
+        // verdict of its own: any doubt (an off-list name, a forged
+        // framing, a SCAN_UNDECIDABLE sentinel) routes to the walk for
+        // the baseline refusal, byte-identical to the pre-S12 path.
+        // blockCacheClasses() returns one memoized list, so the gate's
+        // flip-memo and the unserialize allow-list share array
+        // identity on every load (the shell-034 build that made this
+        // possible is why no local hoist is needed — and why the
+        // SerializedClassAllowListTest lineage belt keeps its literal
+        // `'allowed_classes' => SerializedClassAllowList::blockCacheClasses()`
+        // spelling untouched).
+        $suspect = SerializedClassAllowList::firstUnallowlistedClassHeader(
+            $blob,
+            SerializedClassAllowList::blockCacheClasses(),
+        );
+
         $payload = @unserialize($blob, [
             'allowed_classes' => SerializedClassAllowList::blockCacheClasses(),
         ]);
@@ -231,18 +261,26 @@ final class IndexStore
             throw self::corrupt(sprintf('the "blocks" section is %s, not a list', get_debug_type($blocks)), $cacheFile);
         }
 
-        $poison = self::findIncompleteClass($payload);
-        if ($poison === self::SCAN_UNRESOLVED) {
-            // Not provably poison — fall back to miss semantics. An
-            // honest cache just pays a recompute; a poison of this
-            // shape (over-budget graph) cannot be served either way.
-            return null;
-        }
-        if ($poison !== null) {
-            throw self::corrupt(
-                sprintf('a "%s" object hides inside the decoded graph — no writer of this format ever serializes it', $poison),
-                $cacheFile,
-            );
+        // shell-S19's graph screen, now reached only for payloads the
+        // S12 header gate could not clear (see the gate note above the
+        // decode): every header it saw is allow-listed AND resolvable,
+        // so the walk could only have found nothing. Flagged payloads
+        // keep the baseline chain verbatim — the walk, not the gate,
+        // owns the verdict.
+        if ($suspect !== null) {
+            $poison = self::findIncompleteClass($payload);
+            if ($poison === self::SCAN_UNRESOLVED) {
+                // Not provably poison — fall back to miss semantics. An
+                // honest cache just pays a recompute; a poison of this
+                // shape (over-budget graph) cannot be served either way.
+                return null;
+            }
+            if ($poison !== null) {
+                throw self::corrupt(
+                    sprintf('a "%s" object hides inside the decoded graph — no writer of this format ever serializes it', $poison),
+                    $cacheFile,
+                );
+            }
         }
 
         foreach ($blocks as $position => $block) {
