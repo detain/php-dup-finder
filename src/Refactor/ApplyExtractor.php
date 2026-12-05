@@ -272,6 +272,16 @@ final class ApplyExtractor
     private const LINT_TIMEOUT_S = 30.0;
 
     /**
+     * The superglobals — names PHP binds in EVERY scope without a `global`
+     * statement, so a hoisted body reading one reads the same thing it read
+     * in the member (output-S03 door allow-list; `$this` is the tolerated
+     * context leg handled beside it).
+     */
+    private const ARTIFACT_SUPER_GLOBALS = [
+        '_GET', '_POST', '_SERVER', '_COOKIE', '_SESSION', '_FILES', '_ENV', 'GLOBALS',
+    ];
+
+    /**
      * once-S67 (php-dup-finder-once-137): write-window boundary rendezvous
      * seam for the signal-interrupt pins — invoked with the boundary label
      * at every check BEFORE the flag is read. Production never arms it
@@ -444,7 +454,7 @@ final class ApplyExtractor
         //    one replacement pass, count-verify, one prettyPrint — BEFORE
         //    any filesystem touch. Any miss throws here and the cluster is
         //    refused with zero files written.
-        $planned = $this->planRewrites($cluster, $funcName);
+        $planned = $this->planRewrites($cluster, $funcName, $modifiedAst);
 
         // 4. Build the function file and compose the window's full landing
         //    set (function artifact first, then the bootstrap stub, then
@@ -1540,10 +1550,21 @@ final class ApplyExtractor
      * computed after every member's declaration evidence exists — the
      * phase split is what lets it.
      *
+     * output-S03: the seam also owns the free-variable door. The
+     * substitution-rooted artifact body (already hole-replaced, cloned,
+     * pre-qualification) is walked after the promoted set exists, and any
+     * read no artifact binding supplies refuses the cluster through
+     * {@see FreeVariableApplyRefusal} — before phase two, so the refusal
+     * lands while the write window is still closed.
+     *
+     * @param Node $artifactBody the hole-substituted generalized AST step 1
+     *                           built — the very tree the artifact body is
+     *                           lifted from
+     *
      * @return array<string, array{original: string, rewritten: string}>
      *         file path => the bytes the plan read + the rewritten text
      */
-    private function planRewrites(Cluster $cluster, string $funcName): array
+    private function planRewrites(Cluster $cluster, string $funcName, Node $artifactBody): array
     {
         /** @var array<string, list<Block>> $byFile */
         $byFile = [];
@@ -1564,30 +1585,412 @@ final class ApplyExtractor
         // double-binding class). Member ASTs are current: phase one
         // hydrated every unloaded one from its located declaration node.
         //
-        // Residual disclosed (output-S49b fix1, review r1 M-2 — see the
-        // ParamIntersection class docblock for the full statement): this
-        // door binds promoted formals, holes and knobs and NOTHING else.
-        // A shared formal the intersection law refuses (by-ref/variadic/
-        // defaulted/attribute/flag/name-divergent) is still read FREE by
-        // the template body whenever that body references it, and the
-        // rewrite lands regardless — behavior-changing applied artifact
-        // (r1's BYREF `&$acc` and VARIADIC `...$rest` probes). The
-        // commit's own negative pin
-        // testDivergingFormalNamesPromoteNothingAtTheCallSites asserts
-        // arity + php -l only and never executes, so it does not cover
-        // this class. The full cure — a door-level free-variable
-        // soundness scan — is BANKED as a rider for the next door-owner
-        // lane (CLOSEOUT-BANK), not this lane's scope.
+        // Residual CLOSED (output-S03 / php-dup-finder-output-003): this
+        // door used to bind promoted formals, holes and knobs and NOTHING
+        // else. A shared formal the intersection law refuses (by-ref/
+        // variadic/defaulted/attribute/flag/name-divergent) was still read
+        // FREE by the template body whenever that body referenced it, and
+        // the rewrite landed regardless — behavior-changing applied
+        // artifact, the $row class the finding reproved (and which the old
+        // negative pin testDivergingFormalNamesPromoteNothingAtTheCallSites
+        // never executed). The full cure that rider banked for the next
+        // door-owner lane is the scan below: every read of the hoisted
+        // body that no promoted formal, hole projection, emitted-signature
+        // parameter, in-region declaration, superglobal or tolerated
+        // context binding supplies now throws the named
+        // {@see FreeVariableApplyRefusal} with zero files written.
         $promoted = ParamIntersection::promote(
             $cluster->members,
             SignatureBuilder::renderedHoleVars($cluster),
         );
+
+        $freeVariables = $this->collectFreeVariableReads(
+            $artifactBody,
+            $this->boundArtifactNames($cluster, $promoted),
+        );
+        if ($freeVariables !== []) {
+            throw FreeVariableApplyRefusal::forNames($cluster, $funcName, $freeVariables);
+        }
 
         $rewrites = [];
         foreach ($contexts as $file => $context) {
             $rewrites[$file] = $this->buildFileRewrite($cluster, $file, $context, $funcName, $promoted);
         }
         return $rewrites;
+    }
+
+    /**
+     * The names the hoisted artifact runs bound (output-S03 door input).
+     *
+     * Three sources, unioned — each one the truth of a DIFFERENT layer, so
+     * the door cannot be desynced by a renderer/projection disagreement in
+     * any single one: the promoted shared formals (the set the call-site
+     * rewrite passes), the hole-name projections (what
+     * replaceHolesWithParams planted as Variables in the body), and the
+     * EMITTED signature text (what buildFunctionFile's extractParameters
+     * actually declares — the runtime binding truth, including knobs and
+     * hand-built-cluster parameters the other two sets never saw).
+     *
+     * @param list<PromotedParam> $promoted
+     * @return array<string, true> bare names, no sigil
+     */
+    private function boundArtifactNames(Cluster $cluster, array $promoted): array
+    {
+        $bound = [];
+        foreach ($promoted as $param) {
+            $bound[$param->name] = true;
+        }
+        foreach ($cluster->holes as $hole) {
+            $bound[CodeParam::bareName($hole->suggestedName, $hole->placeholder)] = true;
+        }
+
+        $signatureParams = $this->extractParameters($cluster->signature);
+        if ($signatureParams !== ''
+            && preg_match_all('/\$[a-zA-Z_\x80-\xff][a-zA-Z0-9_\x80-\xff]*/', $signatureParams, $matches) > 0
+        ) {
+            foreach ($matches[0] as $dollarName) {
+                $bound[substr($dollarName, 1)] = true;
+            }
+        }
+
+        return $bound;
+    }
+
+    /**
+     * output-S03 — the free-variable scan over a planned artifact body.
+     *
+     * Walks the hole-substituted generalized AST with explicit SCOPE FRAMES
+     * (one per function-like nesting level, the region itself frame zero):
+     * a Variable occurrence is a READ unless the node context binds it
+     * (plain assignment target, foreach key/value, catch, global/static,
+     * parameter, closure `use`, destructuring bind), and a frame's leftover
+     * reads — unbound by that frame's declarations — are free. The
+     * bindings of an enclosing scope do NOT satisfy an inner frame: that
+     * is exactly PHP's own rule, and the reason a member local read inside
+     * a hoisted body (the repro's `$row`, assigned above the extracted
+     * region, refused promotion, never declared inside it) is a bug the
+     * artifact carries silently today.
+     *
+     * Frame kinds, mirroring PHP's real scoping: a closure gets its own
+     * frame (only `use` imports cross it; `$this` is the tolerated context
+     * leg); an arrow function's UNBOUND reads bubble to the parent frame
+     * (arrow functions inherit the enclosing scope — fn($x) => $x + $y
+     * resolves $y where the arrow stands, so the door must resolve it
+     * against the region too); a nested Function_/ClassMethod frame stays
+     * sealed (named functions and methods never see outer locals).
+     *
+     * Assignments bind, mutation reads: `$row['k'] = 1` READS $row (the
+     * member's array it appends to), `$sum += 1` READS $sum, `$i++` READS
+     * $i — a region that mutates a member local it never creates is the
+     * exact defect class, and only `$target = …` with a bare Variable
+     * target creates. Deconstructed targets (list/foreach-array patterns)
+     * bind their leaves. Dynamic names ($$x) REFUSE conservatively — a
+     * runtime-computed local's name cannot travel with the hoist — and the
+     * inner expression is still walked, so a genuinely bound loop var
+     * cannot launder a dynamic read.
+     *
+     * Static legs stay untouched by design (the non-revert census):
+     * static-property fetches, class constants and global function names
+     * are plain Name shapes this walk never resolves, and `$this` is
+     * tolerated everywhere the walk can see it.
+     *
+     * @param array<string, true> $boundNames the seed for the region frame
+     * @return list<string> sorted, sigiled free-read tokens ('$row', '${dynamic}')
+     */
+    private function collectFreeVariableReads(Node $body, array $boundNames): array
+    {
+        /** @var list<ArtifactFrame> $frames */
+        $frames = [new ArtifactFrame(binds: $boundNames)];
+        /** @var array<string, true> $free */
+        $free = [];
+
+        $this->scanArtifactNode($body, 'root', $frames, $free);
+        $this->popArtifactFrame($frames, $free);
+
+        $names = array_keys($free);
+        sort($names, SORT_STRING);
+
+        return $names;
+    }
+
+    /**
+     * One node of the free-variable walk. $role tells the Variable branch
+     * whether this occurrence binds or reads; 'root' marks the artifact's
+     * own declaration — only its body lands (the template's parameters and
+     * attributes are discarded at emit; the emitted signature was seeded
+     * into frame zero instead); 'destructure' binds the
+     * leaves of a list/array pattern.
+     *
+     * @param list<ArtifactFrame> $frames
+     * @param array<string, true> $free
+     */
+    private function scanArtifactNode(Node $node, string $role, array &$frames, array &$free): void
+    {
+        if ($node instanceof Node\Expr\Variable) {
+            $frame = $this->currentArtifactFrame($frames);
+            if (!is_string($node->name)) {
+                $free['${dynamic}'] = true;
+                $this->scanArtifactNode($node->name, 'read', $frames, $free);
+
+                return;
+            }
+            if ($node->name === 'this' || in_array($node->name, self::ARTIFACT_SUPER_GLOBALS, true)) {
+                return;
+            }
+            if ($role === 'bind' || $role === 'destructure') {
+                $frame->binds[$node->name] = true;
+            } else {
+                $frame->reads[$node->name] = true;
+            }
+
+            return;
+        }
+
+        if ($node instanceof Node\Param) {
+            $this->scanArtifactNode($node->var, $role, $frames, $free);
+            if ($node->default !== null) {
+                $this->scanArtifactNode($node->default, 'read', $frames, $free);
+            }
+
+            return;
+        }
+
+        if ($node instanceof Node\FunctionLike) {
+            if ($role === 'root') {
+                // The template declaration contributes ONLY its body.
+                // buildFunctionFile re-declares the artifact from the
+                // emitted signature text, so the template's parameters,
+                // defaults and attributes never land — the bound set seeded
+                // into frame zero IS their replacement (output-S03). A read
+                // of a divergent formal that survived hole substitution sits
+                // in the stmts, where it is seen (and refused) as the free
+                // member-local read it really is.
+                $rootBody = $node instanceof Node\Expr\ArrowFunction
+                    ? [$node->expr]
+                    : ($node->getStmts() ?? []);
+                foreach ($rootBody as $bodyNode) {
+                    if ($bodyNode instanceof Node) {
+                        $this->scanArtifactNode($bodyNode, 'read', $frames, $free);
+                    } elseif (is_array($bodyNode)) {
+                        foreach ($bodyNode as $inner) {
+                            if ($inner instanceof Node) {
+                                $this->scanArtifactNode($inner, 'read', $frames, $free);
+                            }
+                        }
+                    }
+                }
+
+                return;
+            }
+
+            $enclosing = $this->currentArtifactFrame($frames);
+            $frames[] = new ArtifactFrame(
+                bubbles: $node instanceof Node\Expr\ArrowFunction,
+            );
+            if ($node instanceof Node\Expr\Closure) {
+                foreach ($node->uses as $use) {
+                    $this->scanArtifactNode($use->var, 'bind', $frames, $free);
+                    if ($use->var instanceof Node\Expr\Variable && is_string($use->var->name)) {
+                        // the import is also a READ where the closure stands
+                        $enclosing->reads[$use->var->name] = true;
+                    }
+                }
+            }
+            foreach ($node->getParams() as $param) {
+                $this->scanArtifactNode($param, 'bind', $frames, $free);
+            }
+
+            $bodyNodes = [];
+            if ($node instanceof Node\Expr\ArrowFunction) {
+                $bodyNodes[] = $node->expr;
+            } else {
+                $bodyNodes = $node->getStmts() ?? [];
+            }
+            foreach ($bodyNodes as $bodyNode) {
+                if ($bodyNode instanceof Node) {
+                    $this->scanArtifactNode($bodyNode, 'read', $frames, $free);
+                } elseif (is_array($bodyNode)) {
+                    foreach ($bodyNode as $inner) {
+                        if ($inner instanceof Node) {
+                            $this->scanArtifactNode($inner, 'read', $frames, $free);
+                        }
+                    }
+                }
+            }
+
+            foreach ($node->getSubNodeNames() as $name) {
+                if (in_array($name, ['params', 'stmts', 'expr', 'body', 'uses', 'returnType', 'name'], true)) {
+                    continue;
+                }
+                $this->scanArtifactChildren($node, $name, $frames, $free);
+            }
+
+            if ($role !== 'root') {
+                $this->popArtifactFrame($frames, $free);
+            }
+
+            return;
+        }
+
+        if ($node instanceof Node\Stmt\Foreach_) {
+            $this->scanArtifactNode($node->expr, 'read', $frames, $free);
+            if ($node->keyVar !== null) {
+                $this->scanArtifactNode($node->keyVar, 'destructure', $frames, $free);
+            }
+            $this->scanArtifactNode($node->valueVar, 'destructure', $frames, $free);
+            $this->scanArtifactChildren($node, 'stmts', $frames, $free);
+
+            return;
+        }
+
+        if ($node instanceof Node\Stmt\Catch_) {
+            // php-parser 5: Catch_ carries a single capture target ($var —
+            // Variable or List_/Array_ pattern), the multi-capture living
+            // inside the pattern.
+            $this->scanArtifactNode($node->var, 'destructure', $frames, $free);
+            $this->scanArtifactChildren($node, 'stmts', $frames, $free);
+
+            return;
+        }
+
+        if ($node instanceof Node\Stmt\Global_) {
+            $this->scanArtifactChildren($node, 'vars', $frames, $free, 'bind');
+
+            return;
+        }
+
+        if ($node instanceof Node\Stmt\StaticVar) {
+            $this->scanArtifactNode($node->var, 'bind', $frames, $free);
+            if ($node->default !== null) {
+                $this->scanArtifactNode($node->default, 'read', $frames, $free);
+            }
+
+            return;
+        }
+
+        if ($node instanceof Node\Expr\Assign) {
+            $targetRole = match (true) {
+                $node->var instanceof Node\Expr\Variable => 'bind',
+                $node->var instanceof Node\Expr\Array_,
+                $node->var instanceof Node\Expr\List_ => 'destructure',
+                default => 'read',
+            };
+            $this->scanArtifactNode($node->var, $targetRole, $frames, $free);
+            $this->scanArtifactNode($node->expr, 'read', $frames, $free);
+
+            return;
+        }
+
+        if ($node instanceof Node\Expr\AssignRef) {
+            $targetRole = match (true) {
+                $node->var instanceof Node\Expr\Variable => 'bind',
+                $node->var instanceof Node\Expr\Array_,
+                $node->var instanceof Node\Expr\List_ => 'destructure',
+                default => 'read',
+            };
+            $this->scanArtifactNode($node->var, $targetRole, $frames, $free);
+            $this->scanArtifactNode($node->expr, 'read', $frames, $free);
+
+            return;
+        }
+
+        if ($node instanceof Node\Expr\AssignOp
+            || $node instanceof Node\Expr\PreInc
+            || $node instanceof Node\Expr\PostInc
+            || $node instanceof Node\Expr\PreDec
+            || $node instanceof Node\Expr\PostDec
+        ) {
+            $this->scanArtifactNode($node->var, 'read', $frames, $free);
+            if ($node instanceof Node\Expr\AssignOp) {
+                $this->scanArtifactNode($node->expr, 'read', $frames, $free);
+            }
+
+            return;
+        }
+
+        if ($role === 'destructure'
+            && ($node instanceof Node\Expr\Array_ || $node instanceof Node\Expr\List_)
+        ) {
+            foreach ($node->items as $item) {
+                if ($item === null) {
+                    continue;
+                }
+                if ($item->key !== null) {
+                    $this->scanArtifactNode($item->key, 'read', $frames, $free);
+                }
+                $this->scanArtifactNode($item->value, 'destructure', $frames, $free);
+            }
+
+            return;
+        }
+
+        foreach ($node->getSubNodeNames() as $name) {
+            $this->scanArtifactChildren($node, $name, $frames, $free);
+        }
+    }
+
+    /**
+     * @param list<ArtifactFrame> $frames
+     * @param array<string, true> $free
+     */
+    private function scanArtifactChildren(Node $node, string $slot, array &$frames, array &$free, string $role = 'read'): void
+    {
+        $child = $node->{$slot};
+        if ($child instanceof Node) {
+            $this->scanArtifactNode($child, $role, $frames, $free);
+
+            return;
+        }
+        if (!is_array($child)) {
+            return;
+        }
+        foreach ($child as $item) {
+            if ($item instanceof Node) {
+                $this->scanArtifactNode($item, $role, $frames, $free);
+            }
+        }
+    }
+
+    /**
+     * The frame a write lands in — the stack top. The list is non-empty by
+     * construction (collectFreeVariableReads seeds frame zero), and this
+     * accessor says so in ONE typed place so every bind/read write keeps
+     * the list<ArtifactFrame> shape for static analysis.
+     *
+     * @param list<ArtifactFrame> $frames
+     */
+    private function currentArtifactFrame(array $frames): ArtifactFrame
+    {
+        $frame = $frames === [] ? null : $frames[count($frames) - 1];
+        if ($frame === null) {
+            throw new \LogicException('the free-variable walk ran without a scope frame — the seed invariant broke');
+        }
+
+        return $frame;
+    }
+
+    /**
+     * Close a scope frame: reads the frame's own declarations did not
+     * satisfy are either freed (sealed frames) or bubbled to the enclosing
+     * scope (arrow functions — PHP resolves them where the arrow stands).
+     *
+     * @param list<ArtifactFrame> $frames
+     * @param array<string, true> $free
+     */
+    private function popArtifactFrame(array &$frames, array &$free): void
+    {
+        $frame = array_pop($frames);
+        if ($frame === null) {
+            return;
+        }
+        foreach (array_diff_key($frame->reads, $frame->binds) as $name => $_binding) {
+            if ($frame->bubbles && $frames !== []) {
+                $this->currentArtifactFrame($frames)->reads[$name] = true;
+
+                continue;
+            }
+            $free['$' . $name] = true;
+        }
     }
 
     /**

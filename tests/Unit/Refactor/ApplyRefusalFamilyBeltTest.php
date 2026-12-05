@@ -10,6 +10,7 @@ use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Refactor\ApplyRefusal;
 use Phpdup\Refactor\ClassKindApplyRefusal;
+use Phpdup\Refactor\FreeVariableApplyRefusal;
 use Phpdup\Refactor\FragmentApplyRefusal;
 use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\HtmlFragmentApplyRefusal;
@@ -26,8 +27,10 @@ use Phpdup\Util\LineRange;
  *
  * The fold moved two sprintf templates, a member-count loop and a shared
  * sentence skeleton into {@see ApplyRefusal}; what may NOT move is the
- * OUTPUT. Every message the eight typed classes mint is byte-pinned here
- * (prose included — these literals are the words the pre-fold files
+ * OUTPUT. Every message the typed classes in the family mint — the six
+ * kind doors plus the three transactional siblings (once-S47 counted
+ * eight; output-S03's free-variable door makes nine) — is byte-pinned
+ * here (prose included — these literals are the words the pre-fold files
  * carried, so an edit to any CORE/KIND/SUFFIX constant reddens this belt
  * instead of silently re-shaping an operator-facing refusal). The SCRIPT
  * binding carries the finding's drift law: {@see ApplyRefusal::SCRIPT_KIND}
@@ -152,11 +155,37 @@ final class ApplyRefusalFamilyBeltTest extends TestCase
             $boundary->getMessage(),
             'the rollback-composed fragment is NOT a refusal sentence — it keeps its bare shape',
         );
+
+        // output-S03 joins the transactional pair as the third door: same
+        // skeleton, same closing clause, its own voice prefix listing the
+        // free reads. Byte-pinned once per shape (single name, multi-name
+        // order-preserving) so an edit to the CORE or the voice redds the
+        // belt instead of re-shaping an operator-facing refusal.
+        $one = FreeVariableApplyRefusal::forNames($cluster, 'label', ['$row']);
+        $this->assertInstanceOf(ApplyRefusal::class, $one);
+        $this->assertSame(
+            'a hoisted artifact body that reads a variable the emitted signature never binds: refusing cluster C-b1 — '
+            . 'free-variable: $row — the generated function label() reads these names, but neither the emitted '
+            . 'signature nor any declaration inside the hoisted region binds them; at landing time they would read '
+            . 'locals that live only in the member function body, so the applied tree would answer differently '
+            . 'without any error. The tree is unchanged; no files were written.',
+            $one->getMessage(),
+        );
+
+        $many = FreeVariableApplyRefusal::forNames($cluster, 'check', ['$alpha', '$zeta', '${dynamic}']);
+        $this->assertSame(
+            'a hoisted artifact body that reads a variable the emitted signature never binds: refusing cluster C-b1 — '
+            . 'free-variable: $alpha, $zeta, ${dynamic} — the generated function check() reads these names, but '
+            . 'neither the emitted signature nor any declaration inside the hoisted region binds them; at landing '
+            . 'time they would read locals that live only in the member function body, so the applied tree would '
+            . 'answer differently without any error. The tree is unchanged; no files were written.',
+            $many->getMessage(),
+        );
     }
 
     public function testSharedSkeletonIsTheTransactionalShape(): void
     {
-        // The two transactional doors speak '%s: refusing cluster %s — %s';
+        // The transactional doors speak '%s: refusing cluster %s — %s';
         // pinning the shape once guards the helper against re-forking.
         $probe = new class () extends ApplyRefusal {
             public static function mint(string $door, string $id, string $cause): string

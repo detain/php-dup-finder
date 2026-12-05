@@ -7,15 +7,19 @@ use PHPUnit\Framework\TestCase;
 use Phpdup\Cli\Config;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
+use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\Stages\ClusterStage;
 use Phpdup\Pipeline\Stages\PreprocessStage;
 use Phpdup\Pipeline\Stages\RefactorStage;
 use Phpdup\Pipeline\Stages\ScanningStage;
+use Phpdup\Refactor\AntiUnifier;
 use Phpdup\Refactor\ApplyExtractor;
+use Phpdup\Refactor\FreeVariableApplyRefusal;
 use Phpdup\Refactor\FunctionNameRegistry;
 use Phpdup\Refactor\Hole;
+use Phpdup\Refactor\SignatureBuilder;
 use Phpdup\Reporting\RefactorPatchReporter;
 use Phpdup\Reporting\Report;
 use Phpdup\Reporting\SourceTextStore;
@@ -323,6 +327,133 @@ final class ApplyExtractionTest extends TestCase
         $this->assertSame($preShort, (string) file_get_contents($fileShort));
         $this->assertDirectoryDoesNotExist($dir . '/out/Refactored');
         $this->assertDirectoryDoesNotExist($out . '/Refactored');
+    }
+
+    public function testTheFreeVariableDoorRidesTheSkippedSpineWithZeroBytes(): void
+    {
+        // output-S03 acceptance-2 through the REPORTER surface, the
+        // repro4 shape: the finding's OWN corpus (label_alpha/label_beta
+        // sharing `array $row`, whose match regions — the hoists
+        // BlockExtractor mints at lines 4-7 — read that enclosing $row,
+        // which nothing in a region-level signature emits). Direct apply
+        // throws the family type; the reporter rides the SAME verdict
+        // onto the '# Skipped:' spine via its error - row — the spine
+        // vocabulary stays the family's message, no forked format — and
+        // the tree gains zero bytes.
+        $dir = $this->makeScratchDir();
+        $tree = $dir . '/tree';
+        mkdir($tree, 0o775, true);
+        $srcA = "<?php\nfunction label_alpha(array \$row): string {\n    \$trace = [];\n    \$tag = match (true) {\n        \$row['n'] > 10 => error_log('gate') . 'hot',\n        default => 'cold',\n    };\n    \$trace[] = \$tag;\n    return \$tag;\n}\n";
+        $srcB = "<?php\nfunction label_beta(array \$row, int \$offset): string {\n    \$buf = str_repeat('x', \$offset);\n    \$tag = match (true) {\n        \$row['n'] > 20 => error_log('gate') . 'hot',\n        default => 'cold',\n    };\n    return \$buf . \$tag;\n}\n";
+        file_put_contents($tree . '/a.php', $srcA);
+        file_put_contents($tree . '/b.php', $srcB);
+
+        $blocks = [];
+        foreach ([$tree . '/a.php', $tree . '/b.php'] as $file) {
+            $stmts = (new AstParser())->parseCode((string) file_get_contents($file));
+            $this->assertNotNull($stmts);
+            foreach ((new BlockExtractor(minSize: 1))->extract($file, $stmts) as $block) {
+                if ($block->kind === 'match') {
+                    $blocks[] = $block;
+                }
+            }
+        }
+        $this->assertCount(2, $blocks, 'fixture: the two match regions the finding reproved');
+
+        $cluster = new Cluster('S03R', $blocks, 0.9, false);
+        (new AntiUnifier())->unify($cluster);
+        (new SignatureBuilder())->buildSignature($cluster);
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('the region hoist reads the enclosing $row — the door must refuse, not land a cold-answering function');
+        } catch (FreeVariableApplyRefusal $e) {
+            $this->assertStringContainsString('free-variable: $row', $e->getMessage());
+        }
+
+        $out = $dir . '/patch';
+        $report = new Report(
+            files: 2, blocks: 2, parseErrors: 0, clusters: [$cluster], config: Config::defaults([$tree]),
+        );
+        (new RefactorPatchReporter(new SourceTextStore([$tree])))->writeTo($report, $out, apply: true, dryRun: false);
+
+        $summary = (string) file_get_contents($out . '/' . RefactorPatchReporter::APPLY_SUMMARY_FILE);
+        $this->assertStringContainsString("# Skipped:\n", $summary);
+        $this->assertStringContainsString('error - ', $summary, 'the named refusal rides the error-prefixed spine row');
+        $this->assertStringContainsString('free-variable: $row', $summary,
+            'the spine carries the voice through the family message itself — not a generic crash line');
+        $this->assertStringContainsString('The tree is unchanged; no files were written.', $summary);
+        $this->assertStringContainsString('# Applied: 0 clusters', $summary);
+
+        // mutation-reading: any byte landing reddens these legs.
+        $this->assertSame($srcA, (string) file_get_contents($tree . '/a.php'), 'the member files are byte-untouched');
+        $this->assertSame($srcB, (string) file_get_contents($tree . '/b.php'));
+        $this->assertDirectoryDoesNotExist($dir . '/out/Refactored');
+        $this->assertDirectoryDoesNotExist($out . '/Refactored');
+    }
+
+    public function testTheSoundLabelPairLandsThroughTheDoorAndAnswersIdentically(): void
+    {
+        // The precision half of acceptance-2 (the no-sledgehammer arm,
+        // sibling of the refuse test above): a label corpus WITHOUT the
+        // defect — both members declare the SAME `array $row`, so the
+        // hoist's only foreign-looking read is a promoted formal and the
+        // divergent thresholds ride a hole the synthesizer names
+        // $threshold. The REAL pipeline stages cluster it, the door lets
+        // it through, and the applied tree answers byte-identically to
+        // the pristine original under child-php drivers — the
+        // label(['n'] => 50)-class behavior pins that the masked repro
+        // never executed.
+        $dir = $this->makeScratchDir();
+        $tree = $dir . '/tree';
+        $orig = $dir . '/orig';
+        mkdir($tree, 0o775, true);
+        mkdir($orig, 0o775, true);
+        $alpha = "<?php\n"
+            . "echo 'a50:' . label_alpha(['n' => 50]) . \"\\n\";\n"
+            . "echo 'a15:' . label_alpha(['n' => 15]) . \"\\n\";\n"
+            . "function label_alpha(array \$row): string { \$label = \$row['n'] > 10 ? 'hot' : 'cold'; \$trace = [\$label]; return \$trace[0]; }\n";
+        $beta = "<?php\n"
+            . "echo 'b15:' . label_beta(['n' => 15]) . \"\\n\";\n"
+            . "echo 'b50:' . label_beta(['n' => 50]) . \"\\n\";\n"
+            . "function label_beta(array \$row): string { \$label = \$row['n'] > 20 ? 'hot' : 'cold'; \$trace = [\$label]; return \$trace[0]; }\n";
+        foreach ([$tree, $orig] as $sub) {
+            file_put_contents($sub . '/alpha.php', $alpha);
+            file_put_contents($sub . '/beta.php', $beta);
+        }
+
+        $target = null;
+        foreach ($this->runPipeline($tree, minBlockSize: 3) as $cluster) {
+            $allFunctions = $cluster->size() >= 2;
+            foreach ($cluster->members as $member) {
+                if ($member->kind !== 'function') {
+                    $allFunctions = false;
+                    break;
+                }
+            }
+            if ($allFunctions) {
+                $target = $cluster;
+            }
+        }
+        $this->assertNotNull($target, 'fixture: the real pipeline clusters the label pair');
+        $this->assertStringContainsString('$row', (string) $target->signature,
+            'the shared formal rides the emitted signature — the very set the door binds against');
+
+        $returned = (new ApplyExtractor())->apply($target, $dir . '/out');
+        $this->assertCount(2, $returned, 'the sound hoist lands — the door is a door, not a wall');
+        $this->assertPhpLints($this->onlyArtifact($dir)['path']);
+
+        $expected = "a50:hot\na15:hot\nb15:cold\nb50:hot\n";
+        $this->assertSame(
+            $expected,
+            $this->runRequireDriver($dir, false, [$orig . '/alpha.php', $orig . '/beta.php']),
+            'fixture: the pristine corpus answers as the label family promises',
+        );
+        $this->assertSame(
+            $expected,
+            $this->runRequireDriver($dir, true, [$tree . '/alpha.php', $tree . '/beta.php']),
+            'the applied tree answers IDENTICALLY — promoted formals bind through the whole rewrite',
+        );
     }
 
     /**

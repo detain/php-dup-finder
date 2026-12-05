@@ -12,6 +12,7 @@ use Phpdup\Parsing\AstParser;
 use Phpdup\Normalization\Normalizer;
 use Phpdup\Refactor\AntiUnifier;
 use Phpdup\Refactor\ApplyExtractor;
+use Phpdup\Refactor\FreeVariableApplyRefusal;
 use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\OptionalBlockApplyRefusal;
 use Phpdup\Refactor\PlacementMiss;
@@ -2090,9 +2091,18 @@ final class ApplyExtractorTest extends TestCase
         // and no argument can shift into a parameter the artifact never
         // declared. (The shared $rest at position 1 must NOT sneak in:
         // prefix, not subset.)
+        //
+        // output-S03 era-maintenance (disclosed): the bodies used to read
+        // $first at call position 1 — a name the emitted signature never
+        // binds (the divergence hole landed on the PARAMETER slot, not the
+        // body reference), so the old landing silently evaluated an
+        // undefined variable. That is the class the new free-variable door
+        // refuses, and it was never executed by this pin; the corpus reads
+        // no formal now, which changes nothing the law under test asserts
+        // (holes, params, call rows and positions are identical).
         $dir = $this->makeScratchDir();
-        $srcA = "<?php\nfunction checkA(\$first, \$rest) { return tally(5, \$first); }\n";
-        $srcB = "<?php\nfunction checkB(\$other, \$rest) { return tally(9, \$first); }\n";
+        $srcA = "<?php\nfunction checkA(\$first, \$rest) { return tally(5); }\n";
+        $srcB = "<?php\nfunction checkB(\$other, \$rest) { return tally(9); }\n";
         $fileA = $dir . '/a.php';
         $fileB = $dir . '/b.php';
         file_put_contents($fileA, $srcA);
@@ -2239,8 +2249,30 @@ final class ApplyExtractorTest extends TestCase
         // signature declares only the hole: extra arguments into a
         // one-parameter strict_types function, the silent shifted-argument
         // corruption class the S49a handoff named.
+        //
+        // output-S03 era-maintenance (disclosed): the fixture's condition
+        // used to read $s (if ($s > 10)), while the emitted signature
+        // declares ONLY $u — the landed artifact silently read a local that
+        // exists in no scope it runs in. That is the exact class the new
+        // free-variable door refuses, so the collision corpus moved its
+        // condition read onto $u (bound through the hole projection). The
+        // pins below are untouched: collision → prefix stop, $s
+        // undeclared, one hole parameter, one-row call.
         $dir = $this->makeScratchDir();
-        [$file, $blocks] = $this->twoMemberFile($dir);
+        $src = "<?php\n"
+            . "function notifyA(\$u, \$s) { if (\$u > 10) { send(\"admin\", \$u); } }\n"
+            . "function notifyB(\$u, \$s) { if (\$u > 20) { send(\"moderator\", \$u); } }\n";
+        $file = $dir . '/two.php';
+        file_put_contents($file, $src);
+        $stmts = (new AstParser())->parseCode($src);
+        $this->assertNotNull($stmts);
+        $blocks = [];
+        foreach ((new BlockExtractor(minSize: 1))->extract($file, $stmts) as $block) {
+            if ($block->kind === 'function') {
+                $blocks[] = $block;
+            }
+        }
+        $this->assertCount(2, $blocks);
 
         $cluster = new Cluster('S49COL', $blocks, 0.9, false);
         $cluster->generalizedAst = $blocks[0]->ast;
@@ -2264,6 +2296,206 @@ final class ApplyExtractorTest extends TestCase
             $this->assertInstanceOf(Node\Scalar\String_::class, $call->args[0]->value);
         }
         $this->assertPhpLints($file);
+    }
+
+    // ---------------------------------------------------------------
+    // output-S03 (php-dup-finder-output-003): the free-variable door.
+    // A hoisted artifact whose body READS a name the emitted signature
+    // never binds — and that the hoist itself never declares — lands as
+    // a silently wrong function (the repro answers 'cold' where the
+    // member answered '1hot'). The door at the planRewrites seam
+    // refuses with the named family voice and writes zero bytes; every
+    // legitimately-bound read (promoted formals, hole projections,
+    // signature-bound knob positions, in-region declarations,
+    // superglobals, $this) still lands.
+    // ---------------------------------------------------------------
+
+    /**
+     * Hand-primed door corpus: two same-shape members, template = the
+     * first member, signature/holePaths set so apply() reaches the seam
+     * (the applyReadyCluster shape — holes stay empty, a legal zero-row
+     * call), only the BODY varies per arm.
+     */
+    private function s03DoorCluster(string $dir, string $body, string $signature): Cluster
+    {
+        $src = "<?php\nfunction s03A(\$u, \$s) { {$body} }\nfunction s03B(\$u, \$s) { {$body} }\n";
+        $file = $dir . '/two.php';
+        file_put_contents($file, $src);
+        $stmts = (new AstParser())->parseCode($src);
+        $this->assertNotNull($stmts);
+        $blocks = [];
+        foreach ((new BlockExtractor(minSize: 1))->extract($file, $stmts) as $block) {
+            if ($block->kind === 'function') {
+                $blocks[] = $block;
+            }
+        }
+        $this->assertCount(2, $blocks, 'fixture: two same-shape members');
+
+        $cluster = new Cluster('S03D', $blocks, 0.9, false);
+        $cluster->generalizedAst = $blocks[0]->ast;
+        $cluster->signature = $signature;
+        $cluster->holePaths = ['__P0' => ['stmts', 0]];
+        return $cluster;
+    }
+
+    public function testTheDoorRefusesAMemberLocalReadByItsFreeVariableVoice(): void
+    {
+        // The finding's own class, acceptance-1: the region reads $row,
+        // which was ASSIGNED ABOVE it in each member — at landing time
+        // no scope the artifact runs in declares it. The hoist is not
+        // obliged to carry it (that is the promotion law's business);
+        // the door is obliged to refuse when it does not.
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster($dir, 'return $row[\'n\'];', 'function s03($u, $s): mixed');
+        $pre = (string) file_get_contents($dir . '/two.php');
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('a hoisted read of $row, bound by nothing the artifact emits, must refuse — not land a function that answers off an undefined variable');
+        } catch (FreeVariableApplyRefusal $e) {
+            $message = $e->getMessage();
+            $this->assertStringContainsString('refusing cluster S03D', $message);
+            $this->assertStringContainsString('free-variable: $row', $message,
+                'the voice names the free read with its sigil — the finding example verbatim');
+            $this->assertStringContainsString('The tree is unchanged; no files were written.', $message,
+                'the loud zero-write clause rides the verdict itself');
+        }
+
+        $this->assertDirectoryDoesNotExist($dir . '/out', 'the refusal precedes every byte');
+        $this->assertSame($pre, (string) file_get_contents($dir . '/two.php'), 'the member file is byte-untouched');
+    }
+
+    public function testTheDoorRefusesAForEachKeyThatLivesInTheMemberLoopNotTheHoist(): void
+    {
+        // Acceptance-1 provider arm: the $k of a loop ABOVE the extracted
+        // region is a member local once the region lands — a read of it
+        // in the hoisted body is the defect, not a binding.
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster($dir, 'return $k + $s;', 'function s03($u, $s): mixed');
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('the foreach key of the member loop must not survive into the hoist as a silent free read');
+        } catch (FreeVariableApplyRefusal $e) {
+            $this->assertMatchesRegularExpression('/free-variable: \$k —/', $e->getMessage(),
+                'exactly the key is named — $s rides the signature and stays out of the verdict');
+        }
+        $this->assertDirectoryDoesNotExist($dir . '/out');
+    }
+
+    public function testTheDoorRefusesACompoundAssignedMemberLocal(): void
+    {
+        // Assignments MUTATE what they target: `$sum += 1` without an
+        // in-region declaration of $sum reads a member local (the same
+        // defect under a different grammar). A bare `$target = …` inside
+        // the region instead CREATES the variable (next test).
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster($dir, '$sum += 1; return $sum . $u . $s;', 'function s03($u, $s): mixed');
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('a compound assignment to an undeclared name is a free read — the hoist would start from nothing');
+        } catch (FreeVariableApplyRefusal $e) {
+            $this->assertStringContainsString('free-variable: $sum', $e->getMessage());
+        }
+        $this->assertDirectoryDoesNotExist($dir . '/out');
+    }
+
+    public function testTheDoorNamesEveryFreeReadOnceAndSorted(): void
+    {
+        // The verdict is the operator's whole diagnosis: every free read,
+        // deduplicated, in one sorted list (source order of reads is
+        // neither stable nor readable).
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster(
+            $dir,
+            '$q = 1; return $zeta + $alpha + $q + $zeta;',
+            'function s03($u, $s): mixed',
+        );
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('two free reads must refuse');
+        } catch (FreeVariableApplyRefusal $e) {
+            $this->assertMatchesRegularExpression('/free-variable: \$alpha, \$zeta —/', $e->getMessage(),
+                'sorted once, despite $zeta being read first and twice');
+        }
+        $this->assertDirectoryDoesNotExist($dir . '/out');
+    }
+
+    public function testTheDoorRefusesDynamicVariableNamesConservatively(): void
+    {
+        // A runtime-computed local's NAME cannot travel with the hoist,
+        // and refusing on $$x costs nothing sound (the walk still sees
+        // the inner expression: $name here is declared in-region and is
+        // NOT what the verdict names).
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster($dir, '$name = \'x\'; return $$name;', 'function s03($u, $s): mixed');
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            // NOTE: this fixture's member bodies legitimately land under
+            // the door iff the dynamic read is refused — the sentence
+            // below fails the test when the conservative arm ever leaks.
+            $this->fail('a dynamic-variable read must refuse-conservatively');
+        } catch (FreeVariableApplyRefusal $e) {
+            $this->assertStringContainsString('free-variable: ${dynamic}', $e->getMessage());
+            $this->assertStringNotContainsString('free-variable: $name', $e->getMessage(),
+                'the in-region declaration is a declaration, not a free read');
+        }
+        $this->assertDirectoryDoesNotExist($dir . '/out');
+    }
+
+    public function testSuperglobalsInRegionDeclarationsAndBoundFormalsPassTheDoor(): void
+    {
+        // The precision arms (the no-sledgehammer half of acceptance-2):
+        // $_GET/$_SERVER are context, $t is created inside the region,
+        // $u/$s ride the signature — a corpus of only bound reads lands.
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster(
+            $dir,
+            '$t = $_GET[\'x\'] ?? \'\'; $t .= $_SERVER[\'HTTP_HOST\']; return $t . $u . $s;',
+            'function s03($u, $s): mixed',
+        );
+
+        $files = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+
+        $this->assertNotSame([], $files, 'the door is a door, not a wall — bound corpora still hoist');
+        $this->assertPhpLints($dir . '/out/Refactored/S03D.php');
+        $this->assertPhpLints($dir . '/two.php');
+    }
+
+    public function testSignatureBoundKnobReadsPassTheDoor(): void
+    {
+        // Contract-5 interplay with output-S01: a knob is emitted INTO
+        // the signature, so reading it is reading a declared parameter —
+        // never a free variable. (The real If_-gate interplay rides the
+        // OptionalBlocksTest charge pin in the gate.)
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster(
+            $dir,
+            'if ($includeFee) { return $u; } return $s;',
+            'function s03($u, $s, bool $includeFee = false): mixed',
+        );
+
+        $files = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+
+        $this->assertNotSame([], $files, 'the knob position is signature-bound; the door must let it read');
+        $this->assertStringContainsString('$includeFee', (string) file_get_contents($dir . '/out/Refactored/S03D.php'));
+    }
+
+    public function testThisContextStaysToleratedThroughTheDoor(): void
+    {
+        // Non-revert census: the $this legs are RefactorPatchReporter's
+        // UNSAFE screen's business (untouched); the door tolerates $this
+        // as context, so a $this-reading hoist behaves EXACTLY as it did
+        // before output-S03.
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster($dir, 'return strlen($u) + ($this->lim ?? 0);', 'function s03($u, $s): mixed');
+
+        $files = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+
+        $this->assertNotSame([], $files, '$this is tolerated context for the door — the legs above the hoist stay as shipped');
     }
 
     // ---------------------------------------------------------------
