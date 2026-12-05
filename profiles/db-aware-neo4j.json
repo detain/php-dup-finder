@@ -5,19 +5,19 @@
             "run":           "db.read",
             "runingle":      "db.read",
             "first":         "db.read",
-            "getTransaction": "db.read",
-            "beginTransaction": "db.execute",
+            "gettransaction": "db.read",
+            "begintransaction": "db.execute",
             "match":         "db.read",
-            "matchOne":      "db.read",
+            "matchone":      "db.read",
             "find":          "db.read",
             "create":        "db.write",
             "merge":         "db.write",
             "set":           "db.write",
             "attach":        "db.write",
-            "addLabels":     "db.write",
-            "removeLabels":  "db.write",
+            "addlabels":     "db.write",
+            "removelabels":  "db.write",
             "delete":        "db.delete",
-            "detachDelete":  "db.delete"
+            "detachdelete":  "db.delete"
         }
     }
 }

@@ -3,8 +3,8 @@
     "db_symbols": {
         "methods": {
             "find":         "db.read",
-            "findBy":       "db.read",
-            "findOneBy":    "db.read",
+            "findby":       "db.read",
+            "findoneby":    "db.read",
             "refresh":      "db.read",
             "contains":     "db.read",
             "persist":      "db.write",
@@ -13,7 +13,7 @@
             "create":       "db.write",
             "remove":       "db.delete",
             "delete":       "db.delete",
-            "deleteAttachment": "db.delete"
+            "deleteattachment": "db.delete"
         }
     }
 }

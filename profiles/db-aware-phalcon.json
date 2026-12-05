@@ -3,9 +3,9 @@
     "db_symbols": {
         "methods": {
             "find":              "db.read",
-            "findFirst":         "db.read",
-            "findBy":            "db.read",
-            "findFirstBy":       "db.read",
+            "findfirst":         "db.read",
+            "findby":            "db.read",
+            "findfirstby":       "db.read",
             "query":             "db.read",
             "aggregate":         "db.read",
             "sum":               "db.read",
@@ -19,8 +19,8 @@
             "update":            "db.write",
             "delete":            "db.delete",
             "refresh":           "db.write",
-            "writeAttribute":    "db.write",
-            "getRelated":        "db.read",
+            "writeattribute":    "db.write",
+            "getrelated":        "db.read",
             "remove":            "db.delete"
         }
     }

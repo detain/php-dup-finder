@@ -9,7 +9,7 @@
             "first":        "db.read",
             "count":        "db.read",
             "search":       "db.read",
-            "queryReturn":  "db.read",
+            "queryreturn":  "db.read",
             "save":         "db.write",
             "update":       "db.write",
             "insert":       "db.write",

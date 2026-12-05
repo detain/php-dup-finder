@@ -225,15 +225,17 @@ final class CustomDbSymbolsTest extends TestCase
 
     public function testCamelCasePackKeysFoldDespiteLowerCasedStockConvention(): void
     {
-        // Key-casing convention disclosure (engine-S06b, r1 N-1
-        // disk-corrected): the stock tables and this file's JSON
-        // round-trip use lower-cased keys, but camelCase method keys
-        // (`findAll`, `queryAll`, …) span 18 of the 29 bundled
-        // db-aware-* packs — a surface that contains five of the six
-        // shell-S32-registered orphan packs (the laravel pack's 36
-        // keys are all lower-case). Both lookup sides lower-case, so
-        // camelCase keys already match — the packs were NOT
-        // mass-rewritten to avoid churn against a live lane. This pin
+        // Key-casing convention pin (engine-S06b, r1 N-1 disk-corrected;
+        // posture updated by engine-S10, OWNER RULING 2026-12-03 option
+        // (a)). The stock tables and the JSON round-trip use lower-cased
+        // keys; the 177 camelCase keys that once spanned 18 of the 29
+        // bundled packs were SWEPT to lower-case by engine-S10, so the
+        // packs now obey the house rule (.claude/rules/db-aware-
+        // profiles.md MUST) directly. The CUSTOM leg this pin exercises
+        // is unaffected by a pack sweep: user-supplied `db_symbols` /
+        // direct `customMethodOps` entries may still arrive camelCase
+        // (the config door lower-cases at extractDbSymbols, the registry
+        // constructor folds again at :465 — belt and braces). This pin
         // keeps that equivalence load-bearing rather than accidental:
         // a camelCase custom key folds the camelCase call, and the
         // lower-case spelling of the same name reaches the same entry.
@@ -358,7 +360,7 @@ final class CustomDbSymbolsTest extends TestCase
         $this->assertSame('db.read', $methods['next_record'] ?? null);
         $this->assertSame('db.read', $methods['qr'] ?? null);
         $this->assertSame('db.query', $methods['query'] ?? null);
-        $this->assertSame('db.write', $methods['getLastInsertId'] ?? null);
+        $this->assertSame('db.write', $methods['getlastinsertid'] ?? null); // swept lower-case (engine-S10)
         $this->assertSame('db.execute', $methods['prepare'] ?? null);
     }
 
@@ -399,8 +401,8 @@ final class CustomDbSymbolsTest extends TestCase
         $methods = $loaded['db_symbols']['methods'];
         // Verify key Laminas DB methods
         $this->assertSame('db.read', $methods['select'] ?? null);
-        $this->assertSame('db.read', $methods['fetchAll'] ?? null);
-        $this->assertSame('db.read', $methods['fetchOne'] ?? null);
+        $this->assertSame('db.read', $methods['fetchall'] ?? null); // swept lower-case (engine-S10)
+        $this->assertSame('db.read', $methods['fetchone'] ?? null); // swept lower-case (engine-S10)
         $this->assertSame('db.write', $methods['insert'] ?? null);
         $this->assertSame('db.read', $methods['query'] ?? null);
     }
@@ -414,8 +416,8 @@ final class CustomDbSymbolsTest extends TestCase
         $methods = $loaded['db_symbols']['methods'];
         // Verify key Yii ActiveRecord methods
         $this->assertSame('db.read', $methods['find'] ?? null);
-        $this->assertSame('db.read', $methods['findOne'] ?? null);
-        $this->assertSame('db.read', $methods['findAll'] ?? null);
+        $this->assertSame('db.read', $methods['findone'] ?? null); // swept lower-case (engine-S10)
+        $this->assertSame('db.read', $methods['findall'] ?? null); // swept lower-case (engine-S10)
         $this->assertSame('db.write', $methods['save'] ?? null);
         $this->assertSame('db.delete', $methods['delete'] ?? null);
     }

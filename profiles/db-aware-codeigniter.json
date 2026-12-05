@@ -3,25 +3,25 @@
     "db_symbols": {
         "methods": {
             "get":                "db.read",
-            "getWhere":           "db.read",
-            "countAll":           "db.read",
-            "countAllResults":    "db.read",
-            "getCompiledSelect":  "db.read",
-            "fieldExists":        "db.read",
-            "tableExists":        "db.read",
+            "getwhere":           "db.read",
+            "countall":           "db.read",
+            "countallresults":    "db.read",
+            "getcompiledselect":  "db.read",
+            "fieldexists":        "db.read",
+            "tableexists":        "db.read",
             "escape":             "db.read",
-            "escapeStr":          "db.read",
-            "protectIdentifiers": "db.read",
+            "escapestr":          "db.read",
+            "protectidentifiers": "db.read",
             "query":              "db.query",
             "insert":             "db.write",
             "update":             "db.write",
-            "updateBatch":        "db.write",
+            "updatebatch":        "db.write",
             "replace":            "db.write",
-            "insertBatch":        "db.write",
-            "emptyTable":         "db.write",
+            "insertbatch":        "db.write",
+            "emptytable":         "db.write",
             "truncate":           "db.delete",
             "delete":             "db.delete",
-            "deleteBatch":        "db.delete"
+            "deletebatch":        "db.delete"
         }
     }
 }

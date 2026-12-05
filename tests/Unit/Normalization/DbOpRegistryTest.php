@@ -500,7 +500,47 @@ final class DbOpRegistryTest extends TestCase
                     basename($file) . ": value for '$key' is outside the db.* op enum",
                 );
             }
+
+            // Casing guard — ALL 29 packs, both symbol buckets
+            // (engine-S10, OWNER RULING 2026-12-03 option (a): the 177
+            // camelCase keys swept out of 18 of the 29 packs). The
+            // registry folds BOTH sides through strtolower()
+            // (ConfigLoader::extractDbSymbols + DbOpRegistry::lookupMethod),
+            // so casing never changed matching — but the house rule
+            // (.claude/rules/db-aware-profiles.md) says MUST lower-case,
+            // and the guard below the trio line let every other pack drift
+            // against it. One-time decode of the raw file: keys arrive
+            // verbatim, so this pins the on-disk bytes themselves.
+            foreach ($data['db_symbols'] ?? [] as $bucket => $entries) {
+                $this->assertIsArray($entries, basename($file) . ": db_symbols.$bucket is not an object");
+                foreach ((array) $entries as $key => $op) {
+                    $this->assertSame(
+                        strtolower((string) $key),
+                        (string) $key,
+                        basename($file) . ": db_symbols.$bucket key '$key' is not lower-cased",
+                    );
+                }
+            }
         }
+
+        // Roster cross-check: the disk glob must be EXACTLY the
+        // db-aware-* slice of ProjectProfileDetector::knownProfiles()
+        // (AGENTS.md map: 35 names = 6 framework + 29 packs), so the
+        // casing guard above can never silently skip a registered pack.
+        // (ProfileRosterBeltTest ties the full roster to disk; this is the
+        // belt-local pin keeping the guard's coverage honest.)
+        $onDisk = array_map(static fn(string $f): string => basename($f, '.json'), $files);
+        $registered = array_values(array_filter(
+            \Phpdup\Cli\ProjectProfileDetector::knownProfiles(),
+            static fn(string $n): bool => str_starts_with($n, 'db-aware-'),
+        ));
+        sort($onDisk);
+        sort($registered);
+        $this->assertSame(
+            $registered,
+            $onDisk,
+            'db-aware pack files on disk must equal the KNOWN_PROFILES db-aware-* slice',
+        );
 
         // Decoded-entry census of the three touched packs, unchanged
         // (duplicate keys collapse before decode, so deduping thinkorm
@@ -509,13 +549,9 @@ final class DbOpRegistryTest extends TestCase
         $this->assertCount(36, self::packMethods('db-aware-laravel'));
         $this->assertCount(59, self::packMethods('db-aware-thinkorm'));
 
-        // House shape (AGENTS.md) for the laravel-family trio: keys are
-        // lower-cased method names.
-        foreach (['db-aware-laravel', 'db-aware-illuminate', 'db-aware-thinkorm'] as $packName) {
-            foreach (self::packMethods($packName) as $key => $op) {
-                $this->assertSame(strtolower((string) $key), $key, "$packName: key '$key' is not lower-cased");
-            }
-        }
+        // (The casing guard that used to live here covered only the
+        // laravel-family trio; it was widened to all 29 packs in the
+        // loop above.)
     }
 
     /**

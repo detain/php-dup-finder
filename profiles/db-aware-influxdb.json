@@ -3,13 +3,13 @@
     "db_symbols": {
         "methods": {
             "query":          "db.read",
-            "queryAsync":     "db.read",
+            "queryasync":     "db.read",
             "ping":           "db.read",
             "bucket":         "db.read",
             "organization":   "db.read",
             "flux":           "db.read",
             "write":          "db.write",
-            "writeAsync":     "db.write",
+            "writeasync":     "db.write",
             "flush":          "db.write"
         }
     }
