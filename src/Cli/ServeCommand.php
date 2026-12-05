@@ -536,13 +536,21 @@ final class ServeCommand extends SymfonyCommand
      * the off posture keeps every 4-arg caller byte-compatible): parsed
      * at the door, before the first bind, exactly like the two guards
      * above (once-S164).
+     *
+     * `$port` is the RAW `--port` string (defaulting to the option's own
+     * '8080' so every existing caller keeps working): admitted as digits
+     * in 1..65535 BEFORE any `(int)` cast, so a word, a negative, a plain
+     * 0 or an out-of-range number can never silently become an ephemeral
+     * bind (shell-035 — the blind cast turned all of them into port 0,
+     * and the startup line dutifully printed whatever the kernel picked).
      */
     public function validateConfig(
         bool $bindPublic,
         ?string $token,
         string $host,
         string $serveWorkers = '1',
-        string $trustedProxy = ''
+        string $trustedProxy = '',
+        string $port = '8080'
     ): ?string {
         if ($bindPublic && ($token === null || $token === '')) {
             return '--bind-public requires --token to be set (no authentication is enforced by default).';
@@ -550,6 +558,20 @@ final class ServeCommand extends SymfonyCommand
 
         if (!$bindPublic && !$this->isLoopback($host)) {
             return "refusing to bind to non-loopback host '{$host}' without --bind-public.";
+        }
+
+        // shell-035: --port is admitted as the RAW string the operator
+        // typed, mirroring the --serve-workers posture below. The old
+        // blind `(int)` cast turned `--port banana`, `--port -1` and a
+        // plain `--port 0` into 0 — a kernel-chosen ephemeral bind nobody
+        // asked for, announced after the fact as if it were the plan —
+        // while `--port 65536` died at the socket under a generic bind
+        // error that never named the typo. Digits only, and inside TCP
+        // range: 0 is refused (no bless-0/ephemeral posture at this door);
+        // every refusal echoes the typed value. Leading zeros are digits
+        // ('012' names 12) — the same leniency the workers gate allows.
+        if (!ctype_digit($port) || (int)$port < 1 || (int)$port > 65535) {
+            return "--port must be an integer in 1..65535 (got '{$port}'; 0 selects an ephemeral port and is refused).";
         }
 
         // shell-032 r1 LOW-2: --serve-workers is validated as the RAW string
@@ -614,7 +636,9 @@ final class ServeCommand extends SymfonyCommand
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $host = (string)$input->getOption('host');
-        $port = (int)$input->getOption('port');
+        // shell-035: the RAW --port string rides the pre-bind gate; the
+        // cast below is only reached for validated in-range digits.
+        $portRaw = (string)$input->getOption('port');
         $bindPublic = (bool)$input->getOption('bind-public');
         $serveRoot = (string)$input->getOption('serve-root');
         $token = $input->getOption('token');
@@ -636,7 +660,7 @@ final class ServeCommand extends SymfonyCommand
         // parsed list is finalised only once the value is known good.
         $trustedProxyRaw = (string)$input->getOption('trusted-proxy');
 
-        $error = $this->validateConfig($bindPublic, $token, $host, $serveWorkersRaw, $trustedProxyRaw);
+        $error = $this->validateConfig($bindPublic, $token, $host, $serveWorkersRaw, $trustedProxyRaw, $portRaw);
         if ($error !== null) {
             $output->writeln("<error>phpdup serve: {$error}</error>");
             return 1;
@@ -644,6 +668,10 @@ final class ServeCommand extends SymfonyCommand
         // Only validated digits reach the cast: '0' means auto, '1'+ explicit;
         // a word or negative refused startup above (r1 LOW-2).
         $serveWorkers = (int)$serveWorkersRaw;
+        // Only validated in-range digits reach this cast: 'banana', '-1',
+        // '0', '12abc', '65536' and '70000' all refused startup above, each
+        // echoing the typed value (shell-035).
+        $port = (int)$portRaw;
 
         // Prepare the private results directory before the worker can spawn
         // or any bind happens: a foreign-owned path of the same name is a

@@ -422,6 +422,162 @@ final class ServeCommandTest extends TestCase
     }
 
     // ------------------------------------------------------------------
+    // shell-035: --port raw-string admission (gate mirrors the --serve-
+    // workers posture above; the OLD-era 52a126e subject-stole of the
+    // step token for the phar/shell-045 row is disclosed in the commit
+    // body and reviews/exec/shell-S35.impl.md — these tests are the
+    // finding's)
+    // ------------------------------------------------------------------
+
+    /**
+     * shell-035: a non-numeric or out-of-range --port must be refused by
+     * the startup gate, not blind-cast. `(int)'banana'`, `(int)'-1'` and
+     * a plain `(int)'0'` all meant port 0 — an ephemeral bind on a
+     * kernel-chosen address; '65536'/'70000' died at the socket under a
+     * generic bind error that never named the typo. validateConfig() is
+     * the pre-bind gate, and every refusal echoes the typed value (same
+     * grammar family as --serve-workers, same exit-1 posture).
+     */
+    public function testValidateConfigRejectsBadPortAndEchoesTheValue(): void
+    {
+        $command = new ServeCommand();
+
+        foreach (['banana', '-1', '0', '12abc', '2.5', '+3', '', '0x4', '65536', '70000'] as $raw) {
+            $error = $command->validateConfig(
+                bindPublic: false,
+                token: null,
+                host: '127.0.0.1',
+                port: $raw,
+            );
+            $this->assertNotNull($error, "--port '{$raw}' must not silently bind an ephemeral port");
+            $this->assertStringContainsString('--port', $error, "refusal must name the flag for '{$raw}'");
+            $this->assertStringContainsString(
+                "(got '{$raw}'",
+                $error,
+                "refusal must echo the typed value for '{$raw}'"
+            );
+        }
+    }
+
+    /**
+     * The admission is digits-only-and-in-range, nothing stricter: the
+     * workers leg's treatment is the family law, so leading zeros stay
+     * digits ('012' names 12) and the TCP boundaries themselves (1,
+     * 65535) pass. A valid port still has to clear the bind — this is
+     * validation, not an availability check.
+     */
+    public function testValidateConfigAcceptsInRangePorts(): void
+    {
+        $command = new ServeCommand();
+
+        foreach (['1', '1024', '8080', '65535', '012'] as $raw) {
+            $this->assertNull($command->validateConfig(
+                bindPublic: false,
+                token: null,
+                host: '127.0.0.1',
+                port: $raw,
+            ), "--port '{$raw}' is a legitimate bind request and must pass the gate");
+        }
+    }
+
+    /**
+     * Structural belt (pattern: testSignalWiringRidesTheRealCallSites).
+     * The blind cast is restored WHOLESALE — gate out of validateConfig,
+     * `(int)$input->getOption('port')` back at the read — the raw-string
+     * matrix above reddens on the gate half; this closes the cast half
+     * deterministically, with zero socket and zero hang risk: execute()
+     * reads the option as a string, rides the pre-bind gate with it, and
+     * only the validated raw value may reach an `(int)`. Declared BEFORE
+     * the run-level posture test on purpose: PHP's socket layer masks
+     * the port into a uint16 (probe: -1 BINDS 65535, 65536 binds an
+     * ephemeral, 0 binds an ephemeral), so a gate-restore probe parks on
+     * that accept loop once it reaches run() — the socket-free reds here
+     * and in the matrix are the mutation's recorded verdict, and they
+     * land in the output before any such park.
+     */
+    public function testPortAdmissionSitsBeforeTheOnlyPortCast(): void
+    {
+        $src = (string)file_get_contents(
+            (new \ReflectionClass(ServeCommand::class))->getFileName()
+        );
+
+        // (1) inside execute(): raw string read, no blind cast at the
+        // option site, and the cast that DOES exist rides only $portRaw.
+        $execStart = strpos($src, 'protected function execute(InputInterface');
+        $loopStart = strpos($src, 'while (is_resource($server))');
+        $this->assertIsInt($execStart, 'execute() must exist');
+        $this->assertIsInt($loopStart, 'the accept loop must exist');
+        $upToLoop = substr($src, $execStart, $loopStart - $execStart);
+        $this->assertStringNotContainsString(
+            "(int)\$input->getOption('port')",
+            $upToLoop,
+            'the blind (int) cast at the option read is the shell-035 bug'
+        );
+        $this->assertStringContainsString(
+            "(string)\$input->getOption('port')",
+            $upToLoop,
+            'execute() must read --port as the raw string'
+        );
+        $this->assertStringNotContainsString(
+            '(int)$input->getOption(',
+            substr($upToLoop, (int)strpos($upToLoop, '$port = (int)$portRaw;')),
+            'nothing may cast an option read after the gate — the only post-gate port cast rides $portRaw'
+        );
+
+        // (2) the raw value rides the gate call, and the gate call sits
+        // BEFORE the post-gate cast in the execute() body.
+        $gateCall = strpos($upToLoop, '$this->validateConfig($bindPublic, $token, $host, $serveWorkersRaw, $trustedProxyRaw, $portRaw)');
+        $cast = strpos($upToLoop, '$port = (int)$portRaw;');
+        $this->assertIsInt($gateCall, 'execute() must pass the raw port to validateConfig()');
+        $this->assertIsInt($cast, 'the in-range cast of the raw port must exist after the gate');
+        $this->assertLessThan($cast, $gateCall, 'the admission gate must run before any port cast');
+
+        // (3) the gate itself: ctype_digit + BOTH range arms inside
+        // validateConfig()'s body — the digits-only leniency of the
+        // workers leg plus an explicit 1..65535 screen (0 refused).
+        $gateStart = strpos($src, 'public function validateConfig(');
+        $this->assertIsInt($gateStart);
+        $gateBody = substr($src, $gateStart, (int)strpos($src, "\n    }", $gateStart) - $gateStart);
+        $this->assertMatchesRegularExpression('/ctype_digit\(\$port\)/', $gateBody);
+        $this->assertMatchesRegularExpression('/\(int\)\$port < 1/', $gateBody);
+        $this->assertMatchesRegularExpression('/\(int\)\$port > 65535/', $gateBody);
+    }
+
+    /**
+     * Exit-1 startup posture for the typed --port: the refusal names the
+     * flag and echoes the typed value BEFORE the bind leg (the operator
+     * never reads a socket error for a typo). The cases are the plan's
+     * matrix that casts destructively — 'banana'/'-1'/'0' all meant
+     * ephemeral, '65536' dies at the socket — every one refused in
+     * digits-and-range at the gate. Mutation reading is deliberately NOT
+     * carried here (the uint16 masking probe above: a gate-restore parks
+     * in an ephemeral accept loop); the socket-free matrix + belt carry
+     * it, declared ahead of this test. The full walk of a VALID port
+     * through execute() to the bind leg stays pinned by Server/
+     * ServeCommandSweepTest's occupied-port test — no unit here ever
+     * leaves a listener open or binds for real.
+     */
+    public function testServeExitsOneNamingThePortBeforeTheBindLeg(): void
+    {
+        foreach (['banana', '-1', '0', '65536'] as $raw) {
+            $command = new ServeCommand();
+            $command->setApplication(new ConsoleApplication('phpdup', '1.0.0'));
+
+            $output = new BufferedOutput();
+            $this->assertSame(
+                1,
+                $command->run(new ArrayInput(['--host' => '127.0.0.1', '--port' => $raw]), $output),
+                "--port '{$raw}' must refuse startup with exit 1"
+            );
+            $text = $output->fetch();
+            $this->assertStringContainsString('--port must be an integer in 1..65535', $text);
+            $this->assertStringContainsString("(got '{$raw}'", $text, "startup must echo the typed value for '{$raw}'");
+            $this->assertStringNotContainsString('bind failed', $text, "the gate must fire before the bind for '{$raw}'");
+            $this->assertStringNotContainsString('listening on', $text, 'a refused startup must never claim a listener');
+        }
+    }
+
+    // ------------------------------------------------------------------
     // shell-S35: the phar build is sync-only — a Unix spawn can never exec
     // the worker from inside the artifact (shell: rc 127 on a phar://
     // program path; php: refuses to open a phar:// main script), so the
