@@ -29,9 +29,12 @@ namespace Phpdup\Clustering;
  * engines emit; the honesty invariant is pinned in tests
  * (TedSizeGateTest::testTierVocabularyMintsNoPhantomTier).
  *
- * Follow-on note: PairScoreWorker::TIER_TED (outside this step's
- * locks) is the stranded fork-side twin of the deleted case — nothing
- * mints it either; a coordinated cleanup should drop it.
+ * Follow-on CLOSED (shell-S46): the stranded fork-side twin
+ * PairScoreWorker::TIER_TED has been dropped. The worker's TIER_*
+ * constants and this enum are now pinned equal as SETS by
+ * tests/Unit/Parallel/PairScoreWorkerTierBeltTest.php, and every tier
+ * the worker emits funnels through MatchTier::from() at its emit seam,
+ * so a tier outside this vocabulary fails loud at production time.
  */
 enum MatchTier: string
 {

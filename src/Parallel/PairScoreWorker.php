@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Parallel;
 
 use Phpdup\Clustering\Clusterer;
+use Phpdup\Clustering\MatchTier;
 use Phpdup\Index\BlockIndex;
 use Phpdup\Ml\MlPairClient;
 use Phpdup\Similarity\ContainmentSimilarity;
@@ -21,7 +22,9 @@ use Phpdup\Similarity\TreeEditDistance;
  * back to the master via the WorkerPool framing channel. The master
  * combines edges and runs union-find serially.
  *
- * Edge format: {a_id, b_id, similarity}
+ * Edge format: {a_id, b_id, similarity, tier} — tier strings funnel
+ * through the MatchTier vocabulary via self::edge() (shell-S46), so
+ * nothing outside that enum can ever reach the wire.
  */
 final class PairScoreWorker
 {
@@ -31,7 +34,6 @@ final class PairScoreWorker
     // \Phpdup\Clustering\MatchTier::JaccardUnverified->value — the two
     // vocabularies drift-trap tests must pin equal (they do, by pin).
     public const TIER_JACCARD_UNVERIFIED = 'jaccard-unverified';
-    public const TIER_TED = 'ted';
     public const TIER_CONTAINMENT = 'containment';
     public const TIER_IR = 'ir';
     public const TIER_ML = 'ml';
@@ -136,7 +138,7 @@ final class PairScoreWorker
 
             // identical canonical hash: skip refinement, emit the trivial edge
             if ($a->structuralHash === $b->structuralHash) {
-                $edges[] = [$aId, $bId, 1.0, self::TIER_EXACT_HASH];
+                $edges[] = self::edge($aId, $bId, 1.0, self::TIER_EXACT_HASH);
                 continue;
             }
             $bagA = $a->ngramBag ?? [];
@@ -148,12 +150,12 @@ final class PairScoreWorker
                 // an APTED matrix; they ride the jaccard verdict alone,
                 // stamped jaccard-unverified.
                 if (max($a->size, $b->size) > $this->maxTedSize) {
-                    $edges[] = [$aId, $bId, $jac, self::TIER_JACCARD_UNVERIFIED];
+                    $edges[] = self::edge($aId, $bId, $jac, self::TIER_JACCARD_UNVERIFIED);
                     continue;
                 }
                 $tedSim = $ted->similarity($a->canonical, $b->canonical, $this->treeThreshold);
                 if ($tedSim < $this->treeThreshold) continue;
-                $edges[] = [$aId, $bId, min($jac, $tedSim), self::TIER_JACCARD];
+                $edges[] = self::edge($aId, $bId, min($jac, $tedSim), self::TIER_JACCARD);
                 continue;
             }
             // Jaccard rejected — try the type-3 / containment path.
@@ -161,7 +163,7 @@ final class PairScoreWorker
                 $cont  = $containment->similarity($bagA, $bagB);
                 $ratio = $containment->sizeRatio($bagA, $bagB);
                 if ($cont >= $this->containmentThreshold && $ratio >= $this->optionalBlocksMinOverlap) {
-                    $edges[] = [$aId, $bId, $cont, self::TIER_CONTAINMENT];
+                    $edges[] = self::edge($aId, $bId, $cont, self::TIER_CONTAINMENT);
                     continue;
                 }
             }
@@ -172,7 +174,7 @@ final class PairScoreWorker
             if ($this->irScoring && $a->irBag !== null && $b->irBag !== null) {
                 $irSim = $jaccard->similarity($a->irBag, $b->irBag);
                 if ($irSim >= $this->irThreshold) {
-                    $edges[] = [$aId, $bId, $irSim, self::TIER_IR];
+                    $edges[] = self::edge($aId, $bId, $irSim, self::TIER_IR);
                     continue;
                 }
             }
@@ -195,7 +197,7 @@ final class PairScoreWorker
                 foreach ($mlCandidates as $idx => [$a, $b, $aId, $bId]) {
                     $mlScore = $batchResults[$idx] ?? null;
                     if ($mlScore !== null && $mlScore['similarity'] >= $this->mlPairThreshold) {
-                        $edges[] = [$aId, $bId, $mlScore['similarity'], self::TIER_ML];
+                        $edges[] = self::edge($aId, $bId, $mlScore['similarity'], self::TIER_ML);
                     }
                 }
             } else {
@@ -203,12 +205,31 @@ final class PairScoreWorker
                 foreach ($mlCandidates as [$a, $b, $aId, $bId]) {
                     $mlScore = $client->score($a, $b);
                     if ($mlScore !== null && $mlScore['similarity'] >= $this->mlPairThreshold) {
-                        $edges[] = [$aId, $bId, $mlScore['similarity'], self::TIER_ML];
+                        $edges[] = self::edge($aId, $bId, $mlScore['similarity'], self::TIER_ML);
                     }
                 }
             }
         }
 
         return $edges;
+    }
+
+    /**
+     * shell-S46: the single emit seam. Every tier this worker frames onto
+     * the wire MUST round-trip the canonical \Phpdup\Clustering\MatchTier
+     * vocabulary — MatchTier::from() raises ValueError for anything else,
+     * so a future arm minting a drifting tier fails LOUD where it is
+     * produced: in the fork child (WorkerPool's exit-status contract turns
+     * a mid-chunk child death into a hard master-side error) or straight
+     * through score() in the in-process zone. A stranded string can never
+     * silently reach the parent's edge map.
+     *
+     * @return array{0: string, 1: string, 2: float, 3: string}
+     */
+    private static function edge(string $aId, string $bId, float $similarity, string $tier): array
+    {
+        MatchTier::from($tier);
+
+        return [$aId, $bId, $similarity, $tier];
     }
 }
