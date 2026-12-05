@@ -1464,4 +1464,74 @@ final class TextRunHarvesterTest extends TestCase
         $this->assertSame($first->notes(), $second->notes());
         $this->assertSame(array_column(array_column($frames1, 'tick'), 'phase'), array_column(array_column($frames2, 'tick'), 'phase'), 'the tick script itself is a deterministic function of the corpus and the knob');
     }
+
+    /**
+     * roster-S56 (fixes roster-062): the max_df ratio → effective-count map.
+     * n_eff = max(2, min(MAX_DF, ceil(ratio × corpusFiles))) — ceil rounds
+     * the file-share UP (AST-tier parity, NgramInvertedIndex::maxDfFor), the
+     * min saturates at the ceiling (ratio = 1 is a no-op of the pre-knob
+     * screen), the max floors at 2 (ratio → 0 collapses onto the screen's
+     * own ≥ 2 leg; roster-S48's below-window gate stays composed).
+     */
+    public function testEffectiveDfCapFormulaAndBoundaries(): void
+    {
+        $cases = [
+            [100, 0.50, 50, 'the contract example: half a 100-file corpus'],
+            [100, 1.00, 64, 'ratio 1 saturates at MAX_DF — byte-identical no-op'],
+            [100, 0.00, 2, 'ratio 0 collapses onto the screen floor'],
+            [1000, 0.90, 64, 'large corpora stay under the constant ceiling'],
+            [3, 0.50, 2, 'ceil(1.5) = 2 — the floor and the ceiling meet'],
+            [7, 0.50, 4, 'ceil(3.5) = 4 — UP, not toward zero'],
+            [2, 0.01, 2, 'ceil(0.02) = 1 floored to 2, never 0 or 1'],
+            [65, 0.50, 33, 'odd corpus: ceil(32.5) = 33'],
+        ];
+        foreach ($cases as [$files, $ratio, $want, $why]) {
+            $this->assertSame($want, TextRunHarvester::effectiveDfCap($files, $ratio), $why);
+        }
+    }
+
+    public function testBoundDfCapScreensTheHighDfFamilyTheConstantLetsThrough(): void
+    {
+        // The roster-062 proof: the SAME 41-file family clears the constant
+        // (df 41 ≤ 64 → matched) and is screened by a knob-bound cap
+        // (ceil(41 × 0.5) = 21 < 41 → never seeds). Old-vs-new verdict sets
+        // of one corpus — the knob is no longer silently ignored here.
+        $family = implode("\n", array_fill(0, 4, 'if ( state == null ) { return defaults ; }'));
+        $files  = [];
+        for ($i = 0; $i < 41; $i++) {
+            $files[] = $this->ft('s' . $i . '.js', $family . "\nuniq" . $i . ' = ' . $i . ';');
+        }
+
+        $default = (new TextRunHarvester())->harvest($files);
+        $this->assertCount(40, $default, 'constant posture (default): the 41-file family seeds — 40 members pair (one sits outside the roster-S52 spread subsample), the 41st lands unscreened');
+
+        $bound = (new TextRunHarvester(maxSharedFiles: TextRunHarvester::effectiveDfCap(41, 0.5)))->harvest($files);
+        $this->assertSame([], $bound, 'knob-bound cap 21: df 41 is boilerplate — skipped, not matched, no spread note to write');
+    }
+
+    public function testSaturatedCapEqualsConstantPostureByteExactly(): void
+    {
+        // ratio = 1 end of the formula: the bound cap reads exactly like
+        // the untouched constant — a no-op, the mapping's safe high end.
+        $family = implode("\n", array_fill(0, 4, 'if ( state == null ) { return defaults ; }'));
+        $files  = [];
+        for ($i = 0; $i < 41; $i++) {
+            $files[] = $this->ft('s' . $i . '.js', $family . "\nuniq" . $i . ' = ' . $i . ';');
+        }
+
+        $default  = $this->runMap((new TextRunHarvester())->harvest($files));
+        $saturated = $this->runMap((new TextRunHarvester(maxSharedFiles: TextRunHarvester::MAX_DF))->harvest($files));
+        $this->assertSame($default, $saturated, 'cap == MAX_DF is the constant verbatim — same verdict set');
+        $this->assertNotSame([], $default, 'premise: the family matched on both sides');
+    }
+
+    public function testDfCapSeamRefusesBelowTheScreensFloor(): void
+    {
+        // S47-door parity: the seam family guards its entry; 0 and 1 are
+        // not states the mapping can express (the screen's own ≥ 2 leg is
+        // its floor), and null stays the 'unbound' default.
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid TextRunHarvester maxSharedFiles (expected int<2, max> or null)');
+        new TextRunHarvester(maxSharedFiles: 1);
+    }
 }

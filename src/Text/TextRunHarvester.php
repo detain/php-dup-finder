@@ -16,7 +16,10 @@ use Phpdup\Fingerprint\NgramFingerprint;
  *
  * Guards, all disclosed constants:
  *  - {@see MAX_DF}: a window key living in more files than this is
- *    boilerplate (doctype lines, `{`-runs) — it seeds nothing;
+ *    boilerplate (doctype lines, `{`-runs) — it seeds nothing. roster-S56
+ *    (fixes roster-062): the operator's max_df knob may BIND this screen
+ *    below the constant via {@see effectiveDfCap()} — null (the shipped
+ *    default posture) keeps the constant, and the constant stays the ceiling;
  *  - {@see MAX_SEED_FILES_PER_KEY} (roster-S52): a key this close to the
  *    boilerplate ceiling (its df above the spread cap) forms pairs from an
  *    evenly-spaced FILE subsample, disclosed by one aggregate note — one
@@ -126,7 +129,7 @@ final class TextRunHarvester
     /** A run must span at least this many source lines (copy-paste is a multi-line act). */
     public const MIN_RUN_LINES = 4;
 
-    /** Window keys appearing in more files than this are boilerplate; they never seed. */
+    /** Window keys appearing in more files than this are boilerplate; they never seed. The max_df knob may bind the live screen BELOW it — {@see effectiveDfCap()} (roster-S56). */
     public const MAX_DF = 64;
 
     /** Runaway guard on candidate file-pairs (disclosed via a harvest note when hit). */
@@ -209,11 +212,17 @@ final class TextRunHarvester
      * @param int<1, max>                $maxPairs                  candidate-pair runaway cap; the constant default is the shipping
      *                                                             value, the seam exists so a test can watch the cap note fire
      *                                                             INSIDE the forming legs (roster-S55; two-arg callers unaffected)
+     * @param int<2, max>|null           $maxSharedFiles            effective df ceiling for the seeding screen (roster-S56,
+     *                                                             fixes roster-062): null — the shipping default — keeps
+     *                                                             {@see MAX_DF} verbatim; an int BINDS the screen below the
+     *                                                             constant (PreprocessStage maps the operator's max_df
+     *                                                             ratio through {@see effectiveDfCap()} to mint one)
      */
     public function __construct(
         private readonly int $n = 5,
         private readonly int $maxExtensionComparisons = self::MAX_EXTENSION_COMPARISONS,
         private readonly int $maxPairs = self::MAX_PAIRS,
+        private readonly ?int $maxSharedFiles = null,
     ) {
         // roster-S47: the declared int<2, max> becomes an entry door, in the
         // CliReporter promoted-validation idiom (Invalid <Class> <field>
@@ -243,7 +252,46 @@ final class TextRunHarvester
         if ($maxPairs < 1) {
             throw new \InvalidArgumentException('Invalid TextRunHarvester maxPairs (expected int<1, max>)');
         }
+        // roster-S56: the df-ceiling seam joins the family with the same
+        // promoted-validation door (static refusal, S47 posture). Below 2 is
+        // not a state the mapping can express — the screen's own >= 2 leg is
+        // its floor — and the null default means "unbound", so only the
+        // int branch is guarded.
+        if ($maxSharedFiles !== null && $maxSharedFiles < 2) {
+            throw new \InvalidArgumentException('Invalid TextRunHarvester maxSharedFiles (expected int<2, max> or null)');
+        }
         $this->digests = new NgramFingerprint($n);
+    }
+
+    /**
+     * Map the operator's max_df ratio (Config::$maxDocumentFrequency) onto
+     * the token tier's seeding screen (roster-S56, fixes roster-062 — the
+     * knob was documented-inert here while the AST tier read it):
+     *
+     *     n_eff = max(2, min(MAX_DF, ceil(ratio × corpusFiles)))
+     *
+     * - ceil rounds the file-share UP: a key living in exactly
+     *   ceil(ratio × corpusFiles) files is still inside the cap. Same
+     *   rounding direction as the AST tier's NgramInvertedIndex::maxDfFor,
+     *   so one knob reads one grain on both tiers;
+     * - the min() saturates at MAX_DF: ratio = 1 is a byte-identical no-op
+     *   of the pre-knob screen, and the constant stays the hard ceiling the
+     *   pair-budget guard roster-S52 was minted under;
+     * - the max(2) floor collapses ratio → 0 onto the screen's existing
+     *   ≥ 2 leg; the roster-S48 below-window gate stays COMPOSED, not fought
+     *   — files below the n-window never reach this screen whatever the cap.
+     *
+     * corpusFiles is the number of files the harvest is actually reading
+     * (admitted text files — post the roster-S54 size gate, not the scanned
+     * total), so the ratio lands against the tier's real denominator.
+     *
+     * Callers pass null — never a computed 64 — at the shipped default so
+     * DEFAULT-OFF runs keep the tier's constant posture verbatim
+     * (PreprocessStage::tokenTierDfCap owns that sentinel).
+     */
+    public static function effectiveDfCap(int $corpusFiles, float $ratio): int
+    {
+        return max(2, min(self::MAX_DF, (int) ceil($corpusFiles * $ratio)));
     }
 
     /**
@@ -319,6 +367,9 @@ final class TextRunHarvester
     private function harvestSegments(array $files, int $every): \Generator
     {
         $fileCount = count($files);
+        // roster-S56: the seeding screen's live ceiling — the knob-bound cap
+        // when the venue mapped one, else the constant (shipping posture).
+        $maxShared = $this->maxSharedFiles ?? self::MAX_DF;
         /** @var array<int, array<string, list<int>>> $pos  file index → window key → start offsets */
         $pos = [];
         // roster-S51 (fixes roster-066): df is counted AT CONSTRUCTION. The
@@ -414,7 +465,7 @@ final class TextRunHarvester
             // their rank order, ksort's output, and pair determinism —
             // byte-identical to the pre-S51 census.
             foreach ($pos[$fi] ?? [] as $key => $_) {
-                if ($df[$key] >= 2 && $df[$key] <= self::MAX_DF) {
+                if ($df[$key] >= 2 && $df[$key] <= $maxShared) {
                     $byKey[$key][] = $fi;
                 }
             }

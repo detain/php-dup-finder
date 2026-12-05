@@ -52,7 +52,7 @@ for the full JSON-Schema-compatible spec.
 | `--min-block-size N`                       | `8`            | Minimum AST node count for a block to be considered. Lower = noisy; higher = quieter.             |
 | `--mode MODE`                              | `aggressive`   | Normalization mode: `strict` \| `default` \| `aggressive`.                                        |
 | `--similarity N`                           | `0.80`         | Jaccard similarity threshold for near-duplicate pairs (`0..1`).                                   |
-| `--max-df N`                               | `0.01`         | Maximum document-frequency for n-grams to be candidate-pair seeds (`0..1`). Bump to ~0.5 for tiny corpora; lower for very large codebases. |
+| `--max-df N`                               | `0.01`         | Maximum document-frequency for n-grams to be candidate-pair seeds (`0..1`). Bump to ~0.5 for tiny corpora; lower for very large codebases. Live on both tiers: the AST tier maps it per its `NgramInvertedIndex::maxDfFor` rule, and since roster-S56 the token tier binds it onto its seeding screen too — `TextRunHarvester::effectiveDfCap` (formula in the `text` kind entry below), whose shipped `0.01` is a sentinel that keeps the tier's 64-file ceiling byte-identically. |
 | `--candidate-budget N`                     | `60000000`     | Safety cap on candidate pairs emitted during clustering. A pathological clone family halts loudly instead of exhausting memory. `0` = unlimited (opts out of the guard). The guard can only fire where candidate pairs are actually seeded: on a tiny all-identical corpus the default `--max-df 0.01` rejects the shared n-gram postings as too common, so nothing is seeded and the halt never arms — raise `--max-df` (e.g. `--max-df 1.0`) to exercise it. |
 | `--min-impact N`                           | `20`           | Minimum cluster impact to include in output. Impact is the REMOVABLE DUPLICATED LINES quantity (item 6.2): per-file interval-union coverage of the members × (members−1)/members — the line count a refactor could delete, not an AST-node count. The default `20` measures 20 removable lines. Quiets reports without changing clustering. |
 | `--min-safety N`                           | `0` (off)      | Drop clusters whose refactor-safety score (`0..1`) is below N. `0` reports all. A non-numeric or out-of-domain value (e.g. `2.0`, which would silently drop every cluster) is fatal: exit 2 before the pipeline runs. |
@@ -121,7 +121,19 @@ shape).
   .sh/.bash/.zsh/.css/.scss/.html) are lexed loosely, identifiers/numbers/
   strings blanked, and k-token windows shared across files are extended to
   maximal runs; each run becomes a `text` block carrying the blanked token
-  fold as its raw-text evidence. The fifth never-implicit kind, and the
+  fold as its raw-text evidence. Shared windows pass the seeding screen
+  `n_eff = max(2, min(MAX_DF, ceil(ratio × corpusFiles)))` first (roster-S56,
+  fixes roster-062 — the `--max-df` knob now binds here too; `TextRunHarvester::effectiveDfCap`
+  is the code, this is the prose): `ceil` rounds the file-share UP for parity
+  with the AST tier's `NgramInvertedIndex::maxDfFor`, the `min` saturates at
+  the `MAX_DF` = 64-file ceiling so a huge corpus never lifts it (a window key
+  living in more files than the effective cap is boilerplate and seeds
+  nothing), and the `max(2, …)` floor collapses `ratio → 0` onto the screen's
+  own ≥ 2 leg. The shipped default `0.01` is a sentinel: at it the tier keeps
+  the ceiling byte-identically (an explicit `0.01` is indistinguishable from
+  unset), so the mapping is observable for every other set value; `ratio = 1`
+  is a structural no-op (no key can out-live the corpus that holds it). The
+  fifth never-implicit kind, and the
   only one that widens the SCANNER: the second admission gate opens only
   when a ROOT roster names `text` (`--kinds` or root config; a
   per-directory `.phpdup.json` naming it is refused loudly because the tier
@@ -1243,7 +1255,7 @@ The **Disposition** column qualifies a row's runtime posture: `documented-inert 
 | `similarity_threshold`                 | number           | `0.80`           | `0.0 ≤ x ≤ 1.0`.                                                         | — |
 | `tree_threshold`                       | number           | `0.85`           | `0.0 ≤ x ≤ 1.0`.                                                         | — |
 | `min_cluster_impact`                   | integer          | `20`             | `>= 0`.                                                                  | — |
-| `max_df`                               | number           | `0.01`           | `0.0 ≤ x ≤ 1.0`.                                                         | — |
+| `max_df`                               | number           | `0.01`           | `0.0 ≤ x ≤ 1.0`. Live on the AST tier's candidate seeds; since roster-S56 also bound on the token tier's seeding screen (`TextRunHarvester::effectiveDfCap`, formula in the `text` kind entry above) — the shipped `0.01` sentinel keeps the tier's 64-file ceiling byte-identically, every other set value binds. | — |
 | `candidate_budget`                     | integer          | `60000000`       | `>= 0`; `0` = unlimited pair generation (guard opted out).               | — |
 | `candidate_mass_filter`                | boolean          | `true`           | Item 0.5 F3: multiset upper-bound pre-test inside candidate generation — `Sum_v min(A(v),B(v))` bounds the bag intersection, so provably-dead pairs are skipped WITHOUT the intersection scoring walk (42–46x fewer pairs on storm corpora, zero true-edge loss). Root config only — per-directory `.phpdup.json` files carrying this key fail the load; no CLI flag in v1 (`max_ted_size` precedent). | — |
 | `ngram_size`                           | integer          | `5`              | `2 ≤ n ≤ 10`.                                                            | — |

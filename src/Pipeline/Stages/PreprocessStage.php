@@ -713,7 +713,15 @@ final class PreprocessStage implements CooperativeStageInterface
             // harvest: the silent drain keeps the tier's output the atomic
             // unit roster-S54's per-file poll pins (yield count frozen at
             // the admit loop's own, buckets keep the full-harvest law).
-            $harvester = new TextRunHarvester($config->ngramSize);
+            $harvester = new TextRunHarvester(
+                $config->ngramSize,
+                // roster-S56 (fixes roster-062): bind the operator's max_df
+                // knob onto the tier's seeding screen at the one venue that
+                // knows the tier's real corpus size — count($factoryRuns),
+                // the admitted text files this harvest reads. The shipped
+                // default maps to null (constant posture, byte-identical).
+                maxSharedFiles: self::tokenTierDfCap($config, count($factoryRuns)),
+            );
             $segments  = $harvester->segments($factoryRuns, self::YIELD_EVERY);
             $flushed   = 0; // notes() watermark: every pushed row rides the next tick
             foreach ($segments as $tick) {
@@ -1078,6 +1086,30 @@ final class PreprocessStage implements CooperativeStageInterface
             // header gate; clean miss, never a stale serve).
             $config->perDirectoryOverrides,
         ]));
+    }
+
+    /**
+     * roster-S56 (fixes roster-062): bind the operator's max_df knob onto the
+     * token tier's seeding screen at the harvest venue — the one place that
+     * knows the tier's real denominator. The shipped default
+     * (Config::DEFAULT_MAX_DF) is a deliberate sentinel: at it we pass null
+     * and the tier keeps its {@see TextRunHarvester::MAX_DF} posture verbatim,
+     * so DEFAULT-OFF runs stay byte-identical on every surface. Any other
+     * value maps through {@see TextRunHarvester::effectiveDfCap()}:
+     * n_eff = max(2, min(MAX_DF, ceil(ratio × corpusFiles))) — ceil for
+     * AST-tier parity (NgramInvertedIndex::maxDfFor), saturating at the
+     * 64-file ceiling (ratio = 1 is a no-op), floored at 2 (composing with
+     * roster-S48's below-window gate, untouched). corpusFiles is the ADMITTED
+     * text-file count — post the roster-S54 size gate, exactly the roster the
+     * harvest reads.
+     */
+    private static function tokenTierDfCap(\Phpdup\Cli\Config $config, int $corpusFiles): ?int
+    {
+        if ($config->maxDocumentFrequency === \Phpdup\Cli\Config::DEFAULT_MAX_DF) {
+            return null; // unbound: the tier's constant posture (default)
+        }
+
+        return TextRunHarvester::effectiveDfCap($corpusFiles, $config->maxDocumentFrequency);
     }
 
     /**

@@ -40,6 +40,16 @@ final class Config
     public const SCORE_MODE_PER_REPO = 'per-repo';
 
     public const SCORE_MODE_TYPED  = 'typed';
+
+    /**
+     * Shipping default of {@see self::$maxDocumentFrequency} (roster-S56:
+     * the token-tier venue reads this sentinel so a DEFAULT-OFF run keeps
+     * the tier's constant posture byte-exactly; an explicit setting of the
+     * same number is indistinguishable from unset and binds the cap too —
+     * AST-tier semantics, same as the tier that always read the knob).
+     */
+    public const DEFAULT_MAX_DF = 0.01;
+
     /**
      * @param list<string> $paths
      * @param list<string> $exclude
@@ -56,7 +66,7 @@ final class Config
         public readonly float $similarityThreshold = 0.80,
         public readonly float $treeThreshold = 0.85,
         public readonly int $minClusterImpact = 20,
-        public readonly float $maxDocumentFrequency = 0.01,
+        public readonly float $maxDocumentFrequency = self::DEFAULT_MAX_DF,
         public readonly int $ngramSize = 5,
         // Item 1.1 (§5a): identifier-numbering mode for the similarity
         // fingerprints. 'numbered' = legacy behaviour (the aggressive
