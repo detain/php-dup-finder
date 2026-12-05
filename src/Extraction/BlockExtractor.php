@@ -59,7 +59,9 @@ use SplObjectStorage;
  * file, and the apply/extraction machinery cannot relocate them yet.
  *
  * Item 2.1 adds a fourteenth kind, 'fragment': a contiguous run of
- * statements (k = 3..40, the doc's fragment_k and cap) mined from EVERY
+ * statements (k = 3..40, the doc's fragment_k and cap; minting applies
+ * the engine-S30 window-size pre-filter — see
+ * {@see self::FRAGMENT_MAX_MINTED_WINDOW}) mined from EVERY
  * executable statement list of a file — function/method/closure bodies,
  * loop and branch bodies, and the same top-level buckets 'script' folds.
  * Fragments are how class-B findings ("these 9 consecutive statements
@@ -196,6 +198,28 @@ final class BlockExtractor
 
     /** Item 2.1 doc parameter: cap 40 statements per mined run. */
     public const FRAGMENT_MAX_STATEMENTS = 40;
+
+    /**
+     * engine-S30 (engine-032): the mint horizon — largest window SIZE the
+     * miner mints, a constant pre-filter on windows-per-list. The doc's
+     * 3..40 space materialises up to 38 Blocks per list position, each
+     * paying normalize + structural-hash + ngram-fingerprint before
+     * PreprocessStage's §5c suppression drops most of them. Benchmark
+     * truth over the pinned fixture corpora (tests/Fixtures, 2026-12-04,
+     * all-roster extraction + cold Preprocess, survivors by size):
+     * nothing survives suppression above 16 statements (drift corpus
+     * e2e rows; micro-fixture tops out at 9) and every size-16 SUPPORTED
+     * run that suppression rejects dies on a size-17 one-step witness —
+     * so minting 17 keeps each S-max decision at the boundary honest
+     * (the §5c chain argument needs the size+1 tier to exist), and
+     * 18..40 is mint-never-suppressed waste. 16 observed + 1 witness
+     * tier = 17. The ceiling is a constant, deliberately NOT a CLI flag;
+     * it stays inside the doc cap (which remains the shape bound).
+     * Maintenance law: a corpus whose fragments survive at the cap size
+     * itself is evidence to raise it — mint less, suppress the SAME
+     * (PreprocessStageFragmentCorpusTest pins the end-state).
+     */
+    public const FRAGMENT_MAX_MINTED_WINDOW = 17;
 
     /**
      * Item 7.2b: the synthetic kind of an inline-&lt;script&gt; content
@@ -492,9 +516,11 @@ final class BlockExtractor
         // 5c law — and top-level buckets reuse the exact groupTopLevel()
         // map the script kind folds. Every contiguous run of
         // FRAGMENT_MIN..MAX statements becomes a synthetic Stmt\Block
-        // wrapper Block of kind 'fragment', gated by the same minSize/
-        // maxSize floors as the script fold (a run above the cost ceiling
-        // dies; these ARE the cuts — nothing re-windows them). Maximality
+        // wrapper Block of kind 'fragment' (sizes above the engine-S30
+        // mint horizon are never materialised — a constant pre-filter on
+        // windows-per-list), gated by the same minSize/maxSize floors as
+        // the script fold (a run above the cost ceiling dies; these ARE
+        // the cuts — nothing re-windows them). Maximality
         // is a CORPUS fact and is NOT decided here: PreprocessStage's
         // suppression pass drops runs whose equal-or-greater-support
         // witnesses exist, from the list-relative fields the worker
@@ -660,11 +686,16 @@ final class BlockExtractor
 
     /**
      * Every contiguous run of {@see self::FRAGMENT_MIN_STATEMENTS}..
-     * {@see self::FRAGMENT_MAX_STATEMENTS} statements of one list, as a
+     * {@see self::FRAGMENT_MAX_MINTED_WINDOW} statements of one list, as a
      * minted 'fragment' Block (the whole list is NOT exempt: it is minted
      * and flagged when its content already rides a minted block — the
      * caller-side suppression needs the KEY of every run as its
      * maximality witness, and whole flags travel with real Blocks).
+     * Window sizes above the mint horizon are never materialised — the
+     * engine-S30 constant pre-filter above is the WHY; on a 2k-statement
+     * list the mint drops from the doc-space's ~75k windows to ~30k, and
+     * the suppression pass lands on the same survivor set (the witness
+     * tier keeps every kept decision's evidence minted).
      * Node sizes come from the visitor's memoized per-statement counts
      * via prefix sums: window cost = wrapper node (1) + member sum.
      *
@@ -684,7 +715,7 @@ final class BlockExtractor
         BlockVisitor $visitor,
     ): array {
         $count = count($stmts);
-        $maxWindow = min(self::FRAGMENT_MAX_STATEMENTS, $count);
+        $maxWindow = min(self::FRAGMENT_MAX_STATEMENTS, self::FRAGMENT_MAX_MINTED_WINDOW, $count);
         if ($maxWindow < self::FRAGMENT_MIN_STATEMENTS) {
             return [];
         }

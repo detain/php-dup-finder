@@ -123,7 +123,7 @@ final class BlockExtractorFragmentTest extends TestCase
         self::assertFalse($traversablePlus[0]->fragmentWhole, 'script is never implicit — same law');
     }
 
-    public function testRunCapIsDocConstant(): void
+    public function testMintedSizesSpanDocMinToMintHorizon(): void
     {
         $body = '';
         for ($i = 0; $i < 45; $i++) {
@@ -134,7 +134,80 @@ final class BlockExtractorFragmentTest extends TestCase
         self::assertNotSame([], $frags);
         $sizes = array_unique(array_map(static fn (Block $f): int => $f->fragmentSize, $frags));
         sort($sizes);
-        self::assertSame(range(BlockExtractor::FRAGMENT_MIN_STATEMENTS, BlockExtractor::FRAGMENT_MAX_STATEMENTS), $sizes);
+        // engine-S30: the mint horizon (FRAGMENT_MAX_MINTED_WINDOW) is the
+        // operative per-position ceiling; the doc cap (40) stays the shape
+        // bound above it (the min() belt in mintFragmentRuns).
+        self::assertSame(range(BlockExtractor::FRAGMENT_MIN_STATEMENTS, BlockExtractor::FRAGMENT_MAX_MINTED_WINDOW), $sizes);
+        self::assertLessThan(BlockExtractor::FRAGMENT_MAX_STATEMENTS, BlockExtractor::FRAGMENT_MAX_MINTED_WINDOW);
+    }
+
+    public function testMintHorizonIsTheBenchmarkSurvivalConstant(): void
+    {
+        // The constant is end-state-bearing evidence, not tuning slack:
+        // 16 = the largest run size observed to SURVIVE §5c suppression on
+        // the pinned fixture corpora (drift e2e rows), +1 = the one-step
+        // S-max witness tier that keeps the boundary's suppression honest.
+        // PreprocessStageFragmentCorpusTest pins the survivor set this cap
+        // must preserve; a silent retune of this number must therefore
+        // move that pin too, deliberately.
+        self::assertSame(17, BlockExtractor::FRAGMENT_MAX_MINTED_WINDOW);
+        self::assertGreaterThanOrEqual(16, BlockExtractor::FRAGMENT_MAX_MINTED_WINDOW, 'mint horizon must stay at or above the observed survival ceiling');
+    }
+
+    public function testTwoThousandStatementListMintsStrictlyBelowTheDocWindowProduct(): void
+    {
+        // engine-S30 acceptance: the pre-filter must bite on the finding's
+        // scenario (a 2k-statement list). Full doc-space mints every size
+        // 3..40 at every position: sum(2001 - s, s=3..40) = 75,221. With
+        // the horizon, sizes 3..17: sum(2001 - s, s=3..17) = 29,865.
+        $count = 2000;
+        $body = '';
+        for ($i = 0; $i < $count; $i++) {
+            $body .= "  \$s$i = step$i();\n";
+        }
+        $code = "<?php\nfunction big(\$id) {\n{$body}}\n";
+        $frags = self::fragments($this->extract($code, [...self::TRAVERSABLE, BlockExtractor::FRAGMENT_KIND]));
+
+        $full = 0;
+        for ($size = BlockExtractor::FRAGMENT_MIN_STATEMENTS; $size <= BlockExtractor::FRAGMENT_MAX_STATEMENTS; $size++) {
+            $full += $count - $size + 1;
+        }
+        $capped = 0;
+        for ($size = BlockExtractor::FRAGMENT_MIN_STATEMENTS; $size <= BlockExtractor::FRAGMENT_MAX_MINTED_WINDOW; $size++) {
+            $capped += $count - $size + 1;
+        }
+        self::assertSame(75221, $full, 'the doc-space window product of a 2k list (engine-032 evidence)');
+        self::assertSame(29865, $capped, 'the capped mint product');
+        self::assertCount($capped, $frags, 'the miner mints exactly the capped product');
+        self::assertLessThan($full, count($frags), 'minted-before-suppression count is strictly lower than the doc-space product');
+    }
+
+    public function testListsLongerThanTheHorizonStillMintNoWholeAboveIt(): void
+    {
+        // The whole-run flag law survives the cap unchanged for every
+        // list it can still reach: a 20-statement body has no minted
+        // 20-window (horizon 17), so no whole flag exists at size 20 —
+        // while a 12-statement body still mints its whole run at size 12.
+        $long = '';
+        $short = '';
+        for ($i = 0; $i < 20; $i++) {
+            $long .= "  \$l$i = lstep$i();\n";
+        }
+        for ($i = 0; $i < 12; $i++) {
+            $short .= "  \$s$i = sstep$i();\n";
+        }
+        $frags = self::fragments($this->extract(
+            "<?php\nfunction lgg(\$id) {\n{$long}}\nfunction sht(\$id) {\n{$short}}\n",
+            [...self::TRAVERSABLE, BlockExtractor::FRAGMENT_KIND],
+        ));
+        self::assertSame([], array_filter($frags, static fn (Block $f): bool => $f->fragmentSize > BlockExtractor::FRAGMENT_MAX_MINTED_WINDOW));
+        $wholeShort = array_values(array_filter(
+            $frags,
+            static fn (Block $f): bool => $f->fragmentWhole && $f->fragmentSize === 12,
+        ));
+        self::assertCount(1, $wholeShort, 'a body at or below the horizon keeps its whole-run witness');
+        $wholeLong = array_values(array_filter($frags, static fn (Block $f): bool => $f->fragmentWhole && $f->fragmentSize >= 18));
+        self::assertCount(0, $wholeLong, 'a body above the horizon never minted whole — the whole flag cannot exist at an unminted size');
     }
 
     public function testSizeFloorsAndCeilingsGateRuns(): void
