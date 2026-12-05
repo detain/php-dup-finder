@@ -230,6 +230,24 @@ final class ClusterStage implements CooperativeStageInterface
             $cached = $clusterCache->load($state->blocks);
             if ($cached !== null) {
                 $state->clusters = $cached;
+                // once-S06 (php-dup-finder-once-022): the block index is
+                // REPORT-TIME evidence, not clustering work — the replay
+                // skips the CLUSTERING, it must never skip the index. The
+                // two consumers that read $state->index (ReportStage's
+                // DeclaredTwinAnalyzer, and the --symbols mount of
+                // SymbolDuplicationAnalyzer) are both guarded on
+                // `$state->index !== null`, so returning before buildIndex()
+                // made a warm replay silently emit an empty declared_twins
+                // table and zero symbol findings where a cold run of the
+                // SAME bytes emitted both — the 237-file empirical pair
+                // pinned in WarmReplayReportParityTest. The index is built
+                // over this run's freshly scanned blocks (the same set
+                // whose file|structuralHash tokens just produced the corpus
+                // hash the snapshot was served on), so every content-derived
+                // id and retained bag it carries is identical to the cold
+                // one BY CONSTRUCTION — the parity below is a law, not a
+                // coincidence of unchanged bytes.
+                $this->buildIndex($state, $output);
                 // Positions in the replayed objects are only as fresh as the
                 // run that cached them: announce the replay so downstream
                 // lazy AST anchoring knows the bytes moved on disk since.
