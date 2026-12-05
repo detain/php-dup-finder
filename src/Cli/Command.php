@@ -2036,6 +2036,7 @@ HELP;
                         refactorTestsDir: $opts['reportArgs']['refactorTestsDir'],
                         evidencePacksDir: $opts['reportArgs']['evidencePacksDir'],
                         auditMdFile:      $opts['reportArgs']['auditMdFile'],
+                        listener:         $listener,
                     ),
                 ],
                 stopAfter: $opts['stopAfter'],

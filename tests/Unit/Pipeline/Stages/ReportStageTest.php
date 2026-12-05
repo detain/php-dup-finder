@@ -5,7 +5,9 @@ namespace Phpdup\Tests\Unit\Pipeline\Stages;
 
 use PHPUnit\Framework\TestCase;
 use Phpdup\Cli\Config;
+use Phpdup\Pipeline\NullProgressListener;
 use Phpdup\Pipeline\PipelineState;
+use Phpdup\Pipeline\ProgressListener;
 use Phpdup\Pipeline\Stage;
 use Phpdup\Pipeline\Stages\ClusterStage;
 use Phpdup\Pipeline\Stages\PreprocessStage;
@@ -447,6 +449,70 @@ final class ReportStageTest extends TestCase
             @unlink($tmpDir . '/x.php');
             @unlink($tmpDir . '/y.php');
             @rmdir($tmpDir);
+        }
+    }
+
+    /**
+     * shell-S18 (php-dup-finder-shell-019): the `?ProgressListener` seam is
+     * the five-stage convention (.claude/rules/pipeline-stages.md:12) —
+     * every stage accepts a nullable `listener` constructor parameter that
+     * defaults to null and settles into a NullProgressListener. ReportStage
+     * was the lone deviation; this pin holds the shape for ALL five stages
+     * — signature, both fallback postures, and verbatim retention of a
+     * passed listener — so any stage that drops or mis-types the seam fails
+     * loudly here instead of drifting silently again.
+     */
+    public function testProgressListenerSeamIsUniformAcrossAllFiveStages(): void
+    {
+        // Construction-only recipes (nothing runs a pipeline); $extra rides
+        // named args, string keys resolving to parameter names on PHP 8.1.
+        $construct = [
+            ScanningStage::class   => static fn (array $extra) => new ScanningStage(...$extra),
+            PreprocessStage::class => static fn (array $extra) => new PreprocessStage(...($extra + ['useCache' => false])),
+            ClusterStage::class    => static fn (array $extra) => new ClusterStage(...($extra + ['exactOnly' => false])),
+            RefactorStage::class   => static fn (array $extra) => new RefactorStage(...($extra + ['useCache' => false])),
+            ReportStage::class     => static fn (array $extra) => new ReportStage(...($extra + ['limit' => 50, 'showStats' => false])),
+        ];
+
+        foreach ($construct as $class => $make) {
+            $listenerParam = null;
+            foreach ((new \ReflectionMethod($class, '__construct'))->getParameters() as $param) {
+                if ($param->getName() === 'listener') {
+                    $listenerParam = $param;
+                }
+            }
+
+            $this->assertNotNull(
+                $listenerParam,
+                $class . ' must accept a ?ProgressListener $listener constructor seam (pipeline-stages rule:12)',
+            );
+            $type = $listenerParam->getType();
+            $this->assertInstanceOf(\ReflectionNamedType::class, $type, $class . ': listener seam must be a named type');
+            $this->assertTrue($type->allowsNull(), $class . ': the listener seam must be nullable');
+            $this->assertSame(ProgressListener::class, $type->getName(), $class . ': the listener seam must be typed ProgressListener');
+            $this->assertTrue(
+                $listenerParam->isDefaultValueAvailable() && $listenerParam->getDefaultValue() === null,
+                $class . ': listener must default to null',
+            );
+
+            // Fallback posture: implicit omission AND an explicit null must
+            // both settle to NullProgressListener inside the instance.
+            $property = new \ReflectionProperty($class, 'listener');
+            foreach (['omitted' => $make([]), 'explicit null' => $make(['listener' => null])] as $label => $stage) {
+                $this->assertInstanceOf(
+                    NullProgressListener::class,
+                    $property->getValue($stage),
+                    $class . ": a {$label} listener must fall back to NullProgressListener",
+                );
+            }
+
+            // A passed listener rides the seam verbatim — stored, not dropped.
+            $spy = $this->createMock(ProgressListener::class);
+            $this->assertSame(
+                $spy,
+                $property->getValue($make(['listener' => $spy])),
+                $class . ': a passed listener must be retained on the instance',
+            );
         }
     }
 }

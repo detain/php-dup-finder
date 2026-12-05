@@ -10,7 +10,9 @@ use Phpdup\Architecture\Analyzers\SolidAnalyzer;
 use Phpdup\Cli\Pager;
 use Phpdup\Parallel\WorkerPool;
 use Phpdup\Pipeline\CooperativeStageInterface;
+use Phpdup\Pipeline\NullProgressListener;
 use Phpdup\Pipeline\PipelineState;
+use Phpdup\Pipeline\ProgressListener;
 use Phpdup\Pipeline\Stage;
 use Phpdup\Refactor\FunctionNameRegistry;
 use Phpdup\Reporting\AuditMdReporter;
@@ -115,6 +117,21 @@ final class ReportStage implements CooperativeStageInterface
      */
     private readonly \Closure $pumpClock;
 
+    /**
+     * shell-S18 (php-dup-finder-shell-019): the same listener seam every
+     * stage accepts per .claude/rules/pipeline-stages.md:12. The reporting
+     * phase mints no record ticks of its own — its progress rides the
+     * cooperative pumps (once-S72) and its stage boundaries are announced
+     * by the Pipeline driver, which fires onStageStart/onStageEnd for this
+     * stage like for any other. The seam stands so a future report-phase
+     * tick threads through the same venue, and so the stage honours the
+     * NullProgressListener posture: it never branches on whether anyone
+     * is listening.
+     *
+     * @phpstan-ignore property.onlyWritten (rule-mandated seam; the reporting phase mints no record ticks of its own — its sole reader today is the five-stage reflection pin in ReportStageTest, the MlClient::parseStatusCode precedent)
+     */
+    private readonly ProgressListener $listener;
+
     public function __construct(
         private readonly int $limit,
         private readonly bool $showStats,
@@ -138,8 +155,10 @@ final class ReportStage implements CooperativeStageInterface
         private readonly ?string $evidencePacksDir = null,
         private readonly ?string $auditMdFile = null,
         ?\Closure $pumpClock = null,
+        ?ProgressListener $listener = null,
     ) {
         $this->pumpClock = $pumpClock ?? static fn(): float => microtime(true);
+        $this->listener  = $listener ?? new NullProgressListener();
     }
 
     #[\Override]
