@@ -6,6 +6,7 @@ namespace Phpdup\Ml;
 use JsonException;
 use Phpdup\Extraction\Block;
 use Phpdup\Util\Http;
+use Phpdup\Util\Json;
 use Phpdup\Util\Version;
 
 /**
@@ -686,7 +687,8 @@ final class MlPairClient implements BatchPairScorer
         }
 
         try {
-            $body = json_encode($this->features->extract($a, $b), JSON_THROW_ON_ERROR);
+            // shell-S50: shared venue, outbound posture (see LlmClient::postJson).
+            $body = Json::encode($this->features->extract($a, $b));
         } catch (JsonException) {
             return null;
         }
@@ -905,7 +907,8 @@ final class MlPairClient implements BatchPairScorer
         }
 
         try {
-            return json_encode(['pairs' => $payload], JSON_THROW_ON_ERROR);
+            // shell-S50: shared venue, outbound posture (see LlmClient::postJson).
+            return Json::encode(['pairs' => $payload]);
         } catch (JsonException) {
             return null;
         }

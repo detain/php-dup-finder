@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Phpdup\Server;
 
+use Phpdup\Util\Json;
+
 /**
  * In-memory job queue for the phpdup REST API.
  *
@@ -175,20 +177,23 @@ final class JobQueue
      */
     private static function wireFrameJson(array $payload): string
     {
-        try {
-            return (string) json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-        } catch (\JsonException) {
-            // Non-encodable payloads ARE reachable through `phpdup serve`:
-            // `json_decode('{"limit":1e400}')` yields `float(INF)`, which
-            // JSON_THROW_ON_ERROR rejects. Request-level handling of such
-            // bodies (the throw-after-mint crash leg) is owned by shell-S01
-            // as crash-proof request handling — pre-existing at this commit,
-            // neither introduced nor regressed here. The partial-encode
-            // fallback keeps enqueue() itself bounded and total: a caller
-            // passing INF/NAN/cycles settles on a stable lossy descriptor
-            // instead of an exception.
-            return (string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR);
-        }
+        // shell-S50 (json-venue consolidation, acceptance-2): the frame bytes
+        // ARE the descriptor's identity — this digest fingerprints the exact
+        // encoding the async leg would write to the worker socket. The old
+        // tail arm re-encoded the strict encode's refusals with
+        // JSON_PARTIAL_OUTPUT_ON_ERROR: an INF/NAN from a `1e400` request
+        // literal, a by-ref cycle, or a malformed UTF-8 byte settled on a
+        // silently lossy frame, so the queue retained a descriptor of bytes
+        // that never existed on any wire. The silent mangler is GONE: such a
+        // payload now raises the venue's typed JsonException out of
+        // enqueue() before any row exists. On the serve surface the shared
+        // wire gate in Application::enqueueJob() refuses the identical
+        // payload — same flags, same Json::encodeWire() call — with the
+        // 400 'job payload is not wire-encodable' BEFORE minting, on both
+        // the async and the sync leg, so the throw here is the public-API
+        // belt: enqueue() stays total over exactly the payloads its dispatch
+        // lane can carry, and never answers with a partial body.
+        return Json::encodeWire($payload, JSON_UNESCAPED_SLASHES);
     }
 
     /**

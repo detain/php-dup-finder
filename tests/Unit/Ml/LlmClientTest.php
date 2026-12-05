@@ -406,4 +406,68 @@ final class LlmClientTest extends TestCase
         pcntl_waitpid($pid, $status);
         self::fail("forked HTTP server $pid never finished — client stalled or never connected");
     }
+
+    // ------------------------------------------------------------------
+    // shell-S50: the OUTBOUND body rides the shared venue's record voice
+    // (encode before any dial; invalid UTF-8 crosses substituted), and the
+    // class substitution cannot save (INF-class) is refused BY NAME on the
+    // operator channel with the transport never opened — a named refusal,
+    // never a half-open request, never a silent null.
+    // ------------------------------------------------------------------
+
+    public function testOutboundRequestBodySubstitutesInvalidUtf8BeforeSend(): void
+    {
+        $captured = null;
+        $called   = 0;
+        $client   = $this->client(static function (string $url, string $body, array $headers) use (&$captured, &$called): ?string {
+            $called++;
+            $captured = $body;
+
+            return null; // answer like an unreachable endpoint: null decodes to the degrade path
+        });
+
+        $this->assertNull($client->annotateBatch([['finding_id' => 'F1', 'excerpt' => "x\xB1\x31y"]]));
+        $this->assertSame(1, $called, 'a substitutable body still dials — refusal is for the unsavable class only');
+
+        // The raw hostile byte never crosses the wire: UNESCAPED_UNICODE
+        // means the replacement lands as literal U+FFFD bytes, and the
+        // transport payload is valid UTF-8 end to end (a strict decode
+        // proves it — the endpoint is not asked to accept garbage).
+        $this->assertIsString($captured);
+        $this->assertStringContainsString('x' . "\xEF\xBF\xBD" . '1y', $captured);
+        $this->assertStringNotContainsString("\xB1", $captured);
+        $this->assertNotNull(json_decode($captured, true, 512, JSON_THROW_ON_ERROR));
+    }
+
+    public function testUnencodableRequestBodyRefusesByNameBeforeAnyTransportDial(): void
+    {
+        // json_decode('1e999') reaches persisted payloads as float(INF);
+        // substitution cannot save it. The leg keeps its never-fatal audit
+        // contract (null → the command's degrade note) but the REASON now
+        // rides the operator channel — the old silent `=== false → null`
+        // laundered it. Encode happens before the transport: half-open is
+        // structurally impossible.
+        $logFile = sys_get_temp_dir() . '/phpdup_s50_llmlog_' . uniqid('t', true) . '.log';
+        $dialled = false;
+        $client  = $this->client(static function (string $url, string $body, array $headers) use (&$dialled): ?string {
+            $dialled = true;
+
+            return null;
+        });
+
+        $previous = ini_get('error_log');
+        ini_set('error_log', $logFile);
+        try {
+            $this->assertNull($client->annotateBatch([['finding_id' => 'F1', 'rank' => INF]]));
+            $this->assertFalse($dialled, 'no request may open for an unencodable body');
+
+            $this->assertFileExists($logFile);
+            $logged = (string) file_get_contents($logFile);
+            $this->assertStringContainsString('phpdup audit: LLM request body for /annotate is not wire-encodable', $logged);
+            $this->assertStringContainsString('Inf and NaN cannot be JSON encoded', $logged);
+        } finally {
+            ini_set('error_log', (string) $previous);
+            @unlink($logFile);
+        }
+    }
 }

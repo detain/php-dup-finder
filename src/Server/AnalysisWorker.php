@@ -9,6 +9,7 @@ use Phpdup\Pipeline\PipelineFactory;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Reporting\JsonReporter;
 use Phpdup\Util\Framing;
+use Phpdup\Util\Json;
 use Symfony\Component\Console\Output\NullOutput;
 
 /**
@@ -868,7 +869,18 @@ final class AnalysisWorker
                 return false;
             }
             try {
-                $encoded = json_encode($result['body'], JSON_THROW_ON_ERROR);
+                // shell-S50 (json-venue consolidation): the record voice. The
+                // result body IS the JsonReporter payload the sync serve lane
+                // answers through Application::json() — and that lane has
+                // substituted invalid UTF-8 path bytes since output-S19. A
+                // raw-byte path in a report therefore used to fail the WHOLE
+                // async job here ('failed to encode result') while the
+                // identical sync request served fine: executeJob's own
+                // contract promises "the same full-report bytes the HTTP
+                // transport would have produced". Both transports now emit
+                // one substituted, still-valid result. The ERR frame below
+                // keeps naming the class substitution cannot save.
+                $encoded = Json::encode($result['body']);
             } catch (JsonException $e) {
                 $this->writeErr($client, $jobId, 'failed to encode result: ' . $e->getMessage());
                 return false;

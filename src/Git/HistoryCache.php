@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Git;
 
 use Phpdup\Parsing\CacheBlob;
+use Phpdup\Util\Json;
 
 /**
  * Item 4.2 — on-disk sidecar cache for blame/log answers.
@@ -217,7 +218,15 @@ final class HistoryCache
         if (!is_dir($dir) && !@mkdir($dir, 0o700, true) && !is_dir($dir)) {
             return;
         }
-        $json = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        // shell-S50 (json-venue consolidation): cache records ride the
+        // venue's record voice. Git subjects and file names are raw repo
+        // bytes (core.quotePath=false keeps them literal), and a latin-1
+        // byte in one commit subject used to throw out of the encode and
+        // lose the whole cache entry mid-analysis. Through the venue the
+        // hostile byte lands as a substituted U+FFFD in its subject line
+        // and the record survives — the BaselineStore posture (output-S19),
+        // with the cache's clean payloads byte-identical to the old write.
+        $json = Json::encode($payload, JSON_UNESCAPED_SLASHES);
         $tmp  = $path . '.' . getmypid() . '.tmp';
         $this->clearTempLitter($path);
         try {

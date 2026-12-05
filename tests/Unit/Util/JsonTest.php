@@ -138,4 +138,68 @@ final class JsonTest extends TestCase
             fclose($handle);
         }
     }
+
+    // ------------------------------------------------------------------
+    // shell-S50: the WIRE voice — encodeWire() for identity lanes. Same
+    // throwing posture as encode(), deliberately WITHOUT the substitution
+    // (a U+FFFD on a digest/cache-key/dispatch-frame lane would fold
+    // distinct payloads onto one fingerprint), and the native reason
+    // passes through UNWRAPPED so wire callers keep their documented 400 /
+    // ERR / belt grammars byte-identical.
+    // ------------------------------------------------------------------
+
+    public function testEncodeWireCleanPayloadIsByteIdenticalToNativeStrictEncode(): void
+    {
+        // Acceptance-3 (identity direction): routing a wire frame through
+        // the venue must not move a single byte — the digest a queue
+        // descriptor keeps equals the native strict frame.
+        $payload = ['paths' => ['src/A.php'], 'note' => 'a/b', 'limit' => 1, 'rank' => 0.5];
+
+        $this->assertSame(
+            json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            Json::encodeWire($payload, JSON_UNESCAPED_SLASHES)
+        );
+        $this->assertSame(
+            json_encode($payload, JSON_THROW_ON_ERROR),
+            Json::encodeWire($payload)
+        );
+    }
+
+    public function testEncodeWireRefusesInvalidUtf8WithoutSubstituting(): void
+    {
+        // The identity-lane refusal: malformed UTF-8 is corruption to
+        // REFUSE, not a record to degrade — where encode() would emit
+        // U+FFFD, encodeWire() must throw with the native reason unwrapped
+        // (the byte-identity direction the JobQueue/pack-key belts pin).
+        $this->assertSame(
+            '{"f":"src\/\ufffd1.php"}',
+            Json::encode(['f' => "src/\xB1\x31.php"])
+        ); // record voice substitutes (control)
+
+        try {
+            Json::encodeWire(['f' => "src/\xB1\x31.php"]);
+            $this->fail('wire voice must refuse, not substitute, malformed UTF-8');
+        } catch (\JsonException $e) {
+            $this->assertSame('Malformed UTF-8 characters, possibly incorrectly encoded', $e->getMessage());
+        }
+    }
+
+    public function testEncodeWireRefusesInfAndCyclesWithNativeUnwrappedReasons(): void
+    {
+        try {
+            Json::encodeWire(['limit' => INF]);
+            $this->fail('INF must throw through the wire voice');
+        } catch (\JsonException $e) {
+            $this->assertSame('Inf and NaN cannot be JSON encoded', $e->getMessage());
+        }
+
+        $cyclic = ['paths' => ['src']];
+        $cyclic['mirror'] = &$cyclic;
+        try {
+            Json::encodeWire($cyclic);
+            $this->fail('a by-ref cycle must throw through the wire voice, not partial-encode');
+        } catch (\JsonException $e) {
+            $this->assertSame('Recursion detected', $e->getMessage());
+        }
+    }
 }

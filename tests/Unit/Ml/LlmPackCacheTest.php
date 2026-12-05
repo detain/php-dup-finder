@@ -376,4 +376,35 @@ final class LlmPackCacheTest extends TestCase
         $this->assertStringContainsString('catch (\JsonException)', $src,
             'the fence is only a miss if the thrown exception is caught — depth overflow must not escape get()');
     }
+
+    // ------------------------------------------------------------------
+    // shell-S50: put() is the RECORD lane of the venue split — a stored
+    // verdict substitutes hostile bytes into a still-valid blob (the old
+    // strict encode voided the write), while the method's total bool
+    // contract is unmoved: the unsavable INF class still answers false.
+    // ------------------------------------------------------------------
+
+    public function testPutSubstitutesInvalidUtf8InsideVerdictStringsAndWritesTheBlob(): void
+    {
+        $cache = new LlmPackCache($this->dir, 'llm.example', 'm1');
+        $row   = ['finding_id' => 'Fabc', 'title' => "caf\xE9 \xB1\x31 drift", 'proposal' => 'extract', 'risk' => 'low', 'effort' => 'S', 'intentional' => false];
+
+        $this->assertTrue($cache->put($k = $cache->packKey(['x' => 1]), $row), 'one hostile string may not void the write');
+
+        $hit = $cache->get($k);
+        $this->assertNotNull($hit);
+        $this->assertStringContainsString("\u{FFFD}", (string) $hit['title']);
+        $this->assertSame('extract', $hit['proposal'], 'clean fields ride byte-identical');
+    }
+
+    public function testPutKeepsItsBoolTotalityForValuesSubstitutionCannotSave(): void
+    {
+        $cache = new LlmPackCache($this->dir, 'llm.example', 'm1');
+
+        // INF-class: the venue throws, the catch converts back to the
+        // documented false — a graceful miss, never an exception escaping
+        // into the audit loop.
+        $this->assertFalse($cache->put($k = $cache->packKey(['x' => 2]), ['finding_id' => 'Fabc', 'rank' => INF]));
+        $this->assertNull($cache->get($k), 'the refused write left nothing behind');
+    }
 }

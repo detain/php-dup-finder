@@ -459,33 +459,71 @@ final class JobQueueTest extends TestCase
         $this->assertSame(['status', 'created_at', 'completed_at'], array_keys($entry));
     }
 
-    public function testUnencodablePayloadFallsBackToBoundedDescriptorWithoutThrowing(): void
+    public function testUnencodablePayloadFailsLoudlyWithATypedRefusalAndMintsNoRow(): void
     {
+        // shell-S50 (acceptance-2) — PLAN-MANDATED REVERSAL of the old
+        // testUnencodablePayloadFallsBackToBoundedDescriptorWithoutThrowing:
+        // the JSON_PARTIAL_OUTPUT_ON_ERROR tail that let INF/NAN, a cycle,
+        // or malformed UTF-8 settle on a silent lossy descriptor is GONE.
+        // enqueue() now raises the venue's typed JsonException — a
+        // structured refusal, never a partial body — and no row exists
+        // behind it. Loudness IS the contract now: a descriptor must never
+        // fingerprint bytes no wire could carry.
         $queue = new JobQueue();
-        $id = $queue->enqueue(['paths' => ['src'], 'limit' => INF]);
+
+        try {
+            $queue->enqueue(['paths' => ['src'], 'limit' => INF]);
+            $this->fail('INF payload must raise the venue JsonException, not mint a row');
+        } catch (\JsonException $e) {
+            $this->assertSame('Inf and NaN cannot be JSON encoded', $e->getMessage());
+        }
+        $this->assertSame([], $queue->list(), 'the refused enqueue minted no row');
+
+        // Malformed UTF-8 (a raw byte arriving from a client request):
+        // refused outright — the structured error IS the answer, never a
+        // U+FFFD-substituted or truncated descriptor.
+        try {
+            $queue->enqueue(['paths' => ['src'], 'note' => "caf\xE9 \xB1\x31"]);
+            $this->fail('invalid-UTF-8 payload must raise, not substitute on the wire lane');
+        } catch (\JsonException $e) {
+            $this->assertSame('Malformed UTF-8 characters, possibly incorrectly encoded', $e->getMessage());
+        }
+        $this->assertSame([], $queue->list());
+
+        // Cycle arm: a by-ref self-cycle is refused too — the partial
+        // encoder used to launder it into `{"paths":["src"],"mirror":null}`
+        // (31 pinned bytes of silently-rewritten identity). No silent
+        // null-ing of structure is possible any more.
+        $cyclic = ['paths' => ['src']];
+        $cyclic['mirror'] = &$cyclic;
+        try {
+            $queue->enqueue($cyclic);
+            $this->fail('a by-ref cycle must raise, not partial-encode to null');
+        } catch (\JsonException $e) {
+            $this->assertSame('Recursion detected', $e->getMessage());
+        }
+        $this->assertSame([], $queue->list());
+
+        // The static digest helper keeps the identical typed voice (it
+        // shares wireFrameJson): structured throw, no partial fingerprint.
+        try {
+            JobQueue::payloadDigest(['limit' => INF]);
+            $this->fail('payloadDigest must refuse like enqueue does');
+        } catch (\JsonException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // Both directions (acceptance-2, valid side): a clean payload is
+        // totally unaffected — the descriptor still digests the EXACT wire
+        // frame byte-identity, matching the native strict encode.
+        $valid = ['paths' => ['src'], 'note' => 'clean'];
+        $frame = json_encode($valid, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        $id    = $queue->enqueue($valid);
 
         $descriptor = $queue->get($id)['payload'];
         $this->assertSame(['digest', 'bytes'], array_keys($descriptor));
-        $this->assertSame(64, strlen($descriptor['digest']));
-
-        // The digest stays a stable identity of the lossy wire form.
-        $this->assertSame(JobQueue::payloadDigest(['paths' => ['src'], 'limit' => INF]), $descriptor['digest']);
-
-        // Cycle arm: a by-ref self-cycle never arrives through HTTP, but
-        // enqueue() is public API and the fallback claims cycles too — so
-        // a self-referencing payload must settle on a stable, BOUNDED
-        // descriptor (partial-encode substitutes null), never throw or
-        // chase the recursion.
-        $cyclic = ['paths' => ['src']];
-        $cyclic['mirror'] = &$cyclic;
-        $cycleId = $queue->enqueue($cyclic);
-
-        $cycleDescriptor = $queue->get($cycleId)['payload'];
-        $this->assertSame(['digest', 'bytes'], array_keys($cycleDescriptor));
-        $this->assertSame(64, strlen($cycleDescriptor['digest']));
-        $this->assertSame(JobQueue::payloadDigest($cyclic), $cycleDescriptor['digest']);
-        // `{"paths":["src"],"mirror":null}` — 31 bytes, bounded and
-        // independent of the (infinite) logical depth of the structure.
-        $this->assertSame(31, $cycleDescriptor['bytes']);
+        $this->assertSame(hash('sha256', $frame), $descriptor['digest']);
+        $this->assertSame(strlen($frame), $descriptor['bytes']);
+        $this->assertSame(JobQueue::payloadDigest($valid), $descriptor['digest']);
     }
 }

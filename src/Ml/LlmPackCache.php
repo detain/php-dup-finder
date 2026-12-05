@@ -6,6 +6,7 @@ namespace Phpdup\Ml;
 
 use Phpdup\Parsing\AstCache;
 use Phpdup\Parsing\CacheBlob;
+use Phpdup\Util\Json;
 
 /**
  * Item 8.2 — content-addressed cache for LLM verdicts, per the §8.2
@@ -105,18 +106,24 @@ final class LlmPackCache
      */
     public function packKey(array $pack): string
     {
-        $canonical = json_encode(
-            $pack,
-            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION
-        );
-        if ($canonical === false) {
-            // Belt: pack docs are built from plain scalars; an encode
-            // failure is a programming error, not operator input — it is
-            // caught at AuditCommand's per-pack degrade arm (the loop arm
-            // that derives the key), where the finding is disclosed with a
-            // loud note and served un-cached. The throw stays typed: no
-            // caller may launder it into a silent miss.
-            throw new \RuntimeException('evidence pack is not JSON-encodable: ' . json_last_error_msg());
+        try {
+            // shell-S50 (json-venue consolidation): packKey is an IDENTITY
+            // lane — the canonical bytes ARE the content hash, so it rides
+            // the venue's wire voice (Json::encodeWire): no U+FFFD
+            // substitution may fold two distinct packs onto one cache key
+            // (a shared verdict for different evidence is the corruption
+            // the strict encode exists to refuse). The belt itself keeps
+            // its exact typed voice: the venue passes the native reason
+            // through unwrapped, so the message reads byte-identically to
+            // the retired json_last_error_msg() arm — loud, typed, and
+            // catchable by AuditCommand's per-pack degrade arm (pinned
+            // there by the source belt).
+            $canonical = Json::encodeWire(
+                $pack,
+                JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION
+            );
+        } catch (\JsonException $e) {
+            throw new \RuntimeException('evidence pack is not JSON-encodable: ' . $e->getMessage());
         }
 
         return 'F-' . hash('sha256', self::PREFIX . '|' . LlmPrompts::PROMPT_VERSION . '|' . $this->host . '|' . $this->model . '|' . $canonical);
@@ -193,11 +200,18 @@ final class LlmPackCache
         if (!is_dir($this->dir) && !@mkdir($this->dir, 0700, true) && !is_dir($this->dir)) {
             return false;
         }
-        $encoded = json_encode(
-            $value,
-            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION
-        );
-        if ($encoded === false) {
+        try {
+            // shell-S50: the stored verdict is a RECORD lane (the venue's
+            // default voice): a hostile byte inside a verdict string lands
+            // substituted in a still-valid blob instead of voiding the
+            // write. The method's total bool contract is unmoved — what
+            // substitution cannot save still answers `false`, the graceful
+            // miss the callers already handle, never a throw.
+            $encoded = Json::encode(
+                $value,
+                JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION
+            );
+        } catch (\JsonException) {
             return false;
         }
         $path = $this->dir . '/' . $key . '.json';

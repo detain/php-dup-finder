@@ -21,6 +21,13 @@ namespace Phpdup\Util;
  * substituted, still-valid record instead of killing the whole report). Callers
  * pass their own formatting flags; the safety flags are always added on top, so
  * a clean payload serializes byte-for-byte as before.
+ *
+ * The class carries exactly two voices, in one file (shell-S50): the record
+ * voice of {@see Json::encode()} — degrade-to-keep — for payloads whose bytes
+ * are READ, and the wire voice of {@see Json::encodeWire()} — refuse-to-keep —
+ * for payloads whose exact bytes ARE their identity (digests, cache keys,
+ * dispatch frames). Choosing a voice is the call site's only decision; the
+ * flags behind each voice live here and nowhere else.
  */
 final class Json
 {
@@ -29,6 +36,17 @@ final class Json
      * with these and never override or clear them.
      */
     public const SAFETY_FLAGS = JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE;
+
+    /**
+     * Flags forced into every {@see encodeWire()} call. Deliberately WITHOUT
+     * `JSON_INVALID_UTF8_SUBSTITUTE`: on an identity lane a substitution would
+     * silently rewrite the bytes that ARE the identity — two payloads
+     * differing only in their invalid bytes would collapse onto one digest,
+     * and a retained descriptor would fingerprint bytes no wire ever carried.
+     * Malformed UTF-8 is therefore corruption to REFUSE on these lanes, not a
+     * record to degrade; `JSON_THROW_ON_ERROR` alone makes the refusal total.
+     */
+    public const WIRE_FLAGS = JSON_THROW_ON_ERROR;
 
     /**
      * Serialize `$value` to a JSON string, guaranteeing a real string or a
@@ -64,6 +82,46 @@ final class Json
                 'phpdup: report payload could not be encoded to JSON (unknown error).',
                 JSON_ERROR_NONE,
             );
+        }
+
+        return $json;
+    }
+
+    /**
+     * Serialize a WIRE FRAME — bytes whose exactness is their identity.
+     *
+     * This is the encode voice for digests, cache keys and dispatch frames
+     * (shell-S50, the json-venue consolidation). Two differences from
+     * {@see encode()} are deliberate and total:
+     *
+     * - invalid UTF-8 is NOT substituted — see {@see WIRE_FLAGS}: on these
+     *   lanes a U+FFFD would fold distinct payloads onto one fingerprint, so
+     *   a malformed byte raises the same {@see \JsonException} the strict
+     *   native encode raises, before any row, blob or socket exists;
+     * - the native exception passes through UNWRAPPED. Wire callers name the
+     *   refusal in their own grammar at the call site (the serve 400
+     *   "job payload is not wire-encodable: …", the worker ERR frame, the
+     *   pack-key belt), and those surfaces keep their documented reason text
+     *   byte-identical — the venue must not re-voice a refusal that another
+     *   venue leg has already pinned.
+     *
+     * @param int $flags caller's formatting flags; {@see WIRE_FLAGS} are
+     *                   added automatically.
+     * @throws \JsonException on any value json cannot represent strictly —
+     *                        invalid UTF-8, INF/NAN, a reference cycle, a
+     *                        resource, or a depth overrun.
+     */
+    public static function encodeWire(mixed $value, int $flags = 0): string
+    {
+        $json = json_encode($value, $flags | self::WIRE_FLAGS);
+
+        // Defensive: JSON_THROW_ON_ERROR makes this unreachable, but the
+        // declared return type is string|false, so fail closed — mirroring
+        // encode()'s posture without re-voicing (native messages flow
+        // through unwrapped by contract above; this arm carries no native
+        // reason to pass on).
+        if ($json === false) {
+            throw new \JsonException('wire payload could not be encoded to JSON (unknown error)');
         }
 
         return $json;

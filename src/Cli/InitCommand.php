@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Phpdup\Cli;
 
+use Phpdup\Util\Json;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
@@ -151,8 +152,19 @@ HELP
             $out['min_cluster_impact'] = $minClusterImpact;
         }
 
-        $json = json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-        if ($json === false) {
+        // shell-S50 (json-venue consolidation): the config document rides the
+        // shared venue — the record voice, the same posture output-S19 gave
+        // the baseline writer: invalid UTF-8 in a custom profile pack's
+        // string lands substituted in a still-valid config instead of
+        // failing the encode, and a clean document's pretty-print +
+        // unescaped-slash bytes are unchanged. The command keeps its
+        // graceful bool contract: what substitution cannot save (a
+        // hand-edited `1e999` profile literal, INF-class) still answers the
+        // old error line instead of crashing the command — the reason the
+        // retired `=== false` arm guarded, byte-identical wording.
+        try {
+            $json = Json::encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        } catch (\JsonException) {
             $output->writeln('<error>phpdup init: failed to encode JSON</error>');
             return false;
         }

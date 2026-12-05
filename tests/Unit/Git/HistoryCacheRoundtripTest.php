@@ -111,4 +111,31 @@ final class HistoryCacheRoundtripTest extends TestCase
         self::assertInstanceOf(BlameIndex::class, $hit);
         self::assertSame(['sha' => $sha, 'time' => 9, 'msg' => 'msg'], $hit->lastTouch(1, 10));
     }
+
+    public function testStoreLogSurvivesRawRepoBytesBySubstitutingThemInPlace(): void
+    {
+        // shell-S50: the cache write is a RECORD lane. Git subjects are raw
+        // repository bytes (core.quotePath=false keeps names literal), and a
+        // latin-1/invalid byte in ONE commit subject used to throw out of
+        // the strict encode and lose the WHOLE log entry mid-analysis —
+        // turning an optimisation into a recurring cache miss. Through the
+        // venue the hostile byte lands as U+FFFD inside its subject line and
+        // every record survives; clean subjects are byte-identical to the
+        // old write (the venue only adds safety flags on top).
+        $cache = new HistoryCache($this->cacheBase);
+        $head  = str_repeat('cd', 20);
+        $key   = $cache->logKey($head, 100);
+
+        $cache->storeLog($key, $head, 100, [
+            ['sha' => str_repeat('be', 20), 'time' => 5, 'subject' => "caf\xE9 \xB1\x31 latin-1 drift", 'files' => ['src/A.php']],
+            ['sha' => str_repeat('ad', 20), 'time' => 7, 'subject' => 'clean ascii subject', 'files' => ['src/B.php']],
+        ]);
+
+        $hit = $cache->loadLog($key, $head, 100);
+        self::assertNotNull($hit, 'the whole cache entry survives one hostile byte');
+        self::assertCount(2, $hit);
+        self::assertStringContainsString("\u{FFFD}", $hit[0]['subject']);
+        self::assertSame('clean ascii subject', $hit[1]['subject'], 'clean records ride untouched');
+        self::assertSame(['src/A.php'], $hit[0]['files']);
+    }
 }

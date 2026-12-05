@@ -496,6 +496,76 @@ final class ApplicationTest extends TestCase
         $this->assertSame([], $list);
     }
 
+    // ------------------------------------------------------------------
+    // shell-S50: the wire-encodability gate rides the shared
+    // Json::encodeWire() venue and runs BEFORE the async/sync branch — the
+    // pre-mint 400 grammar is byte-identical to the async leg's, and the
+    // sync leg (which previously minted and let the queue settle on a
+    // silent partial descriptor) now answers the same refusal.
+    // ------------------------------------------------------------------
+
+    public function testJobsInfNoteValueReturnsNotWireEncodable400AndMintsNoJob(): void
+    {
+        // `json_decode('1e400')` yields float(INF) — reachable straight
+        // from a request body. Sync lane (workerless application): old code
+        // had NO gate here; the row minted and its descriptor went lossy.
+        $app = new Application(new JobQueue(), null, null);
+
+        $response = $app->handle(
+            'POST',
+            '/jobs',
+            '{"paths":["src"],"note":1e400}',
+            []
+        );
+
+        $this->assertSame(400, $response['status']);
+        $this->assertStringContainsString('job payload is not wire-encodable', $response['body']);
+        $this->assertStringContainsString('Inf and NaN cannot be JSON encoded', $response['body']);
+
+        $list = json_decode($app->handle('GET', '/api/jobs', '', [])['body'], true);
+        $this->assertSame([], $list, 'the refused body minted no job on the sync leg');
+    }
+
+    public function testJobsInvalidUtf8RefusedBeforeMintOnBothVoices(): void
+    {
+        // Raw invalid UTF-8 never becomes a job, and both refusal voices
+        // keep their exact grammar — neither substitutes on the identity
+        // lane. Two shapes of the same hostile byte, caught at two layers:
+        // an ESCAPED lone surrogate dies in the request decoder, and so do
+        // LITERAL invalid bytes (PHP's strict json_decode validates them);
+        // the bytes that reach JobQueue::enqueue() as a value instead hit
+        // the shared venue's wire voice, whose native reason passes through
+        // unwrapped into the 400 sentence (pinned in full below).
+        $app = new Application(new JobQueue(), null, null);
+
+        $escaped = $app->handle('POST', '/jobs', '{"paths":["src\\ud800.php"]}', []);
+        $this->assertSame(400, $escaped['status']);
+        $this->assertStringContainsString('invalid JSON: Single unpaired UTF-16 surrogate', $escaped['body']);
+
+        $literal = $app->handle('POST', '/jobs', '{"paths":["src' . "\xB1\x31" . '.php"]}', []);
+        $this->assertSame(400, $literal['status']);
+        $this->assertStringContainsString('invalid JSON: Malformed UTF-8', $literal['body']);
+
+        // The value-level lane (public enqueue API — the voice the async
+        // dispatch and the sync queue row would carry): full byte-pin of
+        // the wire-voice sentence so the venue cannot re-voice it.
+        $queue = new JobQueue();
+        try {
+            $queue->enqueue(['paths' => ['src'], 'note' => "caf\xE9 \xB1\x31"]);
+            $this->fail('malformed UTF-8 must refuse on the wire voice, never substitute');
+        } catch (\JsonException $e) {
+            // The venue's wire voice hands the native reason over UNWRAPPED
+            // — which is exactly what the gate's 400 sentence embeds
+            // ('job payload is not wire-encodable: ' . reason), so pinning
+            // the native text pins the whole sentence's second half.
+            $this->assertSame('Malformed UTF-8 characters, possibly incorrectly encoded', $e->getMessage());
+        }
+        $this->assertSame([], $queue->list());
+
+        $list = json_decode($app->handle('GET', '/api/jobs', '', [])['body'], true);
+        $this->assertSame([], $list);
+    }
+
     public function testAnalyzeNullBytePathReturns400WithoutValueError(): void
     {
         $app = new Application(new JobQueue(), sys_get_temp_dir(), null);

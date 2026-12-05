@@ -6,6 +6,7 @@ namespace Phpdup\Ml;
 use JsonException;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Util\Http;
+use Phpdup\Util\Json;
 
 /**
  * HTTP client for an external ML scoring service.
@@ -203,7 +204,8 @@ final class MlClient
             'pattern_tags' => $cluster->patternTags,
         ];
         try {
-            $body = json_encode($payload, JSON_THROW_ON_ERROR);
+            // shell-S50: shared venue, outbound posture (see LlmClient::postJson).
+            $body = Json::encode($payload);
         } catch (JsonException) {
             return null;
         }

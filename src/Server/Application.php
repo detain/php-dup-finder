@@ -8,6 +8,7 @@ use Phpdup\Cli\Config;
 use Phpdup\Pipeline\PipelineFactory;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Reporting\JsonReporter;
+use Phpdup\Util\Json;
 use Symfony\Component\Console\Output\NullOutput;
 
 /**
@@ -1122,18 +1123,30 @@ final class Application
             return $this->json($violation['status'], ['error' => $violation['error']]);
         }
 
-        if ($this->workerSocket !== null && $this->resultDir !== null) {
-            // Async mode: encode the dispatch frame first, so a payload that
-            // cannot survive wire encoding fails without minting a job.
-            // Socketpair Law: the frame carries scalars only — the payload
-            // crosses as a JSON string inside `RUN <jobId> <configJson>`.
-            try {
-                $configJson = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-            } catch (JsonException $e) {
-                return $this->json(400, ['error' => 'job payload is not wire-encodable: '
-                    . self::redactMessagePaths($e->getMessage())]);
-            }
+        // shell-S50 (json-venue consolidation): the wire-encodability gate
+        // rides the shared Json::encodeWire() venue and runs BEFORE the
+        // branch, on both transports. The async leg already encoded the
+        // dispatch frame first so a payload that cannot survive wire
+        // encoding fails without minting a job; the sync leg never encoded
+        // a frame at all — it minted, and the queue's own digest encode
+        // (identical flags, JobQueue::wireFrameJson) discovered the refusal
+        // afterwards, into a silent partial descriptor. One gate, one
+        // 400-before-mint grammar, no half-minted rows: a payload the strict
+        // wire encode refuses (INF/NAN from a `1e400` literal, a cycle, a
+        // malformed UTF-8 byte) never becomes a job on either leg.
+        // Socketpair Law: the frame carries scalars only — the payload
+        // crosses as a JSON string inside `RUN <jobId> <configJson>`.
+        try {
+            $configJson = Json::encodeWire($payload, JSON_UNESCAPED_SLASHES);
+        } catch (JsonException $e) {
+            return $this->json(400, ['error' => 'job payload is not wire-encodable: '
+                . self::redactMessagePaths($e->getMessage())]);
+        }
 
+        if ($this->workerSocket !== null && $this->resultDir !== null) {
+            // Async mode: the dispatch frame was encoded above, so a payload
+            // that cannot survive wire encoding has already failed without
+            // minting a job.
             $id = $this->queue->enqueue($payload);
             $evicted = $this->absorbQueueEvictions();
 
@@ -1913,7 +1926,18 @@ final class Application
     private function json(int $status, array $payload): array
     {
         try {
-            $body = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            // shell-S50 (json-venue consolidation): the record voice of the
+            // shared venue — invalid UTF-8 bytes echoed from scanned names
+            // (an error sentence built around a raw FS path, a note carrying
+            // repository bytes) substitute to U+FFFD inside a still-valid
+            // envelope instead of throwing the response into the 500
+            // fallback and discarding the reason the envelope exists to
+            // carry. The fallback below stays for the class substitution
+            // cannot save (INF/NAN surfaced from a persisted `1e999`, a
+            // depth overrun); well-formed envelopes serialize byte-for-byte
+            // as before (the venue adds its safety flags on top of the same
+            // JSON_UNESCAPED_SLASHES).
+            $body = Json::encode($payload, JSON_UNESCAPED_SLASHES);
         } catch (JsonException $e) {
             // Should never happen with well-formed inputs; fall back to a safe error envelope.
             $body = '{"error":"internal: response encoding failed"}';

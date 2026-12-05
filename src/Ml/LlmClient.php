@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phpdup\Ml;
 
 use Phpdup\Util\Http;
+use Phpdup\Util\Json;
 
 /**
  * Item 8.2 — generative transport for `phpdup audit`. The skeleton rides
@@ -265,8 +266,26 @@ final class LlmClient
      */
     private function postJson(string $path, array $payload): ?array
     {
-        $body = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-        if ($body === false) {
+        // shell-S50 (json-venue consolidation, acceptance-1): the OUTBOUND
+        // request body encodes through the shared venue BEFORE any dial is
+        // opened — the Socketpair-Law discipline of encode-first, send-
+        // second — so a failure is a named refusal with no half-open
+        // request. The venue's substitution is this class's outbound
+        // doctrine: a scanned byte that is not valid UTF-8 inside a pack
+        // excerpt crosses the wire as U+FFFD instead of the whole request
+        // dying on the encoder. What substitution cannot save (an INF/NAN
+        // echoed from a persisted `1e999`, a cycle — programming-error
+        // class on hand-built payloads) keeps this leg's never-fatal audit
+        // contract but stops laundering the reason: the full detail rides
+        // the operator channel (the once-S97 voice — error_log here, wire
+        // untouched), and the batch answers its existing 'transport or
+        // shape refusal' degrade note through the null the command already
+        // handles. The old silent `=== false → null` is gone.
+        try {
+            $body = Json::encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        } catch (\JsonException $e) {
+            error_log('phpdup audit: LLM request body for ' . $path . ' is not wire-encodable: ' . $e->getMessage());
+
             return null;
         }
         $raw = $this->transport === null
