@@ -561,6 +561,11 @@ final class WorkerPool
         $pipes    = [];   // parent socket per chunk index
         $pids     = [];   // child pid per chunk index; entries vanish as reaped
         $buffers  = [];
+        // shell-S25 (php-dup-finder-shell-026): per-index read cursor, the
+        // offset of the next frame header inside $buffers[$idx]. $buffers
+        // may briefly carry a consumed prefix (see the read-loop comment
+        // block); the cursor is what makes parsing copy-free anyway.
+        $readPos  = [];   // chunk idx → bytes already parsed in $buffers
         $sawDone  = [];   // chunk idx → child's __done sentinel arrived
         $gcCounter = 0;
 
@@ -639,10 +644,11 @@ final class WorkerPool
                 // parent
                 @fclose($childEnd);
                 stream_set_blocking($parentEnd, false);
-                $pipes[$idx]   = $parentEnd;
-                $pids[$idx]    = $pid;
-                $buffers[$idx] = '';
-                $sawDone[$idx] = false;
+                $pipes[$idx]    = $parentEnd;
+                $pids[$idx]     = $pid;
+                $buffers[$idx]  = '';
+                $readPos[$idx]  = 0;
+                $sawDone[$idx]  = false;
             }
 
             while ($pipes !== []) {
@@ -680,6 +686,11 @@ final class WorkerPool
                     if ($chunk === false || ($chunk === '' && @feof($sock))) {
                         @fclose($sock);
                         unset($pipes[$idx]);
+                        // shell-S25: retire the cursor before this index's
+                        // buffer is ever read as residue — the verification
+                        // wording counts the UNdrained tail, and $buffers
+                        // may now carry a consumed prefix.
+                        self::collapseReadBuffer($buffers, $readPos, $idx);
                         // shell-005: EOF without the child's __done sentinel is
                         // never a normal close — the child died or exited short
                         // of its contract. If it is already collectable, fail
@@ -701,9 +712,41 @@ final class WorkerPool
                     if ($chunk === '') continue;
                     $buffers[$idx] .= $chunk;
 
+                    // shell-S25 (php-dup-finder-shell-026): read-side offset
+                    // cursor — the twin of shell-S13's write-window fix. The
+                    // pre-fix shape advanced the buffer by re-copying its
+                    // ENTIRE remainder after every frame
+                    // (`$buffers[$idx] = substr($buffers[$idx], HEADER + $len)`),
+                    // so a single 65536-byte read that lands ~243 small
+                    // frames paid one memcpy of everything still queued per
+                    // frame — quadratic churn exactly on the hot path.
+                    // The cursor replaces that copy with arithmetic:
+                    //
+                    //   - $pos is the offset of the NEXT frame header; the
+                    //     header peek and the bounds test read from it, and
+                    //     the payload slice below is the only per-frame
+                    //     copy — it is the copy unserialize must have;
+                    //   - one compaction copy (substr from the cursor)
+                    //     runs when the consumed prefix reaches half the
+                    //     live window, so a retained prefix never exceeds
+                    //     half a window regardless of frame count — total
+                    //     copy work stays linear in bytes received;
+                    //   - a full drain (cursor meets the last byte) drops
+                    //     the buffer to '' outright: no copy at all.
+                    //
+                    // $pos is a generator local: it survives the yields, so
+                    // a consumer that abandons the run mid-loop unwinds
+                    // through the same finally with consistent state, and
+                    // it is published to $readPos whenever this read event
+                    // ends on a split header/partial frame. The framing law
+                    // is untouched — decodeFrame/writeRecord stay the sole
+                    // codec; only the slicing of the read side moved.
+                    $pos     = $readPos[$idx];
+                    $pending = strlen($buffers[$idx]);
+
                     $closeAfter = false;
-                    while (strlen($buffers[$idx]) >= Framing::HEADER_BYTES) {
-                        $lenInfo = unpack('N', substr($buffers[$idx], 0, Framing::HEADER_BYTES));
+                    while ($pending - $pos >= Framing::HEADER_BYTES) {
+                        $lenInfo = unpack('N', substr($buffers[$idx], $pos, Framing::HEADER_BYTES));
                         if ($lenInfo === false) break;
                         $len = $lenInfo[1];
                         // once-089 bounded read: the header is the whole
@@ -718,9 +761,9 @@ final class WorkerPool
                                     . Framing::MAX_FRAME_BYTES . ' byte wire cap — refusing to buffer it.'
                             );
                         }
-                        if (strlen($buffers[$idx]) < Framing::HEADER_BYTES + $len) break;
-                        $payload = substr($buffers[$idx], Framing::HEADER_BYTES, $len);
-                        $buffers[$idx] = substr($buffers[$idx], Framing::HEADER_BYTES + $len);
+                        if ($pending - $pos < Framing::HEADER_BYTES + $len) break;
+                        $payload = substr($buffers[$idx], $pos + Framing::HEADER_BYTES, $len);
+                        $pos    += Framing::HEADER_BYTES + $len;
 
                         $record = self::decodeFrame($idx, $payload, $allowList);
                         if (is_array($record) && isset($record['__error'])) {
@@ -734,10 +777,33 @@ final class WorkerPool
                             break;
                         }
                         yield $record;
+
+                        if ($pos * 2 >= $pending) {
+                            // Half the window is consumed — compact it away
+                            // before the next slice pays for the dead prefix.
+                            $buffers[$idx] = substr($buffers[$idx], $pos);
+                            $pending      -= $pos;
+                            $pos           = 0;
+                        }
+                    }
+                    if ($pos === $pending) {
+                        // Drained exactly: nothing is retained (the frame-
+                        // drain arm — drop the buffer instead of parking a
+                        // cursor at its end).
+                        $buffers[$idx] = '';
+                        $readPos[$idx] = 0;
+                    } else {
+                        // Split header / partial frame at the tail: keep the
+                        // cursor, the next append extends the same window.
+                        $readPos[$idx] = $pos;
                     }
                     if ($closeAfter) {
                         @fclose($pipes[$idx]);
                         unset($pipes[$idx]);
+                        // shell-S25: the stream is over — fold any cursor
+                        // left behind the __done frame so $buffers[$idx]
+                        // is pure tail for the verification pass below.
+                        self::collapseReadBuffer($buffers, $readPos, $idx);
                     }
                 }
                 // Help PHP's cyclic GC collect any objects created during
@@ -807,6 +873,26 @@ final class WorkerPool
                 }
             }
         }
+    }
+
+    /**
+     * Fold the consumed prefix out of one index's read buffer (shell-S25,
+     * php-dup-finder-shell-026). Called when a worker stream goes away:
+     * $buffers[$idx] must then hold EXACTLY the undrained tail that the
+     * {@see assertWorkerStatus()} residue wording counts, and the cursor
+     * retires with the pipe. One copy per closing worker, off the frame
+     * path entirely.
+     *
+     * @param array<int,string> $buffers
+     * @param array<int,int>    $readPos
+     */
+    private static function collapseReadBuffer(array &$buffers, array &$readPos, int $idx): void
+    {
+        $pos = $readPos[$idx] ?? 0;
+        if ($pos > 0) {
+            $buffers[$idx] = substr($buffers[$idx], $pos);
+        }
+        unset($readPos[$idx]);
     }
 
     /**
