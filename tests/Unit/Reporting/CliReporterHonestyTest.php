@@ -22,7 +22,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 /**
  * Item 5.4 CLI surface: structural gaps render as (gap) with a muted
  * partial-evidence note, and the hole-coverage stance prints its
- * re-expressed annotation only when the operator lowered the bar —
+ * re_expressed annotation only when the operator lowered the bar —
  * the default 1.0 posture must never add a line.
  */
 final class CliReporterHonestyTest extends TestCase
@@ -56,7 +56,7 @@ final class CliReporterHonestyTest extends TestCase
         $this->assertStringContainsString('partial evidence', $rendered);
         // The stance line must NOT piggyback on a degraded-only cluster at
         // the default threshold.
-        $this->assertStringNotContainsString('re-expressed:', $rendered);
+        $this->assertStringNotContainsString('re_expressed:', $rendered);
     }
 
     public function testVerifiedOptionalAbsenceRendersAbsentLabelNotRawSentinel(): void
@@ -98,7 +98,7 @@ final class CliReporterHonestyTest extends TestCase
 
         $rendered = $this->render($cluster, $coverage / 2);
 
-        $this->assertStringContainsString('re-expressed:', $rendered);
+        $this->assertStringContainsString('re_expressed:', $rendered);
         $this->assertStringContainsString('--max-hole-coverage', $rendered);
     }
 
@@ -108,7 +108,7 @@ final class CliReporterHonestyTest extends TestCase
 
         $rendered = $this->render($cluster, 1.0);
 
-        $this->assertStringNotContainsString('re-expressed:', $rendered);
+        $this->assertStringNotContainsString('re_expressed:', $rendered);
     }
 
     // ── output-S17 (php-dup-finder-output-026): the stance rides the shared helper ─
@@ -132,7 +132,7 @@ final class CliReporterHonestyTest extends TestCase
         $second = $this->render($cluster, $coverage / 2);
         $this->assertSame(1, HoleCoverage::coverageTallies(), 'the fresh second reporter rides the run memo');
         $this->assertSame($first, $second, 'a memo-served render is byte-identical');
-        $this->assertStringContainsString('re-expressed:', $first, 'the stance still prints through the shared arm');
+        $this->assertStringContainsString('re_expressed:', $first, 'the stance still prints through the shared arm');
     }
 
     public function testHolelessTemplateStaysSilentWithoutDispatchingATally(): void
@@ -148,7 +148,7 @@ final class CliReporterHonestyTest extends TestCase
         HoleCoverage::beginRun();
         $rendered = $this->render($cluster, 0.0);
         $this->assertSame(0, HoleCoverage::coverageTallies(), 'no hole paths, no AST walk (the S41 mirror)');
-        $this->assertStringNotContainsString('re-expressed:', $rendered);
+        $this->assertStringNotContainsString('re_expressed:', $rendered);
         $this->assertSame(0.0, HoleCoverage::coverage($cluster), 'same answer the walk gives');
     }
 

@@ -346,7 +346,7 @@ class Command extends SymfonyCommand
                 candidate budget, and the normal scoring pass at its real similarity (evidence,
                 never a forced edge). Off by default: neither index is built and the candidate
                 stream is byte-identical. Root-only knob (phpdup.json key lsh_tier).')
-            ->addOption('scorer', null, InputOption::VALUE_REQUIRED, 'Scoring tier set: default | ir | behavioural (default: ' . $defaults->scorer . '). "ir" enables the IR-tier fallback — when AST
+            ->addOption('scorer', null, InputOption::VALUE_REQUIRED, 'Scoring tier set: default|ir|behavioural (default: ' . $defaults->scorer . '). "ir" enables the IR-tier fallback — when AST
                 Jaccard / TED / containment all reject a pair, lift both blocks to the canonical IR
                 (Phpdup\\Ir\\IrLifter) and Jaccard their token bags. Pairs at or above --ir-threshold
                 form edges weighted by the IR similarity. "behavioural" enables the Tier-4 opt-in —
@@ -393,7 +393,7 @@ class Command extends SymfonyCommand
             ->addOption('limit', null, InputOption::VALUE_REQUIRED, 'Show at most N clusters in CLI output: 0 prints NO detail cards (unlike the --candidate-budget / --max-clusters family it is NOT the 0=unlimited sentinel — pass a large N to see every cluster), file sinks such as --json/--html always carry every cluster regardless of N, and a negative or non-numeric N is rejected with exit 2', 50)
             ->addOption('summary-only', null, InputOption::VALUE_NONE, 'Render only the top banner + final summary line (skip per-cluster details)')
             ->addOption('clusters', null, InputOption::VALUE_NONE, 'Render a one-line-per-cluster table instead of the full per-cluster breakdown')
-            ->addOption('scope', null, InputOption::VALUE_REQUIRED, 'Report only clusters matching a repo scope: all|single|multi|intra-file|intra-package|cross-package|cross-repo|<repo label>
+            ->addOption('scope', null, InputOption::VALUE_REQUIRED, 'Report only clusters matching a repo scope: all|single|multi|intra-file|intra-package|cross-package|cross-repo|<repo-label>
                 (default all). Members carry per-file repo labels (nearest in-root .git
                 carrier, falling back to the scan root basename) and composer package
                 labels (nearest in-root composer.json name). single = one repo per
@@ -1593,7 +1593,7 @@ HELP;
 
         $scopeOpt = $input->getOption('scope');
         if ($scopeOpt !== null && trim((string)$scopeOpt) === '') {
-            // Open-set value (all|single|multi|ladder word|<repo label>) —
+            // Open-set value (all|single|multi|ladder word|<repo-label>) —
             // only the empty string is a shape error the CLI can see.
             $output->writeln('<error>phpdup: --scope must be a non-empty value (all|single|multi|intra-file|intra-package|cross-package|cross-repo|&lt;repo-label&gt;)</error>');
             return null;

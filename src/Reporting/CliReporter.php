@@ -586,7 +586,7 @@ final class CliReporter
             if ($coverage !== null && $coverage > $config->maxHoleCoverage) {
                 $span = HoleCoverage::fragmentSpan($c);
                 $out->writeln(sprintf(
-                    '  re-expressed: %.0f%% of the generalized template is holes (> --max-hole-coverage %.2f).%s',
+                    '  re_expressed: %.0f%% of the generalized template is holes (> --max-hole-coverage %.2f).%s',
                     $coverage * 100,
                     $config->maxHoleCoverage,
                     $span !== null
