@@ -120,9 +120,99 @@ final class ClusterHistoryClassifyTest extends TestCase
 
     public function testFixPatternMatchesTheDocWordSet(): void
     {
-        foreach (['Fix null pointer', 'SECURITY: escape output', 'bug hotfix', 'patch'] as $i => $subject) {
-            $want = $i < 3;
-            self::assertSame($want, preg_match(ClusterHistoryAnalyzer::FIX_PATTERN, $subject) === 1, $subject);
+        // The doc's set as WHOLE WORDS (roster-020 boundary edit): the
+        // surviving positives are fix/fixes/fixed, security, bug/bugs/bugfix
+        // — every intended crown from the old substring pattern holds.
+        foreach ([
+            'Fix null pointer',           // fix (the original pin)
+            'SECURITY: escape output',    // security (the original pin)
+            'bug hotfix',                 // the original pin: still stands via the word 'bug'
+            'Fixes the security bug',     // fixes + security + bug in one subject
+            'fixed the issue',            // fixed
+            'bug reported upstream',      // bug
+            'bugs in the parser',         // bugs
+            'bugfix for rounding',        // bugfix
+        ] as $subject) {
+            self::assertSame(1, preg_match(ClusterHistoryAnalyzer::FIX_PATTERN, $subject), $subject);
+        }
+        // roster-020 negatives: the substring fabrications that used to
+        // crown recent_lone_fix — no whole doc word hides inside these.
+        foreach ([
+            'Add debug logging',
+            'rename to prefix helper',
+            'suffix the constant',
+            'debugging notes',
+            'prefixes and suffixes',
+            'hotfix rolled back',
+            'bugged twice',
+            'unfixed hole',
+            'bugfixes shipped',
+            'patch',                      // the original negative pin: still no match
+        ] as $subject) {
+            self::assertSame(0, preg_match(ClusterHistoryAnalyzer::FIX_PATTERN, $subject), $subject);
+        }
+    }
+
+    /**
+     * Drive the real consumed path for one subject: a genuinely lone
+     * one-file commit through loneCommit(), so FIX_PATTERN (not a literal
+     * flag) decides the fix verdict.
+     *
+     * The private seam rides reflection — the same idiom as
+     * ClusterHistoryQuotePathTest/ClusterHistoryCutoffTest.
+     *
+     * @return array{sha: string, time: int, subject: string, fix: bool}|null
+     */
+    private function loneFor(string $subject): ?array
+    {
+        $analyzer = new ClusterHistoryAnalyzer(new Config(
+            paths:   ['/x'],
+            exclude: [],
+            history: true,
+        ));
+        $sha = str_repeat('ab', 20);
+        $method = new \ReflectionMethod(ClusterHistoryAnalyzer::class, 'loneCommit');
+        /** @var array{sha: string, time: int, subject: string, fix: bool}|null $lone */
+        $lone = $method->invoke(
+            $analyzer,
+            [['sha' => $sha, 'time' => \time() - 86_400, 'subject' => $subject, 'files' => ['a.php']]],
+            'a.php',
+            [],
+            [$sha => true],
+        );
+        return $lone;
+    }
+
+    public function testDebugSubjectLoneTwinStopsCrowningTheWarning(): void
+    {
+        // roster-020 end-to-end: subject -> FIX_PATTERN -> fix flag ->
+        // verdict. A lone "Add debug logging" commit is real divergence,
+        // never the recent_lone_fix WARNING the substring hit fabricated.
+        foreach (['Add debug logging', 'rename to prefix helper'] as $subject) {
+            $lone = $this->loneFor($subject);
+            self::assertIsArray($lone, $subject . ': the commit is genuinely lone (one-file list, no twin alias)');
+            self::assertFalse($lone['fix'], $subject . ': substring hit must not crown the fix flag');
+            $got = $this->verdict([
+                ['last' => self::last('aa'), 'lone' => $lone],
+                ['last' => self::last('bb'), 'lone' => null],
+            ]);
+            self::assertSame('recently_diverged', $got['verdict'], $subject);
+        }
+    }
+
+    public function testFixWordSubjectOnLoneTwinStillCrownsTheWarning(): void
+    {
+        // Positive controls on the same real path: the intended doc words
+        // still raise the flagship verdict after the boundary edit.
+        foreach (['Fixes the security bug', 'bugfix', 'patched security hole'] as $subject) {
+            $lone = $this->loneFor($subject);
+            self::assertIsArray($lone);
+            self::assertTrue($lone['fix'], $subject . ': intended whole-word match survives the boundary');
+            $got = $this->verdict([
+                ['last' => self::last('aa'), 'lone' => $lone],
+                ['last' => self::last('bb'), 'lone' => null],
+            ]);
+            self::assertSame('recent_lone_fix', $got['verdict'], $subject);
         }
     }
 

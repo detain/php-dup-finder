@@ -24,7 +24,9 @@ use Phpdup\Util\ControlText;
  *  1. last-changed date per member        (one `blame --porcelain` per file, cached)
  *  2. members changed ALONE in the window (blame commits cross-checked against
  *     ONE `git log -M --name-only --since` per repo, the doc's design)
- *  3. whether a lone commit message matches fix|security|bug
+ *  3. whether a lone commit message matches the whole words fix/fixes/fixed,
+ *     security, bug/bugs/bugfix (roster-020: word-boundaried, so substring
+ *     hits inside debug/prefix/suffix cannot fabricate the verdict)
  *  4. how often members changed in the same commit (co-change counts)
  *
  * Rename awareness comes from two legs: `log -M` lists a rename commit
@@ -34,8 +36,8 @@ use Phpdup\Util\ControlText;
  *
  * Verdicts: recent_lone_fix > recently_diverged > in_sync > long_drifted,
  * with unmeasurable whenever the history cannot honestly answer. The
- * fix|security|bug pattern raises a WARNING finding on the cluster
- * (history-lone-fix); plain divergence raises a note — riding the
+ * word-boundaried fix/security/bug family pattern raises a WARNING finding
+ * on the cluster (history-lone-fix); plain divergence raises a note — riding the
  * existing architecturalFindings path (the DeclaredTwin precedent). Where
  * the cluster already carries a DriftAnalyzer (item 4.1) finding, the
  * message says so: a lone fix corroborating structural drift is the
@@ -49,8 +51,14 @@ final class ClusterHistoryAnalyzer
     public const VERDICT_LONG_DRIFTED      = 'long_drifted';
     public const VERDICT_UNMEASURABLE      = 'unmeasurable';
 
-    /** Machine-checkable lone-fix detector from the doc's design section. */
-    public const FIX_PATTERN = '/fix|security|bug/i';
+    /**
+     * Machine-checkable lone-fix detector from the doc's design section:
+     * the whole words fix/fixes/fixed, security, bug/bugs/bugfix, pinned by
+     * ClusterHistoryClassifyTest::testFixPatternMatchesTheDocWordSet. Word
+     * boundaries (roster-020) keep debug/prefix/suffix substrings from
+     * fabricating the recent_lone_fix verdict.
+     */
+    public const FIX_PATTERN = '/\b(fix(es|ed)?|security|bug(s|fix)?)\b/i';
 
     /** Presentation caps — the table is rendered, history is unbounded. */
     public const MAX_ROWS     = 100;
