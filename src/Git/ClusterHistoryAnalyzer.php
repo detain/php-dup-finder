@@ -84,6 +84,19 @@ final class ClusterHistoryAnalyzer
     /** @var array<string, list<array{sha: string, time: int, subject: string, files: list<string>}>|null> root -> log window (null = leg unavailable) */
     private array $logByRepo = [];
 
+    /**
+     * roster-S34 (fixes roster-009): root -> the derived indexes of THAT
+     * ROOT'S log window, built once per analyzer alongside logByRepo and
+     * consumed by every per-member leg (loneCommit/logActivity/coChange
+     * via touches). Instance-scoped by law — tests run multiple corpora
+     * in one process, so no static cache may survive an analyzer; a new
+     * root keys a new entry, and the maps live and die with $this exactly
+     * like the log memo they mirror (null = leg unavailable).
+     *
+     * @var array<string, array{bySha: array<string, int>, byPath: array<string, list<int>>}|null>
+     */
+    private array $mapByRoot = [];
+
     /** @var array<string, string> root -> HEAD sha */
     private array $headByRoot = [];
 
@@ -388,6 +401,9 @@ final class ClusterHistoryAnalyzer
         }
 
         $log     = $this->logFor((string)$root);
+        // roster-S34: the derived indexes ride the SAME fetched stream —
+        // built once per root here, consumed by every member leg below.
+        $maps    = $log === null ? null : $this->mapsFor((string)$root);
         $members = [];
         /** @var list<int|null> $memberTimes */
         $memberTimes = [];
@@ -420,13 +436,13 @@ final class ClusterHistoryAnalyzer
             $members[] = [
                 'file'   => $rel,
                 'last'   => $last,
-                'lone'   => $this->loneCommit($log, $rel, $aliasByRel, $shas),
+                'lone'   => $this->loneCommit($log, $rel, $aliasByRel, $shas, $maps),
                 'author' => $author,
             ];
             $memberTimes[] = $last['time'] ?? null;
         }
 
-        $activity = $log === null ? $this->blameActivity($memberTimes) : $this->logActivity($log, $aliasByRel);
+        $activity = $log === null ? $this->blameActivity($memberTimes) : $this->logActivity($maps['byPath'], $aliasByRel);
 
         $facts = [
             'members'  => $members,
@@ -434,7 +450,7 @@ final class ClusterHistoryAnalyzer
         ];
         $classified = self::classify($facts, $log !== null, $memberTimes, $this->cutoffTime);
         return array_merge($facts, $classified, [
-            'coChange' => $log === null ? [] : $this->coChange($log, $aliasByRel),
+            'coChange' => $log === null ? [] : $this->coChange($log, $aliasByRel, $maps),
         ]);
     }
 
@@ -680,6 +696,54 @@ final class ClusterHistoryAnalyzer
     }
 
     /**
+     * roster-S34 (fixes roster-009) — ONE set of derived indexes per root,
+     * built beside logFor from the stream logFor already fetched. The two
+     * maps replace the per-member re-derivation the consumers each used to
+     * run: loneCommit rebuilt sha->record over the whole log for every
+     * member, and logActivity/coChange/touches walked every record's file
+     * list linearly per alias. Same answers, no re-scan: bySha mirrors the
+     * historic loop's LAST-WINS law (later records shadow earlier same-sha
+     * entries — only reachable through a legacy cache payload; the stream
+     * itself cannot repeat a sha) and byPath keys the records' file strings
+     * VERBATIM, exactly the form the historic in_array compared against
+     * (quotePath=false raw bytes; C-quoted spellings stay honest misses —
+     * the roster-S29 boundary, preserved key-for-key). The maps carry
+     * positions into the $log LIST, so a lookup yields the identical record
+     * the historic map stored.
+     *
+     * @return array{bySha: array<string, int>, byPath: array<string, list<int>>}|null
+     */
+    private function mapsFor(string $root): ?array
+    {
+        if (array_key_exists($root, $this->mapByRoot)) {
+            return $this->mapByRoot[$root];
+        }
+        $log = $this->logFor($root);
+        $this->mapByRoot[$root] = $log === null ? null : self::deriveMaps($log);
+        return $this->mapByRoot[$root];
+    }
+
+    /**
+     * The two map laws, in one home. Pure over the fetched stream — no
+     * probe, no clock, no cache.
+     *
+     * @param list<array{sha: string, time: int, subject: string, files: list<string>}> $log
+     * @return array{bySha: array<string, int>, byPath: array<string, list<int>>}
+     */
+    private static function deriveMaps(array $log): array
+    {
+        $bySha  = [];
+        $byPath = [];
+        foreach ($log as $index => $record) {
+            $bySha[$record['sha']] = $index; // last-wins, the historic loneCommit law
+            foreach ($record['files'] as $file) {
+                $byPath[$file][] = $index;   // ascending postings per raw path spelling
+            }
+        }
+        return ['bySha' => $bySha, 'byPath' => $byPath];
+    }
+
+    /**
      * Parse the ONE log stream into records. null = the framing is
      * inconsistent and the WHOLE stream is refused (logFor's contract
      * then degrades the leg to the dates-only law); a chunk that is not
@@ -790,24 +854,31 @@ final class ClusterHistoryAnalyzer
      * @param list<array{sha: string, time: int, subject: string, files: list<string>}>|null $log
      * @param array<string, list<string>> $aliasByRel
      * @param array<string, true> $blameShas
+     * @param array{bySha: array<string, int>, byPath: array<string, list<int>>}|null $maps pre-derived indexes for $log (roster-S34); null falls back to a one-shot derivation over the stream — the hermetic seams' shape
      * @return array{sha: string, time: int, subject: string, fix: bool}|null
      */
-    private function loneCommit(?array $log, string $rel, array $aliasByRel, array $blameShas): ?array
+    private function loneCommit(?array $log, string $rel, array $aliasByRel, array $blameShas, ?array $maps = null): ?array
     {
         if ($log === null || $blameShas === []) {
             return null;
         }
-        $bySha = [];
-        foreach ($log as $record) {
-            $bySha[$record['sha']] = $record;
-        }
-        $best = null;
+        // roster-S34 (fixes roster-009): the sha->record map is the root's,
+        // derived ONCE beside logFor — no per-member rebuild. The fallback
+        // exists for single-stream seam calls only; production (analyze-
+        // Cluster) always passes the shared maps.
+        $maps ??= self::deriveMaps($log);
+        $byPath = $maps['byPath'];
+        $best   = null;
         foreach (array_keys($blameShas) as $sha) {
-            $record = $bySha[$sha] ?? null;
-            if ($record === null || $record['time'] < $this->cutoffTime) {
-                continue; // outside the window or beyond log reach: no lone claim
+            $index = $maps['bySha'][$sha] ?? null;
+            if ($index === null) {
+                continue; // beyond the log's reach: no lone claim
             }
-            if (!$this->touches($record['files'], $aliasByRel[$rel] ?? [$rel])) {
+            $record = $log[$index];
+            if ($record['time'] < $this->cutoffTime) {
+                continue; // outside the window: no lone claim
+            }
+            if (!$this->touches($byPath, $aliasByRel[$rel] ?? [$rel], $index)) {
                 continue; // the record does not list this file
             }
             $touchedOther = false;
@@ -815,7 +886,7 @@ final class ClusterHistoryAnalyzer
                 if ($otherRel === $rel) {
                     continue;
                 }
-                if ($this->touches($record['files'], $aliases)) {
+                if ($this->touches($byPath, $aliases, $index)) {
                     $touchedOther = true;
                     break;
                 }
@@ -836,13 +907,20 @@ final class ClusterHistoryAnalyzer
     }
 
     /**
-     * @param list<string>                                                    $recordFiles
-     * @param list<string>                                                    $aliases
+     * Map-leg membership (roster-S34): does record $index list ANY of the
+     * aliases? The historic walk compared the record's verbatim file
+     * strings against the alias list with a strict in_array; the postings
+     * map carries those same verbatim strings as keys, so membership is
+     * the alias key existing with the index among its postings — raw-key
+     * law preserved (C-quoted spellings stay honest misses, roster-S29).
+     *
+     * @param array<string, list<int>> $byPath
+     * @param list<string>             $aliases
      */
-    private function touches(array $recordFiles, array $aliases): bool
+    private function touches(array $byPath, array $aliases, int $index): bool
     {
-        foreach ($recordFiles as $file) {
-            if (in_array($file, $aliases, true)) {
+        foreach ($aliases as $alias) {
+            if (in_array($index, $byPath[$alias] ?? [], true)) {
                 return true;
             }
         }
@@ -850,14 +928,19 @@ final class ClusterHistoryAnalyzer
     }
 
     /**
-     * @param list<array{sha: string, time: int, subject: string, files: list<string>}> $log
-     * @param array<string, list<string>>                                               $aliasByRel
+     * Any record of the window touching any member alias at all? Consumes
+     * the postings map (roster-S34): an alias with a non-empty posting
+     * list IS an existing record touching it — the historic double walk
+     * over records asked exactly this question.
+     *
+     * @param array<string, list<int>>      $byPath
+     * @param array<string, list<string>>   $aliasByRel
      */
-    private function logActivity(array $log, array $aliasByRel): bool
+    private function logActivity(array $byPath, array $aliasByRel): bool
     {
-        foreach ($log as $record) {
-            foreach ($aliasByRel as $aliases) {
-                if ($this->touches($record['files'], $aliases)) {
+        foreach ($aliasByRel as $aliases) {
+            foreach ($aliases as $alias) {
+                if (($byPath[$alias] ?? []) !== []) {
                     return true;
                 }
             }
@@ -882,25 +965,40 @@ final class ClusterHistoryAnalyzer
      *
      * @param list<array{sha: string, time: int, subject: string, files: list<string>}> $log
      * @param array<string, list<string>> $aliasByRel
+     * @param array{bySha: array<string, int>, byPath: array<string, list<int>>}|null $maps pre-derived indexes (roster-S34); null falls back to a one-shot derivation
      * @return list<array{a: string, b: string, times: int}>
      */
-    private function coChange(array $log, array $aliasByRel): array
+    private function coChange(array $log, array $aliasByRel, ?array $maps = null): array
     {
-        $rels  = array_keys($aliasByRel);
+        $maps ??= self::deriveMaps($log);
+        $byPath = $maps['byPath'];
+        $rels   = array_keys($aliasByRel);
         sort($rels);
-        $counts = [];
-        foreach ($log as $record) {
-            $hit = [];
-            foreach ($rels as $rel) {
-                if ($this->touches($record['files'], $aliasByRel[$rel])) {
-                    $hit[] = $rel;
+        // roster-S34: postings instead of a per-record linear walk. A
+        // record joins rel's touched-set exactly when its index is in one
+        // of the rel's alias postings — the same relation the historic
+        // touches() asked per record. Per-record hit ordering is dead
+        // weight here: the counts key is the sorted rel pair (i<j over the
+        // sorted $rels), and the usort comparator below is a TOTAL order
+        // over the distinct pair keys, so the insertion order it ever saw
+        // cannot show in the output.
+        $touched = [];
+        foreach ($rels as $rel) {
+            $set = [];
+            foreach ($aliasByRel[$rel] as $alias) {
+                foreach ($byPath[$alias] ?? [] as $index) {
+                    $set[$index] = true;
                 }
             }
-            $n = count($hit);
-            for ($i = 0; $i < $n; $i++) {
-                for ($j = $i + 1; $j < $n; $j++) {
-                    $key = $hit[$i] . "\0" . $hit[$j];
-                    $counts[$key] = ($counts[$key] ?? 0) + 1;
+            $touched[$rel] = $set;
+        }
+        $counts = [];
+        $n      = count($rels);
+        for ($i = 0; $i < $n; $i++) {
+            for ($j = $i + 1; $j < $n; $j++) {
+                $shared = count(array_intersect_key($touched[$rels[$i]], $touched[$rels[$j]]));
+                if ($shared > 0) {
+                    $counts[$rels[$i] . "\0" . $rels[$j]] = $shared;
                 }
             }
         }
