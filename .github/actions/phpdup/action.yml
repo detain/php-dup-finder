@@ -13,20 +13,30 @@ inputs:
     default: 'src'
   version:
     description: >-
-      php-dup-finder git ref to materialize: a release tag (v1.2.3), a branch
-      (master), or a full commit SHA. Default 'master'. Note: the only tag on
-      Packagist/GitHub so far, v1.0.0, references renamed upstream packages and
-      fails at runtime (see docs/RELEASE.md "Current publication status") — pin
-      a SHA at or after the once-S11 dev-master pin migration, or 'master'.
-    required: false
-    default: 'master'
+      php-dup-finder git ref to materialize — REQUIRED, there is no default
+      (once-S103): the old 'master' default silently handed every consumer
+      the moving branch HEAD, pulling upstream tool changes into the
+      consumer's own workflow trust boundary (SUPPLY-05). Pin a released tag
+      (v1.2.3) or a full commit SHA. Today's runnable choice is a full SHA at
+      or after the once-S11 dev-master pin migration: the only historical
+      tag, v1.0.0, references renamed upstream packages and fatals at report
+      time (see docs/RELEASE.md "Current publication status"). A branch ref
+      still materializes — for deliberate one-off runs — but prints a
+      workflow warning, because the bytes under your gate change whenever
+      upstream pushes.
+    required: true
   tool:
     description: >-
-      Materialization mode: 'zip' downloads the pinned ref's source archive and
-      runs composer install inside it (works today); 'phar' downloads the
-      release's phpdup.phar asset and runs it via `php` (works once a v* tag
+      Materialization mode: 'zip' downloads the source archive of the pinned ref
+      and runs composer install inside it (works today); 'phar' downloads
+      the release's phpdup.phar asset and runs it via `php` (works once a v* tag
       has passed through the release workflow — assets start there, see
-      docs/RELEASE.md).
+      docs/RELEASE.md). Honest pair today: 'zip' + a full commit SHA (composer
+      installs with --no-scripts, so no upstream lifecycle code executes in
+      your boundary). Once the first workflow-published v* tag ships assets,
+      the recommended pair flips to 'phar' + that tag — the immutable release
+      artifact with its sha256 sidecar (the zip-mode default retires there;
+      ordering coordinated through the release work in docs/RELEASE.md).
     required: false
     default: 'zip'
   min-impact:
@@ -136,6 +146,22 @@ runs:
         TOOL_HOME="${RUNNER_TEMP}/phpdup-tool"
         rm -rf "$TOOL_HOME"
         mkdir -p "$TOOL_HOME"
+        # once-S103 / SUPPLY-05: the version input has no default any more.
+        # The empty guard is belt-and-braces for callers that bind the input
+        # to an expression resolving to ''; the moving-branch warning keeps
+        # a deliberate branch pin honest instead of silent.
+        if [ -z "${PHPDUP_VERSION:-}" ]; then
+          echo "::error::input 'version' is required since once-S103 (the 'master' default floated every consumer onto branch HEAD): pass a released tag or a full commit SHA."
+          exit 1
+        fi
+        case "$PHPDUP_VERSION" in
+          master|main|develop|heads/*|refs/heads/*)
+            echo "::warning::version='${PHPDUP_VERSION}' is a moving branch ref — the materialized tool changes whenever upstream pushes (SUPPLY-05). Pin a released tag or a full commit SHA for a reproducible gate."
+            ;;
+        esac
+        # SHA-resolution provenance line: what exact ref these bytes came from.
+        echo "materializing php-dup-finder ref '${PHPDUP_VERSION}' (pinned refs: full commit SHA today, released tag once the release workflow publishes one)"
+        echo "tool-ref=${PHPDUP_VERSION}" >> "$GITHUB_OUTPUT"
         case "$PHPDUP_MODE" in
           zip)
             ok=0
@@ -169,7 +195,7 @@ runs:
             if curl -fsSL --retry 3 -o "$TOOL_HOME/phpdup.phar.sha256" "${PHAR_URL_BASE}/phpdup.phar.sha256"; then
               (cd "$TOOL_HOME" && sha256sum --check phpdup.phar.sha256)
             else
-              echo "No phpdup.phar.sha256 sidecar for '${PHPDUP_VERSION}'; proceeding without integrity check."
+              echo "::warning::No phpdup.phar.sha256 sidecar for '${PHPDUP_VERSION}'; proceeding without the integrity check — prefer a release that ships the sidecar."
             fi
             TOOL_BIN="$TOOL_HOME/phpdup.phar"
             ;;

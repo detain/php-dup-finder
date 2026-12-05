@@ -62,8 +62,11 @@ status"):
 - **Do not pin `v1.0.0`**: that tag predates the once-S11 pin migration, and
   its code references the renamed `SugarCraft\*` packages — it installs but
   fatals at report time (`Class "SugarCraft\Kit\Theme" not found`, observed
-  from the Packagist dist at once-S14). `master` (the default) or a SHA at/
-  after that migration are the runnable refs today.
+  from the Packagist dist at once-S14). A full commit SHA at or after that
+  migration is the runnable ref today: since once-S103 the composite's
+  `version` input is REQUIRED with no default, and a moving branch ref passed
+  deliberately only prints a warning (SUPPLY-05 — consumers no longer track
+  `master` by accident).
 
 Extension truth (once-S10): `hash` is core, `mbstring` is required, `gmp` is
 an optional accelerator (byte-table fallback when absent) — CI images install
@@ -195,14 +198,17 @@ drift — the prove step this paragraph documents as owed, not as existing.
 ### Consumer composite action
 
 A maintained composite action lives at `.github/actions/phpdup/action.yml` in
-this repo. From your workflow:
+this repo. From your workflow (as of once-S103 both refs below are *yours* to
+pin — the `uses:` ref and the `version:` input name the same kind of immutable
+choice: a released tag once the release workflow publishes one, otherwise a
+full 40-char commit SHA; no `master` defaults any more, SUPPLY-05):
 
 ```yaml
 - name: phpdup
-  uses: detain/php-dup-finder/.github/actions/phpdup@master
+  uses: detain/php-dup-finder/.github/actions/phpdup@<full-commit-sha>   # tag once released — never @master
   with:
     paths: 'src lib'
-    version: master          # or a release tag / full SHA once those exist
+    version: <full-commit-sha>   # REQUIRED since once-S103 (no 'master' default; branch refs warn)
     min-impact: 20
     fail-on-impact: 100      # fail (exit 3) if any cluster's impact ≥ 100
     upload-sarif: true       # default; surfaces findings in the Security tab
@@ -213,11 +219,15 @@ The action:
 - Pins PHP via `shivammathur/setup-php` (default 8.3 — phpdup requires
   `^8.3`; configurable) with `hash, mbstring, gmp`.
 - **Materializes phpdup before executing it** (see the section above):
-  `tool: zip` (default) fetches the source zip of the `version` ref and runs
+  `version` is **required** (once-S103 — no floating default; released tag or
+  full commit SHA, branch refs print a warning), `tool: zip` (default) fetches
+  the source zip of the `version` ref and runs
   `composer install --no-dev` inside it, in `$RUNNER_TEMP`; `tool: phar`
   fetches the release's `phpdup.phar` asset, verifies the sidecar checksum
   when one ships, and runs `php phpdup.phar`. Your own `composer.json` /
-  vendor dir is never involved, and your tree is never mutated.
+  vendor dir is never involved, and your tree is never mutated. The materialize
+  step echoes the `tool-ref` output so the ref your reports were built from is
+  recorded per run.
 - Caches Composer downloads keyed on the **tool** install
   (`phpdup-composer-${PHP}-${tool}-${version}`) and the phpdup AST/index dir
   (`phpdup-cache-${OS}-…`) so successive runs reuse parsed ASTs.
@@ -280,11 +290,14 @@ Drop-in pipeline snippet at `.gitlab/phpdup-ci.yml`. From your project's
 
 ```yaml
 include:
-  - remote: https://raw.githubusercontent.com/detain/php-dup-finder/master/.gitlab/phpdup-ci.yml
+  # once-S103 / SUPPLY-05: pin this include ref to a full commit SHA (released
+  # tag once one exists) — @master here would float the whole recipe.
+  - remote: https://raw.githubusercontent.com/detain/php-dup-finder/<full-commit-sha>/.gitlab/phpdup-ci.yml
 
 variables:
   PHPDUP_PATHS: "src lib"
   PHPDUP_MIN_IMPACT: "20"
+  PHPDUP_VERSION: "<full-commit-sha>"   # override the template default (see below)
 ```
 
 - **Materializes the tool into scratch** (`/tmp/phpdup-tool`) from the
@@ -298,7 +311,10 @@ variables:
   chosen image lacks, and hard-errors if a non-official image has neither
   `mbstring` nor `docker-php-ext-install`.
 - Variables: `PHPDUP_PATHS`, `PHPDUP_MIN_IMPACT`, `PHPDUP_WORKERS`,
-  `PHPDUP_PHP_IMAGE`, `PHPDUP_VERSION` (materialized ref, default `master`),
+  `PHPDUP_PHP_IMAGE`, `PHPDUP_VERSION` (materialized ref — the template still
+  defaults it to `master`, so **set it to a full commit SHA** in your
+  `variables:`; flipping the template default itself rides the release-wave
+  ordering, same once-S103 rationale, SUPPLY-05),
   `PHPDUP_FAIL_ON_IMPACT` (native CLI gate — canonical per-cluster maximum,
   trip at ≥ N, default `0` = off; a
   trip exits 3 and fails the job). Runners behind GitHub's anonymous API
@@ -330,7 +346,9 @@ stage('phpdup') {
     sh '''
       TOOL=/tmp/phpdup-tool
       rm -rf "$TOOL" && mkdir -p "$TOOL"
-      curl -fsSL -o "$TOOL/tool.zip" https://codeload.github.com/detain/php-dup-finder/legacy.zip/refs/heads/master
+      # once-S103/SUPPLY-05: fetch an immutable commit — replace <full-commit-sha>
+      # with the SHA you pin (or a released tag once assets exist); never refs/heads/master.
+      curl -fsSL -o "$TOOL/tool.zip" https://codeload.github.com/detain/php-dup-finder/legacy.zip/<full-commit-sha>
       unzip -q "$TOOL/tool.zip" -d "$TOOL/src"
       SRC=$(find "$TOOL/src" -mindepth 1 -maxdepth 1 -type d | head -n1)
       composer install --no-dev --no-scripts --no-interaction --working-dir "$SRC"
@@ -365,7 +383,9 @@ jobs:
       - run: |
           TOOL=/tmp/phpdup-tool
           rm -rf "$TOOL" && mkdir -p "$TOOL"
-          curl -fsSL -o "$TOOL/tool.zip" https://codeload.github.com/detain/php-dup-finder/legacy.zip/refs/heads/master
+          # once-S103/SUPPLY-05: pin an immutable commit SHA (or released tag),
+          # never refs/heads/master — see the Jenkins note.
+          curl -fsSL -o "$TOOL/tool.zip" https://codeload.github.com/detain/php-dup-finder/legacy.zip/<full-commit-sha>
           unzip -q "$TOOL/tool.zip" -d "$TOOL/src"
           SRC=$(find "$TOOL/src" -mindepth 1 -maxdepth 1 -type d | head -n1)
           composer install --no-dev --no-scripts --no-interaction --working-dir "$SRC"
@@ -387,7 +407,9 @@ jobs:
 language: php
 php: '8.3'
 install:
-  - curl -fsSL -o /tmp/phpdup.zip https://codeload.github.com/detain/php-dup-finder/legacy.zip/refs/heads/master
+  # once-S103/SUPPLY-05: pin an immutable commit SHA (or released tag),
+  # never refs/heads/master — see the Jenkins note.
+  - curl -fsSL -o /tmp/phpdup.zip https://codeload.github.com/detain/php-dup-finder/legacy.zip/<full-commit-sha>
   - mkdir -p /tmp/phpdup-src && unzip -q /tmp/phpdup.zip -d /tmp/phpdup-src
   - SRC=$(find /tmp/phpdup-src -mindepth 1 -maxdepth 1 -type d | head -n1)
   - composer install --no-dev --no-scripts --no-interaction --working-dir "$SRC"

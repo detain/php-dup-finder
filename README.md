@@ -220,7 +220,9 @@ each topic to where it actually lives. Every link is checked in CI.
 - [Clustering algorithm](docs/algorithms/clustering.md#clustering-algorithm) — phases, medoid-ball split, complexity
 - [Anti-unification](docs/algorithms/anti-unification.md#anti-unification-algorithm) — hole typing
 - [Architecture](docs/adr/0001-cooperative-pipeline.md) — cooperative-pipeline ADR (with 0002/0003 siblings)
-- [CI integration](docs/CI.md) — composite action, GitLab/Jenkins/Circle/Travis recipes
+- [CI integration](docs/CI.md) — composite action (tool ref is pinned by you:
+  required `version` input, no floating `master` default since once-S103),
+  GitLab/Jenkins/Circle/Travis recipes
 - [Tutorials](docs/tutorials/refactoring-10k-lines.md) — 10k-line walkthrough; also [Laravel in practice](docs/tutorials/laravel.md) and the [anti-unification deep dive](docs/tutorials/anti-unification-deep-dive.md)
 - [Benchmarks](bench/README.md) — comparative harness, feature matrix, committed raw results (`bench/results/`)
 - [License](#license) — MIT
