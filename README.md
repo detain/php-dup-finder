@@ -16,23 +16,54 @@ names, or *whole optional segments of code* vary.
 
 For each cluster it doesn't just point at the duplicates, it tells you
 **what the abstraction would look like** — its parameter list, types,
-and a suggested function name — ready to drop into a refactor.
+and a suggested function name — ready to drop into a refactor. Duplicated
+shapes are how drift starts: every bug fix, policy change, or security
+patch must be repeated across all N copies, and any copy missed becomes a
+latent divergence.
 
 ![phpdup CLI scanning a fixture corpus](docs/media/cli-basic.gif)
 
-The GIF above is a deliberately capped demo — `--limit=2` over
-`tests/Fixtures` — so it shows two clusters. A real run is bigger: a
+Concretely: `tests/Fixtures/notify` holds three copies of one idea —
+`notifyHigh`, `notifyMid`, `notifyLow`, each mailing a different role
+string behind a different `$score` threshold — and one scan reports them
+as a single cluster. The output below is this build's real stdout (the
+scan-progress preamble and the machine-specific member-location table
+are elided as `…`):
+
+```text
+$ bin/phpdup analyze tests/Fixtures/notify --plain
+…
+
+── Cluster #1   similarity 1.00   impact 36   members 3   EXACT ────────────────
+…
+
+── Suggested abstraction ───────────────────────────────────────────────────────
+┌───────────────────────────────────────────────────────────────────────────────────────┐
+│  function notifyByThreshold($user, int $score, int $threshold, string $value): mixed  │
+└───────────────────────────────────────────────────────────────────────────────────────┘
+
+── Holes ───────────────────────────────────────────────────────────────────────
+╭────────────┬────────┬─────────┬────────────────────────────────╮
+│ PARAM      │ TYPE   │ KIND    │ OBSERVED                       │
+├────────────┼────────┼─────────┼────────────────────────────────┤
+│ $threshold │ int    │ literal │ 10, 20, 30                     │
+│ $value     │ string │ literal │ 'admin', 'moderator', 'editor' │
+╰────────────┴────────┴─────────┴────────────────────────────────╯
+```
+
+The "Suggested abstraction" box is the function signature phpdup is
+recommending you extract; the "Holes" table lists every parameter with
+its inferred type and the values observed across cluster members — the
+threshold and the role string *are the parameters of the abstraction*,
+ready to apply. Compare with classic copy/paste detectors, which only
+highlight the duplication.
+
+The GIF is one deliberately capped demo — `--limit=2` over
+`tests/Fixtures`, so it shows two clusters. A real run is bigger: a
 self-scan of phpdup's own tree, `bin/phpdup analyze src`, ends with
 `238 files · 7472 blocks · 96 clusters · 5875 duplicated lines ·
 4116 total impact`, its largest cluster an EXACT match on 56 members
 (impact 159), and the CLI prints the top 50 by impact (`--limit`).
-Each cluster's "Suggested abstraction" box is the function signature
-phpdup is recommending you extract; the "Holes" table lists every
-parameter with its inferred type and the values observed across cluster
-members. Compare with classic copy/paste detectors that only highlight
-the duplication; phpdup tells you the threshold and the role string
-*are the parameters of the abstraction* with their inferred types and
-observed values, ready to apply.
 
 ---
 
