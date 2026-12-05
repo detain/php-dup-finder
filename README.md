@@ -236,7 +236,7 @@ each topic to where it actually lives. Every link is checked in CI.
 - [Key CLI flags](#key-cli-flags) — the everyday table
 - [Project config](#project-config-phpdupjson) — `phpdup init`, and the `-c` the file needs to bind
 - [CLI reference](docs/CLI.md#cli-reference) — full flag and sub-command reference
-- [Sub-commands](docs/CLI.md#sub-commands) — `analyze` / `serve` / `init` / `self:update` / `completion`
+- [Sub-commands](docs/CLI.md#sub-commands) — `analyze` / `audit` / `serve` / `init` / `self:update` / `completion`
 - [Tuning & Type-3 detection](docs/CLI.md#tuning) — thresholds, normalization modes, `--optional-blocks`, `--db-aware`, `--trinity-collapse`
 - [Output formats](docs/CLI.md#output) — JSON, HTML, SARIF, GitLab SAST, diff, checkstyle, CSV, Prometheus, time-series, Graphviz, PlantUML, refactor patches, PHPUnit skeletons
 - [File counters](docs/CLI.md#what-the-file-counters-mean) — scan signals, skips, exclude typos, parse failures
