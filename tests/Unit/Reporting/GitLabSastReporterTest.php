@@ -176,6 +176,134 @@ final class GitLabSastReporterTest extends TestCase
     }
 
     /**
+     * once-S76 (once-149): `location.file` is the SAST fingerprint arm GitLab
+     * derives its cross-run issue-matching key from, so the CsvReporter
+     * defuser must NOT touch it. Every `=`/`+`/`-`/`@` (and raw \t / \r /
+     * space-then-lead) scanned path survives byte-faithful — no leading `'`.
+     *
+     * @dataProvider formulaLeadPaths
+     */
+    public function testFormulaLeadPathsEmitRawLocationFile(string $path): void
+    {
+        $payload = (new GitLabSastReporter())->build(
+            new Report(1, 1, 0, [$this->leadCluster('M1', $path)], Config::defaults([])),
+        );
+
+        $this->assertSame($path, $payload['vulnerabilities'][0]['location']['file'],
+            'fingerprint arm stays raw — a defused path re-keys the finding and points at a file that does not exist');
+    }
+
+    /** @return list<array{string}> */
+    public static function formulaLeadPaths(): array
+    {
+        return [
+            ['=phpdup/evil.php'],
+            ['+phpdup/evil.php'],
+            ['-phpdup/evil.php'],
+            ['@phpdup/evil.php'],
+            ["\tphpdup/evil.php"],
+            ["\rphpdup/evil.php"],
+            [' =phpdup/evil.php'],
+        ];
+    }
+
+    /**
+     * once-S76 (once-149) cross-run matching: two builds over one Report
+     * carrying formula-lead paths project identical identity bytes, and those
+     * bytes equal the raw scanned paths — the property that lets GitLab match
+     * the same finding on the next scan (a defused arm would still be stable
+     * in isolation but would key against a path the repo never has).
+     */
+    public function testIdentityArmsIdempotentAcrossRuns(): void
+    {
+        $reporter = new GitLabSastReporter();
+        $cluster  = $this->leadCluster('Ma', '=phpdup/a.php', 'Mb', '+phpdup/b.php');
+        $report   = new Report(2, 2, 0, [$cluster], Config::defaults([]),
+            scanWindow: new ScanWindow(self::CLOCK, self::CLOCK + 1));
+
+        $projection = static function (array $payload): array {
+            return array_map(
+                static fn (array $v): array => [
+                    'id'   => $v['id'],
+                    'file' => $v['location']['file'],
+                    'hash' => $v['identifiers'][1]['value'],
+                ],
+                $payload['vulnerabilities'],
+            );
+        };
+
+        $first  = $projection($reporter->build($report));
+        $second = $projection($reporter->build($report));
+
+        $this->assertSame($first, $second, 'identity arms are run-stable (the cross-run match key cannot drift)');
+        $this->assertSame(['=phpdup/a.php', '+phpdup/b.php'], array_column($first, 'file'),
+            'the stable bytes are the raw scanned paths, never a defused rendering');
+    }
+
+    /**
+     * once-S76 (once-149) balance: the fix shrinks the defuser to the DISPLAY
+     * legs only. message (cluster-id leg) and description (signature leg)
+     * still route formula-lead text through CsvReporter::defuseFormula, so the
+     * once-064 CSV-injection posture survives where it actually belongs —
+     * while the raw-path identity leg does not.
+     */
+    public function testDisplayLegsStillDefuseFormulaLeadText(): void
+    {
+        $member = new Block(
+            file: 'src/Good.php', range: new LineRange(1, 2), kind: 'function',
+            namespace: null, class: null, name: 'm',
+            ast: (new AstParser())->parseCode('<?php $x;')[0],
+        );
+        $member->id = 'M1';
+
+        $cluster = new Cluster('=F000000000000007', [$member], 1.0, true);
+        $cluster->signature = '=extract();';
+
+        $payload = (new GitLabSastReporter())->build(
+            new Report(1, 1, 0, [$cluster], Config::defaults([])),
+        );
+
+        $vuln = $payload['vulnerabilities'][0];
+        $this->assertStringContainsString("'=", (string) $vuln['message'],
+            'cluster-id display leg still defuses');
+        $this->assertStringContainsString("'=", (string) $vuln['description'],
+            'signature display leg still defuses');
+        $this->assertSame('src/Good.php', $vuln['location']['file'],
+            '...while the raw path identity leg stays byte-faithful');
+    }
+
+    /**
+     * Carrier for the formula-lead arms: a one- or two-member cluster whose
+     * member paths carry the defuser's lead bytes verbatim.
+     *
+     * @return Cluster
+     */
+    private function leadCluster(string ...$idFile): Cluster
+    {
+        $stmts  = (new AstParser())->parseCode('<?php $x;');
+        $member = static function (string $id, string $file) use ($stmts): Block {
+            $b = new Block(
+                file: $file,
+                range: new LineRange(3, 7),
+                kind: 'function',
+                namespace: null, class: null, name: $id,
+                ast: $stmts[0],
+            );
+            $b->id = $id;
+            return $b;
+        };
+
+        $members = [];
+        for ($i = 0; $i < count($idFile); $i += 2) {
+            $members[] = $member($idFile[$i], $idFile[$i + 1]);
+        }
+
+        $cluster = new Cluster('F0000000000000099', $members, 1.0, true);
+        $cluster->impact = 50;
+        return $cluster;
+    }
+
+    /**
      * Hand-built carrier for the retired sql-fixture pipeline report.
      * Every vector pinned in the tests above derives from these exact
      * numbers: F…071 exact, impact 120, 2 members (ranges 11-15, 21-25);

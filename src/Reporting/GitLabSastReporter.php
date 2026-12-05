@@ -113,15 +113,20 @@ final class GitLabSastReporter
     /**
      * One vulnerability entry per member.
      *
-     * once-064 (S58): user-derived TEXT legs route through the shared
-     * CsvReporter::defuseFormula venue — GitLab renders these rows in a
-     * widget and exports them to CSV, and `location.file` leads its cell
-     * with raw scanned path bytes (message/description carry the cluster-id
-     * and signature legs, the same treatment Diff/RefactorPatch metadata
-     * rows got in output-S22). The schema-contracted key fields stay
-     * byte-faithful: the top-level `id` pair and the identifiers[] values
-     * are GitLab's dedup keys, where a spurious `'` would silently re-key
-     * findings (structural, not display text — the raw-hunk carve-out).
+     * once-064 (S58) / once-S76 (once-149): the DISPLAY text legs route
+     * through the shared CsvReporter::defuseFormula venue — GitLab renders
+     * them in a widget and exports them to CSV, so message (cluster-id leg)
+     * and description (signature leg) carry the same treatment
+     * Diff/RefactorPatch metadata rows got in output-S22.
+     *
+     * The IDENTITY legs stay byte-faithful raw: `location.file` is the SAST
+     * fingerprint arm (GitLab derives an issue's cross-run match key from
+     * it), and the top-level `id` pair plus the identifiers[] values are its
+     * dedup keys. Defusing a path that leads with `=`/`+`/`-`/`@` prepends a
+     * `'`, which both re-keys the finding and points it at a file that does
+     * not exist in the repo — silently breaking issue matching, a structural
+     * corruption not a display one (the raw-hunk carve-out in the shared
+     * defuser's own scope law). So location.file is emitted raw.
      *
      * @return array<string, mixed>
      */
@@ -147,7 +152,7 @@ final class GitLabSastReporter
                 'name' => 'phpdup',
             ],
             'location' => [
-                'file'       => CsvReporter::defuseFormula($member->file),
+                'file'       => $member->file,
                 'start_line' => $member->range->start,
                 'end_line'   => $member->range->end,
             ],
