@@ -512,20 +512,33 @@ final class BaselineStore
 
     /**
      * Best-effort HEAD sha of the first scan root for accept-time
-     * provenance. Absent repo (or absent git) records no sha rather than
-     * guessing.
+     * provenance. Absent git, no repo, an unreadable root, a hung git
+     * child or a malformed answer all record NO sha (null) — the
+     * documented 'git: unavailable' provenance — rather than guessing,
+     * stalling, or recording a bogus one.
      *
-     * once-S16 (once-138): the shell layer is gone — this was the last
-     * git call going through a `command -v` lookup (a POSIX-only probe
-     * that made provenance silently record nothing on Windows) plus a
-     * shell-string child process with argument escaping (and no GIT_*
-     * defense at all, once-037's inheritance class). It now rides
-     * GitCli::run, the single shell-less transport: env-scrubbed (a
-     * planted GIT_DIR cannot retarget the answer at another repo),
-     * deadline-bounded, portable.
-     * The verdict shape is byte-identical to the old leg: any non-zero
-     * exit (absent git, no repo, timeout) or an empty answer records
-     * null; the first stdout line, trimmed, is the sha.
+     * once-S16 (once-138) removed the shell layer; output-S32 (fixes
+     * SEC-outside#1) completes the convergence onto the transport's own
+     * single HEAD-sha source. What the leg used to do was a `command -v`
+     * lookup to probe and capture the git binary, joined to an escaped
+     * shell-string child invocation that read HEAD: a POSIX-only
+     * availability probe (silently recording nothing on Windows) over an
+     * unscrubbed, unbounded spawn (once-037's GIT_* inheritance class,
+     * and a wedged git stalled the whole accept). It now delegates to
+     * {@see GitCli::headSha()} — the shell-less transport's canonical
+     * HEAD-sha leg: env-scrubbed (a planted GIT_DIR cannot retarget the
+     * answer at another repo), argv-bounded, and deadline-bounded (a hung
+     * child is killed at GitCli::TIMEOUT_SECONDS and answers the timeout
+     * class, never a stall). headSha adds the sha-shape guard
+     * (roster-S31) the old hand-rolled trim lacked, so only a 40/64-hex
+     * HEAD is recorded — partial or garbage stdout can never ride on as
+     * provenance (fail-fast, never a silent/empty/bogus stamp).
+     *
+     * The git-absent verdict agrees with shell-S01's loud-skip posture
+     * byte-for-byte: the transport's CODE_NO_LAUNCH maps to null here
+     * exactly as the apply gate maps an absent git to null. A git-PRESENT
+     * environment still stamps — the ride never manufactures a
+     * false-unavailable (pinned as a positive control).
      */
     private function recordGitSha(): ?string
     {
@@ -534,15 +547,7 @@ final class BaselineStore
             return null;
         }
 
-        [$stdout, , $code] = GitCli::run([
-            'git', '-C', $root, 'rev-parse', 'HEAD',
-        ]);
-        if ($code !== 0) {
-            return null;
-        }
-
-        $sha = trim($stdout);
-        return $sha === '' ? null : $sha;
+        return GitCli::headSha($root);
     }
 
     /**

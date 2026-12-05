@@ -7,6 +7,7 @@ use PHPUnit\Framework\TestCase;
 use PhpParser\Node;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
+use Phpdup\Git\GitCli;
 use Phpdup\Reporting\BaselineStore;
 use Phpdup\Util\LineRange;
 use Phpdup\Util\PathCanonical;
@@ -14,6 +15,9 @@ use Phpdup\Util\PathCanonical;
 final class BaselineStoreTest extends TestCase
 {
     private string $tmpDir;
+
+    /** @var list<string> /dev/shm scratch roots created by the output-S32 pins */
+    private array $shmDirs = [];
 
     protected function setUp(): void
     {
@@ -24,6 +28,13 @@ final class BaselineStoreTest extends TestCase
     protected function tearDown(): void
     {
         $this->removeDir($this->tmpDir);
+        foreach ($this->shmDirs as $dir) {
+            @chmod($dir, 0o755);
+            if (is_dir($dir)) {
+                $this->removeDir($dir);
+            }
+        }
+        $this->shmDirs = [];
     }
 
     private function removeDir(string $dir): void
@@ -1287,5 +1298,163 @@ final class BaselineStoreTest extends TestCase
             ];
         }
         return $entries;
+    }
+
+    // ==================================================================
+    // output-S32 (fixes SEC-outside#1) — the accept-path git resolution
+    // rides the shell-less GitCli transport instead of the old shell_exec
+    // `command -v` lookup + escaped shell-string child. These pins prove
+    // the behaviour on BaselineStore's OWN call path; the transport's
+    // deadline internals stay pinned in tests/Unit/Git/. House sleep-shim
+    // idiom mirrors GitCliApplyGateDeadlineTest (shell-S01); every scratch
+    // lives under /dev/shm (the lane disk law).
+    // ==================================================================
+
+    /**
+     * Positive control: a git-PRESENT environment must still stamp. The
+     * ride never turns a present git into a false-unavailable — that is
+     * the SEC fix's whole point (and the Windows `command -v` leg used to
+     * silently record nothing).
+     */
+    public function testGitRefStampLandsWhenGitPresent(): void
+    {
+        [$repo, $headSha] = $this->makeGitRepo('present');
+
+        $store = new BaselineStore([$repo]);
+        self::assertSame($headSha, $store->currentGitSha(),
+            'the transport seam stamps the real HEAD sha when git is present');
+
+        // And it rides into the accept-time provenance the leg feeds.
+        $block = new Block(
+            file: $repo . '/f.php',
+            range: new LineRange(1, 5),
+            kind: 'method',
+            namespace: null,
+            class: null,
+            name: 'a',
+            ast: new Node\Stmt\Nop(),
+        );
+        $block->structuralHash = 'ha';
+        $cluster = new Cluster('Fstamp', [$block], 1.0, false);
+        $cluster->impact = 10;
+
+        $records = $store->dispositionsFromClusters([$cluster], 'accepted', null);
+        self::assertSame($headSha, $records['Fstamp']->gitSha,
+            'the stamp is never silently dropped from the disposition provenance');
+    }
+
+    /**
+     * BUILD-ON law: BaselineStore's git-absent verdict agrees with
+     * shell-S01's loud-skip posture — an unlaunchable binary maps to the
+     * null no-sha provenance, never a stall and never a guessed sha.
+     */
+    public function testAbsentGitMapsToNullLikeTheTransport(): void
+    {
+        $root = $this->shmDir('absentroot');
+        $emptyBin = $this->shmDir('absentbin'); // a PATH with no git at all
+        $keep = getenv('PATH');
+        putenv('PATH=' . $emptyBin);
+        $store = new BaselineStore([$root]);
+        try {
+            self::assertNull($this->runQuietly(static fn(): ?string => $store->currentGitSha()),
+                "CODE_NO_LAUNCH maps to null here exactly as the apply gate maps absent git to null");
+        } finally {
+            putenv('PATH=' . $keep);
+        }
+    }
+
+    /**
+     * An existing-but-unreadable root is a documented refusal (the null
+     * no-sha provenance), not exception-soup leaking out of the accept.
+     */
+    public function testUnreadableGitRootRefusesWithoutThrowing(): void
+    {
+        $dir = $this->shmDir('unreadable');
+        chmod($dir, 0o000);
+        $store = new BaselineStore([$dir]);
+        try {
+            $sha = $store->currentGitSha();
+            self::assertNull($sha, 'an unreadable root records no sha — it never throws');
+        } finally {
+            chmod($dir, 0o755); // restore so tearDown can sweep it
+        }
+    }
+
+    /**
+     * A hung git child yields the bounded timeout verdict (null) — never a
+     * stall. The old shell-string child was unbounded; a wedged git could
+     * block the whole accept forever. This proves the deadline governs
+     * BaselineStore's call path (the default GitCli::TIMEOUT_SECONDS leg).
+     */
+    public function testHungGitChildYieldsNullWithinTransportDeadline(): void
+    {
+        $dir = $this->shmDir('hung');
+        $shim = $dir . '/git';
+        file_put_contents($shim, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
+        chmod($shim, 0o755);
+
+        $keep = getenv('PATH');
+        putenv('PATH=' . $dir . PATH_SEPARATOR . $keep);
+        $store = new BaselineStore([$dir]);
+        try {
+            $start = microtime(true);
+            $sha = $store->currentGitSha();
+            $elapsed = microtime(true) - $start;
+
+            self::assertNull($sha, 'the timeout verdict maps to null (never a bogus/empty stamp)');
+            self::assertGreaterThanOrEqual(GitCli::TIMEOUT_SECONDS - 0.5, $elapsed,
+                'the transport deadline governs the wait — the child is not allowed to outrun it');
+            self::assertLessThan(GitCli::TIMEOUT_SECONDS + 8.0, $elapsed,
+                'a hung git is killed AT the deadline, never at its own 30 s sleep end');
+        } finally {
+            putenv('PATH=' . $keep);
+        }
+    }
+
+    /** A /dev/shm scratch dir, tracked for the tearDown sweep. */
+    private function shmDir(string $tag): string
+    {
+        $dir = '/dev/shm/phpdup_s32_' . $tag . '_' . uniqid('', true);
+        mkdir($dir, 0o777, true);
+        $this->shmDirs[] = $dir;
+        return $dir;
+    }
+
+    /**
+     * The runQuietly proc_open-warning idiom from shell-S01: swallow ONLY
+     * the absent-binary E_WARNING (which GitCli already turns into the
+     * documented 127 refusal) so failOnWarning stays honest for real issues.
+     */
+    private function runQuietly(callable $fn): mixed
+    {
+        set_error_handler(static function (int $severity, string $message): bool {
+            return $severity === E_WARNING && str_contains($message, 'proc_open');
+        });
+        try {
+            return $fn();
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /** A real /dev/shm repo with one commit; returns [dir, head sha]. */
+    private function makeGitRepo(string $tag): array
+    {
+        $dir = $this->shmDir($tag);
+        [, , $code] = GitCli::run(['git', '-C', $dir, 'init', '-q', '-b', 'main']);
+        self::assertSame(0, $code, 'git init');
+        foreach ([['config', 'user.name', 'S32'], ['config', 'user.email', 's32@t']] as $argv) {
+            [, , $code] = GitCli::run(array_merge(['git', '-C', $dir], $argv));
+            self::assertSame(0, $code, 'git ' . implode(' ', $argv));
+        }
+        file_put_contents($dir . '/f.php', "<?php\n// seed\n");
+        foreach ([['add', 'f.php'], ['commit', '-m', 'seed']] as $argv) {
+            [, , $code] = GitCli::run(array_merge(['git', '-C', $dir], $argv));
+            self::assertSame(0, $code, 'git ' . implode(' ', $argv));
+        }
+        $root = realpath($dir);
+        $sha = GitCli::headSha($root);
+        self::assertIsString($sha);
+        return [$root, $sha];
     }
 }
