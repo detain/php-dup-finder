@@ -2359,6 +2359,78 @@ final class ApplyExtractorTest extends TestCase
         $this->assertSame($expected, $entries,
             'the backup directory is the WHOLE evidence state — no completion marker file beside it');
     }
+
+    public function testRealApplyKeepsEachMemberFilesDominantEol(): void
+    {
+        // once-148 as shipped (once-S75): a CRLF-authored member used to
+        // come back from the real-apply window LF-flattened — whole-file
+        // silent reformatting on the EOL axis. The reprint now rides the
+        // member's dominant newline class, per member: a strict-CRLF file
+        // reprints pure CRLF, an LF file keeps the historic LF reprint,
+        // and a CRLF-dominant file carrying a few stray bare LFs lands
+        // with the mix resolved to its dominant class (no mixed-EOL diff
+        // survives the rewrite). Generated artifacts are new files and
+        // stay LF — the posture disclosed in docs/CLI.md.
+        $dir = $this->makeScratchDir();
+        $outDir = $dir . '/out';
+
+        $srcCrlf = str_replace("\n", "\r\n", "<?php\n"
+            . "function notifyAlpha(\$u, \$s) { if (\$s > 10) { send(\"admin\", \$u); } }\n");
+        $srcLf = "<?php\n"
+            . "function notifyBeta(\$u, \$s) { if (\$s > 20) { send(\"moderator\", \$u); } }\n";
+        // CRLF-dominant with ONE stray bare-LF line: three CRLF events
+        // against one bare LF carry the strict majority, so this file
+        // lands pure CRLF with the stray resolved into the dominant class.
+        // (A 2-vs-2 tie instead falls to the historic LF reprint — the
+        // helper's documented, pinned rule.)
+        $srcMixed = str_replace("\n", "\r\n", "<?php\ndeclare(strict_types=1);\n"
+            . "function notifyGamma(\$u, \$s) { if (\$s > 30) { send(\"viewer\", \$u); } }\n")
+            . "\$lateLoader = static fn () => true;\n";
+
+        $fileCrlf = $dir . '/crlf.php';
+        $fileLf = $dir . '/lf.php';
+        $fileMixed = $dir . '/mixed.php';
+        file_put_contents($fileCrlf, $srcCrlf);
+        file_put_contents($fileLf, $srcLf);
+        file_put_contents($fileMixed, $srcMixed);
+
+        $members = [
+            $this->cloneFunctionBlock($fileCrlf, $srcCrlf, 'notifyAlpha'),
+            $this->cloneFunctionBlock($fileLf, $srcLf, 'notifyBeta'),
+            $this->cloneFunctionBlock($fileMixed, $srcMixed, 'notifyGamma'),
+        ];
+
+        $applied = (new ApplyExtractor())->apply($this->applyReadyCluster('S75CRLF', $members), $outDir);
+
+        $this->assertSame([$fileCrlf, $fileLf, $fileMixed], $applied);
+
+        foreach ([$fileCrlf, $fileMixed] as $path) {
+            $bytes = (string) file_get_contents($path);
+            $this->assertStringContainsString('Refactored\\notifyByThreshold(', $bytes,
+                "{$path} applied its rewrite");
+            $this->assertSame(0, substr_count($bytes, "\n") - substr_count($bytes, "\r\n"),
+                "{$path} is CRLF-dominant by input and lands with ZERO bare LFs — no mixed-EOL diff");
+            $this->assertGreaterThan(0, substr_count($bytes, "\r\n"), "{$path} carries CRLF endings");
+            $this->assertPhpLints($path);
+        }
+
+        $lfBytes = (string) file_get_contents($fileLf);
+        $this->assertStringContainsString('Refactored\\notifyByThreshold(', $lfBytes);
+        $this->assertSame(0, substr_count($lfBytes, "\r"),
+            'the LF member keeps the historic LF reprint untouched');
+
+        // The disclosed posture: generated artifacts are new files, born LF.
+        $this->assertSame(0, substr_count((string) file_get_contents($outDir . '/Refactored/S75CRLF.php'), "\r"),
+            'the function artifact ships LF (docs/CLI.md disclosure row)');
+        $this->assertSame(0, substr_count((string) file_get_contents($outDir . '/Refactored/' . ApplyExtractor::BOOTSTRAP_FILE), "\r"),
+            'the bootstrap stub ships LF too');
+
+        // The evidence bytes are the originals as read: the once-S32
+        // tmp+rename landing is binary-safe, CRLF included.
+        $this->assertStringEqualsFile(ApplyExtractor::backupPath($outDir, $fileCrlf), $srcCrlf);
+        $this->assertStringEqualsFile(ApplyExtractor::backupPath($outDir, $fileLf), $srcLf);
+        $this->assertStringEqualsFile(ApplyExtractor::backupPath($outDir, $fileMixed), $srcMixed);
+    }
 }
 
 /**

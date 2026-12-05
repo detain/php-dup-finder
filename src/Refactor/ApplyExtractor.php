@@ -253,6 +253,17 @@ final class ApplyExtractor
     private readonly Standard $printer;
 
     /**
+     * once-S75 (php-dup-finder-once-148): reprint printers keyed by
+     * newline class, built on demand. A member rewrite must not
+     * LF-flatten a CRLF-authored source, and php-parser's printer takes
+     * its structural newline as a construction option — one instance per
+     * EOL class the run actually meets.
+     *
+     * @var array<string, Standard> "\n"/"\r\n" => reprint printer
+     */
+    private array $eolPrinters = [];
+
+    /**
      * output-010 (S52): the canonical configured write root, or null for
      * library mode (rooted-SourceTextStore doctrine: roots-less mode
      * proceeds unconstrained BY DESIGN — only the root makes containment
@@ -1586,7 +1597,47 @@ final class ApplyExtractor
         }
 
         $newStmts = $this->replaceNodesInStmts($context['stmts'], $replacements, $cluster, $file);
-        return ['original' => $context['original'], 'rewritten' => $this->printer->prettyPrintFile($newStmts)];
+        // once-S75 (php-dup-finder-once-148): the reprint rides the MEMBER
+        // file's own dominant EOL, not a flat "\n" join. The old shape was
+        // whole-file silent reformatting on the EOL axis: a CRLF-authored
+        // source came back from --apply LF-joined, and a file whose
+        // heredoc interiors legitimately carried their raw CRLF bytes came
+        // back mixed-EOL. The printer's native newline option moves only
+        // structural breaks — comment and string interiors re-emit the
+        // bytes the parse stored, so no post-hoc byte surgery is needed
+        // (and heredoc contents are never corrupted). Dominance is decided
+        // on the bytes the plan read; CRLF wins only on a strict majority,
+        // so LF-authored and tie-flattened sources keep the historic
+        // LF reprint byte-for-byte.
+        $printer = $this->printerForEol(self::dominantEol($context['original']));
+        return ['original' => $context['original'], 'rewritten' => $printer->prettyPrintFile($newStmts)];
+    }
+
+    /**
+     * once-S75 (php-dup-finder-once-148): the newline class that dominates
+     * a file's bytes. CRLF endings are counted as one event, so the LF
+     * tally is the remainder; CRLF wins only on a STRICT majority — an
+     * exact tie or any LF-dominant source returns "\n", which is the
+     * historic reprint, unchanged.
+     */
+    private static function dominantEol(string $bytes): string
+    {
+        $crlf = substr_count($bytes, "\r\n");
+        $bareLf = substr_count($bytes, "\n") - $crlf;
+
+        return $crlf > $bareLf ? "\r\n" : "\n";
+    }
+
+    /**
+     * once-S75 (php-dup-finder-once-148): the reprint printer for one
+     * newline class. `newline` is php-parser's own option (it validates
+     * the two admitted spellings and rejects anything else), and the LF
+     * arm is exactly what the default construction yields — the cache
+     * simply pays for each class once per window.
+     */
+    private function printerForEol(string $eol): Standard
+    {
+        return $this->eolPrinters[$eol] ??= new Standard(['newline' => $eol]);
     }
 
     /** Compact member label for diagnostics: kind, name (or class), span. */
