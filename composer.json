@@ -47,7 +47,10 @@
     "vimeo/psalm": "6.20.9"
   },
   "suggest": {
+    "ext-curl": "Runs the outbound ML pair-scoring and LLM audit transports on curl for richer error reporting and keep-alive handle reuse on the pair tier; a stream-wrapper fallback with the same total-deadline discipline runs automatically when curl is absent.",
     "ext-gmp": "Accelerates the n-gram similarity popcount fast path; a byte-table fallback runs automatically when gmp is absent.",
+    "ext-pcntl": "Forks the parallel preprocess, pair-scoring and refactor workers and installs the SIGINT/SIGTERM dispositions for cooperative runs; a serial fallback with default signal handling runs automatically when pcntl is absent.",
+    "ext-posix": "Co-gates the forked worker pool with pcntl (its posix_kill leg) and gives the serve worker its daemon-liveness poll and bounded child reaping; those legs degrade to documented no-ops when posix is absent.",
     "sugarcraft/candy-scriptui": "spin/choose/filter/confirm CLI helpers for shell-script integration",
     "sugarcraft/candy-ssh-launcher": "Example SSH endpoint picker app illustrating SugarCraft component usage"
   },
