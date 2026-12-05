@@ -159,6 +159,167 @@ final class PharArtifactSmokeTest extends TestCase
     }
 
     // ------------------------------------------------------------------
+    // once-S48 (php-dup-finder-once-115): zero-consumer tier exclusion
+    // ------------------------------------------------------------------
+
+    /**
+     * Stand-ins for the excluded tier at the REAL manifest paths, so the
+     * exclusion leg of the shipped builder runs against exactly the
+     * checkout-relative paths PHAR_EXCLUDED_SRC lists. The LshIndex body
+     * mirrors the tier-internal import the planter census tolerates
+     * (LshIndex.php:7 pulls in MinHashSignature — inside the excluded set
+     * that is the tier referencing itself, never a consumer).
+     *
+     * @var array<string,string>
+     */
+    private const TIER_SOURCES = [
+        'src/Fingerprint/MinHashSignature.php' =>
+            "<?php\ndeclare(strict_types=1);\n\nnamespace Phpdup\\Fingerprint;\n\nfinal class MinHashSignature\n{\n}\n",
+        'src/Index/LshIndex.php' =>
+            "<?php\ndeclare(strict_types=1);\n\nnamespace Phpdup\\Index;\n\nuse Phpdup\\Fingerprint\\MinHashSignature;\n\nfinal class LshIndex\n{\n    public function __construct(private readonly MinHashSignature \$sig)\n    {\n    }\n}\n",
+        'src/Index/BloomCandidateIndex.php' =>
+            "<?php\ndeclare(strict_types=1);\n\nnamespace Phpdup\\Index;\n\nfinal class BloomCandidateIndex\n{\n}\n",
+        'src/Index/ExternalSort.php' =>
+            "<?php\ndeclare(strict_types=1);\n\nnamespace Phpdup\\Index;\n\nfinal class ExternalSort\n{\n}\n",
+        'src/Testing/FuzzCorpusGenerator.php' =>
+            "<?php\ndeclare(strict_types=1);\n\nnamespace Phpdup\\Testing;\n\nfinal class FuzzCorpusGenerator\n{\n}\n",
+    ];
+
+    public function testZeroConsumerTierIsExcludedFromTheArtifactFileList(): void
+    {
+        // The exclusion PIN on the artifact file list: with every tier file
+        // present on disk at its real path, the built artifact must carry
+        // exactly the baseline surface — the five tier paths dropped,
+        // nothing else displaced.
+        $root = $this->makeMiniCheckout();
+        $this->plantTierFiles($root);
+        $out = $root . '/phpdup-mini.phar';
+
+        [$code, $stdout, $stderr] = $this->runBuilder($root, $out);
+        $this->assertSame(0, $code, "census-clean tier build must stay green — stderr was:\n{$stderr}");
+        $this->assertStringContainsString('5 tier files excluded', $stdout, 'the summary must disclose the exclusion count');
+
+        $phar = new \Phar($out);
+        $this->builtPhars[] = $out;
+        $listing = $this->collectListing($phar, $out);
+
+        $this->assertSame([
+            'LICENSE',
+            'bin/phpdup',
+            'dist-info.json',
+            'phpdup-stub.php',
+            'profiles/mini.json',
+            'src/Example.php',
+            'src/Util/Version.php',
+            'vendor/autoload.php',
+        ], $listing, 'the excluded tier must vanish from the artifact while every other entry rides unchanged');
+    }
+
+    public function testWiredTierRefusesTheBuildInsteadOfShippingAnInertFlag(): void
+    {
+        // Defect-shape pin for the OWNER_GATES #2 posture: once a src file
+        // references the tier in CODE (the once-S163 --lsh-tier wiring
+        // shape), the exclusion is stale and the builder must die loudly —
+        // shipping the artifact anyway would leave the wired flag finding
+        // its classes missing at phar:// time.
+        $root = $this->makeMiniCheckout();
+        $this->plantTierFiles($root);
+        $this->writeOrDie(
+            $root . '/src/Wired.php',
+            "<?php\ndeclare(strict_types=1);\n\nnamespace Phpdup;\n\nuse Phpdup\\Index\\LshIndex;\n\nfinal class Wired\n{\n    public function __construct(private readonly LshIndex \$index)\n    {\n    }\n}\n",
+        );
+        $out = $root . '/phpdup-mini.phar';
+
+        [$code, , $stderr] = $this->runBuilder($root, $out);
+        $this->assertSame(1, $code, 'a tier with a code consumer must refuse exclusion — silent inert flags are the once-115 disease');
+        $this->assertStringContainsString('src/Wired.php', $stderr, 'the refusal names the consuming file and line');
+        $this->assertStringContainsString('LshIndex', $stderr);
+        $this->assertStringContainsString('PHAR_EXCLUDED_SRC', $stderr, 'the refusal must state the lift-the-exclusion remedy');
+    }
+
+    public function testCommentMentionsOfTheTierNeverTripTheCensus(): void
+    {
+        // The census discriminates code from prose: WritesReportFile.php:13
+        // docblocks about FuzzCorpusGenerator in the real tree; a prose
+        // mention in the mini tree must NOT refuse the build (the
+        // exclusion leg cannot hold documentation hostage).
+        $root = $this->makeMiniCheckout();
+        $this->plantTierFiles($root);
+        $this->writeOrDie(
+            $root . '/src/Prose.php',
+            "<?php\ndeclare(strict_types=1);\n\nnamespace Phpdup;\n\n/**\n * A venue (FuzzCorpusGenerator, LshIndex) mentioned in prose only.\n */\nfinal class Prose\n{\n    // the LshIndex note is still prose\n}\n",
+        );
+        $out = $root . '/phpdup-mini.phar';
+
+        [$code, , $stderr] = $this->runBuilder($root, $out);
+        $this->assertSame(0, $code, "comment-only mentions must not refuse the build — stderr was:\n{$stderr}");
+    }
+
+    public function testShippedTreeCarriesNoCodeConsumerOfTheExcludedTier(): void
+    {
+        // Today's fact, kept enforced (once-S48): the five PHAR_EXCLUDED_SRC
+        // paths exist in the real checkout and the shipped builder's own
+        // census finds zero code-level consumers for them across src/. The
+        // lib seam binds the real excludedTierConsumerScan() at the real
+        // repo root (__DIR__-pinned builder, same as its 6b walk) without
+        // building anything.
+        $repoRoot = \dirname(__DIR__, 3);
+        $builder  = $repoRoot . '/build-phar.php';
+        $this->assertFileExists($builder, 'the census source is the shipped builder itself');
+        if (!\defined('PHPDUP_BUILD_PHAR_LIB')) {
+            \define('PHPDUP_BUILD_PHAR_LIB', true);
+        }
+        // The builder is a shebang-prefixed script: the seam return aborts
+        // it before any build, but the raw shebang line still echoes on
+        // include — swallow it so the suite gains no stray output.
+        \ob_start();
+        require_once $builder;
+        \ob_end_clean();
+        $this->assertTrue(\defined('PHAR_EXCLUDED_SRC'), 'the seam must leave the exclusion manifest bound');
+
+        foreach (PHAR_EXCLUDED_SRC as $rel) {
+            $this->assertFileExists($repoRoot . '/' . $rel, "stale exclusion manifest: {$rel} is gone — retire its PHAR_EXCLUDED_SRC row in the same step");
+        }
+        $this->assertSame([], excludedTierConsumerScan(), 'the grep-proven zero-consumer premise behind the exclusion must stay machine-checked');
+    }
+
+    /**
+     * @param array<string,string> $sources checkout-relative path => body
+     */
+    private function plantFiles(string $root, array $sources): void
+    {
+        foreach ($sources as $rel => $body) {
+            $dir = $root . '/' . \dirname($rel);
+            if (!is_dir($dir) && !mkdir($dir, 0o777, true) && !is_dir($dir)) {
+                $this->fail('cannot create scratch dir ' . $dir);
+            }
+            $this->writeOrDie($root . '/' . $rel, $body);
+        }
+    }
+
+    private function plantTierFiles(string $root): void
+    {
+        $this->plantFiles($root, self::TIER_SOURCES);
+    }
+
+    /** @return list<string> sorted artifact entry paths, XP-09 folded */
+    private function collectListing(\Phar $phar, string $out): array
+    {
+        $listing = [];
+        $iterator = new \RecursiveIteratorIterator($phar, \RecursiveIteratorIterator::LEAVES_ONLY);
+        $prefix = 'phar://' . $out . '/';
+        foreach ($iterator as $entry) {
+            /** @var \SplFileInfo $entry */
+            $relative = str_starts_with($entry->getPathname(), $prefix)
+                ? substr($entry->getPathname(), strlen($prefix))
+                : $entry->getPathname();
+            $listing[] = str_replace(\DIRECTORY_SEPARATOR, '/', $relative);
+        }
+        sort($listing);
+        return $listing;
+    }
+
+    // ------------------------------------------------------------------
     // Harness
     // ------------------------------------------------------------------
 

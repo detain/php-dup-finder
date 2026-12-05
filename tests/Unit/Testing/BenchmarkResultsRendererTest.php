@@ -95,6 +95,22 @@ final class BenchmarkResultsRendererTest extends TestCase
         self::assertStringContainsString('(no scores;', $md);
     }
 
+    public function testDetectionRateHeaderAttributesTheRealPlanterAndTheLiveRule(): void
+    {
+        // once-S48 (php-dup-finder-once-115): provenance tells the truth.
+        // The corpus is planted by the bench/corpora.php planter, and
+        // scoring is the family-granular containment-aware rule — the
+        // retired FuzzCorpusGenerator attribution and the member-set
+        // Jaccard framing (which score() does not consult) must never
+        // creep back into the rendered header.
+        $md = (new BenchmarkResultsRenderer())->renderDetectionRateMarkdown([]);
+        self::assertStringContainsString('planted by the `bench/corpora.php` planter', $md);
+        self::assertStringContainsString('family-granular and containment-aware', $md);
+        self::assertStringContainsString('one-to-one within ±2 lines', $md);
+        self::assertStringNotContainsString('FuzzCorpusGenerator', $md);
+        self::assertStringNotContainsString('Jaccard', $md);
+    }
+
     public function testRunMarkdownGroupsRowsByCorpus(): void
     {
         $rows = [

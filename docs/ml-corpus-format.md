@@ -71,8 +71,14 @@ the corpus should include at minimum:
 
 ## Producing the corpus
 
-The repo ships a `Phpdup\Testing\FuzzCorpusGenerator` for synthetic
-ORM/raw-SQL variants. Real-world examples should be hand-curated
+The repo ships `Phpdup\Testing\FuzzCorpusGenerator`, but be honest about
+what it emits: one fixed method shape — a `process($item)` skeleton with
+`value`/`threshold`/`callee` literal holes — regardless of template name,
+which makes it a clone-topology fixture for detection-rate tests, NOT a
+generator of synthetic ORM/raw-SQL variants (identically, the
+`bench/corpora.php` planter retired it for corpus duty for that same
+fixed-shape reason). ORM/raw-SQL pair material for this corpus is
+hand-written for now. Real-world examples should be hand-curated
 from public ORMs and committed under `tests/Fixtures/ml-corpus/`
 (directory not yet created — appears once we have material).
 

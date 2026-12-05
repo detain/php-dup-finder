@@ -57,6 +57,12 @@ declare(strict_types=1);
  *     the artifact instead of being silently stripped
  *   - editorconfig / styleci / scrutinizer config noise
  *
+ * and excludes the zero-consumer src tier listed in PHAR_EXCLUDED_SRC
+ * (once-S48: LshIndex/MinHashSignature/BloomCandidateIndex/ExternalSort +
+ * FuzzCorpusGenerator — census-enforced; see OWNER_GATES #2 posture there
+ * for why the future `--lsh-tier` flag ships inert while the exclusion
+ * stands, and why the build refuses once it is wired).
+ *
  * To enable phar writes, set `phar.readonly=0` in php.ini, or pass
  * `-d phar.readonly=0` on the command line.
  */
@@ -64,6 +70,47 @@ declare(strict_types=1);
 const PHAR_NAME = 'phpdup.phar';
 const STUB_NAME = 'phpdup-stub.php';
 const DIST_INFO = 'dist-info.json';
+
+/**
+ * Zero-consumer src tier excluded from the artifact (once-S48 /
+ * php-dup-finder-once-115): the LSH scaling tier (LshIndex, plus its
+ * MinHashSignature dependency — imported at LshIndex.php:7 but living
+ * under src/Fingerprint/) with BloomCandidateIndex and ExternalSort,
+ * plus the retired-from-corpus-duty FuzzCorpusGenerator. Nothing
+ * outside the tier itself references them in code (grep-proven at the
+ * step across src/, bin/, bench/); they stay in the checkout for their
+ * unit tests, but packing them into every distributed artifact ships
+ * dead weight.
+ *
+ * OWNER_GATES #2 posture (ruling b — once-S163 wires the LSH tier behind
+ * a `--lsh-tier` opt-in): while this exclusion stands, the flag ships
+ * INERT in the phar — in the checkout the tier exists and the flag
+ * works; in the artifact the wired code would demand classes that are
+ * not packed. That split is never allowed to go silent: the builder
+ * re-proves the zero-consumer fact on EVERY build via
+ * excludedTierConsumerScan() below and REFUSES the artifact the moment
+ * any other src file references the tier in code. A wired `--lsh-tier`
+ * must ship its tier — lifting the exclusion (dropping the paths from
+ * this list) is the deliberate, loud act that arms the flag in the
+ * artifact.
+ */
+const PHAR_EXCLUDED_SRC = [
+    'src/Fingerprint/MinHashSignature.php',
+    'src/Index/BloomCandidateIndex.php',
+    'src/Index/ExternalSort.php',
+    'src/Index/LshIndex.php',
+    'src/Testing/FuzzCorpusGenerator.php',
+];
+
+// Library seam (the bench/corpora.php PHPDUP_CORPORA_LIB idiom): defining
+// PHPDUP_BUILD_PHAR_LIB before requiring this file binds the constants and
+// functions WITHOUT building anything — the seam tests/Unit/Build/
+// PharArtifactSmokeTest.php uses to run excludedTierConsumerScan() over
+// the real shipped tree (the scan is __DIR__-rooted, so requiring this
+// file from the repo pins it at the repo's own src/).
+if (\defined('PHPDUP_BUILD_PHAR_LIB')) {
+    return;
+}
 
 $opts = getopt('', ['compress::', 'out:', 'no-git']);
 $compress = $opts['compress'] ?? false;
@@ -286,6 +333,7 @@ $counters = [
     'vendor_added'    => 0,
     'vendor_skipped'  => 0,
     'src_added'       => 0,
+    'src_excluded'    => 0,
     'profiles_added'  => 0,
     'license_added'   => 0,
     'bytes_skipped'   => 0,
@@ -350,7 +398,23 @@ if ($pkgNow !== null) {
 }
 $vendorWalkSeconds = \microtime(true) - $walkStart;
 
-// 6b. Add src/ (everything PHP).
+// 6b. Add src/ (everything PHP) except the excluded zero-consumer tier
+// (PHAR_EXCLUDED_SRC, once-S48). The exclusion's premise is re-proved on
+// every build: if the tier gained a consumer — e.g. once-S163 wiring
+// `--lsh-tier` once OWNER_GATES #2 ruling b lands in code — shipping the
+// artifact without it would make the flag inert inside the phar while
+// working in the checkout, so the builder refuses instead of laundering
+// the split. Lifting the exclusion is the loud, deliberate fix.
+$tierRefusals = excludedTierConsumerScan();
+if ($tierRefusals !== []) {
+    fwrite(STDERR, "build-phar: the PHAR_EXCLUDED_SRC tier is no longer zero-consumer — refusing to ship it excluded:\n");
+    foreach ($tierRefusals as $refusal) {
+        fwrite(STDERR, "  - {$refusal}\n");
+    }
+    fwrite(STDERR, "  A wired tier (e.g. --lsh-tier, once-S163 / OWNER_GATES #2) must ship in the artifact: drop the file(s) above from PHAR_EXCLUDED_SRC in build-phar.php and rebuild.\n");
+    exit(1);
+}
+$excludedSrc = array_fill_keys(PHAR_EXCLUDED_SRC, true);
 $srcDir = __DIR__ . '/src';
 $iterator = new \RecursiveIteratorIterator(
     new \RecursiveDirectoryIterator($srcDir, \FilesystemIterator::SKIP_DOTS),
@@ -361,6 +425,10 @@ foreach ($iterator as $file) {
         continue;
     }
     $localPath = 'src/' . str_replace(\DIRECTORY_SEPARATOR, '/', $iterator->getSubPathName()); // XP-09 fold, see vendor leg above
+    if (isset($excludedSrc[$localPath])) {
+        $counters['src_excluded']++;
+        continue;
+    }
     $phar->addFile($file->getPathname(), $localPath);
     $counters['src_added']++;
 }
@@ -448,7 +516,7 @@ if ($compress) {
 
 $size = filesize($outPath);
 fwrite(STDOUT, sprintf(
-    "build-phar: %s\n  size:    %s bytes (%.2f MB)\n  version: %s\n  commit:  %s\n  vendor:  %d files added, %d skipped (%s bytes saved)\n  src:     %d files added\n  profiles: %d files added\n  license: %d file embedded\n",
+    "build-phar: %s\n  size:    %s bytes (%.2f MB)\n  version: %s\n  commit:  %s\n  vendor:  %d files added, %d skipped (%s bytes saved)\n  src:     %d files added, %d tier files excluded (once-S48 zero-consumer census clean)\n  profiles: %d files added\n  license: %d file embedded\n",
     $outPath,
     number_format((int)$size),
     $size / 1024 / 1024,
@@ -458,6 +526,7 @@ fwrite(STDOUT, sprintf(
     $counters['vendor_skipped'],
     number_format($counters['bytes_skipped']),
     $counters['src_added'],
+    $counters['src_excluded'],
     $counters['profiles_added'],
     $counters['license_added'],
 ));
@@ -471,6 +540,75 @@ if ($size > 30 * 1024 * 1024) {
 }
 
 exit(0);
+
+// ======================================================================
+// Excluded-tier consumer census (once-S48 / php-dup-finder-once-115)
+// ======================================================================
+
+/**
+ * Re-prove the zero-consumer premise of PHAR_EXCLUDED_SRC on this tree.
+ *
+ * Scans every src/*.php file NOT itself in the excluded set for a
+ * code-level reference to an excluded tier class basename (imported or
+ * otherwise — `use`, `new`, type, static call all land). Comment-only
+ * lines are admissible mentions: docblock prose about the tier must not
+ * hold the packaging decision hostage. Any hit means the tier is wired
+ * into the runtime surface and the exclusion is stale — returning the
+ * refusal lines lets the builder die loudly rather than ship an artifact
+ * whose wired flag (OWNER_GATES #2: `--lsh-tier`) finds its classes
+ * missing at phar:// time.
+ *
+ * @return list<string> one "path:line — `Symbol`" line per code reference
+ */
+function excludedTierConsumerScan(): array
+{
+    /** @var array<string,true> $symbols tier basenames to watch */
+    $symbols = [];
+    foreach (PHAR_EXCLUDED_SRC as $excluded) {
+        $symbols[basename($excluded, '.php')] = true;
+    }
+    $excludedSet = array_fill_keys(PHAR_EXCLUDED_SRC, true);
+
+    $refusals = [];
+    $srcRoot  = __DIR__ . '/src';
+    if (!is_dir($srcRoot)) {
+        return $refusals; // nothing to consume anything (bootstrap guards fail later)
+    }
+    $files = new \RecursiveIteratorIterator(
+        new \RecursiveDirectoryIterator($srcRoot, \FilesystemIterator::SKIP_DOTS),
+        \RecursiveIteratorIterator::LEAVES_ONLY,
+    );
+    foreach ($files as $file) {
+        /** @var \SplFileInfo $file */
+        if ($file->isDir() || !str_ends_with($file->getFilename(), '.php')) {
+            continue;
+        }
+        $rel = 'src/' . str_replace(\DIRECTORY_SEPARATOR, '/', substr($file->getPathname(), strlen($srcRoot) + 1));
+        if (isset($excludedSet[$rel])) {
+            continue; // the tier referencing itself is the tier — no consumer here
+        }
+        $lines = @file($file->getPathname(), FILE_IGNORE_NEW_LINES);
+        if ($lines === false) {
+            continue;
+        }
+        foreach ($lines as $idx => $line) {
+            $t = ltrim($line);
+            // Skip comment-only lines: '//', '#' (but NOT PHP attributes,
+            // which start '#['), '/*' and docblock continuation '*'.
+            if ($t === '' || str_starts_with($t, '//') || str_starts_with($t, '/*')
+                || str_starts_with($t, '*') || (str_starts_with($t, '#') && !str_starts_with($t, '#['))
+            ) {
+                continue;
+            }
+            foreach (array_keys($symbols) as $symbol) {
+                if (preg_match('/\b' . preg_quote($symbol, '/') . '\b/', $t) === 1) {
+                    $refusals[] = sprintf('%s:%d — `%s`', $rel, $idx + 1, $symbol);
+                }
+            }
+        }
+    }
+    return $refusals;
+}
 
 // ======================================================================
 // Vendor cruft filter

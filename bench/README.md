@@ -41,7 +41,8 @@ That's the whole benchmark loop:
 2. `npm install jscpd@4` into `bench/tools/node_modules/`.
 3. Shallow-clone the OSS corpora (Symfony Console, Laravel HTTP,
    PHPUnit, WordPress core).
-4. Generate the synthetic-fuzz corpus (deterministic — `mt_srand`) and
+4. Generate the synthetic-fuzz corpus (deterministic — `generateSynthetic`
+   plants fixed structural families, no randomness) and
    the text-twins corpus (deterministic — `generateTextTwins`: JS/.tpl/
    YAML twin families with a committed answer key; pins block
    `[text-twins]`).
@@ -127,11 +128,18 @@ such rows from detection scoring with a `[skip]` disclosure line.
 
 ## Detection-rate scoring
 
-The synthetic corpus has a known duplication plan written to
-`.ground-truth.json` at generation time. `bench/score.php` compares
-each tool's reported clusters to ground truth using member-set
-Jaccard ≥ 0.6 with a ±2-line boundary tolerance, then emits per-tool
-precision / recall / F1 numbers.
+The synthetic corpus has a known duplication plan planted by the
+`bench/corpora.php` planter and written to `.ground-truth.json` at
+generation time. `bench/score.php` judges each tool's reported clusters
+against that ground truth with family-granular, containment-aware
+scoring: a reported cluster is a true positive when at least 0.6 of its
+members are explainable by one family, and a family counts as detected
+when one cluster tolerance-matches at least 0.6 of its planted
+occurrences, one-to-one within ±2 lines
+(`Phpdup\Testing\BenchmarkScoreCalculator`), then emits per-tool
+precision / recall / F1 numbers. (once-115: the member-set Jaccard ratio
+an earlier revision of this section advertised is `jaccardOnMembers()`,
+a retained public helper — `score()` does not consult it.)
 
 This is the single most-honest comparison we can make: for the
 synthetic corpus we know the right answer, so any tool's miss / false
@@ -171,9 +179,12 @@ others don't. Updated by hand as new features land.
 
 ## Adding a corpus
 
-1. Add an entry to the `$plan` array in `bench/corpora.php` with
-   either a `git_url` (clone target) or `synthetic` (fuzz generator
-   plan). Don't pick anything > 50 MB; the harness clones shallowly
+1. Add an entry to `corpusPlan()` in `bench/corpora.php` (`name`/`url`/
+   `ref`/`sparse`/`max_mb` — a public clone target) and commit an
+   `[oss-<name>]` pin block in `bench/corpus-pins.txt`; materialization
+   refuses an unpinned entry. The locally-planted corpora
+   (`synthetic-fuzz`, `text-twins`) are the planter functions there, not
+   plan entries. Don't pick anything > 50 MB; the harness clones shallowly
    but huge repos still take minutes to fetch.
 2. Run `php bench/corpora.php`.
 
