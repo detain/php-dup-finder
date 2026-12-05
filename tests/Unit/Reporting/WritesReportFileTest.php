@@ -14,7 +14,11 @@ use Phpdup\Testing\FuzzCorpusGenerator;
  * named {@see ReportWriteException} — there is no path where a refused,
  * truncated, or uncreatable write returns quietly for a caller to print a
  * success line over. The historic class of defect: `@mkdir` + unchecked
- * `file_put_contents` claimed victory on a disk that took nothing.
+ * `file_put_contents` claimed victory on a disk that took nothing. Since
+ * output-S06 (php-dup-finder-output-008) the same named-venue doctrine
+ * covers ADMISSION: a plain-leg target already planted as a symbolic link —
+ * leaf or directory — refuses loudly, naming the link target, mirroring
+ * the apply spine's voice.
  *
  * Hostile targets are crafted only in runtime scratch space (sys_get_temp_dir
  * under a per-test uniqid, chmod-restored in tearDown); the device-full case
@@ -189,6 +193,135 @@ final class WritesReportFileTest extends TestCase
         $sink->makeRoom($dir);   // exists → untouched
         $sink->makeRoom('');     // dirname('file') === '' → no-op
         $this->assertDirectoryExists($dir);
+    }
+
+    public function testWriteFileRefusesLeafSymlinkAndSparesTheLinkTarget(): void
+    {
+        // output-S06 (php-dup-finder-output-008): a report addressed to a
+        // name an attacker already planted as a link must refuse loudly,
+        // naming the target — never land its bytes on whatever the link
+        // points at. Pre-cure this test FAILS because the write sails
+        // through the link and overwrites the secret.
+        $sink   = new WritesReportFileSink();
+        $dir    = $this->scratch('/leaf-link');
+        mkdir($dir, 0o775, true);
+        $secret = $dir . '/secret.txt';
+        file_put_contents($secret, 'original');
+        $link   = $dir . '/report.json';
+        symlink($secret, $link);
+
+        try {
+            $sink->store($link, 'ATTACKED');
+            $this->fail('a pre-existing leaf symlink must not be written through');
+        } catch (ReportWriteException $failure) {
+            $message = $failure->getMessage();
+            $this->assertStringContainsString('writing ' . $link . ' refused', $message);
+            $this->assertStringContainsString('symbolic link', $message);
+            $this->assertStringContainsString('target ' . $secret, $message);
+            $this->assertStringContainsString('No bytes were written', $message);
+        }
+
+        $this->assertSame('original', file_get_contents($secret), 'the refusal must not write through the link');
+        $this->assertTrue(is_link($link), 'the link survives the refusal as a link');
+    }
+
+    public function testAppendFileRefusesLeafSymlinkWithItsOwnVoice(): void
+    {
+        $sink   = new WritesReportFileSink();
+        $dir    = $this->scratch('/append-link');
+        mkdir($dir, 0o775, true);
+        $secret = $dir . '/ledger.jsonl';
+        file_put_contents($secret, "first\n");
+        $link   = $dir . '/follow.jsonl';
+        symlink($secret, $link);
+
+        try {
+            $sink->addLine($link, "second\n");
+            $this->fail('appending through a pre-existing leaf symlink must throw');
+        } catch (ReportWriteException $failure) {
+            $message = $failure->getMessage();
+            $this->assertStringContainsString('appending ' . $link . ' refused', $message);
+            $this->assertStringContainsString('symbolic link', $message);
+            $this->assertStringContainsString('target ' . $secret, $message);
+        }
+
+        $this->assertSame("first\n", file_get_contents($secret), 'the append must not write through the link');
+    }
+
+    public function testEnsureDirectoryRefusesPlantedDirectorySymlinkOnRealpathDivergence(): void
+    {
+        $sink    = new WritesReportFileSink();
+        $dir     = $this->scratch('/planted');
+        mkdir($dir, 0o775, true);
+        $outside = $dir . '/real-output';
+        mkdir($outside, 0o775, true);
+        $planted = $dir . '/report';
+        symlink($outside, $planted);
+
+        try {
+            $sink->makeRoom($planted);
+            $this->fail('a planted directory symlink must not be admitted as the output directory');
+        } catch (ReportWriteException $failure) {
+            $message = $failure->getMessage();
+            $this->assertStringContainsString('creating directory ' . $planted . ' failed', $message);
+            $this->assertStringContainsString('symbolic link', $message);
+            $this->assertStringContainsString('target ' . $outside, $message);
+            $this->assertStringContainsString('diverges from the expected non-link path', $message);
+        }
+
+        try {
+            // Through the write leg the same planted directory refuses
+            // BEFORE any byte: the parent admission gates every writeFile.
+            $sink->store($planted . '/page.html', '<html/>');
+            $this->fail('a write whose addressed parent is a planted link must throw');
+        } catch (ReportWriteException $failure) {
+            $this->assertStringContainsString('creating directory ' . $planted . ' failed', $failure->getMessage());
+        }
+        $this->assertSame([], glob($outside . '/*') ?: [], 'nothing lands through the planted directory');
+
+        // The no-over-refusal arm: genuine absent trees are still made.
+        $sink->makeRoom($dir . '/fresh/deeper');
+        $this->assertDirectoryExists($dir . '/fresh/deeper');
+
+        unlink($planted); // the sweep in tearDown cannot rmdir through a link — remove it as one
+    }
+
+    public function testEveryPlainWriteLegPassesThroughTheLinkRefusal(): void
+    {
+        // Grep invariant of acceptance 2, pinned as code: no plain
+        // file_put_contents leg in the venue is reachable without the
+        // output-S06 admission check; only the atomic leg's fresh random
+        // temp may write ungated (its rename swaps the link itself).
+        $source = file_get_contents(__DIR__ . '/../../../src/Reporting/WritesReportFile.php');
+        $this->assertIsString($source, 'the venue source must be readable for the admission invariant');
+
+        $functionStart = -1;
+        $guardSeen     = -1;
+        $plainLegs     = 0;
+
+        foreach (explode("\n", $source) as $index => $line) {
+            if (preg_match('/function [a-zA-Z]+\(/', $line) === 1) {
+                $functionStart = $index;
+                $guardSeen     = -1;
+            }
+            if ($guardSeen === -1 && str_contains($line, '$this->refuseLinkRoutedTarget(')) {
+                $guardSeen = $index;
+            }
+            if (!str_contains($line, 'file_put_contents(')) {
+                continue;
+            }
+            $plainLegs++;
+            if (str_contains($line, '$temp')) {
+                continue; // atomic leg: temp+rename, reviewer-verified unchanged
+            }
+            $this->assertGreaterThan(
+                $functionStart,
+                $guardSeen,
+                'plain file_put_contents on source line ' . ($index + 1) . ' is reachable without the link refusal'
+            );
+        }
+
+        $this->assertSame(3, $plainLegs, 'the venue holds exactly three file_put_contents call sites: write, append, atomic temp');
     }
 
     public function testAppendFileAddsAndChecksEveryLine(): void

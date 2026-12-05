@@ -17,6 +17,12 @@ namespace Phpdup\Reporting;
  * {@see ReportWriteException}. Nothing in here swallows. The historical
  * suppressed-mkdir + unchecked-write pair reported success on a disk that
  * took none of the bytes — the silent-success class this trait kills.
+ * Admission is part of that doctrine (output-S06, php-dup-finder-output-008):
+ * a plain-leg target already planted as a symbolic link is refused, naming
+ * its target — the sweep's rule spoken on the write side, "a link is removed
+ * AS a link, never written through". The atomic leg needs no leaf refusal by
+ * design: its temp+rename swaps the link itself, so no byte ever travels
+ * through it (reviewer-verified once-S88 equivalence).
  * The one intentional variety is {@see appendFile()}, the documented
  * stream-append exception (output-S54 §54): it appends under LOCK_EX for
  * the growing timeseries ledger, with the identical byte accounting.
@@ -47,12 +53,17 @@ trait WritesReportFile
      * historic swallow did; what changed is that its failure is now a
      * named, non-zero exit instead of a missing file with an "ok" line.
      *
+     * A target already planted as a symbolic link is refused before any
+     * byte is attempted (output-S06): the venue writes to the name it was
+     * addressed with, never through a link routed under that name.
+     *
      * @param string $path    Absolute or relative file path to write to.
      * @param string $content The complete serialized report content.
      */
     protected function writeFile(string $path, string $content): void
     {
         $this->ensureDirectory(dirname($path));
+        $this->refuseLinkRoutedTarget($path, 'writing');
 
         $expected = strlen($content);
         [$written, $diagnostic] = self::attempt(static fn () => file_put_contents($path, $content));
@@ -80,6 +91,7 @@ trait WritesReportFile
     protected function appendFile(string $path, string $content): void
     {
         $this->ensureDirectory(dirname($path));
+        $this->refuseLinkRoutedTarget($path, 'appending');
 
         $expected = strlen($content);
         [$written, $diagnostic] = self::attempt(
@@ -175,11 +187,34 @@ trait WritesReportFile
      * losing branch now names the directory instead of proceeding to
      * write into nothing.
      *
+     * output-S06 (php-dup-finder-output-008): an addressed directory that
+     * exists as a symbolic link refuses the admission outright — its
+     * realpath diverges from the expected non-link path, so every byte
+     * this venue would later place under the addressed name would land
+     * somewhere the caller never named. The refusal speaks the same
+     * fail-loud sentence the creation failure already uses.
+     *
      * @param string $dir Directory path to ensure.
      */
     protected function ensureDirectory(string $dir): void
     {
-        if ($dir === '' || $dir === '.' || is_dir($dir)) {
+        if ($dir === '' || $dir === '.') {
+            return; // no directory addressed — nothing to admit or create
+        }
+
+        if (!self::carriesStreamWrapperScheme($dir) && is_link($dir)) {
+            $resolved = realpath($dir);
+            throw new ReportWriteException(sprintf(
+                'creating directory %s failed: %s is a symbolic link (target %s); its real path %s diverges from the '
+                . 'expected non-link path — the venue never creates or writes through a link-routed directory',
+                $dir,
+                $dir,
+                self::describeLinkTarget($dir),
+                $resolved !== false ? $resolved : 'does not resolve',
+            ));
+        }
+
+        if (is_dir($dir)) {
             return;
         }
 
@@ -260,6 +295,56 @@ trait WritesReportFile
                 $diagnostic !== '' ? $diagnostic : 'no diagnostic recorded',
             ));
         }
+    }
+
+    /**
+     * output-S06 (php-dup-finder-output-008): the plain-leg admission — a
+     * pre-existing leaf symlink under the addressed name throws before any
+     * byte is attempted, naming the link target in the apply spine's voice
+     * ({@see \Phpdup\Refactor\ApplyExtractor::confinePath()}). Writing
+     * through such a link would land the report outside the path every
+     * caller (and, through them, ReportStage's success line) believes it
+     * addressed. The atomic leg is exempt by doctrine, not omission: its
+     * rename swaps the link itself, so no byte ever travels through it.
+     */
+    private function refuseLinkRoutedTarget(string $path, string $verb): void
+    {
+        // A wrapper-addressed target has no native filesystem link to
+        // refuse — the literal string is handed to the wrapper, which owns
+        // its own routing (probing it with is_link() would even fire the
+        // wrapper's url_stat). Native admission only.
+        if (self::carriesStreamWrapperScheme($path) || !is_link($path)) {
+            return;
+        }
+
+        throw new ReportWriteException(sprintf(
+            '%s %s refused: the existing target is a symbolic link (target %s); writing through it would land bytes '
+            . 'outside the path addressed. No bytes were written.',
+            $verb,
+            $path,
+            self::describeLinkTarget($path),
+        ));
+    }
+
+    /**
+     * Stream-wrapper URI grammar (RFC 3986 scheme + '://') — the one shape
+     * of write target the leaf-link admission does not speak to.
+     */
+    private static function carriesStreamWrapperScheme(string $path): bool
+    {
+        return preg_match('#^[a-zA-Z][a-zA-Z0-9+.\-]*://#', $path) === 1;
+    }
+
+    /**
+     * Best-effort link target for a refusal diagnostic — readlink can
+     * itself fail (racing unlink); the diagnostic never fabricates one
+     * (same posture as the apply spine's describeLinkTarget).
+     */
+    private static function describeLinkTarget(string $path): string
+    {
+        $target = @readlink($path);
+
+        return $target === false ? 'unreadable' : $target;
     }
 
     /**
