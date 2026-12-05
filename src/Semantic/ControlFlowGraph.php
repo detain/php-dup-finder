@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Phpdup\Semantic;
 
 use PhpParser\Node;
-use PhpParser\NodeFinder;
 
 /**
  * Coarse control-flow descriptor for a block.
@@ -14,9 +13,10 @@ use PhpParser\NodeFinder;
  * shape vectors are likely behaviourally similar even if their
  * AST shape differs (e.g. switch vs match, recursion vs iteration).
  *
- * Uses NodeFinder to traverse all descendant nodes including nested
- * closures, so nested functions contribute their control-flow
- * constructs to the parent block's summary.
+ * Uses {@see NodeWalker} to traverse all descendant nodes in one
+ * streaming pass including nested closures, so nested functions
+ * contribute their control-flow constructs to the parent block's
+ * summary.
  *
  * Status: NOT WIRED (engine-S31a catalog ledger, row 2). Despite older
  * prose, {@see \Phpdup\Similarity\BehaviouralSimilarity} does not use
@@ -37,13 +37,16 @@ final class ControlFlowGraph
      */
     public function summarize(Node $block): array
     {
-        $finder = new NodeFinder();
         $branches = 0;
         $loops    = 0;
         $returns  = 0;
         $throws   = 0;
         $catches  = 0;
-        foreach ($finder->find([$block], static fn(Node $n) => true) as $n) {
+        // engine-S32: the old find() filter matched EVERY node, so the
+        // materialized list was the whole subtree — pure heap for five
+        // counters. One streaming pass tallies the same disjoint type
+        // classes in the same preorder walk.
+        NodeWalker::walk($block, static function (Node $n) use (&$branches, &$loops, &$returns, &$throws, &$catches): void {
             if ($n instanceof Node\Stmt\If_ || $n instanceof Node\Stmt\ElseIf_) $branches++;
             elseif ($n instanceof Node\Stmt\Switch_) $branches++;
             elseif ($n instanceof Node\Expr\Match_) $branches++;
@@ -55,7 +58,7 @@ final class ControlFlowGraph
             elseif ($n instanceof Node\Stmt\Return_) $returns++;
             elseif ($n instanceof Node\Expr\Throw_) $throws++;
             elseif ($n instanceof Node\Stmt\Catch_) $catches++;
-        }
+        });
         return compact('branches', 'loops', 'returns', 'throws', 'catches');
     }
 }

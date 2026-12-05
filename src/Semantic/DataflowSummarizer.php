@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Phpdup\Semantic;
 
 use PhpParser\Node;
-use PhpParser\NodeFinder;
 
 /**
  * Cheap dataflow summary of a block.
@@ -33,9 +32,10 @@ use PhpParser\NodeFinder;
  *                   arms is a separate behavior leg, out of this
  *                   step's scope (engine-S31c r1).
  *
- * Uses NodeFinder to traverse all descendant nodes including nested
- * closures, so nested functions contribute their variables, calls,
- * returns, and side-effects to the parent block's summary.
+ * Uses {@see NodeWalker} to traverse all descendant nodes in one
+ * streaming pass including nested closures, so nested functions
+ * contribute their variables, calls, returns, and side-effects to the
+ * parent block's summary.
  *
  * Consumers (catalog engine-S31c truth pass — the old prose named a
  * "SemanticHoleClassifier" that exists nowhere in src/):
@@ -95,43 +95,49 @@ final class DataflowSummarizer
         $calls = [];
         $sideEffects = false;
 
-        $finder = new NodeFinder();
         $sideEffectFns = self::SIDE_EFFECT_FUNCTIONS;
 
-        foreach ($finder->find([$block], static function (Node $n) {
-            return $n instanceof Node\Expr\Variable
-                || $n instanceof Node\Expr\MethodCall
-                || $n instanceof Node\Expr\NullsafeMethodCall
-                || $n instanceof Node\Expr\StaticCall
-                || $n instanceof Node\Expr\FuncCall
-                || $n instanceof Node\Stmt\Return_
-                || $n instanceof Node\Stmt\Echo_;
-        }) as $node) {
-            if ($node instanceof Node\Expr\Variable && is_string($node->name)) {
-                $vars[$node->name] = true;
-            } elseif ($node instanceof Node\Stmt\Return_) {
-                $returns[] = $node->expr === null ? '<void>' : $node->expr::class;
-            } elseif ($node instanceof Node\Stmt\Echo_) {
+        // engine-S32: single streaming pass replaces the old
+        // find()-then-foreach double walk. The admission predicate is
+        // kept verbatim from the engine-022 fold (NullsafeMethodCall
+        // admitted beside its MethodCall twin) — deleting THAT line is
+        // what kills the parity pins, so it stays a named guard.
+        NodeWalker::walk($block, static function (Node $n) use (&$vars, &$returns, &$calls, &$sideEffects, $sideEffectFns): void {
+            if (!$n instanceof Node\Expr\Variable
+                && !$n instanceof Node\Expr\MethodCall
+                && !$n instanceof Node\Expr\NullsafeMethodCall
+                && !$n instanceof Node\Expr\StaticCall
+                && !$n instanceof Node\Expr\FuncCall
+                && !$n instanceof Node\Stmt\Return_
+                && !$n instanceof Node\Stmt\Echo_
+            ) {
+                return;
+            }
+            if ($n instanceof Node\Expr\Variable && is_string($n->name)) {
+                $vars[$n->name] = true;
+            } elseif ($n instanceof Node\Stmt\Return_) {
+                $returns[] = $n->expr === null ? '<void>' : $n->expr::class;
+            } elseif ($n instanceof Node\Stmt\Echo_) {
                 $sideEffects = true;
-            } elseif (($node instanceof Node\Expr\MethodCall
-                || $node instanceof Node\Expr\NullsafeMethodCall)
-                && $node->name instanceof Node\Identifier) {
+            } elseif (($n instanceof Node\Expr\MethodCall
+                || $n instanceof Node\Expr\NullsafeMethodCall)
+                && $n->name instanceof Node\Identifier) {
                 // NullsafeMethodCall shares the var/name/args surface —
                 // same arm, no new branch logic (engine-022).
-                $name = $node->name->name;
+                $name = $n->name->name;
                 $calls[$name] = ($calls[$name] ?? 0) + 1;
                 if (!$sideEffects && self::isSideEffectCallName($name)) {
                     $sideEffects = true;
                 }
-            } elseif ($node instanceof Node\Expr\StaticCall && $node->name instanceof Node\Identifier) {
-                $name = $node->name->name;
+            } elseif ($n instanceof Node\Expr\StaticCall && $n->name instanceof Node\Identifier) {
+                $name = $n->name->name;
                 $calls[$name] = ($calls[$name] ?? 0) + 1;
-            } elseif ($node instanceof Node\Expr\FuncCall && $node->name instanceof Node\Name) {
-                $name = $node->name->toString();
+            } elseif ($n instanceof Node\Expr\FuncCall && $n->name instanceof Node\Name) {
+                $name = $n->name->toString();
                 $calls[$name] = ($calls[$name] ?? 0) + 1;
                 if (in_array(strtolower($name), $sideEffectFns, true)) $sideEffects = true;
             }
-        }
+        });
 
         return [
             'vars'        => $vars,

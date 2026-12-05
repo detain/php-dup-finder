@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Phpdup\Semantic;
 
 use PhpParser\Node;
-use PhpParser\NodeFinder;
 use Phpdup\Extraction\Block;
 
 /**
@@ -39,19 +38,26 @@ final class CallGraph
      */
     public function build(iterable $blocks): void
     {
-        $finder = new NodeFinder();
         foreach ($blocks as $b) {
             if ($b->ast === null) continue;
             $sig = [];
-            foreach ($finder->find([$b->ast], static function (Node $n) {
-                return $n instanceof Node\Expr\MethodCall
-                    || $n instanceof Node\Expr\StaticCall
-                    || $n instanceof Node\Expr\FuncCall;
-            }) as $call) {
-                $name = self::nameOf($call);
-                if ($name === null) continue;
+            // engine-S32: single streaming pass (no materialized node
+            // list); the callee-name predicate is kept verbatim from the
+            // old find() filter — NullsafeMethodCall is deliberately NOT
+            // admitted here, the receiver-blind set semantics this class
+            // shares with CallSequenceMiner predate the engine-022 fold
+            // and stay exactly as wide as they were.
+            NodeWalker::walk($b->ast, static function (Node $n) use (&$sig): void {
+                if (!$n instanceof Node\Expr\MethodCall
+                    && !$n instanceof Node\Expr\StaticCall
+                    && !$n instanceof Node\Expr\FuncCall
+                ) {
+                    return;
+                }
+                $name = self::nameOf($n);
+                if ($name === null) return;
                 $sig[$name] = ($sig[$name] ?? 0) + 1;
-            }
+            });
             $this->signatures[$b->id] = $sig;
         }
     }

@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Phpdup\Semantic;
 
 use PhpParser\Node;
-use PhpParser\NodeFinder;
 use Phpdup\Normalization\DbOpRegistry;
 
 /**
@@ -77,18 +76,24 @@ final class DbOperationTagger
     {
         $tags = [];
 
-        $finder = new NodeFinder();
-        foreach ($finder->find([$node], static function (Node $n) {
-            return $n instanceof Node\Expr\MethodCall
-                || $n instanceof Node\Expr\NullsafeMethodCall
-                || $n instanceof Node\Expr\StaticCall
-                || $n instanceof Node\Expr\FuncCall;
-        }) as $call) {
+        // engine-S32: one streaming pass replaces the old find()
+        // materialization. The call-class admission guard is kept
+        // verbatim: lookup() reads the phpdup.dbOp attribute BEFORE any
+        // instanceof narrowing, so only call nodes may ever reach it —
+        // exactly the set the old find() filter admitted.
+        NodeWalker::walk($node, function (Node $call) use (&$tags): void {
+            if (!$call instanceof Node\Expr\MethodCall
+                && !$call instanceof Node\Expr\NullsafeMethodCall
+                && !$call instanceof Node\Expr\StaticCall
+                && !$call instanceof Node\Expr\FuncCall
+            ) {
+                return;
+            }
             $op = $this->lookup($call);
             if ($op !== null) {
                 $tags[$op] = ($tags[$op] ?? 0) + 1;
             }
-        }
+        });
         return $tags;
     }
 
@@ -109,9 +114,10 @@ final class DbOperationTagger
      *      contribute no tag.
      *   3. Registry lookup against the original method/function name.
      *
-     * Accepts Node (not Node\Expr) because the {@see NodeFinder}
-     * iteration return type is the broader Node base. The first
-     * branch's instanceof guards re-narrow before any access.
+     * Accepts Node (not Node\Expr) because the {@see NodeWalker}
+     * iteration hands over the broader Node base and the call-classes
+     * are admitted by the method's own filter. The first branch's
+     * instanceof guards re-narrow before any access.
      */
     private function lookup(Node $call): ?string
     {
