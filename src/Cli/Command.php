@@ -113,6 +113,17 @@ class Command extends SymfonyCommand
     private const MISSING_VALUE_PATTERN = '/^The "(?<flag>-+[^"]+)" option requires a value\.$/';
 
     /**
+     * once-S37 (php-dup-finder-once-081): the warm-replay honesty line, in
+     * the established <comment> voice. once-S198 (php-dup-finder-once-225,
+     * UXD-10) moved its EMISSION before the report body; the one byte
+     * string is shared by both call sites (the full-run pump frame and the
+     * --stage fallback arm) so the two venues can never drift. The text is
+     * pinned verbatim by tests/Unit/Scanning/FileScannerTest.php and quoted
+     * in docs/CLI.md.
+     */
+    private const REPLAY_PROVENANCE_LINE = '<comment>phpdup: clusters replayed from the cluster cache — member line ranges are from the saving run, not re-derived from current bytes</comment>';
+
+    /**
      * shell-S27 TEST SEAM (see {@see self::doorConfigLoader()}): installed
      * by the unit that must drive the admission door with a prepared
      * loader — the ctor-TypeError-as-usage-error pin. Production never
@@ -2180,8 +2191,32 @@ HELP;
         // DebugLogger wiring mirrors Pipeline::run() 1:1.
         $state->setDebugLogger(new DebugLogger($config->debugLog));
         $gen = $pipeline->iter($state, $output);
+        // once-S198 (php-dup-finder-once-225, UXD-10): the replay
+        // provenance must read BEFORE the results it qualifies — the
+        // after-pump render (once-S37's shape) printed it under the
+        // finished body, so the reader scanned replayed member line
+        // ranges before learning they came from the saving run's bytes.
+        // Pipeline yields the stage at every pause point, so Reporting's
+        // PRE-stage frame is the exact seam: ClusterStage has already
+        // settled $state->clustersReplayed, while ReportStage has not
+        // written one byte of the body yet. The !isCancelled() guard
+        // keeps once-S37's aborted-run clause (a cancelled run's partial
+        // body never gets the claim); $replayClaimed suppresses the
+        // duplicate the stage-finish frame would re-hand and lets the
+        // after-pump arm below fire ONLY for --stage runs that stop
+        // before Reporting (no body is rendered there, so the claim
+        // still lands where once-S37 placed it).
+        $replayClaimed = false;
         try {
-            foreach ($gen as $_) {
+            foreach ($gen as $yielded) {
+                if (!$replayClaimed
+                    && $yielded === Stage::Reporting
+                    && $state->clustersReplayed
+                    && !$state->isCancelled()
+                ) {
+                    $output->writeln(self::REPLAY_PROVENANCE_LINE);
+                    $replayClaimed = true;
+                }
                 if ($state->scanError !== null) {
                     // Abandon the pump: the suspended generator is dropped
                     // with the local, its stages-after-scanning never run.
@@ -2227,18 +2262,22 @@ HELP;
             return ['exit' => 130, 'state' => $state]; // canonical SIGINT exit code
         }
 
-        // once-S37 (php-dup-finder-once-081): $state->clustersReplayed was
-        // set by ClusterStage and reached NO output at all — a warm run
-        // looked exactly like a cold one, while its member line ranges come
-        // from the SAVING run's bytes (the PipelineState field docblock's
-        // own staleness warning). One honest default-verbosity line in the
-        // established <comment> voice; the JSON summary field rides the
-        // schema-1.8 carrier threading (see reviews/exec/once-S37.impl.md).
-        // Placed after the cancel render so an aborted run never claims it,
-        // and before the gate blocks so a gate trip still explains its own
-        // provenance.
-        if ($state->clustersReplayed) {
-            $output->writeln('<comment>phpdup: clusters replayed from the cluster cache — member line ranges are from the saving run, not re-derived from current bytes</comment>');
+        // once-S37 (php-dup-finder-once-081): a run that replayed whole
+        // clusters from the cluster cache says so — its member line ranges
+        // come from the SAVING run's bytes (the PipelineState field
+        // docblock's own staleness warning); the JSON summary field rides
+        // the schema-1.8 carrier threading (see reviews/exec/once-S37.impl.md).
+        // once-S198 (once-225, UXD-10): for a full run the line already
+        // printed at the Reporting pre-stage pump frame ABOVE the report
+        // body; this arm is the --stage fallback only ($replayClaimed false
+        // ⇒ Reporting never started). Its placement keeps once-S37's
+        // clauses for every path that reaches it: after the cancel render
+        // (an aborted run returned above and never claims) and before the
+        // gate blocks (a gate trip still explains its own provenance — and
+        // a gate trip after a rendered body was already preceded by the
+        // pre-body claim).
+        if (!$replayClaimed && $state->clustersReplayed) {
+            $output->writeln(self::REPLAY_PROVENANCE_LINE);
         }
 
         // CI gate: exit code 3 when thresholds are exceeded.

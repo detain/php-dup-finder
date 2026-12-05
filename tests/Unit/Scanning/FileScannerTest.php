@@ -1850,6 +1850,46 @@ final class FileScannerTest extends TestCase
         );
     }
 
+    public function testS198WarmReplayProvenancePrintsBeforeReportBody(): void
+    {
+        // once-225 acceptance pin (UXD-10): stdout order = provenance,
+        // then results. once-S37's line said the right thing in the wrong
+        // place — after the pump, i.e. UNDER the finished body, so the
+        // reader walked the replayed member line ranges before learning
+        // they were stale-derived. The run now claims the replay at the
+        // Reporting stage's pre-frame, above every body byte; the S37-era
+        // presence pins keep the text honest.
+        $dir = sys_get_temp_dir() . '/phpdup-s198-tree-' . getmypid() . '-' . spl_object_id($this);
+        $this->assertNotFalse(mkdir($dir . '/cache', 0777, true));
+        $this->assertNotFalse(mkdir($dir . '/tree', 0777, true));
+        $clone = "<?php\nfunction %sName(\$to, \$subj) { \$h = mail_header(\$to); \$b = body(\$subj); transport()->queue(\$h, \$b); audit(\"mail\", [\$to, \$subj]); return true; }\n";
+        file_put_contents($dir . '/tree/a.php', sprintf($clone, 'send'));
+        file_put_contents($dir . '/tree/b.php', sprintf($clone, 'post'));
+        file_put_contents($dir . '/phpdup.json', json_encode(['cache_dir' => $dir . '/cache']));
+
+        $first = $this->s34CommandTester();
+        $exit = $first->execute(['paths' => [$dir . '/tree'], '--config' => $dir . '/phpdup.json', '--min-impact' => '0']);
+        $this->assertSame(0, $exit, 'display was: ' . $first->getDisplay());
+        $this->assertStringNotContainsString('clusters replayed', $first->getDisplay(), 'premise: the cold run neither replays nor claims');
+
+        $second = $this->s34CommandTester();
+        $exit = $second->execute(['paths' => [$dir . '/tree'], '--config' => $dir . '/phpdup.json', '--min-impact' => '0']);
+        $this->assertSame(0, $exit, 'display was: ' . $second->getDisplay());
+
+        $display = $second->getDisplay();
+        $notePos = strpos($display, 'phpdup: clusters replayed from the cluster cache');
+        // The banner is the body's first line (CliReporter::render): its
+        // totals half-line 'N files · N blocks · …' is minted nowhere else.
+        $bodyPos = strpos($display, ' files · ');
+        $this->assertNotFalse($notePos, 'premise: the warm run claims the replay (S37 pin)');
+        $this->assertNotFalse($bodyPos, 'premise: the report body rendered');
+        $this->assertLessThan(
+            $bodyPos,
+            $notePos,
+            'UXD-10: the provenance note precedes the report body it qualifies',
+        );
+    }
+
     /**
      * Scratch tree root/{readable.php, blocked.php (chmod-000 FILE),
      * deep/nested.php}. Skips when the effective user still reads the
