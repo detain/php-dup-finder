@@ -745,10 +745,11 @@ final class FileScanner
      *                                 keeps the walk byte-identical.
      * @param int            $maxFileBytes shell-S45 admission ceiling: files
      *                                 larger than this are skipped with a
-     *                                 note BEFORE any reader lexic. Defaults
-     *                                 to the named constant; ScanningStage
-     *                                 threads the root `max_file_size` config
-     *                                 value through here.
+     *                                 note BEFORE any reader lexically
+     *                                 touches it. Defaults to the named
+     *                                 constant; ScanningStage threads the
+     *                                 root `max_file_size` config value
+     *                                 through here.
      */
     public function __construct(
         array $excludeGlobs,

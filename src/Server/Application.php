@@ -225,6 +225,10 @@ final class Application
         // Scan-shape and admission-posture keys (root/CLI/override-chosen).
         'exclude', 'exclude_reset', 'kinds', 'honor_gitignore',
         'low_memory', 'optional_blocks',
+        // shell-S45 (once-S99 totality-law payment): the admission ceiling
+        // is root-only run posture — deliberately not a payload knob. A
+        // client must never raise the server's scan ceiling over the wire.
+        'max_file_size',
         // Extraction thresholds (inert by design: the wire run builds
         // Config::defaults($paths)). NB: a config key arriving on HEAD's
         // KNOWN_KEYS must join this roster in the same change — the belt
