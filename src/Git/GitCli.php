@@ -290,6 +290,26 @@ final class GitCli
      * The `--show-toplevel` answer is the worktree root as git sees it;
      * callers key every further command through `-C <root>` so relative
      * paths stay in git's own dialect.
+     *
+     * roster-S27 (fixes roster-023): that dialect answer is normalised to
+     * forward slashes ONCE, here — the single root-resolution source. Git
+     * can print a toplevel in backslash spelling while PHP filesystem
+     * paths reach ClusterHistoryAnalyzer::relOf() in the other dialect,
+     * and the blind `substr($abs, strlen($root))` slice then manufactured
+     * a garbage rel that rode into blame as if real. Canonicalising at
+     * the source is what makes relOf()'s prefix guard decidable; a
+     * per-callsite str_replace sprinkle would drift the moment a second
+     * consumer appears. CALLER CENSUS (grep 'relOf|findRepositoryRoot'
+     * src/): the only src consumer is ClusterHistoryAnalyzer::resolveRepo
+     * — it feeds the root to `-C` (valid in forward-slash spelling on
+     * every platform), to the head/log cache keys, and to relOf(); none
+     * of them ever expected backslash bytes. The one behavior a Linux
+     * root whose name LITERALLY contains a backslash now sees: the
+     * normalised answer fails is_dir() and the method returns null
+     * (honest no_repository) instead of flowing a dialect-mismatched
+     * root downstream — that byte change IS the fix, the old bytes were
+     * the garbage generator. Pinned in
+     * tests/Unit/Git/GitCliRepositoryRootTest.php.
      */
     public static function findRepositoryRoot(string $dir): ?string
     {
@@ -299,7 +319,7 @@ final class GitCli
         if ($code !== 0) {
             return null;
         }
-        $root = trim($stdout);
+        $root = str_replace('\\', '/', trim($stdout));
         return $root !== '' && is_dir($root) ? $root : null;
     }
 

@@ -323,7 +323,14 @@ final class ClusterHistoryAnalyzer
             if ($blame === null) {
                 return $this->unmeasurable($this->issueBuckets[$abs] ?? 'history_unparseable');
             }
-            $rel             = $this->relOf($repo['root'], $abs);
+            $rel = $this->relOf($repo['root'], $abs);
+            if ($rel === null) {
+                // roster-S27 belt for blameFor's guard (which sees the same
+                // inputs first): a mismatched member can never seed the
+                // collectAliases map or a buildRow members[].file with
+                // slice garbage — it answers the honest bucket.
+                return $this->unmeasurable('cross_repository_cluster');
+            }
             $relByFile[$abs] = $rel;
             $aliasByRel[$rel] = $this->collectAliases($rel, $blame);
         }
@@ -503,7 +510,17 @@ final class ClusterHistoryAnalyzer
         $result = null;
         $repo   = $this->resolveRepo($absFile);
         if ($repo !== null) {
-            $rel    = $this->relOf($repo['root'], $absFile);
+            $rel = $this->relOf($repo['root'], $absFile);
+            if ($rel === null) {
+                // roster-S27: the member does not live under the resolved
+                // root (dialect mismatch or a symlink-resolved escape) —
+                // blame on the slice artifact could only ever mis-accuse
+                // it (historic false untracked_files cascade, roster-023).
+                // Answer the honest bucket and cache the unreadability.
+                $this->issueBuckets[$absFile] = 'cross_repository_cluster';
+                $this->blameByFile[$absFile]  = null;
+                return null;
+            }
             $key    = $this->cache->blameKey($repo['head'], $absFile);
             $cached = $this->cache->loadBlame($key, $repo['head'], $rel);
             if ($cached !== null) {
@@ -794,8 +811,31 @@ final class ClusterHistoryAnalyzer
         return array_map('strval', $list);
     }
 
-    private function relOf(string $root, string $abs): string
+    /**
+     * The member's path RELATIVE to its repository root — the single
+     * rel pathspec every blame/log leg speaks — or null when the slice
+     * has no honest answer.
+     *
+     * roster-S27 (fixes roster-023): the slice is GUARDED. The old body
+     * blindly trusted that $abs carries the $root prefix; when it did
+     * not — a Windows-dialect root meeting a forward-slashed abs, or a
+     * symlink-resolved path that escaped the root — the substr result
+     * was a byte-artifact dressed as a path ('itory/x.php', '.php'),
+     * which then rode into `git blame -- <rel>` and mis-accused TRACKED
+     * members through the untracked_files bucket, poisoned the
+     * collectAliases seed and published slice garbage as
+     * buildRow members[].file. A prefix mismatch now answers null and
+     * callers route the member to the honest cross_repository_cluster
+     * bucket — the file's existing notes() vocabulary, no new label
+     * dialect. On a matching prefix the expression is byte-identical to
+     * the historic ltrim/substr answer (normal paths emit nothing new;
+     * the Golden surfaces do not move).
+     */
+    private function relOf(string $root, string $abs): ?string
     {
+        if (!str_starts_with($abs, $root . '/')) {
+            return null;
+        }
         return ltrim(substr($abs, strlen($root)), '/');
     }
 
