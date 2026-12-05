@@ -200,7 +200,9 @@ final class StageCountGrammarTest extends TestCase
         ] as $retired) {
             self::assertStringNotContainsString($retired, $src, "once-S21b retired '{$retired}'");
         }
-        self::assertSame(13, substr_count($src, 'CountPhrase::'));
+        self::assertSame(14, substr_count($src, 'CountPhrase::'),
+            'roster-S23: the malformed-ingest aggregate count line joins the seam legitimately '
+            . '(count-grammar idiom, once-S21b posture) — 13 -> 14');
     }
 
     public function testReportStageSourceCarriesNoRetiredInlineGrammars(): void

@@ -22,6 +22,7 @@ use Phpdup\Text\TextBlockFactory;
 use Phpdup\Text\TextFileTokens;
 use Phpdup\Text\TextRunHarvester;
 use Phpdup\Text\TextTokenizer;
+use Phpdup\Util\ControlText;
 use Phpdup\Util\CountPhrase;
 use Phpdup\Util\Markup;
 use Phpdup\Util\MemoryDebug;
@@ -498,92 +499,21 @@ final class PreprocessStage implements CooperativeStageInterface
                     // the CLI/JSON surface the honest aggregate.
                     $state->oversizedBlocks += (int) ($row['dropped'] ?? 0);
                 } elseif ($row['type'] === 'mined') {
-                    // Item 2.1 (§5c): the one generic scalar row — flavor-
-                    // keyed payload, v1 flavor stmtseq. Feeds the single
-                    // SequenceIndex when a consumer armed demand; silently
-                    // ignored otherwise (rows cannot appear without demand
-                    // today — the walker is demand-gated — but the row
-                    // stream is deliberately dumb so 3.x flavors never
-                    // touch this dispatch again).
-                    //
-                    // Item 3.1 ingestion (MINE-D): the 'idiom' flavor is
-                    // the first 3.x rider of that promise — it lands HERE,
-                    // in the same 'mined' dispatch, keyed by flavor. The
-                    // stmtseq arm below is unchanged; the idiom rows were
-                    // already inert against it (payload entries carry
-                    // sites/edges, never 'hashes'), and the explicit
-                    // flavor key keeps each arm honest even with both
-                    // demands armed on one run.
-                    if (($row['flavor'] ?? '') === 'idiom') {
-                        if ($idiomDemand) {
-                            $index = $state->sequenceIndex ??= new SequenceIndex();
-                            // armIdioms is idempotent; calling it per row
-                            // keeps the ingest one line (the SequenceIndex
-                            // refuses idiom payloads while unarmed — Fail
-                            // Fast — so the arm must precede the record).
-                            $index->armIdioms();
-                            // Item 3.2 (MINE-D-2): adoption rides the same
-                            // armed census — per-row idempotent arm, no new
-                            // row flavor, nothing extra over the wire.
-                            if ($helperDemand) {
-                                $index->armHelpers();
-                            }
-                            $index->recordIdiomFile(
-                                (string) ($row['file'] ?? ''),
-                                (string) ($row['payload'] ?? ''),
-                            );
-                        }
-                    } elseif (($row['flavor'] ?? '') === 'calls') {
-                        // Item 3.5 ingestion (MINE-E): the 'calls' flavor
-                        // is the third rider of the 2.1 promise, keyed by
-                        // flavor exactly like the idiom arm above. Its
-                        // payload entries carry names/lines/args and never
-                        // 'hashes', so an explicit branch is MANDATORY:
-                        // without one the tolerate-unknown continue in the
-                        // stmtseq arm below would silently swallow every
-                        // calls row.
-                        if ($callDemand) {
-                            $index = $state->sequenceIndex ??= new SequenceIndex();
-                            // armCalls is idempotent; refusing-while-
-                            // unarmed lives in recordCallFile (Fail Fast).
-                            $index->armCalls();
-                            $index->recordCallFile(
-                                (string) ($row['file'] ?? ''),
-                                (string) ($row['payload'] ?? ''),
-                            );
-                        }
-                    } elseif (($row['flavor'] ?? '') === 'literal') {
-                        // Item 3.3 ingestion (MINE-E): same doctrine, own
-                        // flavor key; the 6-arity literal rows carry no
-                        // 'hashes' key either, so they too need the
-                        // explicit branch ahead of the stmtseq arm.
-                        if ($literalDemand) {
-                            $index = $state->sequenceIndex ??= new SequenceIndex();
-                            $index->armLiterals();
-                            $index->recordLiteralFile(
-                                (string) ($row['file'] ?? ''),
-                                (string) ($row['payload'] ?? ''),
-                            );
-                        }
-                    } elseif ($sequenceDemand) {
-                        $entries = json_decode((string) ($row['payload'] ?? ''), true);
-                        if (is_array($entries)) {
-                            $index = $state->sequenceIndex ??= new SequenceIndex();
-                            $file = (string) $row['file'];
-                            foreach ($entries as $e) {
-                                if (!is_array($e) || !isset($e['hashes']) || !is_array($e['hashes'])) {
-                                    continue; // tolerate future payload shape
-                                }
-                                $index->recordList(
-                                    $file,
-                                    array_values(array_map('strval', $e['hashes'])),
-                                    (int) ($e['firstLine'] ?? 0),
-                                    (int) ($e['lastLine'] ?? 0),
-                                    (string) ($e['ownerKind'] ?? ''),
-                                );
-                            }
-                        }
-                    }
+                    // roster-S23 (owner ruling arm a): the whole mined-row
+                    // ingest moved behind ingestMinedRow()'s per-row
+                    // containment seam — corrupt payloads skip-count onto
+                    // the note channel and the stream (and the run)
+                    // continues. The design comments for each flavor arm
+                    // travel with the code into that method.
+                    $this->ingestMinedRow(
+                        $state,
+                        $row,
+                        $sequenceDemand,
+                        $idiomDemand,
+                        $callDemand,
+                        $literalDemand,
+                        $helperDemand,
+                    );
                 }
                 $state->processedFiles = count($processedFilesSet);
                 $state->skippedFiles = count($skippedFilesSet);
@@ -841,6 +771,17 @@ final class PreprocessStage implements CooperativeStageInterface
         foreach ($repoLabels->notes() as $note) {
             $state->scanNotes[] = $note;
         }
+        // roster-S23: the contained-ingest total rides the same note
+        // channel as the run-truth line (S37 fold doctrine: past any
+        // per-row list, the count line carries the truth). Opt-in by
+        // corruption — a clean run appends nothing here, so the frozen
+        // payload surfaces never see this arm.
+        if ($state->malformedMinedRows > 0) {
+            $state->scanNotes[] = sprintf(
+                'census ingest: %s skipped this run — the run continued; determinism breaches crash loudly',
+                CountPhrase::phrase($state->malformedMinedRows, 'malformed mined-row payload'),
+            );
+        }
         $state->debug($output, sprintf('preprocess: ID assignment complete, transitioning to next stage... [%s]', MemoryDebug::getMemoryUsage()));
 
         $state->blocks = $blocks;
@@ -925,6 +866,149 @@ final class PreprocessStage implements CooperativeStageInterface
         }
 
         return false;
+    }
+
+    /**
+     * Ingest one 'mined' row of the §5c one-row stream into the run's
+     * SequenceIndex, keyed by flavor.
+     *
+     * Item 2.1 (§5c): the one generic scalar row — flavor-keyed payload,
+     * v1 flavor stmtseq. Feeds the single SequenceIndex when a consumer
+     * armed demand; silently ignored otherwise (rows cannot appear without
+     * demand today — the walker is demand-gated — but the row stream is
+     * deliberately dumb so 3.x flavors never touch this dispatch again).
+     *
+     * Item 3.1 ingestion (MINE-D): the 'idiom' flavor is the first 3.x
+     * rider of that promise — it lands HERE, in the 'mined' dispatch,
+     * keyed by flavor. The stmtseq arm is unchanged; the idiom rows were
+     * already inert against it (payload entries carry sites/edges, never
+     * 'hashes'), and the explicit flavor key keeps each arm honest even
+     * with both demands armed on one run.
+     *
+     * Item 3.5 ingestion (MINE-E): the 'calls' flavor is the third rider
+     * of the 2.1 promise, keyed by flavor exactly like the idiom arm. Its
+     * payload entries carry names/lines/args and never 'hashes', so an
+     * explicit branch is MANDATORY: without one the tolerate-unknown
+     * continue in the stmtseq arm would silently swallow every calls row.
+     * Item 3.3 (MINE-E) literal: same doctrine, own flavor key; the
+     * 6-arity literal rows carry no 'hashes' key either, so they too need
+     * the explicit branch ahead of the stmtseq arm.
+     *
+     * roster-S23 containment (owner ruling 2026-12-03, arm a): the
+     * corrupt-DATA vocabulary of this ingest — JsonException from each
+     * flavor's JSON_THROW_ON_ERROR payload decode and
+     * InvalidArgumentException from the census classes' row-shape/UTF-8
+     * admission screens (SubtreeCensus, CallSequenceCensus, LiteralCensus)
+     * and from the SequenceIndex empty-list refusal — is caught per row:
+     * the row is skipped, counted into $state->malformedMinedRows, and
+     * disclosed on the scanNotes channel (the shipped summary.scan_notes
+     * carrier — no new emission key, no schema event; roster-S54/S30
+     * doctrine), and the run continues. The determinism vocabulary stays
+     * LOUD by design: the bare \LogicException sites — the SequenceIndex
+     * refusals-while-unarmed that the arm-before-record contract guards,
+     * and the fold-consistency pins (SubtreeCensus::pinConsistency,
+     * LiteralCensus' sample/rawLen divergence refusal) — are the PARENT
+     * class of InvalidArgumentException in PHP's hierarchy, so a catch of
+     * the child never admits them: the split is native to the class
+     * hierarchy, no narrowing work required. A contained row may leave
+     * the entries validated BEFORE its throw-point already folded — the
+     * census classes' documented partial-ingest posture (roster-S14
+     * bump-before-mutation); the skip note names it, and replaying the
+     * same poison folds identically (deterministic loss, never a
+     * silent shuffle).
+     *
+     * @param array<string, mixed> $row
+     */
+    private function ingestMinedRow(
+        PipelineState $state,
+        array $row,
+        bool $sequenceDemand,
+        bool $idiomDemand,
+        bool $callDemand,
+        bool $literalDemand,
+        bool $helperDemand,
+    ): void {
+        $flavor = (string) ($row['flavor'] ?? '');
+        $file   = (string) ($row['file'] ?? '');
+        try {
+            if ($flavor === 'idiom') {
+                if ($idiomDemand) {
+                    $index = $state->sequenceIndex ??= new SequenceIndex();
+                    // armIdioms is idempotent; calling it per row keeps
+                    // the ingest one line (the SequenceIndex refuses idiom
+                    // payloads while unarmed — Fail Fast — so the arm must
+                    // precede the record; that refusal LogicException is
+                    // a wiring breach and stays outside this catch).
+                    $index->armIdioms();
+                    // Item 3.2 (MINE-D-2): adoption rides the same armed
+                    // census — per-row idempotent arm, no new row flavor,
+                    // nothing extra over the wire.
+                    if ($helperDemand) {
+                        $index->armHelpers();
+                    }
+                    $index->recordIdiomFile(
+                        $file,
+                        (string) ($row['payload'] ?? ''),
+                    );
+                }
+            } elseif ($flavor === 'calls') {
+                if ($callDemand) {
+                    $index = $state->sequenceIndex ??= new SequenceIndex();
+                    // armCalls is idempotent; refusing-while-unarmed
+                    // lives in recordCallFile (Fail Fast, stays loud).
+                    $index->armCalls();
+                    $index->recordCallFile(
+                        $file,
+                        (string) ($row['payload'] ?? ''),
+                    );
+                }
+            } elseif ($flavor === 'literal') {
+                if ($literalDemand) {
+                    $index = $state->sequenceIndex ??= new SequenceIndex();
+                    $index->armLiterals();
+                    $index->recordLiteralFile(
+                        $file,
+                        (string) ($row['payload'] ?? ''),
+                    );
+                }
+            } elseif ($sequenceDemand) {
+                // roster-S23: the stmtseq decode joins the throw-on-error
+                // posture of the census decodes — a payload that fails to
+                // parse is corrupt DATA and counts like its flavor
+                // siblings. The per-entry tolerate-unknown continue below
+                // stays documented VERSION tolerance (a future payload
+                // shape), not corruption — it never counted and still
+                // does not.
+                $entries = json_decode((string) ($row['payload'] ?? ''), true, 512, JSON_THROW_ON_ERROR);
+                if (is_array($entries)) {
+                    $index = $state->sequenceIndex ??= new SequenceIndex();
+                    foreach ($entries as $e) {
+                        if (!is_array($e) || !isset($e['hashes']) || !is_array($e['hashes'])) {
+                            continue; // tolerate future payload shape
+                        }
+                        $index->recordList(
+                            $file,
+                            array_values(array_map('strval', $e['hashes'])),
+                            (int) ($e['firstLine'] ?? 0),
+                            (int) ($e['lastLine'] ?? 0),
+                            (string) ($e['ownerKind'] ?? ''),
+                        );
+                    }
+                }
+            }
+        } catch (\JsonException | \InvalidArgumentException $e) {
+            $state->malformedMinedRows++;
+            // ControlText::visible keeps a payload-derived message (JSON
+            // errors echo a snippet of the corrupt bytes) from forging
+            // lines into the note channel — the one shared venue,
+            // roster-S01 lineage. Clean text passes through byte-identical.
+            $state->scanNotes[] = sprintf(
+                'census ingest: malformed %s mined-row payload for %s — row skipped: %s',
+                $flavor,
+                ControlText::visible($file),
+                ControlText::visible($e->getMessage()),
+            );
+        }
     }
 
     /**

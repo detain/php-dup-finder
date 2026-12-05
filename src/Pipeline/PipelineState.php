@@ -77,6 +77,18 @@ final class PipelineState
     public int $oversizedBlocks = 0;
 
     /**
+     * roster-S23 (owner ruling arm a): mined-row payloads the master-side
+     * census ingest contained — one count per row skipped by the corrupt-data
+     * catch (JsonException from the payload decode, InvalidArgumentException
+     * from the row-shape/UTF-8 screens). The run continues; every skip
+     * discloses a scanNotes row and one aggregate count row rides the same
+     * channel. Determinism breaches (bare \LogicException from the unarmed
+     * refusals and the fold-consistency pins) never reach this counter —
+     * they crash loudly by design (Fail Fast law).
+     */
+    public int $malformedMinedRows = 0;
+
+    /**
      * Honest scan signals (once-S37 / php-dup-finder-once-041): every note
      * FileScanner recorded for a path the scan could not use — unreadable or
      * missing roots and files, symlink-containment refusals, undecidable

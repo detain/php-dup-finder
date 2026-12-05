@@ -43,6 +43,18 @@ use Symfony\Component\Console\Output\OutputInterface;
  * Returns a list of arrays (not Block objects) so the master can
  * deduplicate IDs after collecting batches from all workers.
  *
+ * A corrupt mined-row payload is contained master-side by PreprocessStage
+ * (roster-S23, owner ruling arm a): JsonException/InvalidArgumentException
+ * from the decode and admission screens skip the row into the
+ * malformed_mined_rows scan-note count, and the run continues. Bare
+ * \LogicException stays outside that vocabulary — an unarmed refusal or a
+ * fold-consistency breach crashes loudly (Fail Fast law).
+ *
+ * This class's own deliberate per-file soft catch in {@see processStream()}
+ * (any Throwable while processing one file yields one 'error' row) is KEPT:
+ * leg (b)'s drop was declined by the same ruling, so one poison file fails
+ * softly and never takes the forked run to exit 255.
+ *
  * @phpstan-type PreprocessedRow array{type: 'block', file: string, block: Block}
  *   |array{type: 'error', file: string, message: string}
  *   |array{type: 'skipped', file: string, blocks: 0}

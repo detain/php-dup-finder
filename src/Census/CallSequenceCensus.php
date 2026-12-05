@@ -49,6 +49,13 @@ use Phpdup\Util\ControlText;
  * bounded below) additionally answers the item 3.2 follow-on: helper
  * CALLER counts ("Env::bool() — 6 callers, 9 inline re-implementations"
  * — the first half was missing until this leg).
+ *
+ * A corrupt mined-row payload is contained master-side by PreprocessStage
+ * (roster-S23, owner ruling arm a): JsonException/InvalidArgumentException
+ * from the decode and admission screens skip the row into the
+ * malformed_mined_rows scan-note count, and the run continues. Bare
+ * \LogicException stays outside that vocabulary — an unarmed refusal or a
+ * fold-consistency breach crashes loudly (Fail Fast law).
  */
 final class CallSequenceCensus
 {

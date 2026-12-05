@@ -44,6 +44,13 @@ use Phpdup\Util\ControlText;
  * tables: row order, counters AND the per-hash location lists
  * (rows() and maximalRows() — each memoised per instance behind the
  * roster-S14 ingest-version guard, so a full run builds once).
+ *
+ * A corrupt mined-row payload is contained master-side by PreprocessStage
+ * (roster-S23, owner ruling arm a): JsonException/InvalidArgumentException
+ * from the decode and admission screens skip the row into the
+ * malformed_mined_rows scan-note count, and the run continues. Bare
+ * \LogicException stays outside that vocabulary — an unarmed refusal or a
+ * fold-consistency breach crashes loudly (Fail Fast law).
  */
 final class SubtreeCensus
 {
