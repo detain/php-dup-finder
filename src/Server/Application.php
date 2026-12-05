@@ -302,7 +302,11 @@ final class Application
      * As of once-S18 the window covers the WHOLE exchange: it is armed on
      * the socket before the frame's first byte goes out (the connect cap
      * is a separate 1s) and a short write to a slow reader resumes under
-     * the same deadline instead of refusing a live worker. Tests shrink
+     * the same deadline instead of refusing a live worker. As of shell-S05
+     * (php-dup-finder-shell-003) every write attempt is additionally gated
+     * on a select-writability slice, so the bound is enforced by select's
+     * own microsecond wait and never relies on an in-kernel send choosing
+     * to return. Tests shrink
      * it via {@see self::$dispatchAckTimeoutSeconds}.
      */
     public const DISPATCH_ACK_TIMEOUT_SECONDS = 5;
@@ -313,7 +317,10 @@ final class Application
      * RETURNING — a short write, a timed-out read — which is precisely what
      * lets {@see writeFrameUnderDeadline()} resume and the exchange re-check
      * its wall-clock deadline instead of parking in one unbounded kernel
-     * wait. Slices never extend the window: they only subdivide it.
+     * wait. As of shell-S05 the same slice also bounds the writability
+     * gate's {@see socketWritable()} select before each write — one
+     * subdivision shared by both directions. Slices never extend the
+     * window: they only subdivide it.
      */
     private const ACK_ARM_SLICE_SECONDS = 0.5;
 
@@ -1307,7 +1314,10 @@ final class Application
      * first byte goes out (the 1s {@see stream_socket_client()} cap covers
      * connect only) and the frame is pushed by
      * {@see writeFrameUnderDeadline()} — a slow reader's short write
-     * RESUMES under the deadline instead of refusing a live worker — then
+     * RESUMES under the deadline instead of refusing a live worker, and
+     * as of shell-S05 (php-dup-finder-shell-003) every write attempt is
+     * gated on a select-writability slice so a wedged reader can never
+     * park the send inside the kernel past the window — then
      * the ack read gets the window's remainder.
      *
      * Returns the trimmed first line; `''` when the frame was fully written
@@ -1371,16 +1381,22 @@ final class Application
 
     /**
      * Push one RUN frame through a socket under a wall-clock deadline
-     * (once-S18).
+     * (once-S18), each attempt gated on kernel-confirmed writability
+     * first (shell-S05).
      *
-     * Each attempt is armed for a bounded slice of the remaining window, so
-     * a blocking stream whose worker stops draining RETURNS a short write at
-     * the slice boundary — the naive strict-length check this replaces
-     * therefore refused workers that were merely slow while their kernel
-     * queue caught up. This loop resumes from the unwritten offset instead:
-     * a RUN frame is one append-only line on a fresh connection, so the
-     * retry is idempotent — the worker sees exactly one frame, never a
-     * duplicated fragment.
+     * Before every write the loop waits on {@see socketWritable()} — a
+     * stream_select slice bounded by the same deadline — so a wedged,
+     * never-reading worker is refused inside the window on the strength
+     * of select's own microsecond bound, not solely on the armed stream
+     * timeout's promise to interrupt a parked send. The slice arming
+     * stays: it still bounds the fwrite itself once the socket IS
+     * writable, so a blocking stream whose worker stops draining RETURNS
+     * a short write at the slice boundary — the naive strict-length check
+     * this replaces therefore refused workers that were merely slow while
+     * their kernel queue caught up. This loop resumes from the unwritten
+     * offset instead: a RUN frame is one append-only line on a fresh
+     * connection, so the retry is idempotent — the worker sees exactly
+     * one frame, never a duplicated fragment.
      *
      * Every abandoned leg reports a dispatch refusal with a DISTINCT
      * reason through {@see logDispatchRefusal()}: `write-timeout` (the
@@ -1395,10 +1411,32 @@ final class Application
         $total   = strlen($message);
         $written = 0;
         while ($written < $total) {
-            if (!self::armStreamWindow($socket, $deadline)) {
-                $this->logDispatchRefusal($jobId, 'write-timeout', $written, $total);
+            // shell-S05 writability gate — the write direction of the
+            // shell-S04 doctrine: the frame is never handed to a socket
+            // the kernel has not confirmed ready to take it. A blocking
+            // send parked on a full buffer lives inside ONE kernel call,
+            // outside the armed stream timeout's reach; a stream_select
+            // wait takes its own microseconds bound and provably cannot
+            // outlive it, so a worker that never reads can hold this loop
+            // at most one already-started slice past the window's edge.
+            // A slow-but-live worker is served identically: select says
+            // writable the moment the buffer drains, the write proceeds.
+            while (true) {
+                if (!self::armStreamWindow($socket, $deadline)) {
+                    $this->logDispatchRefusal($jobId, 'write-timeout', $written, $total);
 
-                return false;
+                    return false;
+                }
+
+                // false (expired unwritable) re-checks the budget and
+                // gates again; null (a select error — EINTR, transport
+                // anomaly) falls through to the armed write exactly as
+                // the worker's first-byte grace degrades to its read
+                // budget: the wall-clock deadline still owns the leg.
+                $writable = self::socketWritable($socket, $deadline);
+                if ($writable !== false) {
+                    break;
+                }
             }
 
             $chunk = @fwrite($socket, substr($message, $written));
@@ -1442,6 +1480,45 @@ final class Application
         $micros  = min(999999, (int) round(($window - $seconds) * 1000000));
 
         return stream_set_timeout($socket, $seconds, $micros);
+    }
+
+    /**
+     * Ask the kernel whether the dispatch socket is writable within one
+     * bounded microsecond slice of the deadline (shell-S05). The wait is a
+     * pure stream_select on the write set — it takes its own seconds +
+     * microseconds bound, never the armed stream timeout, and select
+     * provably cannot outlive its budget (the shell-S04 absence law, read
+     * direction, mirrored here). True = writable: the caller's @fwrite
+     * proceeds byte-identically to the pre-gate loop. False = the slice
+     * expired with the buffer still full: the caller re-checks the window
+     * and gates again. Null = select itself failed (EINTR, transport
+     * anomaly): the caller falls through to the armed write, the same
+     * fail-open degrade the worker's first-byte grace chose, because the
+     * wall-clock deadline still owns the leg.
+     *
+     * @param resource $socket blocking dispatch stream to gate
+     */
+    private static function socketWritable($socket, float $deadline): ?bool
+    {
+        $remaining = $deadline - microtime(true);
+        if ($remaining <= 0.0) {
+            return false;
+        }
+
+        $window  = min($remaining, self::ACK_ARM_SLICE_SECONDS);
+        $seconds = (int) $window;
+        $micros  = min(999999, (int) round(($window - $seconds) * 1000000));
+
+        $read   = null;
+        $write  = [$socket];
+        $except = null;
+
+        $ready = @stream_select($read, $write, $except, $seconds, $micros);
+        if ($ready === false) {
+            return null;
+        }
+
+        return $ready > 0;
     }
 
     /**

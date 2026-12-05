@@ -2979,4 +2979,89 @@ final class ApplicationTest extends TestCase
             @rmdir(dirname($root));
         }
     }
+
+    // ------------------------------------------------------------------
+    // shell-S05 (php-dup-finder-shell-003): the dispatch write gate. A
+    // worker socket that NEVER reads must refuse AT the bound, with the
+    // existing loud write-timeout refusal line — and the refusal must
+    // land on the strength of the select slice, not of a parked send.
+    // Hermetic by construction: the unread peer end is held by THIS
+    // process, so no child, no sleep, and no kernel wait longer than the
+    // window under test can ever be the thing that "passes".
+    // ------------------------------------------------------------------
+
+    public function testS05NeverReadingWorkerSocketRefusesAtTheBound(): void
+    {
+        if (!function_exists('socket_create_pair') || !function_exists('pcntl_alarm') || !defined('SIGALRM')) {
+            $this->markTestSkipped('socketpair/alarm harness unavailable');
+        }
+
+        // Regression breaker: the pre-cure blind `@fwrite` parks inside
+        // one blocking send no PHP handler can interleave; DEFAULT
+        // SIGALRM kills so the stall dies loudly in CI instead of hanging
+        // the suite. The gate returns well before the breaker rings.
+        pcntl_signal(SIGALRM, SIG_DFL);
+        pcntl_alarm(5);
+
+        /** @var list<\Socket> $rawSockets */
+        $rawSockets = [];
+        /** @var list<resource> $streamList */
+        $streamList = [];
+        try {
+            $pair = [];
+            $this->assertTrue(@socket_create_pair(AF_UNIX, SOCK_STREAM, 0, $pair), 'socketpair needed');
+            // The S18 harness measured that on this kernel series the
+            // in-flight cap of an AF_UNIX stream is bound by the WRITE
+            // side's SO_SNDBUF — squeeze both ends to their floors so a
+            // 100 KiB frame genuinely cannot drain in-process.
+            socket_set_option($pair[0], SOL_SOCKET, SO_SNDBUF, ['so' => 1024]);
+            socket_set_option($pair[1], SOL_SOCKET, SO_RCVBUF, ['so' => 1024]);
+            $rawSockets[] = $pair[1]; // the wedged worker: held, never read
+            $write        = socket_export_stream($pair[0]);
+            $this->assertIsResource($write);
+            // The exported stream arrives non-blocking; the real dispatch
+            // client socket is blocking, and the gate's contract is about
+            // blocking semantics — re-arm exactly like the live transport.
+            stream_set_blocking($write, true);
+            $streamList[] = $write;
+
+            $errorLog = (string) tempnam(sys_get_temp_dir(), 'phpdup-s05-log-');
+            $previous = (string) ini_get('error_log');
+            ini_set('error_log', $errorLog);
+
+            $message  = 'RUN 0123456789abcdef {"paths":["src"],"junk":"' . str_repeat('A', 100 * 1024) . "\"}\n";
+            $start    = microtime(true);
+            $deadline = $start + 1.0;
+            $done     = (new \ReflectionMethod(Application::class, 'writeFrameUnderDeadline'))
+                ->invoke(new Application(new JobQueue()), $write, $message, 'job-s05-wedged', $deadline);
+            $elapsed  = microtime(true) - $start;
+
+            $log      = (string) file_get_contents($errorLog);
+            ini_set('error_log', $previous);
+            @unlink($errorLog);
+
+            $this->assertFalse($done, 'a worker that never reads must be refused, not waited on forever');
+            // The gate's overrun is its OWN select slice — microsecond
+            // exact, never the rounded kernel floor of an unarmed send —
+            // so refusal lands at the bound: the literal acceptance,
+            // "cannot block the accept loop for longer than the bound".
+            $this->assertGreaterThanOrEqual(0.9, $elapsed, 'the refused dispatch genuinely spent its window');
+            $this->assertLessThan(1.5, $elapsed, 'the select-bound refusal lands AT the deadline, not past it');
+            $this->assertMatchesRegularExpression(
+                '/dispatch-refusal: write-timeout job=job-s05-wedged at=\d+\/' . preg_quote((string) strlen($message), '/') . '$/',
+                $log,
+                'the existing loud dispatch-refusal venue fires with the frame progress quantified'
+            );
+        } finally {
+            pcntl_alarm(0);
+            foreach ($streamList as $stream) {
+                if (is_resource($stream)) {
+                    @fclose($stream);
+                }
+            }
+            foreach ($rawSockets as $socket) {
+                @socket_close($socket);
+            }
+        }
+    }
 }
