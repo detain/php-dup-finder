@@ -966,7 +966,10 @@ rosters, forking no third one. A key that is neither profile-carried nor
 a real config key (a typo like `min_blocksize`) REFUSES the load with the
 same `Unknown config key` sentence the root `phpdup.json` refusal speaks —
 same message, same exit-2 door, identically on `--profile` runs and the
-`--validate-config --profile` probe (the once-S138 both-doors parity). A
+`--config=<profile.json> --validate-config` probe (the once-S138 both-doors
+parity; `--validate-config` itself validates the `--config` file and opens
+no `--profile` leg of its own — pointing `--config` at the profile document
+is the probe). A
 legitimate config key that the profile tier simply has no leg for
 (`candidate_budget`, `window_oversized`, the root-only families) earns one
 `phpdup: warning:` line naming the key and the profile file before the run
@@ -1342,8 +1345,10 @@ or user-supplied under `profiles/`) is a config FRAGMENT document, and the
 door admits it with the two classes above already at home in the config
 grammar — carried, or known-but-droppable, or refused. Carried means the
 roster quoted in [Configuration precedence](#configuration-precedence)
-above: the nine flat tuning keys plus `kinds`, `db_symbols` and
-`drift_flags`. Known-but-droppable means a real `ConfigLoader::KNOWN_KEYS`
+above: the nine flat tuning keys plus `kinds`, `db_symbols`, `drift_flags`,
+`exclude` (the append-only profileExclude lane) and the silently shed
+metadata slot `_description`. Known-but-droppable means a real
+`ConfigLoader::KNOWN_KEYS`
 member with no profile-tier leg; it warns once per key (naming the key and
 the profile file) and the run continues. Refused means everything else —
 every typo'd or invented key — and the refusal names the offending key and

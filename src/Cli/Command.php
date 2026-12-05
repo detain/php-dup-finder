@@ -1762,8 +1762,17 @@ HELP;
 
         // 'exclude' is handled separately (it goes through ConfigLoader's
         // profileExclude param and APPENDS to the stock defaults).
+        // once-S54 fix1 (r1 M1): the silent array_filter(is_string) HERE IS
+        // DELETED — the door above now screens 'exclude' through the file
+        // door's own assertListOfStrings leg, so every element reaching this
+        // line is a proven non-empty string and the filter had no live
+        // input left (a double-guard that silently filters must not remain
+        // next to a door that refuses). The is_array() that survives is a
+        // static-analyser type-narrow on the decoded payload, never a
+        // behaviour gate: the door has already refused every shape this
+        // line could otherwise see.
         $profileExclude = isset($profileData['exclude']) && is_array($profileData['exclude'])
-            ? array_values(array_filter($profileData['exclude'], 'is_string'))
+            ? array_values($profileData['exclude'])
             : null;
 
         return $profileExclude;
@@ -2809,7 +2818,9 @@ HELP;
      * override-dict shape. once-S54: this roster + {@see
      * self::PROFILE_CARRIED_SPECIALS} is the COMPLETE profile carry set —
      * every other key a profile document may hold is answered by the
-     * admission door below, never dropped in silence.
+     * admission door below, never dropped in silence (fix1 r1 M1: the
+     * answer now reaches the VALUES of the shape-filtered specials, not
+     * only their key names).
      */
     private const PROFILE_FLAT_KEYS = [
         'min_block_size', 'max_block_size', 'normalization_mode',
@@ -2828,6 +2839,20 @@ HELP;
     private const PROFILE_CARRIED_SPECIALS = [
         'kinds', 'db_symbols', 'drift_flags', 'exclude', '_description',
     ];
+
+    /**
+     * once-S54 fix1 (r1 M1): the carried specials whose tier legs FILTER on
+     * shape — the is_array-gated mappings inside {@see self::admitProfileDocument()}
+     * and resolveProfile()'s profileExclude lane. These are exactly the values
+     * that could vanish one level DOWN while the key class stayed answered, so
+     * they pass {@see ConfigLoader::validate()}'s EXISTING legs (the exclude
+     * list-of-strings family, special leg 6 drift_flags, special leg 7
+     * db_symbols) with only the venue swapped — no third grammar is forked.
+     * `kinds` and the flat nine are NOT here: they deposit as-is and every
+     * downstream door refuses malformed shapes loudly, so nothing there can
+     * drop in silence.
+     */
+    private const PROFILE_VALUE_SCREENED = ['exclude', 'drift_flags', 'db_symbols'];
 
     /**
      * Map a profile JSON document onto the override-dict shape that
@@ -2866,7 +2891,14 @@ HELP;
      *    exactly as the old whitelist mapped them (byte-identical tier
      *    output, order included); each carried key has a consuming leg
      *    below the tier (the once-S68 never-admitted-inert law, liveness
-     *    census in ProfilePrecedenceTest).
+     *    census in ProfilePrecedenceTest). Since fix1 (r1 M1) the three
+     *    PROFILE_VALUE_SCREENED keys are additionally screened at the door
+     *    THROUGH THE FILE DOOR'S OWN LEGS before anything maps: a scalar
+     *    db_symbols, a numeric drift_flags, a non-list exclude (or a
+     *    non-string element / typo'd bucket key inside one) refuses with
+     *    the loader's existing sentence in the profile venue — the silent
+     *    drop ends one level down too, and the mapping legs below are
+     *    dead-safe for every payload that reaches them.
      *
      * `_description` is document metadata, never a setting: the registry
      * sheds it before this door (and admit() sheds it for the file leg,
@@ -2883,10 +2915,30 @@ HELP;
      *         override-dict-shaped profile tier, plus the finished warning
      *         texts — one per dropped legitimate extra, in document key
      *         order — for resolveProfile to echo on the shared voice
-     * @throws \RuntimeException on the first typo'd key (config refusal voice)
+     * @throws \RuntimeException on the first typo'd key or malformed
+     *         carried value (fix1 r1 M1 — config refusal voice, file-door
+     *         legs, profile venue)
      */
     public static function admitProfileDocument(array $data, string $venue): array
     {
+        // once-S54 fix1 (r1 M1): VALUE admission, BEFORE anything maps. The
+        // three PROFILE_VALUE_SCREENED specials ride the file door's own
+        // legs: ConfigLoader::validate() on the document intersected to
+        // just those keys — all KNOWN_KEYS members, so its unknown-key
+        // screen stays inert and every leg not named by the payload is
+        // key-existence-gated off, answering with its own first-violation
+        // order — and the tier's venue replaces the config path, swapping
+        // NOTHING else. A custom profile whose "exclude" lost its brackets
+        // now refuses on the `--profile` route with the exact sentence
+        // `--config=<profile.json> --validate-config` already spoke for the
+        // same bytes (live-proved divergence class: the file door refused
+        // "exclude must be an array"/the db_symbols bucket roster/
+        // assertListOfStrings while the tier mapped partially in silence).
+        $values = array_intersect_key($data, array_flip(self::PROFILE_VALUE_SCREENED));
+        if ($values !== []) {
+            (new ConfigLoader())->validate($values, $venue);
+        }
+
         $out = [];
         foreach (self::PROFILE_FLAT_KEYS as $k) {
             if (array_key_exists($k, $data)) {

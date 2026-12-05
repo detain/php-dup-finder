@@ -359,6 +359,118 @@ final class ProfileShapeAdmissionParityTest extends TestCase
         self::assertCount(1, $warnings);
     }
 
+    // ── once-S54 fix1 (r1 M1): carried-special VALUES ride the file
+    //    door's own screens at the tier door ─────────────────────────────
+
+    /**
+     * The r1 M1 census, one row per live-proved divergence: shapes the
+     * carry loop used to eat in silence (is_array-gated mapping legs, the
+     * deleted array_filter, the nested bucket-key level). Each row carries
+     * the file door's EXISTING sentence re-spoken in the profile venue —
+     * no third grammar, only the venue string swapped.
+     */
+    private const MALFORMED_CARRIED_SPECIALS = [
+        [
+            // Nested typo'd KEY one level inside db_symbols (admitDbSymbols's
+            // bucket roster — the allow-list echo is part of the pin).
+            'payload' => ['db_symbols' => ['methodz' => ['frob' => 'db.read']]],
+            'message' => "Unknown config key 'db_symbols.methodz' (allowed: methods|functions)"
+                . " in profile 'mycorp' (/x/profiles/mycorp.json)",
+        ],
+        [
+            'payload' => ['db_symbols' => 'oops'],
+            'message' => 'db_symbols must be an object'
+                . " in profile 'mycorp' (/x/profiles/mycorp.json)",
+        ],
+        [
+            'payload' => ['drift_flags' => 5],
+            'message' => 'drift_flags must be an object'
+                . " in profile 'mycorp' (/x/profiles/mycorp.json)",
+        ],
+        [
+            'payload' => ['exclude' => 'vendor/**'],
+            'message' => 'exclude must be an array'
+                . " in profile 'mycorp' (/x/profiles/mycorp.json)",
+        ],
+        [
+            // The exact bytes the DELETED array_filter(is_string) used to
+            // eat: the door refuses them like the file door always did.
+            'payload' => ['exclude' => [true, 'vendor/**']],
+            'message' => 'exclude must contain non-empty strings'
+                . " in profile 'mycorp' (/x/profiles/mycorp.json)",
+        ],
+    ];
+
+    public function testMalformedCarriedSpecialValuesRefuseAtTheTierDoor(): void
+    {
+        foreach (self::MALFORMED_CARRIED_SPECIALS as $case) {
+            try {
+                Command::admitProfileDocument($case['payload'], $this->venue('mycorp'));
+                self::fail('a malformed carried value must refuse at the door, not map partially: '
+                    . json_encode($case['payload']));
+            } catch (\RuntimeException $e) {
+                self::assertSame($case['message'], $e->getMessage());
+            }
+        }
+    }
+
+    public function testMalformedCarriedSpecialRefusesIdenticallyOnBothDoorsModuloVenue(): void
+    {
+        // One sentence, two doors: the same bytes refuse via
+        // --config=<profile.json> --validate-config (the file leg) and via
+        // the tier door with ONLY the venue tail swapped — the once-S138
+        // both-doors parity extended from the key class down to the values.
+        foreach (self::MALFORMED_CARRIED_SPECIALS as $case) {
+            $bytes = json_encode($case['payload'], JSON_THROW_ON_ERROR);
+            self::assertIsString($bytes);
+            $file = $this->write($bytes);
+
+            [$exit, $output] = $this->runDoor($file);
+            self::assertSame(2, $exit, 'the file door must refuse the same bytes: ' . $bytes);
+            self::assertStringStartsWith('phpdup: ', $output);
+            // validateConfigOnly renders the refusal as its ONE error line.
+            $fileMessage = substr(explode("\n", $output)[0], strlen('phpdup: '));
+
+            $tierMessage = null;
+            try {
+                Command::admitProfileDocument($case['payload'], $this->venue('mycorp'));
+            } catch (\RuntimeException $e) {
+                $tierMessage = $e->getMessage();
+            }
+            self::assertNotNull($tierMessage, 'the tier door must refuse what the file door refuses');
+            self::assertSame(
+                str_replace(' in ' . $file, ' in ' . $this->venue('mycorp'), $fileMessage),
+                $tierMessage,
+            );
+        }
+    }
+
+    public function testValueScreenAddsNoRefusalTheFileDoorDidNotAlreadySpeak(): void
+    {
+        // No-over-refusal at the value boundary: shapes BOTH doors accept
+        // (empty bucket object, empty vocabulary object, empty exclude
+        // list) still map byte-identically through the tier — the screen
+        // closes the silent drop without opening an over-refusal, and the
+        // file door stamps the same bytes "config OK" (exit 0).
+        $payload = [
+            'db_symbols' => ['methods' => [], 'functions' => []],
+            'drift_flags' => [],
+            'exclude' => [],
+        ];
+        [$tier, $warnings] = Command::admitProfileDocument($payload, $this->venue('mycorp'));
+        self::assertSame([], $warnings);
+        self::assertSame([
+            'db_symbols_methods' => [],
+            'db_symbols_functions' => [],
+            'drift_flags' => [],
+        ], $tier, 'the whitelist-era mapping of well-shaped specials must not move');
+
+        $bytes = json_encode($payload, JSON_THROW_ON_ERROR);
+        self::assertIsString($bytes);
+        [$exit, $output] = $this->runDoor($this->write($bytes));
+        self::assertSame(0, $exit, 'boundary shapes stay admissible on the file leg: ' . $output);
+    }
+
     private function venue(string $name): string
     {
         return sprintf("profile '%s' (/x/profiles/%s.json)", $name, $name);
