@@ -39,10 +39,9 @@ Usage:
 
 ## `analyze` — options
 
-Defaults shown below come from `Phpdup\Cli\Config`. A `--profile` preset
-seeds them as the documented intermediate tier, a `phpdup.json` config
-file layers above the profile, and CLI flags sit highest
-([Configuration precedence](#configuration-precedence)). See [Configuration file](#configuration-file)
+Defaults shown below come from `Phpdup\Cli\Config`. Every layer above
+them — and the single exception at the scan roots — is stated once in
+[Configuration precedence](#configuration-precedence). See [Configuration file](#configuration-file)
 below for the file format and [`docs/config-schema.json`](config-schema.json)
 for the full JSON-Schema-compatible spec.
 
@@ -79,7 +78,7 @@ for the full JSON-Schema-compatible spec.
 | `--ml-pair-threshold N`                    | `0.80`         | Similarity threshold (`0..1`) for the ML pair tier. |
 | `--score-mode MODE`                        | `global`       | Scoring stance for cross-repo clones: `global` \| `per-repo` \| `typed`. `global` runs the legacy confidence/safety math byte-identically (every golden, baseline and gate history is stable under it). `per-repo` evaluates the ">3 namespaces" penalty on the namespace spread within the densest member repo, so a subsystem mirrored across packages is no longer double-penalized for its mirroring. `typed` (audit posture) replaces that penalty for cross-repo clusters with an inverse bonus (+0.05 confidence / +0.10 safety): one shared helper erases N repo-local copies. Single-repo clusters score identically under every mode. Repo labels come from the scan roots — analyze multiple repositories by passing one path per repo. Root config only — per-directory `.phpdup.json` files carrying this key fail the load. |
 | `--max-hole-coverage N`                    | `1.0`          | Extraction-quality stance: when a cluster's generalized template is MORE than this fraction (`0..1`) hole, the report marks it `re_expressed` and surfaces its longest hole-free statement run (`hole_fragment`) instead of letting a hole-riddled signature pass as a clean abstraction. Default `1.0` disables the rule — coverage can never exceed it, so every historical report is byte-identical. Evidence is annotated, never dropped. Root config only, like `max_ted_size`. |
-| `--profile NAME`                           | —              | Apply a project profile (`laravel`, `symfony`, `drupal`, `wordpress`, `myadmin`, `generic`, `db-aware-aura`, `db-aware-atlas`, `db-aware-cake`, `db-aware-codeigniter`, `db-aware-couchbase`, `db-aware-couchdb`, `db-aware-cycle`, `db-aware-dibi`, `db-aware-doctrine`, `db-aware-easydb`, `db-aware-elasticsearch`, `db-aware-idiorm`, `db-aware-influxdb`, `db-aware-illuminate`, `db-aware-laminas`, `db-aware-laravel`, `db-aware-medoo`, `db-aware-mongodb`, `db-aware-myadmin`, `db-aware-myadmin-orm`, `db-aware-neo4j`, `db-aware-phalcon`, `db-aware-phpactiverecord`, `db-aware-pixie`, `db-aware-propel`, `db-aware-redis`, `db-aware-redbean`, `db-aware-thinkorm`, `db-aware-yii`, or `auto`). Project profiles seed framework-aware excludes + tuning; `db-aware-*` profiles ship symbol-equivalence packs that extend the stock DB registry with framework-specific call shapes. Explicit CLI flags + `--config` win over profile values: the profile is the documented intermediate tier — `Config` defaults < profile < config file < CLI flags (see [Configuration precedence](#configuration-precedence)); a shadowed key is announced by a load note. |
+| `--profile NAME`                           | —              | Apply a project profile (`laravel`, `symfony`, `drupal`, `wordpress`, `myadmin`, `generic`, `db-aware-aura`, `db-aware-atlas`, `db-aware-cake`, `db-aware-codeigniter`, `db-aware-couchbase`, `db-aware-couchdb`, `db-aware-cycle`, `db-aware-dibi`, `db-aware-doctrine`, `db-aware-easydb`, `db-aware-elasticsearch`, `db-aware-idiorm`, `db-aware-influxdb`, `db-aware-illuminate`, `db-aware-laminas`, `db-aware-laravel`, `db-aware-medoo`, `db-aware-mongodb`, `db-aware-myadmin`, `db-aware-myadmin-orm`, `db-aware-neo4j`, `db-aware-phalcon`, `db-aware-phpactiverecord`, `db-aware-pixie`, `db-aware-propel`, `db-aware-redis`, `db-aware-redbean`, `db-aware-thinkorm`, `db-aware-yii`, or `auto`). Project profiles seed framework-aware excludes + tuning; `db-aware-*` profiles ship symbol-equivalence packs that extend the stock DB registry with framework-specific call shapes. Explicit CLI flags and the root config file are the tiers above the profile ([Configuration precedence](#configuration-precedence)); a key shadowed by a higher layer is announced by a load note. |
 
 ### Block kinds
 
@@ -394,7 +393,7 @@ event: unarmed payloads stay byte-identical and the goldens stay frozen.
 
 | Option                                     | Default     | Description                                                                                            |
 |--------------------------------------------|-------------|--------------------------------------------------------------------------------------------------------|
-| `-c, --config FILE`                        | —           | Load settings from a `phpdup.json` config file. CLI flags override file values.                        |
+| `-c, --config FILE`                        | —           | Load settings from a `phpdup.json` config file. Which layer wins what is the one box: [Configuration precedence](#configuration-precedence) (for flat scalars a CLI flag that names the key beats the file; the root file's `paths` is that box's stated exception — it replaces the CLI scan roots). |
 | `-j, --workers N`                          | `0` (auto)  | Worker count for parallel preprocess + pair scoring. `0` = auto-detect the CPU count (see *Worker auto-detection* below; `PHPDUP_WORKERS` seeds it). `1` = serial. A value above the pool ceiling (`4 × detected CPUs`) is admitted with a `phpdup: warning:` note on STDERR — the pool clamps every run to the ceiling instead of failing admission. |
 | `--no-cache`                               | off         | Silence the per-file disk caches for this run, **reads and writes alike**: the AST parser blob cache under `cache_dir` is neither read nor written (every file parses fresh in the workers), and the per-file incremental index (`IndexStore`) is not reused, so the refactor stage has no cached ASTs to reload. **Not** governed by this flag: the cluster cache (`clusters.list` / `clusters.idx` under `cache_dir`) is still written — that is controlled by `--no-incremental` / the `incremental` key, not by `--no-cache`. |
 | `--no-incremental`                         | off         | Disable per-file index-snapshot reuse. Forces re-fingerprinting every file.                            |
@@ -864,41 +863,73 @@ exec bash    # or open a new shell
 
 ## Configuration precedence
 
-Every flat scalar config key follows the same four-tier precedence (once-S27,
-php-dup-finder-once-031): the highest tier that **names** the key wins.
+The highest tier that **names** a flat scalar key wins. This is the one
+authoritative statement of the whole chain (once-S159,
+php-dup-finder-once-099); every other precedence passage in this file
+points here and restates nothing:
 
 ```
-CLI flag  (highest)
-    ↓
-config file (--config FILE / phpdup.json)
-    ↓
---profile tier (preset or --profile=auto detection)
-    ↓
-Config::defaults()  (lowest)
+ROOT LADDER (flat scalars — the rightmost layer that NAMES the key wins):
+
+    CLI flag  (highest)
+        ↓
+    config file (--config FILE / phpdup.json)
+        ↓
+    --profile tier (preset or --profile=auto detection)
+        ↓
+    Config::defaults()  (lowest)
+
+EXCEPTIONS AND EXTRA LAYERS (the complete list — no others):
+
+    paths (root):   a root config file's `paths` REPLACES the CLI scan
+                    roots — config-file-over-argv, not flag-over-file.
+                    The swap is loud: a run whose file disagrees with
+                    the caller's roots prints a `phpdup: warning:` load
+                    note naming both sides. No profile carries `paths`;
+                    a per-directory `.phpdup.json` may not either; an
+                    `analyze` left without roots by BOTH argv and the
+                    file is refused at the CLI door (exit 2, with
+                    `--validate-config` excepted).
+
+    exclude:        never a replacement. Every layer APPENDS: the live
+                    list is stock defaults + profile globs + config-file
+                    list + programmatic CLI-dict list, deduped in that
+                    order. `"exclude_reset": true` drops the inherited
+                    layers (defaults + profile) one-way; a `"exclude":
+                    []` in any layer is a pure no-op. Frame and glob
+                    dialect: the "exclude stacks" subsection below.
+
+    per-directory   each `.phpdup.json` overlays only the files under
+    `.phpdup.json`  its own directory, ON TOP of the root-resolved view:
+    (subtree        the deepest (longest-prefix) naming file wins for
+    overlay)        flat keys — except `exclude`, which APPENDS down the
+                    chain. A subtree file's patterns anchor relative to
+                    that file's own directory. Discovery of these files
+                    is governed by the root-resolved exclude list (a
+                    root-excluded tree is never read), and a symlinked
+                    candidate is refused before decode, with a skip
+                    note. The profile tier lives strictly in the root
+                    view and never reaches a subtree file.
 ```
 
-The profile is its own documented intermediate tier: `--profile laravel`
-(or `--profile=auto`, which sniffs the scan paths) seeds framework-aware
-tuning **below** the config file, so a root file's explicit value is never
-silently outranked by an auto-injected preset. Before once-S27 the profile
-values were merged into the CLI override dict and rode the TOP tier —
-`--profile` beat `--config` for every key the profile carried, the exact
-defect php-dup-finder-once-031 names. The tier carries exactly the keys
-`Command::profileToOverrides()` maps — `min_block_size`, `max_block_size`,
-`normalization_mode`, `similarity_threshold`, `tree_threshold`,
-`min_cluster_impact`, `max_df`, `ngram_size`, `sort`, plus `kinds` (the
-`allowed_kinds` leg), `db_symbols` (the symbol-pack legs) and
-`drift_flags` (the item 4.1 vocabulary leg, deposited AS-IS) — and every
-one of them is consumed at that tier (never admitted-inert). `exclude`
-is not a replacement key at any tier: profile globs APPEND between the
-stock defaults and the config-file list (see the `exclude` row below).
+The per-directory admission roster itself — which keys a subtree file may
+carry and which fail the load — is the truth table below the Field
+reference; this box states only how the surviving layers combine.
+
+`--profile` seeds framework-aware tuning at its own tier in the box above
+(`--profile=auto` sniffs the scan paths to pick it). Before once-S27 the
+profile values were merged into the CLI override dict and rode the TOP
+tier — `--profile` beat `--config` for every key the profile carried, the
+exact defect php-dup-finder-once-031 names. The tier carries exactly the
+keys `Command::profileToOverrides()` maps — `min_block_size`,
+`max_block_size`, `normalization_mode`, `similarity_threshold`,
+`tree_threshold`, `min_cluster_impact`, `max_df`, `ngram_size`, `sort`,
+plus `kinds` (the `allowed_kinds` leg), `db_symbols` (the symbol-pack
+legs) and `drift_flags` (the item 4.1 vocabulary leg, deposited AS-IS) —
+and every one of them is consumed at that tier (never admitted-inert).
 When a root config file shadows one or more profile-carried keys, the run
 prints a single `phpdup: warning:` load note naming each shadowed key —
-the demotion is loud, never a silent drop. Per-directory `.phpdup.json`
-files layer once more on top of the root-resolved view for the files
-inside their own subtree (the shell-S22 admission set — see the truth
-table below); the profile tier lives strictly in the root view and never
-reaches a subtree file.
+the demotion is loud, never a silent drop.
 
 Two profiles (`generic`, `db-aware-myadmin`) additionally ship a
 `drift_flags` block — the guard/sanitizer/auth/options vocabulary for the
@@ -987,7 +1018,9 @@ per-directory file carrying either key fails the load: one census per run.
 members from many directories, so its re-expression threshold is a stance
 about the one final report, never a per-subtree tuning knob.
 
-A few keys use different fallback paths:
+Each key below rides only the layers that can actually speak it; the
+chains name those layers and stay consistent with the box above. A key
+not listed here follows the plain ladder.
 
 | Key | Precedence chain |
 |-----|-----------------|
@@ -997,8 +1030,8 @@ A few keys use different fallback paths:
 | `honor_gitignore` | CLI `--honor-gitignore` → config `honor_gitignore` → `Config` default `false` (root-only key; a `.gitignore` inside a directory the walk never reaches never speaks) |
 | `history`, `history_window_months` | CLI `--history` → config `history`/`history_window_months` → `Config` defaults `false`/`12` (root-only keys, item 4.2; the window months has no CLI flag by design — `max_ted_size` numeric precedent: `--history` arms, phpdup.json tunes) |
 | `db_symbols` packs | config bucket → profile bucket (per-bucket: a root file naming the `methods` bucket replaces that bucket's profile pack; a bucket the file omits keeps the profile pack live). No CLI flag carries packs; a per-directory `.phpdup.json` may not carry `db_symbols` at all — it fails the subtree load (once-S70, php-dup-finder-once-141) — so the live channels are the root file, the profile packs and the override dict. |
-| `exclude` | APPEND: `Config` defaults + profile globs + config-file list + programmatic CLI-dict list (deduped, in that order) — never a replacement; `"exclude_reset": true` drops the inherited layers. A `"exclude": []` in any layer is a pure no-op: an empty list adds nothing, and its mere presence wipes nothing. Per-directory `.phpdup.json` lists accumulate down the tree the same way — but inside the subtree of the file that carries them their patterns are anchored **relative to that file's own directory**, and they prune the scan walk for real (see "exclude stacks" below). |
-| `paths` | config `paths` → `Config` defaults (CLI argument is separate) |
+| `exclude` | The box's APPEND exception: every layer contributes, nothing replaces (defaults + profile + file + CLI-dict, deduped; `"exclude_reset": true` drops the inherited layers). Frame, reset nuance and the glob dialect are the "exclude stacks" subsection below. |
+| `paths` | The box's ROOT EXCEPTION — a root config file's `paths` replaces the CLI scan roots (loud load note); no profile or per-directory leg; see the box above. |
 
 ### `exclude` stacks — the glob dialect
 
@@ -1046,8 +1079,8 @@ subtree:
   list is still read (and still fails loudly when misconfigured) — it
   just has no effect unless its own list resets, which re-roots its
   subtree as promised above.
-- `--exclude` and the root config file's keys keep their CLI-dict frame:
-  root-relative. Only per-directory files introduce a nested anchor.
+- The root config file and the programmatic CLI-dict layer keep their
+  root-relative frame. Only per-directory files introduce a nested anchor.
 
 Patterns are matched against paths relative to the scan root and are
 **segment-safe** — no star form crosses `/` by accident:
@@ -1078,10 +1111,13 @@ skip-notes) instead of aborting the run.
 
 ## Configuration file
 
-`phpdup.json` accepts the same settings as the CLI flags, plus a few
-that are file-only (`paths`, `exclude`, the nested `optional_blocks`
-sub-object, and the `report` sub-object). CLI flags override file
-values.
+`phpdup.json` accepts the same settings as the CLI flags. Some keys have
+no flag spelling at all (notably `exclude` / `exclude_reset`); `paths` is
+the positional-argument-shaped key, and at the root tier the file's
+`paths` OUTRANKS the CLI scan roots — the loud exception stated once in
+[Configuration precedence](#configuration-precedence). The Field
+reference below only names the layers a key consults; it never re-sorts
+them.
 
 ```json
 {
@@ -1214,9 +1250,8 @@ config, so the subtree tuning was decoration. The root-only plumbing and
 output keys vanished from subtree files in total silence. Both halves now
 have loud, honest names.
 
-**Honored per subtree** (a deeper file wins over a shallower one;
-`exclude` APPENDS down the chain and `exclude_reset: true` truncates the
-inherited layers for its subtree; every value rides the per-file worker
+**Honored per subtree** (the overlay's wins/append/reset mechanics are
+stated once in the box above; every value rides the per-file worker
 tooling key and the subtree's `IndexStore` cache key, so editing a
 subtree file invalidates exactly that subtree's warm cache):
 
@@ -1249,11 +1284,10 @@ position, never the root layer):
 | Run plumbing | `paths`, `cache_dir`, `parallelism`, `workers`, `incremental`, `lazy_ast` | One cache root and one worker pool per run; `paths` is fixed before discovery walks the trees; `lazy_ast` mints the reload machinery from the ROOT flag only, so a subtree `true` would unload ASTs the run could never reload. |
 | Whole-run clustering / gate stances (shed by once-S67) | `similarity_threshold`, `tree_threshold`, `min_cluster_impact`, `max_df`, `candidate_budget`, `sort`, `fail_on_impact`, `max_clusters`, `optional_blocks` | Every reader receives the root config — admission without observability was the dishonesty; refusal replaces it. |
 
-Two related truths ride the root layer only: at the root level a `paths`
-key STILL outranks the CLI scan roots (config-file-over-argv precedence),
-but the replacement is no longer silent — a run whose config file
-overrode the caller's roots prints a `phpdup: warning:` load note naming
-both sides. And `parallelism` / `optional_blocks.min_segment_length`
+Two related truths ride the root layer only. The first is the box's own
+rule, not restated here: the root tier's `paths`-outrank (with its loud
+load note) lives exclusively in [Configuration precedence](#configuration-precedence).
+And `parallelism` / `optional_blocks.min_segment_length`
 remain documented-inert at the ROOT layer (once-078 wire-or-retire
 families) — inert-at-root is a wiring question for the owner ruling;
 inert-BUT-ADMITTED per-directory is the lie this table forbids. The **Disposition** column of the Field reference above renders the same posture per row; this paragraph stays that doctrine's single home.
