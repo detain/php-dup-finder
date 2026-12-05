@@ -21,6 +21,7 @@ use Phpdup\Refactor\HoleCoverage;
 use Phpdup\Refactor\ParameterSynthesizer;
 use Phpdup\Refactor\PatternRecognizer;
 use Phpdup\Refactor\SignatureBuilder;
+use Phpdup\Util\CountPhrase;
 use Symfony\Component\Console\Output\OutputInterface;
 
 final class RefactorStage implements CooperativeStageInterface
@@ -186,7 +187,7 @@ final class RefactorStage implements CooperativeStageInterface
         $this->routedPositions = [];
         $state->refactoredClusters = 0;
 
-        $state->currentTask = sprintf('Anti-unifying %d clusters', $total);
+        $state->currentTask = sprintf('Anti-unifying %s', CountPhrase::phrase($total, 'cluster'));
         if ($state->isCancelled()) {
             return;
         }
@@ -273,7 +274,7 @@ final class RefactorStage implements CooperativeStageInterface
         $this->narrateRoutedClusters($state, $output);
 
         $state->timings['refactor'] = microtime(true) - $tRefactor;
-        $state->currentTask = sprintf('Refactored %d clusters', $total);
+        $state->currentTask = sprintf('Refactored %s', CountPhrase::phrase($total, 'cluster'));
     }
 
     private function iterSerial(PipelineState $state, ?BlockAstLoader $loader, int $total): \Generator
@@ -327,7 +328,7 @@ final class RefactorStage implements CooperativeStageInterface
     {
         $config = $state->config;
         $state->currentTask = sprintf(
-            'Refactoring %d clusters across %d workers', $total, $workers,
+            'Refactoring %s across %s', CountPhrase::phrase($total, 'cluster'), CountPhrase::phrase($workers, 'worker'),
         );
         if ($state->isCancelled()) {
             return;
@@ -468,16 +469,21 @@ final class RefactorStage implements CooperativeStageInterface
             $tail    = $members - $reps;
             $tailTotal += $tail;
             $output->writeln(sprintf(
-                '  refactor: cluster %s: %d members, %d used as representatives (%d counted tail — unobserved members carry gap rows; evidence degraded, --apply refuses)',
-                $cluster->id, $members, $reps, $tail,
+                // once-S21b: count-agreed nouns ride the seam; the tail arm
+                // uses the compound-phrase idiom (head noun inflects).
+                '  refactor: cluster %s: %s, %d used as representatives (%s — unobserved members carry gap rows; evidence degraded, --apply refuses)',
+                $cluster->id, CountPhrase::phrase($members, 'member'), $reps, CountPhrase::phrase($tail, 'counted tail'),
             ));
         }
 
         $output->writeln(sprintf(
-            '  refactor cap: %d members/cluster — %d cluster(s) routed through representatives (%d counted-tail members)',
+            // once-S21b: '32 members/cluster' is the fixed ratio label
+            // (cap constant) — the routed-count and tail-count nouns ride
+            // the seam.
+            '  refactor cap: %d members/cluster — %d %s routed through representatives (%d counted-tail %s)',
             AntiUnifier::MAX_UNIFY_MEMBERS,
-            count($this->routedPositions),
-            $tailTotal,
+            count($this->routedPositions), CountPhrase::noun(count($this->routedPositions), 'cluster'),
+            $tailTotal, CountPhrase::noun($tailTotal, 'member'),
         ));
 
         $this->routedPositions = [];

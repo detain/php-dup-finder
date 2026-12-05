@@ -72,7 +72,7 @@ final class RefactorStageTest extends TestCase
         (new RefactorStage(useCache: false))->run($state, $buffer);
 
         $this->assertStringContainsString(
-            '  refactor: cluster TEST: 40 members, 32 used as representatives (8 counted tail — unobserved members carry gap rows; evidence degraded, --apply refuses)',
+            '  refactor: cluster TEST: 40 members, 32 used as representatives (8 counted tails — unobserved members carry gap rows; evidence degraded, --apply refuses)',
             $buffer->fetch(),
             'the plan-mandated disclosure phrase must appear verbatim',
         );
@@ -87,7 +87,7 @@ final class RefactorStageTest extends TestCase
         (new RefactorStage(useCache: false))->run($state, $buffer);
 
         $this->assertStringContainsString(
-            '  refactor cap: 32 members/cluster — 1 cluster(s) routed through representatives (8 counted-tail members)',
+            '  refactor cap: 32 members/cluster — 1 cluster routed through representatives (8 counted-tail members)',
             $buffer->fetch(),
         );
     }
@@ -143,7 +143,7 @@ final class RefactorStageTest extends TestCase
         $forked = $this->runTenCappedClusters(workers: 2);
 
         $this->assertStringContainsString(
-            '  refactor cap: 32 members/cluster — 10 cluster(s) routed through representatives (10 counted-tail members)',
+            '  refactor cap: 32 members/cluster — 10 clusters routed through representatives (10 counted-tail members)',
             $forked,
         );
         $this->assertSame(10, substr_count($forked, 'members, 32 used as representatives'), 'one per-cluster note each');

@@ -252,7 +252,7 @@ final class ScanningStageTest extends TestCase
 
         $this->assertSame(0, $exit, 'happy --diff-base run keeps exiting 0; display was: ' . $tester->getDisplay());
         $this->assertStringContainsString(
-            'diff-base HEAD~1: 1 changed file(s) from git diff --name-only HEAD~1..HEAD',
+            'diff-base HEAD~1: 1 changed file from git diff --name-only HEAD~1..HEAD',
             $tester->getDisplay(),
         );
     }

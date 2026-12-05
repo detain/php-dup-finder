@@ -279,7 +279,7 @@ final class PreprocessStage implements CooperativeStageInterface
                         }
                     }
                 };
-                $state->debug($output, sprintf('preprocess: probing cache for %d files across %d workers [fork] [%s]', count($files), $workerCount, MemoryDebug::getMemoryUsage()));
+                $state->debug($output, sprintf('preprocess: probing cache for %s across %s [fork] [%s]', CountPhrase::files(count($files)), CountPhrase::phrase($workerCount, 'worker'), MemoryDebug::getMemoryUsage()));
                 $probeSeen = 0;
                 foreach ($probePool->runStreaming($files, $probeTask, $probeCancel) as $row) {
                     if ($row['v'] === 'cold') {
@@ -322,7 +322,7 @@ final class PreprocessStage implements CooperativeStageInterface
                     $coldGen->current();
                 }
             }
-            $state->debug($output, sprintf('preprocess: checking cache for %d files [%s]', count($files), MemoryDebug::getMemoryUsage()));
+            $state->debug($output, sprintf('preprocess: checking cache for %s [%s]', CountPhrase::files(count($files)), MemoryDebug::getMemoryUsage()));
             foreach ($files as $f) {
                 if (isset($probeCold[$f])) {
                     continue; // the early pool already works this file
@@ -364,7 +364,7 @@ final class PreprocessStage implements CooperativeStageInterface
                         break;
                     }
                     $state->sampleMemory();
-                    $state->debug($output, sprintf('preprocess: cache check progress %d/%d files [%s]', $state->processedFiles, count($files), MemoryDebug::getMemoryUsage()));
+                    $state->debug($output, sprintf('preprocess: cache check progress %d/%s [%s]', $state->processedFiles, CountPhrase::files(count($files)), MemoryDebug::getMemoryUsage()));
                     yield Stage::Preprocessing;
                 }
             }
@@ -412,8 +412,8 @@ final class PreprocessStage implements CooperativeStageInterface
             // fallback gate), so the serial leg reads 'serial'.
             $modeLeg = WorkerPool::runsSerially($workerCount, count($toProcess))
                 ? 'in-process [serial]'
-                : 'across ' . $workerCount . ' workers [fork]';
-            $state->debug($output, sprintf('preprocess: processing %d files %s [%s]', count($toProcess), $modeLeg, MemoryDebug::getMemoryUsage()));
+                : 'across ' . CountPhrase::phrase($workerCount, 'worker') . ' [fork]';
+            $state->debug($output, sprintf('preprocess: processing %s %s [%s]', CountPhrase::files(count($toProcess)), $modeLeg, MemoryDebug::getMemoryUsage()));
 
             $processedFilesSet = [];
             $skippedFilesSet   = []; // files that parsed but yielded zero blocks (0.6)
@@ -578,7 +578,7 @@ final class PreprocessStage implements CooperativeStageInterface
                         break;
                     }
                     $state->sampleMemory();
-                    $state->debug($output, sprintf('preprocess: processed %d files, %d blocks so far [%s]', $state->processedFiles, count($blocks), MemoryDebug::getMemoryUsage()));
+                    $state->debug($output, sprintf('preprocess: processed %s, %s so far [%s]', CountPhrase::files($state->processedFiles), CountPhrase::phrase(count($blocks), 'block'), MemoryDebug::getMemoryUsage()));
                     $this->listener->onFilePreprocessed(
                         $state->processedFiles, $state->reusedFiles, $state->parseErrors,
                     );
@@ -603,7 +603,7 @@ final class PreprocessStage implements CooperativeStageInterface
                 foreach ($errorFiles as $erroredFile => $_) {
                     unset($byFile[$erroredFile]);
                 }
-                $state->debug($output, sprintf('preprocess: saving %d files to cache... [%s]', count($byFile), MemoryDebug::getMemoryUsage()));
+                $state->debug($output, sprintf('preprocess: saving %s to cache... [%s]', CountPhrase::files(count($byFile)), MemoryDebug::getMemoryUsage()));
                 foreach ($byFile as $file => $list) {
                     $store->save($file, $list);
                 }
@@ -706,7 +706,7 @@ final class PreprocessStage implements CooperativeStageInterface
         // normalization-folded raw-AST projections (holes[].observed) are
         // outside it — r2 review corrected the r1 false key-uniqueness
         // comment, r3 corrects the r2 over-strong invisibility wording.
-        $state->debug($output, sprintf('preprocess: assigning IDs to %d blocks... [%s]', count($blocks), MemoryDebug::getMemoryUsage()));
+        $state->debug($output, sprintf('preprocess: assigning IDs to %s... [%s]', CountPhrase::phrase(count($blocks), 'block'), MemoryDebug::getMemoryUsage()));
         $blocks = self::assignCanonicalIds($blocks);
 
         // Item 5.1: repo/scope labels are run context, so they are
@@ -780,8 +780,8 @@ final class PreprocessStage implements CooperativeStageInterface
         // file is in exactly one bucket: reused + processed + no blocks +
         // parse errors == files.
         $output->writeln(sprintf(
-            "<info>phpdup</info> %s (%d reused · %d processed · %d no blocks · %d parse errors) → %d blocks",
-            CountPhrase::files(count($scannedFiles)), $state->reusedFiles, $state->processedFiles, $state->skippedFiles, $state->parseErrors, count($blocks),
+            "<info>phpdup</info> %s (%d reused · %d processed · %d no blocks · %d parse errors) → %s",
+            CountPhrase::files(count($scannedFiles)), $state->reusedFiles, $state->processedFiles, $state->skippedFiles, $state->parseErrors, CountPhrase::phrase(count($blocks), 'block'),
         ));
 
         // once-S37 (php-dup-finder-once-080): the count above is honest but
@@ -795,8 +795,8 @@ final class PreprocessStage implements CooperativeStageInterface
             foreach ($state->parseFailures as $failure) {
                 if ($shown >= self::PARSE_FAILURE_DISPLAY) {
                     $output->writeln(sprintf(
-                        '<comment>phpdup: … and %d more parse failure(s).</comment>',
-                        count($state->parseFailures) - $shown,
+                        '<comment>phpdup: … and %s more.</comment>',
+                        CountPhrase::phrase(count($state->parseFailures) - $shown, 'parse failure'),
                     ));
                     break;
                 }

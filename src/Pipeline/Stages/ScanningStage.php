@@ -12,6 +12,7 @@ use Phpdup\Pipeline\Stage;
 use Phpdup\Scanning\FileScanner;
 use Phpdup\Text\LangProfiles;
 use Phpdup\Util\ControlText;
+use Phpdup\Util\CountPhrase;
 use Phpdup\Util\Markup;
 use Phpdup\Util\MemoryDebug;
 use Phpdup\Util\PathCanonical;
@@ -189,7 +190,7 @@ final class ScanningStage implements CooperativeStageInterface
                 if (++$sinceYield >= self::YIELD_EVERY) {
                     $sinceYield = 0;
                     $state->sampleMemory();
-                    $state->debug($output, sprintf('scanning: %d files scanned so far [%s]', $state->totalFiles, MemoryDebug::getMemoryUsage()));
+                    $state->debug($output, sprintf('scanning: %s scanned so far [%s]', CountPhrase::files($state->totalFiles), MemoryDebug::getMemoryUsage()));
                     // Update scannedFiles only at yield intervals so the TUI
                     // sees real progress (not 100 % after every single file).
                     $state->scannedFiles = $state->totalFiles;
@@ -314,8 +315,10 @@ final class ScanningStage implements CooperativeStageInterface
         $this->listener->onFileScanned($state->scannedFiles, $state->totalFiles);
 
         $output->writeln(sprintf(
-            "<info>phpdup</info> scanning %d path(s) → %d files",
-            count($scanRoots), count($files)
+            // once-S21b: the files-side rides the CountPhrase seam; the
+            // path(s) side stays as-is (out-of-lock green literals).
+            "<info>phpdup</info> scanning %d path(s) → %s",
+            count($scanRoots), CountPhrase::files(count($files))
         ));
     }
 
@@ -404,6 +407,7 @@ final class ScanningStage implements CooperativeStageInterface
             return [];
         }
 
+        $namedRoots = CountPhrase::noun(count($config->paths), 'root');
         foreach ($cohort['unmatched'] as $dropped) {
             // resolveDiffCohort speaks two unmatched dialects: a missing
             // scan root (already phrased as a skip-note, and the walk
@@ -412,7 +416,7 @@ final class ScanningStage implements CooperativeStageInterface
             $state->scanNotes[] = str_starts_with($dropped, 'scan root ')
                 ? $dropped
                 : '--diff-base path ' . $dropped . ' changed in ' . (string) $config->diffBase
-                    . '..HEAD but is no longer on disk under the named root(s) (deleted or renamed away); excluded from the cohort';
+                    . '..HEAD but is no longer on disk under the named ' . $namedRoots . ' (deleted or renamed away); excluded from the cohort';
         }
 
         return $cohort['paths'];

@@ -86,7 +86,9 @@ final class ReportStageAnnounceEscapeTest extends TestCase
     public function testDemoteLinePrintsBracketedScopeOnce(): void
     {
         $scope = 'repo<x>name';
-        $expectedBits = 'phpdup: --scope=' . $scope . ' demoted 1 vendored-duplicate cluster(s)';
+        // once-S21b: the seam renders the head noun singular ('cluster',
+        // never 'cluster(s)'); the line-arm count stays fixture-agnostic.
+        $expectedBits = 'phpdup: --scope=' . $scope . ' demoted 1 vendored-duplicate cluster,';
 
         foreach ([true, false] as $decorated) {
             $posture = $decorated ? 'decorated' : 'plain';
@@ -99,7 +101,7 @@ final class ReportStageAnnounceEscapeTest extends TestCase
             // the announcer line is the one carrying the scope token.
             $lines = array_values(array_filter(
                 explode("\n", str_replace("\r", '', $out->fetch())),
-                static fn(string $line): bool => str_contains($line, 'vendored-duplicate cluster(s)'),
+                static fn(string $line): bool => str_contains($line, 'vendored-duplicate cluster'),
             ));
             $this->assertCount(1, $lines, "demote line renders exactly once ($posture)");
             $this->assertStringStartsWith($expectedBits, $lines[0], "scope bytes ride the line literally ($posture)");

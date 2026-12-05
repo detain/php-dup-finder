@@ -47,6 +47,7 @@ use Phpdup\Reporting\SourceTextStore;
 use Phpdup\Reporting\TimeseriesReporter;
 use Phpdup\Reporting\ThemeAnalyzer;
 use Phpdup\Reporting\WritesReportFile;
+use Phpdup\Util\CountPhrase;
 use Phpdup\Util\Markup;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -395,12 +396,15 @@ final class ReportStage implements CooperativeStageInterface
                 // slice shrank and the reader is told where the rows
                 // went. Same error-output routing as the label hint.
                 $demoteLine = sprintf(
-                    'phpdup: --scope=%s demoted %d vendored-duplicate cluster(s), %d lines, to the report\'s vendored_duplicates section',
+                    // once-S21b: both counts ride the CountPhrase seam
+                    // (compound phrase idiom per the seam docblock — the
+                    // head noun inflects).
+                    'phpdup: --scope=%s demoted %s, %s, to the report\'s vendored_duplicates section',
                     // once-S62: --scope is user bytes; same markup material
                     // as the label-hint sink above (shell-S08/S34 law).
                     Markup::escape($config->scope),
-                    $vendoredDuplicates['clusters'],
-                    $vendoredDuplicates['lines'],
+                    CountPhrase::phrase($vendoredDuplicates['clusters'], 'vendored-duplicate cluster'),
+                    CountPhrase::phrase($vendoredDuplicates['lines'], 'line'),
                 );
                 $demoteTarget = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
                 $demoteTarget->writeln($demoteLine);
