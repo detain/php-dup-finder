@@ -229,7 +229,30 @@ final class ConfigTest extends TestCase
             $publicProperties[] = $property->getName();
         }
 
+        // once-S189 C1 expectation move (disclosed): cacheDir is the ONE
+        // declared-not-promoted surface. The constructor body must assign
+        // it AFTER every guard has spoken the user's raw spelling (the
+        // 433c2f1 refusal-venue law), and a promoted param is initialized
+        // before the body runs — so the materialization
+        // (UserPath::toAbsolute) cannot ride promotion. The invariant this
+        // belt actually protects — every ctor param lands on a same-named
+        // public property for the named-copy door and the reflection
+        // family — still holds for cacheDir; it is merely initialized in
+        // the body instead of the signature. Re-promoting it would bypass
+        // the absolutization and is pinned against HERE.
         foreach ($ctor->getParameters() as $param) {
+            if ($param->getName() === 'cacheDir') {
+                $this->assertFalse(
+                    $param->isPromoted(),
+                    'cacheDir is deliberately declared-not-promoted (once-S189 C1 materialization seam) — do not re-promote without preserving the UserPath absolutization',
+                );
+                $this->assertContains(
+                    $param->getName(),
+                    $publicProperties,
+                    'the declared property must still be public for the reflection-family readers (shell-S33 pin)',
+                );
+                continue;
+            }
             $this->assertTrue(
                 $param->isPromoted(),
                 "Config ctor param \${$param->getName()} is not constructor-promoted — the named-copy door in Config::withNormalizationPlugins() declares the same field at the same door; a demoted param breaks that contract",

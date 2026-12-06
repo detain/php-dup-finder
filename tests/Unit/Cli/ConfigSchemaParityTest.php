@@ -466,8 +466,21 @@ final class ConfigSchemaParityTest extends TestCase
             self::assertIsArray($definition);
             $name = (string)$name;
             if (array_key_exists('default', $definition)) {
+                $expected = $definition['default'];
+                if ($name === 'cache_dir') {
+                    // once-S189 C1 expectation move (disclosed): the schema
+                    // documents the KNOB spelling (`.phpdup-cache`); the
+                    // materialized Config absolutizes it at the ctor
+                    // boundary via UserPath. Parity therefore means
+                    // "schema spelling, materialized the same way every
+                    // user-typed config path is" — the join is the only
+                    // difference, and it keeps the default in the launch
+                    // tree (the engine-S25 doctrine stays pinned in
+                    // ConfigDefaultsExcludesTest).
+                    $expected = \Phpdup\Util\UserPath::toAbsolute((string) $expected);
+                }
                 self::assertSame(
-                    $definition['default'],
+                    $expected,
                     self::derivedRootDefault($base, $rootProp, $source, $name),
                     "docs/config-schema.json default for '$name' is not the value the real loader uses"
                 );

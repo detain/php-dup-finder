@@ -699,6 +699,83 @@ jobs:
             if (($s["clusters"] ?? 0) < 1) { fwrite(STDERR, "artifact-smoke: planted relative-root dup pair disappeared (clusters=0)\n"); exit(1); }
             echo "artifact-smoke ok: relative-root scan through the built phar analyzed {$s["files_scanned"]} files, {$s["clusters"]} clusters\n";
           '
+      - name: Default-posture smoke — the once-S189 C1 blind spot (no -c, no --no-cache, relative cache)
+        # The SHIPPED user posture through the built artifact: fresh cwd,
+        # relative scan root, DEFAULT `.phpdup-cache` (no -c, no --no-cache,
+        # no cache override). Pre-cure the phar-wrapper stat of the relative
+        # cache dir missed on the non-empty-payload clusters.list write leg
+        # (is_dir false -> mkdir EEXIST -> rc=1 on EVERY finding run), and
+        # every leg above hides it by pinning an absolute cache_dir and/or
+        # --no-cache. This step keeps the structural blind spot exercised
+        # forever — do not add a cache override back here.
+        env:
+          PHPDUP_DEFAULT: ${{ runner.temp }}/phpdup-default-posture
+        run: |
+          set -euo pipefail
+          rm -rf "$PHPDUP_DEFAULT"; mkdir -p "$PHPDUP_DEFAULT/corpus"
+          cat > "$PHPDUP_DEFAULT/corpus/a.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+
+          function s189_default_posture_1(array $rows): array
+          {
+              $out = [];
+              $seen = [];
+              foreach ($rows as $row) {
+                  $id = (int) $row['id'];
+                  $label = trim((string) $row['label']);
+                  $note = (string) ($row['note'] ?? '');
+                  if ($id <= 0 || $label === '') {
+                      continue;
+                  }
+                  if (isset($seen[$id])) {
+                      $note .= ' (dup)';
+                  }
+                  $seen[$id] = true;
+                  $out[$id] = strtoupper($label) . '|' . $note;
+              }
+              ksort($out);
+              $count = count($out);
+              if ($count > 100) {
+                  $out = array_slice($out, 0, 100, true);
+              }
+              return $out;
+          }
+          PHP
+          cat > "$PHPDUP_DEFAULT/corpus/b.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+
+          function s189_default_posture_2(array $rows): array
+          {
+              $out = [];
+              $seen = [];
+              foreach ($rows as $row) {
+                  $id = (int) $row['id'];
+                  $label = trim((string) $row['label']);
+                  $note = (string) ($row['note'] ?? '');
+                  if ($id <= 0 || $label === '') {
+                      continue;
+                  }
+                  if (isset($seen[$id])) {
+                      $note .= ' (dup)';
+                  }
+                  $seen[$id] = true;
+                  $out[$id] = strtoupper($label) . '|' . $note;
+              }
+              ksort($out);
+              $count = count($out);
+              if ($count > 100) {
+                  $out = array_slice($out, 0, 100, true);
+              }
+              return $out;
+          }
+          PHP
+          cd "$PHPDUP_DEFAULT"
+          "$GITHUB_WORKSPACE/phpdup.phar" analyze corpus > postured.log 2>&1 || { echo "::error::default-posture analyze failed — once-S189 C1 class regression"; cat postured.log; exit 1; }
+          if grep -q 'mkdir(): File exists' postured.log; then echo "::error::the phar cache-write stat asymmetry is back"; cat postured.log; exit 1; fi
+          test -s .phpdup-cache/clusters.list || { echo "::error::clusters.list did not land in the relative cache of the launch cwd — write leg broken again"; cat postured.log; exit 1; }
+          echo "default-posture smoke ok: cluster-bearing run through the shipped default cache posture under the built phar"
   docs-links:
     name: README anchor resolution
     runs-on: ubuntu-latest

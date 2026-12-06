@@ -11,6 +11,30 @@ namespace Phpdup\Cli;
 final class Config
 {
     /**
+     * Trust-posture decision row (shell-S39, php-dup-finder-shell-052(b)):
+     * the DEFAULT stays the in-tree `.phpdup-cache`. Moving it (e.g. under
+     * a per-user XDG dir) would silently orphan every existing warm cache
+     * and change what `--no-cache`/cleanup scripts see — a breaking change
+     * no low-severity finding funds, so the posture is instead: keep the
+     * location, make the PRIVACY absolute. The dir is created 0700 with a
+     * post-mkdir chmod that defeats the umask and a verify that switches
+     * the store off rather than replay from a forgeable tree
+     * ({@see \Phpdup\Persistence\IndexStore::enforcePrivateCacheDir()}),
+     * and every cache blob is written 0600. On a host where in-tree means
+     * group-writable, point `cache_dir` at a private path — the config key
+     * exists precisely for that decision.
+     *
+     * once-S189 C1: the constructor MATERIALIZES the knob through
+     * {@see \Phpdup\Util\UserPath::toAbsolute()} — a user-relative
+     * `cache_dir` is joined to the real process cwd exactly once, so every
+     * consumer (IndexStore/ClusterCache/AstCache/TokenCache, the
+     * clusters.list write leg, the private-dir trust gate, the serve tier)
+     * sees ONE absolute value no phar stat layer can reinterpret. The ''
+     * disabled sentinel and absolute spellings pass through byte-identical.
+     */
+    public readonly string $cacheDir;
+
+    /**
      * Accepted values of {@see self::$fingerprintIdMode} (item 1.1,
      * §5a). 'numbered' is the legacy default and must stay
      * byte-identical everywhere (bags, caches, goldens, CLI output);
@@ -83,19 +107,10 @@ final class Config
         // add a third value. Config-file key `fingerprint_id_mode`;
         // no CLI flag in v1.
         public readonly string $fingerprintIdMode = 'numbered',
-        // Trust-posture decision row (shell-S39, php-dup-finder-shell-052(b)):
-        // the DEFAULT stays the in-tree `.phpdup-cache`. Moving it (e.g. under
-        // a per-user XDG dir) would silently orphan every existing warm cache
-        // and change what `--no-cache`/cleanup scripts see — a breaking change
-        // no low-severity finding funds, so the posture is instead: keep the
-        // location, make the PRIVACY absolute. The dir is created 0700 with a
-        // post-mkdir chmod that defeats the umask and a verify that switches
-        // the store off rather than replay from a forgeable tree
-        // ({@see \Phpdup\Persistence\IndexStore::enforcePrivateCacheDir()}),
-        // and every cache blob is written 0600. On a host where in-tree means
-        // group-writable, point `cache_dir` at a private path — the config key
-        // exists precisely for that decision.
-        public readonly string $cacheDir = '.phpdup-cache',
+        // Trust-posture doctrine lives at the {@see self::$cacheDir}
+        // declaration; the constructor body materializes the knob onto it
+        // (once-S189 C1 — one value, joined at one point).
+        string $cacheDir = '.phpdup-cache',
         public readonly string $parallelism = 'auto',
         public readonly ?string $htmlReportDir = null,
         public readonly ?string $jsonReportFile = null,
@@ -846,6 +861,14 @@ final class Config
                 ));
             }
         }
+
+        // once-S189 C1 (phar stat asymmetry): join a user-relative cache_dir
+        // onto the REAL process cwd at this ONE materialization point, after
+        // every guard above has run against the user's raw spelling (433c2f1
+        // refusal-venue law — nothing here forks or re-runs those screens).
+        // Absolute values and the '' disabled sentinel pass through
+        // byte-identical via UserPath, so non-phar semantics are preserved.
+        $this->cacheDir = \Phpdup\Util\UserPath::toAbsolute($cacheDir);
     }
 
     /**

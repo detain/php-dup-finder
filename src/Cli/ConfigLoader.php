@@ -133,7 +133,14 @@ final class ConfigLoader
         $data = [];
 
         if ($configFile !== null) {
-            if (!is_file($configFile)) {
+            // once-S189 C1: a user-typed relative -c path is absolutized
+            // against the real cwd for stat+open ONLY — under a phar the
+            // wrapper's bare-relative stat can miss a file that is sitting
+            // in the cwd. Refusals keep the RAW spelling (once-S09: the
+            // sink prints what the user typed). Absolute values pass
+            // through byte-identical via UserPath.
+            $configReadPath = \Phpdup\Util\UserPath::toAbsolute($configFile);
+            if (!is_file($configReadPath)) {
                 throw new \RuntimeException("Config file not found: $configFile");
             }
             // shell-029: bounded size cap + JSON_THROW_ON_ERROR so an
@@ -142,7 +149,7 @@ final class ConfigLoader
             // full unbounded decode or a bare "not valid JSON". Root-config
             // problems are user errors: they stay fatal, and the CLI layer
             // maps the RuntimeException to the documented exit 2.
-            $payload = self::decodeConfigFile($configFile);
+            $payload = self::decodeConfigFile($configReadPath);
             if (is_string($payload)) {
                 throw new \RuntimeException("Config file {$payload}: $configFile");
             }

@@ -1933,10 +1933,18 @@ HELP;
      */
     private function readConfigForTuner(mixed $configFile): array
     {
-        if (!is_string($configFile) || $configFile === '' || !is_file($configFile)) {
+        if (!is_string($configFile) || $configFile === '') {
             return [];
         }
-        $handle = @fopen($configFile, 'rb');
+        // once-S189 C1: resolve the stat+open against the real cwd in
+        // lockstep with ConfigLoader::load() (the mirror promise of this
+        // venue); a bare-relative miss under phar must not read as "no
+        // config file" to the tuner either.
+        $configReadPath = \Phpdup\Util\UserPath::toAbsolute($configFile);
+        if (!is_file($configReadPath)) {
+            return [];
+        }
+        $handle = @fopen($configReadPath, 'rb');
         if ($handle === false) {
             return [];
         }
@@ -2574,7 +2582,7 @@ HELP;
 
             // --baseline: compare mode
             if ($config->baselineFile !== null) {
-                if (!is_file($config->baselineFile)) {
+                if (!is_file(\Phpdup\Util\UserPath::toAbsolute($config->baselineFile))) {
                     // First run: write baseline and exit 0
                     $baselineStore->writeBaseline($state->clusters, $config->baselineFile, $mergedDispositions);
                     $output->writeln("<info>phpdup</info> baseline created at " . Markup::escape($config->baselineFile));
@@ -3076,8 +3084,12 @@ HELP;
             $output->writeln('<error>phpdup: --validate-config requires --config=FILE</error>');
             return 2;
         }
-        if (!is_file($configFile)) {
-            if (file_exists($configFile)) {
+        // once-S189 C1: stat/open resolve against the real cwd (a bare
+        // relative miss under phar looked like "not found"); every echo
+        // below keeps the RAW argv spelling (shell-S09 sink rule).
+        $configReadPath = \Phpdup\Util\UserPath::toAbsolute((string) $configFile);
+        if (!is_file($configReadPath)) {
+            if (file_exists($configReadPath)) {
                 // Exists but is not a regular file (FIFO, directory,
                 // device): shell-S06 keeps this out of the not-found arm so
                 // the refusal says WHAT it is — and the door never opens a
@@ -3097,7 +3109,7 @@ HELP;
         // the OS reason instead of laundering into "not valid JSON". The old
         // ad-hoc file_get_contents + unbounded json_decode is gone; the
         // composed refusal is byte-identical in shape to load()'s own.
-        $payload = ConfigLoader::decodeConfigFile($configFile);
+        $payload = ConfigLoader::decodeConfigFile($configReadPath);
         if (is_string($payload)) {
             $output->writeln('<error>phpdup: config file ' . Markup::escape($payload) . ': ' . Markup::escape($configFile) . '</error>');
             return 2;

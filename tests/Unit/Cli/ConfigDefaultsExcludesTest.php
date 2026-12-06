@@ -100,13 +100,29 @@ final class ConfigDefaultsExcludesTest extends TestCase
     {
         // engine-S25 / owner ruling (b): the engine-006 cache-poisoning fix
         // is the read-path trust gate, NOT a relocation of the cache
-        // default. `.phpdup-cache` stays relative (so the documented warm-
-        // cache and CI-action-caching postures are unchanged); Command now
-        // refuses to READ such a cache when it sits inside a scan root,
-        // unless --trust-in-root-cache opts back in. This pins the default
-        // so a future relocation of the value cannot masquerade as the
-        // security fix, and documents that the cure is the gate.
-        $this->assertSame('.phpdup-cache', Config::defaults([])->cacheDir);
+        // default. Command still refuses to READ a cache that sits inside
+        // an untrusted scan root unless --trust-in-root-cache opts back in.
+        // This pins the default so a future relocation of the value cannot
+        // masquerade as the security fix, and documents that the cure is
+        // the gate.
+        //
+        // once-S189 C1 expectation move (disclosed): the knob's SPELLING
+        // (composer.json/docs/schema, raw ctor default) stays
+        // `.phpdup-cache` — but the materialized Config absolutizes against
+        // the real cwd at the ctor boundary, so the value on Config is
+        // '<cwd>/.phpdup-cache'. The in-tree doctrine is unchanged and is
+        // now literally pinned: the launch tree, not elsewhere.
+        $materialized = Config::defaults([])->cacheDir;
+        $this->assertSame(
+            getcwd() . '/.phpdup-cache',
+            $materialized,
+            'the default cache must materialize inside the launching tree (in-location doctrine; UserPath join, never a relocation)',
+        );
+        $this->assertNotSame(
+            '.phpdup-cache',
+            $materialized,
+            'sanity of the absolutization: a bare relative must not survive the ctor boundary',
+        );
         $this->assertContains('**/.phpdup-cache/**', Config::defaults([])->exclude,
             'the cache dir is itself excluded from scanning — unrelated to the read gate');
     }

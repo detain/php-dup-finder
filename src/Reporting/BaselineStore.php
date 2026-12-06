@@ -10,6 +10,7 @@ use Phpdup\Util\AtomicFileWriter;
 use Phpdup\Util\AtomicWriteResult;
 use Phpdup\Util\Json;
 use Phpdup\Util\PathCanonical;
+use Phpdup\Util\UserPath;
 
 /**
  * Persists and compares duplication baselines for CI gate workflows.
@@ -250,11 +251,15 @@ final class BaselineStore
      */
     public function readBaseline(string $path): array
     {
-        if (!is_file($path)) {
+        // once-S189 C1: I/O runs on the UserPath-absolutized spelling (a
+        // bare-relative phar miss must not read as "not found" for the
+        // gate); the refusal below keeps the RAW user spelling (S09).
+        $ioPath = UserPath::toAbsolute($path);
+        if (!is_file($ioPath)) {
             throw new \RuntimeException("Baseline file not found: $path");
         }
 
-        $content = file_get_contents($path);
+        $content = file_get_contents($ioPath);
         if ($content === false) {
             throw new \RuntimeException("Failed to read baseline file: $path");
         }
@@ -354,7 +359,10 @@ final class BaselineStore
      */
     public function readDispositions(string $path): array
     {
-        if (!is_file($path)) {
+        // once-S189 C1: phar-safe stat (see readBaseline()); the raw
+        // spelling continues to own every message and key surface.
+        $ioPath = UserPath::toAbsolute($path);
+        if (!is_file($ioPath)) {
             return [];
         }
 
@@ -365,7 +373,7 @@ final class BaselineStore
         // curated gate's advice and its exit code. Callers that are mid-
         // REPAIR (a --baseline-out refresh) catch code 2, warn, and rewrite;
         // record-level garbage below stays loud code 0 in every path.
-        $content = file_get_contents($path);
+        $content = file_get_contents($ioPath);
         if ($content === false) {
             throw new \RuntimeException(
                 "Failed to read baseline file: $path — restore it from version control "

@@ -380,6 +380,126 @@ final class PharArtifactSmokeTest extends TestCase
         $this->assertSame('phpdup ' . $m[1], $version, 'the full artifact must boot and answer --version');
     }
 
+    // ------------------------------------------------------------------
+    // once-S189 C1 (php-dup-finder-once-184 family): the shipped DEFAULT
+    // posture under the phar — relative scan root, relative cache_dir,
+    // relative -c — must RUN, not just boot.
+    // ------------------------------------------------------------------
+
+    /**
+     * A run that FINDS CLUSTERS under the shipped default configuration is
+     * exactly what the phar used to break on: a relative cache_dir of
+     * `.phpdup-cache` hits the phar-wrapper stat asymmetry (is_dir false /
+     * mkdir EEXIST) on the non-empty-payload clusters.list write leg, and a
+     * relative `-c phpdup.json` reads as "Config file not found" even with
+     * the file in the real cwd. Both are invisible to every prior CI leg
+     * because each pinned an ABSOLUTE cache_dir and/or passed --no-cache,
+     * and the extracted-code path is not the shipped execution path. This
+     * cell builds the real artifact and drives it with a planted duplicate
+     * from a FRESH temp cwd, asserting rc=0 + the cache write landed — the
+     * cure is {@see \Phpdup\Util\UserPath} absolutization at materialization.
+     */
+    public function testFullCheckoutArtifactRunsDefaultRelativePostureFromFreshCwd(): void
+    {
+        $repoRoot = \dirname(__DIR__, 3);
+        if (!is_file($repoRoot . '/vendor/autoload.php')) {
+            self::markTestSkipped('full-build posture smoke needs an installed vendor tree');
+        }
+
+        // Build once, drive two postures from it.
+        $buildScratch = sys_get_temp_dir() . '/phpdup-s189-build-' . bin2hex(random_bytes(6));
+        if (!mkdir($buildScratch, 0o777, true) && !is_dir($buildScratch)) {
+            $this->fail('cannot create build scratch dir ' . $buildScratch);
+        }
+        $this->scratchDirs[] = $buildScratch;
+        $phar = $buildScratch . '/phpdup-posture.phar';
+
+        [$buildCode, , $buildErr] = $this->runBuilder($repoRoot, $phar);
+        $this->assertSame(0, $buildCode, "the shipped builder refused the real checkout — stderr was:\n{$buildErr}");
+
+        // Cell 1: DEFAULT relative cache_dir (no -c, no --no-cache, no cache
+        // override). Fresh cwd OUTSIDE the repo holds only a planted clone
+        // family; a relative scan root makes the run exercise the wrapper
+        // stat on `.phpdup-cache/clusters.list`.
+        $cwdA = sys_get_temp_dir() . '/phpdup-s189-cwda-' . bin2hex(random_bytes(6));
+        $this->makeFreshCwdWithDups($cwdA);
+        [$codeA, $outA, $errA] = $this->runArtifact($phar, $cwdA, ['analyze', 'corpus']);
+        $this->assertSame(0, $codeA, "default-posture analyze with clusters>0 must exit 0 under the phar — stdout:\n{$outA}\nstderr:\n{$errA}");
+        $this->assertStringNotContainsString('mkdir(): File exists', $errA . $outA, 'the phar cache-write stat asymmetry must not resurface');
+        $this->assertFileExists($cwdA . '/.phpdup-cache/clusters.list', 'the clusters.list write leg must land in the relative cache dir of the real cwd');
+        $this->assertNotSame('', (string) file_get_contents($cwdA . '/.phpdup-cache/clusters.list'), 'a cluster-bearing run must actually record ids (the non-empty payload gate)');
+
+        // Cell 2: relative `-c phpdup.json` from a fresh cwd — the file is
+        // PRESENT in cwd; a bare-relative miss under phar once returned the
+        // exit-2 "Config file not found" refusal. The config is a no-op body
+        // so the run posture matches Cell 1; only the -c stat path is new.
+        $cwdB = sys_get_temp_dir() . '/phpdup-s189-cwdb-' . bin2hex(random_bytes(6));
+        $this->makeFreshCwdWithDups($cwdB);
+        $this->writeOrDie($cwdB . '/phpdup.json', "{\"min_block_size\":12}\n");
+        [$codeB, $outB, $errB] = $this->runArtifact($phar, $cwdB, ['analyze', 'corpus', '-c', 'phpdup.json']);
+        $this->assertSame(0, $codeB, "relative -c must load under the phar — stdout:\n{$outB}\nstderr:\n{$errB}");
+        $this->assertStringNotContainsString('Config file not found', $outB . $errB, 'the relative -c stat miss under phar must not read as not-found');
+        $this->assertFileExists($cwdB . '/.phpdup-cache/clusters.list', 'the -c run reaches the same cache write leg end to end');
+    }
+
+    /**
+     * A fresh cwd OUTSIDE the repo containing `corpus/` with a duplicate
+     * family that clears the default detection thresholds (so the run has a
+     * non-empty payload and drives the clusters.list write — the exact leg
+     * that broke). Kept tiny and hermetic.
+     */
+    private function makeFreshCwdWithDups(string $dir): void
+    {
+        if (!mkdir($dir . '/corpus', 0o777, true) && !is_dir($dir . '/corpus')) {
+            $this->fail('cannot create fresh cwd scratch ' . $dir);
+        }
+        $this->scratchDirs[] = $dir;
+
+        // Two same-shape functions cleared of the default min_block_size
+        // floor (12 statements) so the run has a NON-EMPTY payload — the
+        // clusters.list write only happens on cluster-bearing runs (the
+        // zero-dup content-skip is exactly what hid C1 from every prior
+        // phar smoke).
+        $body = "    \$out = [];\n    \$seen = [];\n    foreach (\$rows as \$row) {\n        \$id = (int) \$row['id'];\n        \$label = trim((string) \$row['label']);\n        \$note = (string) (\$row['note'] ?? '');\n        if (\$id <= 0 || \$label === '') {\n            continue;\n        }\n        if (isset(\$seen[\$id])) {\n            \$note .= ' (dup)';\n        }\n        \$seen[\$id] = true;\n        \$out[\$id] = strtoupper(\$label) . '|' . \$note;\n    }\n    ksort(\$out);\n    \$count = count(\$out);\n    if (\$count > 100) {\n        \$out = array_slice(\$out, 0, 100, true);\n    }\n    return \$out;\n";
+        $fn = "<?php\ndeclare(strict_types=1);\n\nfunction s189_dup_%d(array \$rows): array\n{\n" . $body . "}\n";
+        $this->writeOrDie($dir . '/corpus/a.php', sprintf($fn, 1));
+        $this->writeOrDie($dir . '/corpus/b.php', sprintf($fn, 2));
+    }
+
+    /**
+     * Drive the built artifact as a child process with the real cwd set to
+     * $cwd, arguments passed through verbatim. phar READING needs no ini
+     * override; only writing does, so this runs under plain PHP_BINARY —
+     * matching how a cold terminal invokes the downloaded phar.
+     *
+     * @param list<string> $args
+     *
+     * @return array{0:int,1:string,2:string} [exit code, stdout, stderr]
+     */
+    private function runArtifact(string $phar, string $cwd, array $args): array
+    {
+        $descriptors = [
+            0 => ['file', '/dev/null', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $process = proc_open(
+            array_merge([PHP_BINARY, $phar], $args),
+            $descriptors,
+            $pipes,
+            $cwd,
+        );
+        $this->assertIsResource($process);
+
+        $stdout = (string) stream_get_contents($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $code = proc_close($process);
+
+        return [$code, $stdout, $stderr];
+    }
+
     /**
      * @param array<string,string> $sources checkout-relative path => body
      */

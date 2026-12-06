@@ -14,6 +14,7 @@ use Phpdup\Ml\LegacyStreamPost;
 use Phpdup\Util\AtomicFileWriter;
 use Phpdup\Util\AtomicWriteResult;
 use Phpdup\Util\Http;
+use Phpdup\Util\UserPath;
 use Phpdup\Util\Version;
 use Phar;
 
@@ -961,9 +962,21 @@ HELP
                 . '--verify-signature together.',
             );
         }
-        foreach (['artifact' => $artifactPath, 'manifest' => $manifestPath, 'signature' => $signaturePath] as $label => $path) {
-            if (!is_file($path) || !is_readable($path)) {
-                return $this->failed($io, "Offline verify: {$label} file is not readable: " . OutputFormatter::escape($path));
+        // once-S189 C1: the offline trio is read-side user input and this
+        // command is a phar-context venue by design — every stat/open/hash
+        // below runs on UserPath-absolutized spellings so a bare-relative
+        // phar miss cannot read as "not readable"; display lines and the
+        // refusal messages keep the RAW argv bytes (shell-S09 sink rule).
+        $artifactIo = UserPath::toAbsolute($artifactPath);
+        $manifestIo = UserPath::toAbsolute($manifestPath);
+        $signatureIo = UserPath::toAbsolute($signaturePath);
+        foreach ([
+            'artifact' => [$artifactPath, $artifactIo],
+            'manifest' => [$manifestPath, $manifestIo],
+            'signature' => [$signaturePath, $signatureIo],
+        ] as $label => [$raw, $ioPath]) {
+            if (!is_file($ioPath) || !is_readable($ioPath)) {
+                return $this->failed($io, "Offline verify: {$label} file is not readable: " . OutputFormatter::escape($raw));
             }
         }
 
@@ -981,12 +994,12 @@ HELP
             return $this->failed($io, $this->placeholderKeyMessage());
         }
 
-        $expectedSig = trim((string)@file_get_contents($signaturePath));
+        $expectedSig = trim((string)@file_get_contents($signatureIo));
         if ($expectedSig === '' || !preg_match('/^[0-9a-f]{64}$/', $expectedSig)) {
             return $this->failed($io, 'Signature file is malformed (expected 64-hex HMAC-SHA256).');
         }
 
-        if (!$this->verifySignature($manifestPath, $expectedSig)) {
+        if (!$this->verifySignature($manifestIo, $expectedSig)) {
             return $this->failed(
                 $io,
                 'HMAC-SHA256 signature over the release manifest does not verify '
@@ -995,14 +1008,14 @@ HELP
         }
         $io->text('  Manifest HMAC-SHA256: <fg=green>verified</>  ✓');
 
-        $manifestBytes = @file_get_contents($manifestPath);
+        $manifestBytes = @file_get_contents($manifestIo);
         $decoded = is_string($manifestBytes) ? json_decode($manifestBytes, true) : null;
         $expectedSha256 = $this->validateManifest(is_array($decoded) ? $decoded : null, null, $io);
         if ($expectedSha256 === null) {
             return 1;
         }
 
-        $actualSha256 = hash_file('sha256', $artifactPath);
+        $actualSha256 = hash_file('sha256', $artifactIo);
         if ($actualSha256 === false || !hash_equals($expectedSha256, $actualSha256)) {
             return $this->failed($io, sprintf(
                 "SHA-256 does not match the signed manifest.\n  Manifest pins: %s\n  Artifact:      %s",
