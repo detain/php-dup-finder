@@ -104,7 +104,9 @@ notes.
 
 > **Status (verified cold-shell, 2026-12-05):** the `v1.0.0` release now
 > carries `phpdup.phar` and its `phpdup.phar.sha256` sidecar — attached
-> 2026-12-05 on owner ruling, built from the tip tree at commit `0bc9a4f`.
+> 2026-12-05 on owner ruling and re-attached the same day at the fix1 tip,
+> commit `afc3f44` (the default-cache posture under the phar was repaired in
+> that fix; earlier builds red-flagged any run that found clusters).
 > The phar URLs below work verbatim in a clean shell. The release
 > **workflow**'s additional attachments — the tag-bound signed manifest and
 > signature that `phpdup self:update` verifies

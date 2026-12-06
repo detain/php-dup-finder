@@ -58,7 +58,10 @@ CI-side consequences only):
   sidesteps this — inside the extracted tree those pins *are* root
   requirements, which is why `composer install --no-dev` there resolves.)
 - **The `phpdup.phar` release asset** now exists: attached to `v1.0.0` on
-  2026-12-05 (owner ruling) as a tip (`0bc9a4f`) build, together with its
+  2026-12-05 (owner ruling) and re-attached the same day at the fix1 tip
+  (`afc3f44`) — the first attachment carried a default-cache stat defect
+  under the phar (once-S189 C1) that reddened every finding run; fixed at
+  the Config-materialization boundary — together with its
   `phpdup.phar.sha256` sidecar (GNU coreutils two-space format, once-S12),
   so the composite's `tool: phar` mode verifies the sidecar on a real
   download today and runs the artifact via `php`, not exec. The tag-bound
