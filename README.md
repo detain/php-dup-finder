@@ -122,12 +122,18 @@ PHP 8.3+ with `ext-hash` and `ext-mbstring` (see Prerequisites above):
 curl -sSLO https://github.com/detain/php-dup-finder/releases/latest/download/phpdup.phar
 curl -sSLO https://github.com/detain/php-dup-finder/releases/latest/download/phpdup.phar.sha256
 sha256sum --check phpdup.phar.sha256    # sidecar format: "<hash>  phpdup.phar"
-chmod +x phpdup.phar && sudo mv phpdup.phar /usr/local/bin/phpdup
+sudo install -m 755 phpdup.phar /usr/local/bin/phpdup   # one step: copy with mode 0755, root-owned
 phpdup --version                        # sanity check: "phpdup 1.0.0"
 ```
 
 Without root: `mv phpdup.phar ~/.local/bin/phpdup` — any directory on your
 `PATH` works the same.
+
+Caches: a run writes its disk caches under `cache_dir`, which defaults to the
+relative `.phpdup-cache` materialized against the current working directory —
+so a read-only cwd fails loudly (exit 1, `creating directory ... failed`)
+instead of silently skipping caching. Run from a writable directory, or point
+`cache_dir` at an absolute path in the root `phpdup.json`.
 
 The sidecar confirms the download arrived intact; it authenticates nothing.
 On reproducibility: `composer.lock` is tracked (once-S127), and two builds
