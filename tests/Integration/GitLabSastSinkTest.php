@@ -25,8 +25,14 @@ use Symfony\Component\Console\Output\OutputInterface;
  */
 final class GitLabSastSinkTest extends TestCase
 {
-    /** output-S04 shape, widened by once-S59 for the honest fractional tail. */
-    private const RFC3339Z = '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/';
+    /**
+     * once-S02 (once-007 + once-008) schema shape: naive UTC at whole-second
+     * precision — the GitLab 15.0.7 date_time pattern rejects the 'Z'
+     * designator and the once-S59 fractional tail (the validator dropped the
+     * whole report), so the sink contract is THIS regex, mirroring the unit
+     * twin's SCHEMA_DATE_TIME. gmdate mints it TZ-independently.
+     */
+    private const SCHEMA_DATE_TIME = '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/';
 
     /**
      * once-S59: the production path carries the metadata. A Pipeline-driven
@@ -37,10 +43,17 @@ final class GitLabSastSinkTest extends TestCase
      *
      * output-S56b: the sql-fixture scan legs are retired — Pipeline stamps
      * the start itself (Pipeline::iter, src/Pipeline/Pipeline.php:57) and
-     * ReportStage carries it, so the state is hand-populated and a 5ms
-     * pacing stage stands in for the multi-stage work that used to create
-     * the measured duration. The pinned contract is unchanged: stamped
-     * window, positive duration, RFC3339 pair with start != end in the
+     * ReportStage carries it, so the state is hand-populated and a pacing
+     * stage stands in for the multi-stage work. postclose-reds: the pacing
+     * was 5ms, which could never show as two distinct seconds once
+     * once-S02 narrowed the schema to whole-second naive UTC (start and end
+     * floored to the same second whenever the run happened to fit inside
+     * one). The contract now gets what it claims: the window is opened just
+     * after an aligned second boundary and the paced stage runs longer than
+     * a second, so the written pair is DETERMINISTICALLY two distinct
+     * schema seconds, end after start — no boundary luck. The pinned
+     * contract: stamped window, positive duration, schema-shape pair with
+     * start != end in the
      * written artifact. What the report now carries is zero clusters (the
      * per-member payload is pinned by the synthetic-vector arm in
      * tests/Unit/Reporting/GitLabSastReporterTest.php).
@@ -54,6 +67,13 @@ final class GitLabSastSinkTest extends TestCase
             // so the state must carry files — the paths are count-only for
             // this arm; nothing reads them.
             $state->files = ['/phpdup-syn/a.php', '/phpdup-syn/b.php'];
+            // postclose-reds: open the window just AFTER a second boundary
+            // (microtime sleep is a floor, never an overshoot cap), so the
+            // run's start floors to the fresh second and the >1s paced leg
+            // provably floors the end to the NEXT one.
+            $now = microtime(true);
+            $toBoundary = 1.0 - ($now - floor($now));
+            usleep((int) ceil($toBoundary * 1_000_000) + 2_000);
             (new Pipeline([
                 new class implements StageInterface {
                     public function name(): Stage
@@ -63,7 +83,10 @@ final class GitLabSastSinkTest extends TestCase
 
                     public function run(PipelineState $state, OutputInterface $output): void
                     {
-                        usleep(5000); // deterministic measured window, no fixture scan
+                        // deterministic measured window, no fixture scan;
+                        // > 1s so the whole-second schema floors the pair
+                        // onto two distinct seconds (postclose-reds).
+                        usleep(1_050_000);
                     }
                 },
                 new ReportStage(limit: 50, showStats: false, gitlabSastFile: $out),
@@ -75,8 +98,8 @@ final class GitLabSastSinkTest extends TestCase
 
             /** @var array{scan: array<string, mixed>} $payload */
             $payload = json_decode((string) file_get_contents($out), true, 512, JSON_THROW_ON_ERROR);
-            $this->assertMatchesRegularExpression(self::RFC3339Z, (string) $payload['scan']['start_time']);
-            $this->assertMatchesRegularExpression(self::RFC3339Z, (string) $payload['scan']['end_time']);
+            $this->assertMatchesRegularExpression(self::SCHEMA_DATE_TIME, (string) $payload['scan']['start_time']);
+            $this->assertMatchesRegularExpression(self::SCHEMA_DATE_TIME, (string) $payload['scan']['end_time']);
             $this->assertNotSame($payload['scan']['start_time'], $payload['scan']['end_time'],
                 'a paced pipeline run is never a zero-duration scan');
         } finally {
