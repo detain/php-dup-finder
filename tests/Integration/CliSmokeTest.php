@@ -673,9 +673,11 @@ final class CliSmokeTest extends TestCase
         // (src/Refactor/ApplyExtractor.php:338-341,357-417) silently SKIP the
         // second site and still report 'applied' — a partial refactor shipped
         // as complete. The loader spine now dies BEFORE any write, or
-        // resolves honestly. Assert: loud ⇒ corpus bytes byte-identical;
-        // honest ⇒ no member pair shares a span (the precondition of the
-        // silent skip cannot exist).
+        // resolves honestly. (shell-S48 supersede: on a warm replay the
+        // replayed-ranges door speaks before the loader is even entered —
+        // the loud branch pins THAT sentence.) Assert: loud ⇒ corpus bytes
+        // byte-identical; honest ⇒ no member pair shares a span (the
+        // precondition of the silent skip cannot exist).
         $corpus = $this->makeTwinForeachCorpus();
         $cache  = $this->tmp . '/warm-del-apply';
 
@@ -697,7 +699,17 @@ final class CliSmokeTest extends TestCase
         );
 
         if ($run['exit'] !== 0) {
-            $this->assertStringContainsString('could not relocate', $run['combined']);
+            // Loud branch, shell-S48 law: the replayed-ranges door speaks
+            // BEFORE any write leg on every warm-replay --apply (its own
+            // behaviour is pinned by ApplyReplayDoorTest), superseding the
+            // r3 relocate spine here — the door IS the zero-writes voice
+            // for this posture, so the r3 claim ('never writes silently')
+            // must meet THAT sentence, not a leg it can no longer reach.
+            $this->assertStringContainsString(
+                'a run whose clusters were replayed from the cluster cache: refusing --apply',
+                $run['combined'],
+            );
+            $this->assertFileDoesNotExist($this->tmp . '/ap-b.json', 'a refused apply ships no report');
             foreach ($bytes as $f => $sum) {
                 $this->assertSame($sum, sha1_file($f), "loud warm --apply must leave $f untouched");
             }
@@ -855,8 +867,15 @@ final class CliSmokeTest extends TestCase
         $this->assertSame($before, $after, 'the analyze path must never mutate corpus bytes');
 
         if ($apply['exit'] !== 0) {
-            // Loud branch: the fail-loud spine must precede every write.
-            $this->assertStringContainsString('could not relocate', $apply['combined']);
+            // Loud branch, shell-S48 law: on a warm-replay --apply the
+            // replayed-ranges door speaks before every write leg (its
+            // behaviour is pinned by ApplyReplayDoorTest), so this r4
+            // posture pin meets the door sentence — the zero-writes
+            // guarantee it offers is exactly what this branch asserts.
+            $this->assertStringContainsString(
+                'a run whose clusters were replayed from the cluster cache: refusing --apply',
+                $apply['combined'],
+            );
             $this->assertFileDoesNotExist($this->tmp . '/f5-af.json');
             $this->assertFileDoesNotExist($this->tmp . '/refactored/apply.diff');
             return;
