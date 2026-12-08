@@ -126,11 +126,19 @@ The `spelling-register` job enforces the ONE-register law of the
 English — the sweeps landed as once-S130a (src/tests strings,
 `423be9d` + fix1 `0863066`) and once-S130b (docs corpus, `6c18abd`).
 This leg is the enforcement half (once-052): a step runs
-`npx --yes cspell@8.19.4 lint -c .cspell.json src tests docs README.md
-CONTRIBUTING.md` on `ubuntu-latest` with `setup-node@v7` (Node 24);
-no npm dependency is vendored into the repo and the repo ships no
-`package.json`. The step is blocking: any finding exits 1 with the
-offending `file:line` and the AmE fix suggestion.
+`npx --yes cspell@8.19.4 lint --no-progress -c .cspell.json src tests
+docs README.md CONTRIBUTING.md AGENTS.md CLAUDE.md CALIBER_LEARNINGS.md
+.claude/skills .opencode/skills bench` on `ubuntu-latest` with
+`setup-node@v7` (Node 24); no npm dependency is vendored into the repo
+and the repo ships no `package.json`. The target set was widened by the
+postclose-ci rider once the mirror guides were swept AmE and their
+survivor rosters landed (postclose-docs, `f3038fd`). The step needs the
+network plus a writable npx cache: CI runners are ephemeral so every run
+regenerates it — like the jscpd comparator's per-run fetch — and on a
+shared host `~/.npm` is regenerable scratch (this box reclaimed it
+during the 2026-12-08 ENOSPC event; a re-run simply re-downloads). The
+step is blocking: any finding exits 1 with the offending `file:line`
+and the AmE fix suggestion.
 
 **Config name.** The words list lives at `.cspell.json` (repo root) —
 the name is kept because it is cspell's own default discovery name:
@@ -176,7 +184,38 @@ fails: `CONTRIBUTING.md` quotes phpstan's own subcommand literal
 `phpstan analyse`; `docs/glossary.md:42` quotes the section NAME
 `Watch-behaviour` from untracked review material; and this file
 quotes the blocked words themselves — a register rule has to be able
-to name what it blocks.
+to name what it blocks. Two further entries carry the per-directory
+src/tests rosters described below, and a per-file admission keeps the
+post-sweep `docs/PLUGINS.md:86` drift row green. The widening wave
+(`f3038fd`) added sixteen filename-anchored entries for the newly
+gated guides: fifteen admit only `analyse` — the phpstan subcommand
+NAME (external API; rewriting it would teach agents a broken command)
+at AGENTS.md/CLAUDE.md:26 and thirteen SKILL.md sites, the
+`analyse-with-phpstan` skill-ID file among them — and the sixteenth
+(`phpstan-developer`) admits one further `analyse`-family form — the
+Analyzer-class token as PHPStan itself spells it in the scope
+namespaces that skill teaches. Twenty-two override entries total
+(`json.load` census at tip), each limited to the forms its own file
+was census-proven to contain: admissions are per-form, not per-stem —
+a roster carrying `analyse` does NOT absorb a planted `analysed`
+(re-proven: exactly one named finding, rc=1).
+
+**Main-tree scratch belt (`ignorePaths`).** The root config excludes
+`**/node_modules/**` and `**/bench/tools/**`. Why this is noise-control
+and not a gate hole, measured on this repo's own dirty working tree:
+the widened gate checked 2228 files and found 34 issues in 14 files —
+every finding under the gitignored `bench/tools/node_modules/` vendor
+scratch (commander/jscpd/@babel READMEs), zero anywhere else — while a
+clean CI checkout never carries those paths at all. A
+`git ls-files` census confirms no TRACKED file matches either belt
+pattern (the 22 tracked bench/ files live outside bench/tools/), and
+the tip's post-belt run on the dirty tree is rc=0 at 996 files
+checked. Teeth survive the belt in both directions: seven-family
+plants at AGENTS.md, `.claude/skills/` and `bench/` (the tracked
+bench scope) each still redden the run with named findings, while
+violations planted inside `bench/tools/**` are skipped by design —
+that tree is the jscpd comparator's installed vendor scratch, not
+repo prose.
 
 **src/ + tests/: the held comment corpus, with drift teeth.** S130a
 R1/R2 ruled the comment/docblock register UNruled (arm-b governs
@@ -201,19 +240,26 @@ src but passes in tests, its real home).
 and is report-rowed for a follow-up one-word sweep (the word should
 read `renormalizing`; then the override retires).
 
-**A second disclosure — scope, not silence:** the root guides
-`AGENTS.md`, its Caliber twin `CLAUDE.md` and `CALIBER_LEARNINGS.md`
-carry live off-register prose today (`behaviourally`, `honoured`,
-`canonicalis*`, `normalis*`), as do `bench/*` prose and
-`bin/golden-*.php` — they escaped S130a (string sites) and S130b
-(docs tree) by scope and sit outside this leg's target set, together
-with the `.github/` header quote. Widening the target set is an
-owner/closeout decision that first needs the survivor-admission
-audit the trim above proves exists; recorded here so the audit has a
-map.
+**A second disclosure — resolved into coverage.** The root guides
+`AGENTS.md`, its Caliber twin `CLAUDE.md` and `CALIBER_LEARNINGS.md`,
+the mirror skill trees and `bench/*` prose once carried live
+off-register text (`behaviourally`, `honoured`, `canonicalis*`,
+`normalis*`) outside the leg's target set — the scope-not-silence note
+of once-S130c. The postclose wave closed it: postclose-docs swept the
+live prose to AmE and banked every genuine survivor as the per-file
+rosters above (`f3038fd`), and this leg now gates
+`AGENTS.md CLAUDE.md CALIBER_LEARNINGS.md .claude/skills
+.opencode/skills bench` as a matter of course. The honest residue,
+stated rather than hidden: `bin/golden-compare.php`/
+`bin/golden-normalize.php` and the two ci.yml header-quote sites stay
+OUTSIDE the target set — admitting them is a future widening with its
+own survivor census, not a silent pass.
 
 **Non-vacuity proofs (local, cspell 8.19.4 / Node 24.22.3).** At the
-tip checkout: 893 files, `Issues found: 0`, exit 0. In a clean clone
+tip checkout the pre-widening args check 894 files with
+`Issues found: 0`, exit 0, and the widened set checks 945 files clean
+in a fresh clone (postclose-ci-rider re-proved both on 2026-12-08;
+the dirty main tree post-belt runs rc=0 at 996). In a clean clone
 with a planted scratch `docs/GATE-DEMAND.md`: 12 Forbidden-word
 findings across all seven families, exit 1 — and the same run left
 the planted exception control (`behavioural`, `behaviourals`,

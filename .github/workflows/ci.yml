@@ -1105,7 +1105,14 @@ jobs:
   # arm-b; sweeps landed as S130a message text 423be9d/0863066 and S130b
   # docs corpus 6c18abd). The words list is .cspell.json at the repo root
   # (name kept: it is cspell's own default discovery name); this leg runs
-  # the gate over src/ tests/ docs/ README.md CONTRIBUTING.md. A planted
+  # the gate over src/ tests/ docs/ README.md CONTRIBUTING.md and — widened
+  # by postclose-ci once the mirrors' AmE sweep + per-file survivor rosters
+  # landed (docs lanes S127-M1/S130c-m2/S177-n1; rosters in f3038fd) — also
+  # AGENTS.md CLAUDE.md CALIBER_LEARNINGS.md .claude/skills .opencode/skills
+  # bench. The root config's ignorePaths belt (**/node_modules/**,
+  # **/bench/tools/**) skips gitignored main-tree scratch so the gate stays
+  # true in a dirty working tree too; a clean CI checkout never carries
+  # those paths, so the belt changes nothing about what CI enforces. A planted
   # off-register word fails the step with rc=1; the admitted-vocabulary
   # exception roster (owner ruling-14b shipped 'behavioural' tier/value
   # spellings + the per-file survivor quotes adjudicated by the S130a/b
@@ -1130,4 +1137,4 @@ jobs:
         # tool is fetched per run by npx, like the jscpd comparator is.
         run: |
           set -euo pipefail
-          npx --yes cspell@8.19.4 lint --no-progress -c .cspell.json src tests docs README.md CONTRIBUTING.md
+          npx --yes cspell@8.19.4 lint --no-progress -c .cspell.json src tests docs README.md CONTRIBUTING.md AGENTS.md CLAUDE.md CALIBER_LEARNINGS.md .claude/skills .opencode/skills bench

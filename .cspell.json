@@ -1,6 +1,10 @@
 {
   "version": "0.2",
   "language": "en_US",
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bench/tools/**"
+  ],
   "includeRegExpList": [
     "/[A-Za-z0-9_']*(?:behaviou|analys|initialis|normalis|canonicalis|colou|honou)[A-Za-z0-9_']*/gi"
   ],
