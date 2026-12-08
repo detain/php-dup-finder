@@ -47,6 +47,22 @@ final class RefactorStage implements CooperativeStageInterface
     private array $routedPositions = [];
 
     /**
+     * postclose-reds: the release window's deferral map — spl_object_id of
+     * every member block of this run mapped to the LAST cluster position
+     * that lists it. {@see self::releaseMemberAsts()} releases a member only
+     * at that position: clustering legitimately overlaps members (engine-
+     * 040 class blocks shared by an exact class cluster and a method-view
+     * cluster), and in the eager profile a first-occurrence release strands
+     * a member the serial arm's later unify() must still read — permanently
+     * detached, no loader, so AntiUnifier::astOf throws unloaded-AST.
+     * Empty map (hand-invoked seam, no window) means "release now" — the
+     * original law for the single-cluster shape.
+     *
+     * @var array<int, int>
+     */
+    private array $releaseLast = [];
+
+    /**
      * shell-S49 (PERF-OP-X02) — the release ledger. The member blocks whose
      * AST this refactor window detached by {@see self::releaseMemberAsts()};
      * ReportStage re-serves exactly these blocks (and only those that are
@@ -119,9 +135,25 @@ final class RefactorStage implements CooperativeStageInterface
      *    records only what was detached, so the reload restores exactly
      *    the set that was there).
      *
+     * postclose-reds adds the OVERLAP DEFERRAL: clustering may list the
+     * same Block instance in several clusters (engine-040 method views
+     * share their class block with the exact class cluster), and the
+     * serial arm's readers — unify/synth/signature/tag — run at EVERY
+     * listing. Releasing at the first listing strands the member for the
+     * later ones; under eager there is no loader to re-serve it, so the
+     * next unify dies in AntiUnifier::astOf (the shell-S49 regression the
+     * micro-fixture census pins). A member therefore detaches only at its
+     * LAST cluster position ({@see self::$releaseLast}); the full-run
+     * ledger keeps the identical SET (just later appends), so
+     * ReportStage's reload leg and its attached-set behaviour-identity
+     * contract are unchanged, and a cancelled run simply leaves the
+     * deferred members attached — which the reload leg already serves
+     * directly (it skips attached members).
+     *
      * @param Cluster $cluster the freshly enriched cluster (tag + signature done)
+     * @param int $pos the cluster's position in the run's cluster list
      */
-    private function releaseMemberAsts(Cluster $cluster): void
+    private function releaseMemberAsts(Cluster $cluster, int $pos = 0): void
     {
         if (self::$releasedAsts === null) {
             self::$releasedAsts = [];
@@ -130,6 +162,9 @@ final class RefactorStage implements CooperativeStageInterface
         foreach ($cluster->members as $member) {
             if ($member === $final || $member->ast === null) {
                 continue;
+            }
+            if (($this->releaseLast[spl_object_id($member)] ?? $pos) !== $pos) {
+                continue; // a later cluster still lists this member — defer
             }
             if ($member->kind === 'script'
                 || $member->kind === BlockExtractor::WINDOW_KIND
@@ -244,6 +279,18 @@ final class RefactorStage implements CooperativeStageInterface
             $state->scanNotes[] = $note;
         }
 
+        // postclose-reds: the overlap-deferral map for the release seam,
+        // opened once before the serial/fork split so BOTH arms release
+        // under the identical law (the fork-vs-serial parity posture of
+        // the [M-2] sweep above). A member listed by several clusters
+        // detaches at its LAST listing only — see $releaseLast.
+        $this->releaseLast = [];
+        foreach ($state->clusters as $pos => $cluster) {
+            foreach ($cluster->members as $member) {
+                $this->releaseLast[spl_object_id($member)] = $pos;
+            }
+        }
+
         if ($useParallel) {
             yield from $this->iterParallel($state, $loader, $workers, $total);
         } else {
@@ -301,8 +348,9 @@ final class RefactorStage implements CooperativeStageInterface
             $synth->synthesize($cluster);
             $sigBuilder->buildSignature($cluster);
             $patterns->tag($cluster);
-            // shell-S49 release seam (law: RefactorStage::releaseMemberAsts).
-            $this->releaseMemberAsts($cluster);
+            // shell-S49 release seam (law: RefactorStage::releaseMemberAsts),
+            // positional: shared members defer to their last listing.
+            $this->releaseMemberAsts($cluster, $i);
 
             $state->refactoredClusters = $i + 1;
             $this->listener->onClusterRefactored($state->refactoredClusters, $total);
@@ -386,7 +434,11 @@ final class RefactorStage implements CooperativeStageInterface
         foreach ($pool->runStreaming($state->clusters, $task, $cancel) as $enrichment) {
             $cid = $enrichment['id'] ?? null;
             if ($cid !== null && isset($twinsById[$cid])) {
-                foreach ($twinsById[$cid] as $cluster) {
+                // twinsById and positionsById are built in lockstep over
+                // $state->clusters, so index k of one is position k of the
+                // other — the release seam gets the same positional law as
+                // the serial arm (parity by construction).
+                foreach ($twinsById[$cid] as $k => $cluster) {
                     $cluster->generalizedAst = $enrichment['generalizedAst'];
                     $cluster->holes          = $enrichment['holes'];
                     $cluster->holePaths      = $enrichment['holePaths'];
@@ -396,8 +448,9 @@ final class RefactorStage implements CooperativeStageInterface
                     // same one named home the serial arm calls; on the fork
                     // path the parent's members carry only the attachment the
                     // [M-2] sweep gave them, and the ledger records exactly
-                    // that subset for ReportStage's reload leg).
-                    $this->releaseMemberAsts($cluster);
+                    // that subset for ReportStage's reload leg). Positional
+                    // like the serial arm: shared members defer to last listing.
+                    $this->releaseMemberAsts($cluster, $positionsById[$cid][$k]);
                 }
                 // output-S57: the worker capped every co-id twin it
                 // enriched (the routing law is a pure function of member
