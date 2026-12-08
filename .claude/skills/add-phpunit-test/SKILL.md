@@ -11,10 +11,10 @@ Generates a focused unit test that compiles cleanly with PHPUnit 10.5's strict f
 - Test path **must** mirror the source path under `src/`: a class under `src/<Sub>/` gets a test under `tests/Unit/<Sub>/` with the suffix `Test` appended to the class name. Do not flatten or invent new directories.
 - Namespace **must** be `Phpdup\Tests\Unit\<Subnamespace>` — the project does not use a `Tests\` PSR-4 root other than this prefix. Mismatched namespace causes PHPUnit to skip the class silently.
 - Every test file starts with `<?php` then `declare(strict_types=1);` and the class **must** be declared `final`. All existing tests follow this — see `tests/Unit/Reporting/RankerTest.php`.
-- **Reporter tests never run the pipeline** (AGENTS.md, Testing: "Reporter tests: build a synthetic `Report` with `Cluster` + `Block` instances; do NOT run the pipeline"). Hand-build the payload — see `tests/Unit/Reporting/CsvReporterTest.php` `syntheticTwoClusterReport()` and `tests/Unit/Reporting/JsonReporterTest.php` `syntheticClusters()`. There is no `buildReport()` pipeline helper in the test suite; the old fixture-pipeline arms were migrated to synthetic carriers in output-S56a/S56b. End-to-end behaviour over a fixture corpus is `tests/Golden/GoldenTest.php`'s job (and stage tests for the stage itself — see Step 4).
+- **Reporter tests never run the pipeline** (AGENTS.md, Testing: "Reporter tests: build a synthetic `Report` with `Cluster` + `Block` instances; do NOT run the pipeline"). Hand-build the payload — see `tests/Unit/Reporting/CsvReporterTest.php` `syntheticTwoClusterReport()` and `tests/Unit/Reporting/JsonReporterTest.php` `syntheticClusters()`. There is no `buildReport()` pipeline helper in the test suite; the old fixture-pipeline arms were migrated to synthetic carriers in output-S56a/S56b. End-to-end behavior over a fixture corpus is `tests/Golden/GoldenTest.php`'s job (and stage tests for the stage itself — see Step 4).
 - `phpunit.xml` sets `failOnWarning="true"` and `failOnNotice="true"`. Any deprecation, undefined-index notice, or PHPUnit warning fails the suite. Cover all array keys you read; do not rely on `@` suppression.
 - Do **not** add tests for golden-snapshot output. Snapshot diffs belong in `tests/Golden/` and are refreshed with `UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --testsuite Golden`.
-- Never stage `composer.lock` (gitignored).
+- `composer.lock` is tracked (since once-S127) — touch it only via `composer update` when `composer.json` changes.
 
 ## Instructions
 
@@ -63,7 +63,7 @@ Generates a focused unit test that compiles cleanly with PHPUnit 10.5's strict f
 
      Mirror `tests/Unit/Reporting/RankerTest.php` `block()`/`cluster()` helpers, or `tests/Unit/Reporting/CsvReporterTest.php` `syntheticTwoClusterReport()` for a full report carrier. Pin expected literals in the assertions instead of re-deriving them from the same payload handed to the emitter.
 
-   - **A pipeline stage itself** (testing `ScanningStage`/`PreprocessStage`/`ClusterStage`/`RefactorStage` behaviour over a fixture corpus): drive one or two stages through `PipelineState` — mirror `tests/Unit/Pipeline/Stages/ClusterStageTest.php`:
+   - **A pipeline stage itself** (testing `ScanningStage`/`PreprocessStage`/`ClusterStage`/`RefactorStage` behavior over a fixture corpus): drive one or two stages through `PipelineState` — mirror `tests/Unit/Pipeline/Stages/ClusterStageTest.php`:
 
      ```php
      $state = new PipelineState(Config::defaults([__DIR__ . '/../../../Fixtures/sql']));

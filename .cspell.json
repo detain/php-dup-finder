@@ -69,6 +69,70 @@
       "ignoreWords": ["analyse"]
     },
     {
+      "filename": "AGENTS.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "CLAUDE.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.claude/skills/add-cli-flag/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.claude/skills/add-db-symbol-pack/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.claude/skills/add-language-profile/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.claude/skills/add-pattern-tag/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.claude/skills/add-phpunit-test/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.claude/skills/add-pipeline-stage/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.claude/skills/add-reporter/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.claude/skills/analyse-with-phpstan/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.claude/skills/phpstan-developer/SKILL.md",
+      "ignoreWords": ["analyse", "analyser"]
+    },
+    {
+      "filename": "**/.claude/skills/phpstan-fixer/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.claude/skills/php-pro/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.opencode/skills/add-cli-flag/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.opencode/skills/add-pipeline-stage/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
+      "filename": "**/.opencode/skills/add-reporter/SKILL.md",
+      "ignoreWords": ["analyse"]
+    },
+    {
       "filename": "**/docs/glossary.md",
       "ignoreWords": ["behaviour"]
     },

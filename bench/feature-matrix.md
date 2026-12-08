@@ -89,7 +89,7 @@ N/A = not applicable.
   identical token runs and miss this entirely.
 - ORM-aware dedup. `--db-aware` (`src/Cli/Command.php:317`, opt-in)
   rewrites recognised database calls to canonical `__DB_<OP>__("table", …)`
-  tokens during normalisation via `DbOpCanonicalizer` + `DbOpRegistry`,
+  tokens during normalization via `DbOpCanonicalizer` + `DbOpRegistry`,
   so equivalent ORM/raw-SQL variants of the same operation cluster
   together; 29 `profiles/db-aware-*.json` symbol packs ship (flag
   reference: docs/CLI.md). None of the compared tools has an equivalent.

@@ -54,7 +54,7 @@
  * measures nothing is a false green, never a pass. run.php exits 2 with a
  * named [refuse] line when
  *   - --corpus=NAME matches no directory under bench/corpora (the old
- *     behaviour fell back to tests/Fixtures and still exited 0 — a typo'd
+ *     behavior fell back to tests/Fixtures and still exited 0 — a typo'd
  *     name never ran what you asked for);
  *   - a corpus holds zero analyzable files (0 PHP, 0 text — e.g. an
  *     empty or half-materialized directory): every skip_for would fire,

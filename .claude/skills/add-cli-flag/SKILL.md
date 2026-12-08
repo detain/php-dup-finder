@@ -16,7 +16,7 @@ paths:
 
 ## Critical
 
-- **Naming convention is non-negotiable (Config-persisted flags)**: kebab-case on the CLI (`--min-block-size`), snake_case as the override-dict key and JSON-schema key (`min_block_size`), camelCase as the `Config` property (`$minBlockSize`). `OverrideResolver` only honours keys that sit on the `$flatKeys` roster in `ConfigLoader::load()`, so a kebab/snake mismatch or an unrostered key means the value is silently dropped and the default is used — no error is raised anywhere.
+- **Naming convention is non-negotiable (Config-persisted flags)**: kebab-case on the CLI (`--min-block-size`), snake_case as the override-dict key and JSON-schema key (`min_block_size`), camelCase as the `Config` property (`$minBlockSize`). `OverrideResolver` only honors keys that sit on the `$flatKeys` roster in `ConfigLoader::load()`, so a kebab/snake mismatch or an unrostered key means the value is silently dropped and the default is used — no error is raised anywhere.
 - **Six edit sites per Config-persisted flag** (this is the AGENTS.md "Adding things → CLI flag" roster — keep the two lists in lockstep):
   1. `Command::configure()` — `addOption(...)` appended inside the matching group's comment divider.
   2. `Command::buildGroupedHelp()` — the hand-maintained heredoc: list the bare flag under its group heading.
@@ -34,7 +34,7 @@ paths:
 - **Schema drift is caught now**: `tests/Unit/Cli/ConfigSchemaParityTest.php` asserts `ConfigLoader::KNOWN_KEYS` equals `docs/config-schema.json`'s `properties` in BOTH directions (plus per-key type/default parity legs). A key admitted without its schema row, or documented without admission, fails the suite — the old "divergence will not be caught automatically" posture is false since shell-S31.
 - **Renames are breaking**: this skill never renames an existing flag — propose adding the new name as an alias and emitting a deprecation warning when the old one is used.
 - **PHP target floor is 8.3** (per `composer.json`): no standalone `:null` return type (use `?T`). See `CALIBER_LEARNINGS.md` `[gotcha]`.
-- **Never stage `composer.lock`**: it is gitignored by design.
+- **`composer.lock` is tracked** (since once-S127): change `composer.json` → regenerate via `composer update` and stage the lock.
 
 ## Instructions
 
@@ -71,7 +71,7 @@ Edit `src/Cli/Command.php`. Append to the end of the matching group's chained `-
 For a boolean toggle:
 
 ```php
-            ->addOption('no-color', null, InputOption::VALUE_NONE, 'Disable ANSI colours in CLI output')
+            ->addOption('no-color', null, InputOption::VALUE_NONE, 'Disable ANSI colors in CLI output')
 ```
 
 For a short alias (rare — top-level frequently-used flags only), follow the `->addOption('workers', 'j', …)` precedent inside the Performance divider.
@@ -179,7 +179,7 @@ printf '{"max_holes": 2}' > /tmp/ok.json && bin/phpdup analyze --config /tmp/ok.
 
 Ask: does a real per-file reader consume the derived `Config` copy for this key? Readers live in the preprocessing worker tooling (`PreprocessWorker::processStream()`'s `$toolFor` keys), `BlockAstLoader`, and `FileScanner`'s exclude overlay. Then:
 
-- **Yes (rare)**: add the key to the `shapeOverrides()` emit list AND give `Config::withOverrides()` an isset-consumption leg, AND add the live-behaviour arm to `tests/Unit/Cli/PerDirOverrideBeltTest.php`. The belt pins the emitted set by name — an emitted key that no per-file reader observes fails `PerDirOverrideBeltTest` even though the property "moves" in `withOverrides()` (the once-S67 admitted-but-inert class).
+- **Yes (rare)**: add the key to the `shapeOverrides()` emit list AND give `Config::withOverrides()` an isset-consumption leg, AND add the live-behavior arm to `tests/Unit/Cli/PerDirOverrideBeltTest.php`. The belt pins the emitted set by name — an emitted key that no per-file reader observes fails `PerDirOverrideBeltTest` even though the property "moves" in `withOverrides()` (the once-S67 admitted-but-inert class).
 - **No (every gate, report stance, whole-run knob)**: do **NOT** touch `shapeOverrides()`. Add the key to `ConfigLoader::REFUSED_PER_DIRECTORY` with a one-line rationale comment (cite the family it joins), then update the SAME belt: a `refusedKeyValues()` row carrying a schema-valid root value (`'max_holes' => 3,`) so the refusal-voice matrix and `testShedAndRootOnlyKeysShapeToNothing` cover it, and bump the two pinned `assertCount` numbers (KNOWN_KEYS and refused) with their provenance clauses extended. The totality equation `KNOWN_KEYS = admitted ∪ refused ∪ dedicated-arm` must hold in both directions — a new key that is neither admitted nor refused fails the belt just as loudly as a dropped refusal.
 
 Whole-run stances (`similarity_threshold`, `sort`, `fail_on_impact`, `max_clusters`, `candidate_budget`, `max_holes`, …) are REFUSED by design: per-directory discovery walks the scanned tree, so a subtree choosing the gate would make one report carry member-dependent stances.
@@ -319,5 +319,5 @@ rc=2
 - **`--help` shows the flag in Symfony's list but not the grouped cheat-sheet**: Step 3 was skipped — `buildGroupedHelp()` is hand-maintained.
 - **PHPStan `missingType.iterableValue` on `src/Util/Http.php`**: pre-existing HEAD finding, not yours — scope the run to touched files or compare counts to baseline.
 - **Profile flag stays at default after `--profile=laravel`**: the key is not on the `$flatKeys` roster (profile tier only feeds rostered keys), or the `profiles/*.json` you expected doesn't carry it; profiles are plain key/value JSON — see Step 5.
-- **`composer.lock` shows up in `git status`**: do not stage it — `.gitignore` excludes it intentionally.
+- **`composer.lock` shows up in `git status`**: only because `composer.json` changed — regenerate via `composer update` and stage it (tracked since once-S127).
 - **Stale line numbers in this skill**: anchors here are SYMBOL landmarks (`ConfigLoader::KNOWN_KEYS`, `Command::runAnalysis()`) on purpose — the once-078 postmortem showed numeric line anchors rot within a wave. Grep for the symbol; do not renumber.

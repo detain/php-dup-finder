@@ -11,7 +11,7 @@ single page. Where the two overlap, `AGENTS.md` governs.
 - `composer install --no-interaction`
 - `bin/phpdup analyze src` as a self-scan sanity check (multi-minute on
   first run — the AST caches make repeats fast).
-- `composer.lock` is gitignored — never stage it.
+- `composer.lock` is **tracked** (since once-S127) — if you change `composer.json`, regenerate the lock (`composer update`) and stage it with the change.
 
 ## Tests
 

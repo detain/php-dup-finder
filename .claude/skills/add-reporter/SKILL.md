@@ -21,7 +21,7 @@ paths:
   3. `ReportStage::activeSinkCount()`'s `$sinks` list (progress accounting).
   4. `src/Cli/Command.php`: `addOption` + grouped-help cheat sheet + `$reportArgs` key + `new ReportStage(...)` named argument.
 - **Tests never run the pipeline** (AGENTS.md, Testing): a reporter test consumes a hand-built `Report` of synthetic `Cluster` + `Block` instances — see Step 5.
-- `composer.lock` is gitignored — do not stage it. PHP 8.3 floor (no standalone `:null` returns).
+- `composer.lock` is tracked (since once-S127) — if you change `composer.json`, regenerate via `composer update` and stage it. PHP 8.3 floor (no standalone `:null` returns).
 
 ## Instructions
 

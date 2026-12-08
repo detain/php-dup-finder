@@ -15,7 +15,7 @@ Scaffolds a new output format reporter under `src/Reporting/`, wires it into the
 - After writing, `ReportStage::run()` MUST emit `<info>phpdup</info> <format> report → <file>` to the `OutputInterface`. Keep the wording consistent (lowercase format name, arrow `→`).
 - PHP 8.3 floor: every file starts with `declare(strict_types=1);`. Use constructor promotion + `readonly` for any reporter-local config (see `CliReporter`).
 - For any ANSI styling in CLI-bound output, gate `Style::new()->foreground(...)` behind `$output->isDecorated()` — `Theme::plain()` does NOT neutralize raw `Style` calls.
-- Do NOT modify `composer.lock` (gitignored) and do NOT widen `phpstan.neon` / `psalm.xml` scope beyond `src/`.
+- Do NOT hand-edit `composer.lock` (tracked since once-S127 — regenerate via `composer update` when `composer.json` changes) and do NOT widen `phpstan.neon` / `psalm.xml` scope beyond `src/`.
 
 ## Instructions
 

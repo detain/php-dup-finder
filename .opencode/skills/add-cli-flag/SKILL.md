@@ -21,7 +21,7 @@ Adds a new CLI flag to `bin/phpdup analyze` and threads it through the full conf
   5. `docs/CLI.md` — row in the matching group's table
   6. `tests/Unit/Cli/ConfigLoaderTest.php` — at minimum one accept + one reject test
 - **Range validation goes in BOTH `Config::__construct` (defensive) AND `ConfigLoader::validate` (early failure with field-path)**. They must agree. Mismatches mean the CLI accepts a value that `Config` then rejects mid-pipeline.
-- **Never stage `composer.lock`** (gitignored). **Never widen psalm/phpstan scope to `tests/Fixtures/`** (intentionally malformed).
+- **`composer.lock` is tracked** (since once-S127): change `composer.json` → regenerate via `composer update` and stage the lock. **Never widen psalm/phpstan scope to `tests/Fixtures/`** (intentionally malformed).
 - **PHP 8.3 floor** — no `:null` standalone return; use `?T` or omit.
 
 ## Instructions
@@ -224,7 +224,7 @@ UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --testsuite Golden
 
 Review the diff in `tests/Golden/*.json` BEFORE committing — unexpected churn means the default is wrong.
 
-Never stage `composer.lock` (gitignored, line 2 of `.gitignore`).
+`composer.lock` shows up in `git status` only because `composer.json` changed — regenerate via `composer update` and stage it (tracked since once-S127).
 
 ## Examples
 
@@ -259,7 +259,7 @@ Never stage `composer.lock` (gitignored, line 2 of `.gitignore`).
 
 - **`Phpdup\Cli\Config::__construct(): Argument #N must be of type ...`** during tests. Cause: a test calls `new Config(paths: [...])` and a NEW required positional has been wedged into the middle of the constructor. Fix: always APPEND your readonly param to the end of the parameter list — never insert in the middle, even for grouping.
 
-- **`failOnWarning`/`failOnNotice` tripping a previously green test** after the change. Cause: PHPUnit configuration treats all warnings/notices as failures (`phpunit.xml`). Fix the root cause (uninitialised property access, `(float)` cast on `null`) — do not suppress.
+- **`failOnWarning`/`failOnNotice` tripping a previously green test** after the change. Cause: PHPUnit configuration treats all warnings/notices as failures (`phpunit.xml`). Fix the root cause (uninitialized property access, `(float)` cast on `null`) — do not suppress.
 
 - **`psalm-baseline.xml` grew during the change.** Cause: a new error was baselined instead of fixed. Per project rule, new errors must be fixed. Revert the baseline edit and resolve the static-analysis error in code.
 

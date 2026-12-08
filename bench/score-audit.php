@@ -274,7 +274,7 @@ foreach ($truth['findings'] as $f) {
             continue;
         }
         foreach ($prefixes as $p) {
-            // bench m4: honour path-segment boundaries — the prefix
+            // bench m4: honor path-segment boundaries — the prefix
             // `include/Api/Vps` must not admit `include/Api/VpsFoo.php`.
             $rooted = str_ends_with($p, '/') ? $p : $p . '/';
             if ($file === $p || str_starts_with($file, $rooted)) {
