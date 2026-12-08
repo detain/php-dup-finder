@@ -106,7 +106,7 @@ final class BaselineAppendixEndToEndTest extends TestCase
 
         $run = $this->cli(['analyze', $this->tree, '--baseline', $baseline]);
         $this->assertSame(0, $run['exit'], $run['combined']);
-        $this->assertStringContainsString('baseline gate passed — 1 accepted finding(s) excluded', $run['stdout']);
+        $this->assertStringContainsString('baseline gate passed — 1 accepted finding excluded', $run['stdout']);
         $this->assertStringContainsString("accepted (registry)", $run['stdout']);
         $this->assertStringContainsString('team decision 2026-11-28', $run['stdout']);
     }
@@ -147,8 +147,8 @@ final class BaselineAppendixEndToEndTest extends TestCase
         $run = $this->cli(['analyze', $this->tree, '--baseline', $baseline]);
         $this->assertNotSame($liveId, 'F0000000000000000');
         $this->assertSame(4, $run['exit'], 'a resurfaced finding re-trips the gate — fail-open re-review');
-        $this->assertStringContainsString('1 new duplicate cluster(s) found since baseline', $run['stdout']);
-        $this->assertStringContainsString('summary  1 clusters', $run['stdout'], 'the drifted finding stays in the main report');
+        $this->assertStringContainsString('1 new duplicate cluster found since baseline', $run['stdout']);
+        $this->assertStringContainsString('summary  1 cluster · ', $run['stdout'], 'the drifted finding stays in the main report');
         $this->assertStringContainsString('RESURFACED (was accepted as F0000000000000000', $run['stdout']);
     }
 
@@ -234,7 +234,7 @@ final class BaselineAppendixEndToEndTest extends TestCase
         $run = $this->cli(['analyze', $this->tree]);
         $this->assertSame(0, $run['exit'], $run['combined']);
         $this->assertStringNotContainsString('baseline  ', $run['stdout']);
-        $this->assertStringContainsString('summary  1 clusters', $run['stdout']);
+        $this->assertStringContainsString('summary  1 cluster · ', $run['stdout']);
     }
 
     // ---------------------------------------------------------------- helpers

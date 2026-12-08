@@ -150,7 +150,7 @@ final class BaselineAppendixTest extends TestCase
         (new CliReporter(CliReporter::VERBOSITY_SUMMARY_ONLY))->render($this->report([$cluster], $appendix), $out);
         $rendered = $out->fetch();
 
-        $this->assertStringContainsString('summary  1 clusters', $rendered);
+        $this->assertStringContainsString('summary  1 cluster · ', $rendered);
         $this->assertStringContainsString('Facc4444', $rendered);
     }
 
