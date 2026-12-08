@@ -85,9 +85,12 @@ jobs:
       - name: Validate composer.json
         # once-S11 (php-dup-finder-once-015) pins the 16 direct SugarCraft
         # deps to recorded commit SHAs (`dev-master#<sha>`) so a lock-free
-        # `composer install` (composer.lock is gitignored/never published)
-        # resolves reproducibly instead of tracking the drifting upstream
-        # master HEAD. That pin style is schema-valid but makes
+        # `composer install` resolves reproducibly instead of tracking the
+        # drifting upstream master HEAD. Lock-free installs remain the
+        # audit job's deliberate posture (S127-m2: that leg deletes the
+        # tracked lock before its canary solve); the merge-gate jobs —
+        # this one included — install from the tracked lock (once-S127).
+        # That pin style is schema-valid but makes
         # `composer validate --strict` emit one intentional
         # "pointing to a commit-ref" warning per dep, which --strict alone
         # would treat as a build failure. Keep strictness for EVERY other
@@ -416,11 +419,17 @@ jobs:
   #     (once-S127, owner ruling #7b) turns the blind spots into
   #     diffable facts.
   #
-  # It fires on every push/PR AND on the weekly cron declared in `on:`,
-  # and it installs from a lock-free checkout, so it doubles as the
-  # standing proof that once-015's dev-master#<sha> pins resolve cleanly:
-  # a dangling/unfetchable upstream ref breaks this leg before it can
-  # reach a release.
+  # It fires on every push/PR AND on the weekly cron declared in `on:`.
+  # It doubles as the standing proof that once-015's dev-master#<sha> pins
+  # resolve cleanly — and since once-S127 began TRACKING composer.lock, that
+  # proof is no longer a side effect of a lock-free checkout: the install
+  # step below deletes the tracked lock and forces a fresh solve, so a
+  # dangling/unfetchable upstream ref breaks this leg before it can reach
+  # a release. Upstream dev-master drift can therefore redden this job on
+  # its own — accepted by design: this job is the canary (it carries no
+  # continue-on-error and has always been blocking on a production-tier
+  # advisory), while every merge-gate job installs from the tracked lock
+  # and stays deterministic.
   audit:
     name: Dependency audit (composer audit)
     runs-on: ubuntu-latest
@@ -434,18 +443,29 @@ jobs:
           coverage: none
           tools: composer:v2
 
-      - name: Install full dependency graph (dev tier included, lock-free resolve)
+      - name: Fresh-solve canary + full dependency graph install (dev tier included)
         # once-S104: the install is no longer --no-dev — the audit substrate
         # must contain the dev toolchain or the advisory DB has nothing to
         # answer about it.
+        # S127-m2 (2026-12-08): once-S127 began tracking composer.lock, so the
+        # checkout carries it and a plain `composer install` would replay the
+        # locked graph forever — silently retiring the once-015 canary the
+        # header above claims. The leg is now a TRUE fresh-solve proof: the
+        # lock is deleted and `composer update --no-install` runs the fresh
+        # resolution against the dev-master#<sha> refs (resolution IS the
+        # canary verdict; nothing is installed from it yet), then install
+        # places vendor from that freshly written lock. Every audit below
+        # reads the fresh solve's state, never the tracked lock's.
         # policy.advisories.block=false (global, ephemeral runner) neutralizes
         # composer >= 2.9's resolver-level advisory refusal: which advisories
         # BLOCK the build is the explicit gate below's decision, never a hidden
-        # refusal inside install that reddens the job before the visibility leg
-        # can even run. Unknown key on older composer: the || true keeps the
-        # leg portable.
+        # refusal inside update/install that reddens the job before the
+        # visibility leg can even run. Unknown key on older composer: the
+        # || true keeps the leg portable.
         run: |
           composer config --global policy.advisories.block false 2>/dev/null || true
+          rm -f composer.lock
+          composer update --no-interaction --no-install --no-progress
           composer install --no-interaction --no-progress --prefer-dist
 
       - name: composer audit — production tier (fail-closed)

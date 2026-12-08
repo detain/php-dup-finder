@@ -255,8 +255,14 @@ dev-tier posture added by once-S104 / once-217). Three legs, one posture
 per tier:
 
 - **Install** takes the FULL graph (`composer install`, dev tier included)
-  from a lock-free checkout — so the job doubles as standing proof that the
-  `dev-master#<sha>` sugarcraft pins resolve cleanly. Composer ≥ 2.9 refuses
+  from a FRESH solve: the leg deletes the tracked `composer.lock` and runs
+  `composer update --no-install` before installing, so the job doubles as
+  standing proof that the `dev-master#<sha>` sugarcraft pins resolve cleanly.
+  (S127-m2: once-S127 made the lock a committed file, so without this the leg
+  would replay the locked graph and quietly retire the canary; with it, an
+  upstream ref that dangles or moves can redden this job on its own — the
+  canary working as designed, while the merge-gate jobs stay deterministic on
+  the tracked lock.) Composer ≥ 2.9 refuses
   to *install* packages that carry published advisories; that resolver-level
   block is neutralized for this step (`composer config --global
   policy.advisories.block false`) because which advisories block the build is
