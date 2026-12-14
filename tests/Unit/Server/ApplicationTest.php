@@ -2997,10 +2997,18 @@ final class ApplicationTest extends TestCase
             $notes = Application::buildServeReport($state, $config)->scanNotes;
 
             $this->assertCount(2, $notes);
-            $this->assertStringContainsString('skipped symlinked path', $notes[0]);
-            $this->assertStringContainsString('evil', $notes[0]);
+            // 2026-12-14 (CI-repair lane): the two escape notes ride the
+            // scanner's walk order — readdir/completion order, which is an
+            // environment artifact, not a contract (on the CI runner the
+            // sneaky.php note drained first and the positional pins below
+            // misfired while the census stayed exactly right). Normalize to
+            // byte order and keep every discriminator: each named escaping
+            // link must still carry its own escape note.
+            sort($notes);
+            $this->assertStringContainsString('skipped symlinked path ./evil', $notes[0]);
             $this->assertStringContainsString('target escapes the scan root', $notes[0]);
-            $this->assertStringContainsString('sneaky.php', $notes[1]);
+            $this->assertStringContainsString('skipped symlinked path ./sneaky.php', $notes[1]);
+            $this->assertStringContainsString('target escapes the scan root', $notes[1]);
             $this->assertStringNotContainsString('alias-inside', implode('|', $notes));
         } finally {
             chdir($cwd);

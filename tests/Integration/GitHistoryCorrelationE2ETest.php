@@ -646,6 +646,16 @@ final class GitHistoryCorrelationE2ETest extends TestCase
             copy($this->repo . '/' . $name, $decoy . '/' . $name);
         }
         $this->gitIn($decoy, ['-c', 'init.defaultBranch=main', 'init', '-q']);
+        // 2026-12-14 (CI-repair lane): the decoy is a SECOND repository and
+        // must obey the same per-repo identity law as buildFixture/$pair —
+        // CI runners carry no global git identity, so without these lines
+        // the decoy commit died at exit 128 'Author identity unknown'
+        // (runs 49398693479/49408780391) before the poison leg could even
+        // run. The GIT_* scrub this test proves is GitCli's own contract;
+        // the fixture's git calls legitimately keep the ambient environment.
+        $this->gitIn($decoy, ['config', 'user.name', 'H']);
+        $this->gitIn($decoy, ['config', 'user.email', 'h@t']);
+        $this->gitIn($decoy, ['config', 'commit.gpgsign', 'false']);
         $this->gitIn($decoy, ['add', '-A'], daysAgo: 5);
         $this->gitIn($decoy, ['commit', '-q', '-m', 'Decoy joint import'], daysAgo: 5);
 
