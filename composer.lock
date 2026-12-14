@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "d2004939fb11fe4881d760066dec5b8b",
+    "content-hash": "01bd14495a25a5a7b96dbbc5ce1e5789",
     "packages": [
         {
             "name": "evenement/evenement",
@@ -584,12 +584,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/candy-ansi-inspect.git",
-                "reference": "95ea4af98e86a67d3f2e6bfda4063faf89c13962"
+                "reference": "a3b1b18578341ea2ab7e36b316fcb5c6efac60ad"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/candy-ansi-inspect/zipball/95ea4af98e86a67d3f2e6bfda4063faf89c13962",
-                "reference": "95ea4af98e86a67d3f2e6bfda4063faf89c13962",
+                "url": "https://api.github.com/repos/sugarcraft/candy-ansi-inspect/zipball/a3b1b18578341ea2ab7e36b316fcb5c6efac60ad",
+                "reference": "a3b1b18578341ea2ab7e36b316fcb5c6efac60ad",
                 "shasum": ""
             },
             "require": {
@@ -715,12 +715,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-async.git",
-                "reference": "4775672b027a2ce7e6eb3b845d61f8962db8e281"
+                "reference": "7e15ddcd77577d519facffa36b330b67aa04aa60"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-async/zipball/4775672b027a2ce7e6eb3b845d61f8962db8e281",
-                "reference": "4775672b027a2ce7e6eb3b845d61f8962db8e281",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-async/zipball/7e15ddcd77577d519facffa36b330b67aa04aa60",
+                "reference": "7e15ddcd77577d519facffa36b330b67aa04aa60",
                 "shasum": ""
             },
             "require": {
@@ -844,12 +844,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-charts.git",
-                "reference": "56b0c39516700105996e950109c6dc539e44d4a3"
+                "reference": "fb488eefb6dc44f0e7d4ab2cd135e24787f6e8c6"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-charts/zipball/56b0c39516700105996e950109c6dc539e44d4a3",
-                "reference": "56b0c39516700105996e950109c6dc539e44d4a3",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-charts/zipball/fb488eefb6dc44f0e7d4ab2cd135e24787f6e8c6",
+                "reference": "fb488eefb6dc44f0e7d4ab2cd135e24787f6e8c6",
                 "shasum": ""
             },
             "require": {
@@ -922,12 +922,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-cli.git",
-                "reference": "9db5a262eff06aa93fcc357928657e38d8dbb75d"
+                "reference": "cf6b131e44558ddbe358c0c6dcbdd08b9a8ee22c"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-cli/zipball/9db5a262eff06aa93fcc357928657e38d8dbb75d",
-                "reference": "9db5a262eff06aa93fcc357928657e38d8dbb75d",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-cli/zipball/cf6b131e44558ddbe358c0c6dcbdd08b9a8ee22c",
+                "reference": "cf6b131e44558ddbe358c0c6dcbdd08b9a8ee22c",
                 "shasum": ""
             },
             "require": {
@@ -995,12 +995,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-colorprofile.git",
-                "reference": "26a12965e511b864befe6478b90693455e04794a"
+                "reference": "ebee74303a03a52ed89e77bc275d737068d34eed"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-colorprofile/zipball/26a12965e511b864befe6478b90693455e04794a",
-                "reference": "26a12965e511b864befe6478b90693455e04794a",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-colorprofile/zipball/ebee74303a03a52ed89e77bc275d737068d34eed",
+                "reference": "ebee74303a03a52ed89e77bc275d737068d34eed",
                 "shasum": ""
             },
             "require": {
@@ -1214,12 +1214,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-flexbox.git",
-                "reference": "0f44b8f2bf1c48f20f407b4eae0ff2facfd380f8"
+                "reference": "f6987b27fd3ca322b73c05e4ab55d3ba9c0005da"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-flexbox/zipball/0f44b8f2bf1c48f20f407b4eae0ff2facfd380f8",
-                "reference": "0f44b8f2bf1c48f20f407b4eae0ff2facfd380f8",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-flexbox/zipball/f6987b27fd3ca322b73c05e4ab55d3ba9c0005da",
+                "reference": "f6987b27fd3ca322b73c05e4ab55d3ba9c0005da",
                 "shasum": ""
             },
             "require": {
@@ -1280,12 +1280,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-forms.git",
-                "reference": "b392817d3965c69376fa0a547c3cf30d12160aaa"
+                "reference": "2b3745321e95fbcdb40e3cf20a1c918d51ea6742"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-forms/zipball/b392817d3965c69376fa0a547c3cf30d12160aaa",
-                "reference": "b392817d3965c69376fa0a547c3cf30d12160aaa",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-forms/zipball/2b3745321e95fbcdb40e3cf20a1c918d51ea6742",
+                "reference": "2b3745321e95fbcdb40e3cf20a1c918d51ea6742",
                 "shasum": ""
             },
             "require": {
@@ -1485,12 +1485,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-log.git",
-                "reference": "d2f7e861a650e88cd3ebc3a696173bbe19cc72a5"
+                "reference": "55fbdfcd3a687d19523f4b8a603ff040e2f34ce5"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-log/zipball/d2f7e861a650e88cd3ebc3a696173bbe19cc72a5",
-                "reference": "d2f7e861a650e88cd3ebc3a696173bbe19cc72a5",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-log/zipball/55fbdfcd3a687d19523f4b8a603ff040e2f34ce5",
+                "reference": "55fbdfcd3a687d19523f4b8a603ff040e2f34ce5",
                 "shasum": ""
             },
             "require": {
@@ -1549,12 +1549,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-mouse.git",
-                "reference": "0fd7814a3a50e6852760d83a00d1da508b067cb4"
+                "reference": "19111c806c594ec026018cdab14954f868f44bbc"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-mouse/zipball/0fd7814a3a50e6852760d83a00d1da508b067cb4",
-                "reference": "0fd7814a3a50e6852760d83a00d1da508b067cb4",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-mouse/zipball/19111c806c594ec026018cdab14954f868f44bbc",
+                "reference": "19111c806c594ec026018cdab14954f868f44bbc",
                 "shasum": ""
             },
             "require": {
@@ -1612,12 +1612,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-navstack.git",
-                "reference": "704710c604f0a613d01fb7ffd6a7d27718eab7f9"
+                "reference": "11b263c4bd0ab4d75dd63cdf3cdabdf85b487708"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-navstack/zipball/704710c604f0a613d01fb7ffd6a7d27718eab7f9",
-                "reference": "704710c604f0a613d01fb7ffd6a7d27718eab7f9",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-navstack/zipball/11b263c4bd0ab4d75dd63cdf3cdabdf85b487708",
+                "reference": "11b263c4bd0ab4d75dd63cdf3cdabdf85b487708",
                 "shasum": ""
             },
             "require": {
@@ -1675,12 +1675,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-overlay.git",
-                "reference": "cd2768ee3fc751faea139e2f42644cb6b5bebe04"
+                "reference": "d904c815e1cd57ec9e668afc97acf7a98fcaa5c4"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-overlay/zipball/cd2768ee3fc751faea139e2f42644cb6b5bebe04",
-                "reference": "cd2768ee3fc751faea139e2f42644cb6b5bebe04",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-overlay/zipball/d904c815e1cd57ec9e668afc97acf7a98fcaa5c4",
+                "reference": "d904c815e1cd57ec9e668afc97acf7a98fcaa5c4",
                 "shasum": ""
             },
             "require": {
@@ -1817,12 +1817,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-quickpick.git",
-                "reference": "122256148c3f0572d946bf12ae24c99c21371c17"
+                "reference": "4c6f62a57baa53cf71b9cf08bedf64d158d6c0ff"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-quickpick/zipball/122256148c3f0572d946bf12ae24c99c21371c17",
-                "reference": "122256148c3f0572d946bf12ae24c99c21371c17",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-quickpick/zipball/4c6f62a57baa53cf71b9cf08bedf64d158d6c0ff",
+                "reference": "4c6f62a57baa53cf71b9cf08bedf64d158d6c0ff",
                 "shasum": ""
             },
             "require": {
@@ -1949,12 +1949,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-style.git",
-                "reference": "2d1e0950de3ebe5de769a2b31cbf88808e9638a2"
+                "reference": "24cbc52cacf77652332a7821ab7037ae52948243"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-style/zipball/2d1e0950de3ebe5de769a2b31cbf88808e9638a2",
-                "reference": "2d1e0950de3ebe5de769a2b31cbf88808e9638a2",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-style/zipball/24cbc52cacf77652332a7821ab7037ae52948243",
+                "reference": "24cbc52cacf77652332a7821ab7037ae52948243",
                 "shasum": ""
             },
             "require": {
@@ -2025,12 +2025,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-table.git",
-                "reference": "4c6edb9e40217b856a4c5164a8a77b286d1875a5"
+                "reference": "1b23ac065ec239f42d8cc6e109014776a57303d8"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-table/zipball/4c6edb9e40217b856a4c5164a8a77b286d1875a5",
-                "reference": "4c6edb9e40217b856a4c5164a8a77b286d1875a5",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-table/zipball/1b23ac065ec239f42d8cc6e109014776a57303d8",
+                "reference": "1b23ac065ec239f42d8cc6e109014776a57303d8",
                 "shasum": ""
             },
             "require": {
@@ -2091,12 +2091,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-toast.git",
-                "reference": "c021e87f9e41aeb33626941631016acce9440419"
+                "reference": "7cb2c4c37eefb8dbe127572dd8c66d1432821b7b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-toast/zipball/c021e87f9e41aeb33626941631016acce9440419",
-                "reference": "c021e87f9e41aeb33626941631016acce9440419",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-toast/zipball/7cb2c4c37eefb8dbe127572dd8c66d1432821b7b",
+                "reference": "7cb2c4c37eefb8dbe127572dd8c66d1432821b7b",
                 "shasum": ""
             },
             "require": {
@@ -2153,12 +2153,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/sugarcraft/sugar-widgets.git",
-                "reference": "daebb2b886037c40f20f60da2a6f639be67a4a4f"
+                "reference": "970c1d5f3a47a88347234e571dede5fc913c724e"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sugarcraft/sugar-widgets/zipball/daebb2b886037c40f20f60da2a6f639be67a4a4f",
-                "reference": "daebb2b886037c40f20f60da2a6f639be67a4a4f",
+                "url": "https://api.github.com/repos/sugarcraft/sugar-widgets/zipball/970c1d5f3a47a88347234e571dede5fc913c724e",
+                "reference": "970c1d5f3a47a88347234e571dede5fc913c724e",
                 "shasum": ""
             },
             "require": {
@@ -2223,16 +2223,16 @@
         },
         {
             "name": "symfony/console",
-            "version": "v7.4.24",
+            "version": "v7.4.26",
             "source": {
                 "type": "git",
                 "url": "https://github.com/symfony/console.git",
-                "reference": "542ec4ffb13541c31917ba720a2204f23c8e8d08"
+                "reference": "5dc42b72c650e55d8f764be7883e45e94f82c6e9"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/symfony/console/zipball/542ec4ffb13541c31917ba720a2204f23c8e8d08",
-                "reference": "542ec4ffb13541c31917ba720a2204f23c8e8d08",
+                "url": "https://api.github.com/repos/symfony/console/zipball/5dc42b72c650e55d8f764be7883e45e94f82c6e9",
+                "reference": "5dc42b72c650e55d8f764be7883e45e94f82c6e9",
                 "shasum": ""
             },
             "require": {
@@ -2297,7 +2297,7 @@
                 "terminal"
             ],
             "support": {
-                "source": "https://github.com/symfony/console/tree/v7.4.24"
+                "source": "https://github.com/symfony/console/tree/v7.4.26"
             },
             "funding": [
                 {
@@ -2317,7 +2317,7 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-11-24T15:38:27+00:00"
+            "time": "2026-12-10T10:27:32+00:00"
         },
         {
             "name": "symfony/deprecation-contracts",
@@ -2814,16 +2814,16 @@
         },
         {
             "name": "symfony/string",
-            "version": "v7.4.25",
+            "version": "v7.4.26",
             "source": {
                 "type": "git",
                 "url": "https://github.com/symfony/string.git",
-                "reference": "93c0ef02c1548d3b9498e8c4cc92f77106ca5d46"
+                "reference": "49f85cd69891fc6a9ec93d05370648cf508fed52"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/symfony/string/zipball/93c0ef02c1548d3b9498e8c4cc92f77106ca5d46",
-                "reference": "93c0ef02c1548d3b9498e8c4cc92f77106ca5d46",
+                "url": "https://api.github.com/repos/symfony/string/zipball/49f85cd69891fc6a9ec93d05370648cf508fed52",
+                "reference": "49f85cd69891fc6a9ec93d05370648cf508fed52",
                 "shasum": ""
             },
             "require": {
@@ -2881,7 +2881,7 @@
                 "utf8"
             ],
             "support": {
-                "source": "https://github.com/symfony/string/tree/v7.4.25"
+                "source": "https://github.com/symfony/string/tree/v7.4.26"
             },
             "funding": [
                 {
@@ -2901,7 +2901,7 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-11-25T18:09:18+00:00"
+            "time": "2026-12-09T10:56:27+00:00"
         }
     ],
     "packages-dev": [
@@ -3800,16 +3800,16 @@
         },
         {
             "name": "composer/semver",
-            "version": "3.6.0",
+            "version": "3.6.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/composer/semver.git",
-                "reference": "d92543b7ede9c4ec6b59853cefb061e39866d2cf"
+                "reference": "043e838aba4411bd027634927a363aede5cf6c0e"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/composer/semver/zipball/d92543b7ede9c4ec6b59853cefb061e39866d2cf",
-                "reference": "d92543b7ede9c4ec6b59853cefb061e39866d2cf",
+                "url": "https://api.github.com/repos/composer/semver/zipball/043e838aba4411bd027634927a363aede5cf6c0e",
+                "reference": "043e838aba4411bd027634927a363aede5cf6c0e",
                 "shasum": ""
             },
             "require": {
@@ -3861,7 +3861,7 @@
             "support": {
                 "irc": "ircs://irc.libera.chat:6697/composer",
                 "issues": "https://github.com/composer/semver/issues",
-                "source": "https://github.com/composer/semver/tree/3.6.0"
+                "source": "https://github.com/composer/semver/tree/3.6.1"
             },
             "funding": [
                 {
@@ -3873,7 +3873,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-10-29T09:13:34+00:00"
+            "time": "2026-12-14T15:35:00+00:00"
         },
         {
             "name": "composer/xdebug-handler",
@@ -6548,16 +6548,16 @@
         },
         {
             "name": "symfony/filesystem",
-            "version": "v7.4.25",
+            "version": "v7.4.26",
             "source": {
                 "type": "git",
                 "url": "https://github.com/symfony/filesystem.git",
-                "reference": "c6adf2262feb9e08ba64632d2703987c24555e0d"
+                "reference": "5c100e7e176fe077a8fe614751d86104a3c64da8"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/symfony/filesystem/zipball/c6adf2262feb9e08ba64632d2703987c24555e0d",
-                "reference": "c6adf2262feb9e08ba64632d2703987c24555e0d",
+                "url": "https://api.github.com/repos/symfony/filesystem/zipball/5c100e7e176fe077a8fe614751d86104a3c64da8",
+                "reference": "5c100e7e176fe077a8fe614751d86104a3c64da8",
                 "shasum": ""
             },
             "require": {
@@ -6594,7 +6594,7 @@
             "description": "Provides basic utilities for the filesystem",
             "homepage": "https://symfony.com",
             "support": {
-                "source": "https://github.com/symfony/filesystem/tree/v7.4.25"
+                "source": "https://github.com/symfony/filesystem/tree/v7.4.26"
             },
             "funding": [
                 {
@@ -6614,7 +6614,7 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-11-27T10:49:08+00:00"
+            "time": "2026-11-29T13:37:48+00:00"
         },
         {
             "name": "symfony/polyfill-php84",
@@ -6866,16 +6866,16 @@
         },
         {
             "name": "webmozart/assert",
-            "version": "2.5.1",
+            "version": "2.6.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/webmozarts/assert.git",
-                "reference": "e578132c01bd0c64108386ab20d8217cd175ddec"
+                "reference": "b0d359fa709f74e89a1bd1e83c502aed6209f4eb"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/webmozarts/assert/zipball/e578132c01bd0c64108386ab20d8217cd175ddec",
-                "reference": "e578132c01bd0c64108386ab20d8217cd175ddec",
+                "url": "https://api.github.com/repos/webmozarts/assert/zipball/b0d359fa709f74e89a1bd1e83c502aed6209f4eb",
+                "reference": "b0d359fa709f74e89a1bd1e83c502aed6209f4eb",
                 "shasum": ""
             },
             "require": {
@@ -6926,9 +6926,9 @@
             ],
             "support": {
                 "issues": "https://github.com/webmozarts/assert/issues",
-                "source": "https://github.com/webmozarts/assert/tree/2.5.1"
+                "source": "https://github.com/webmozarts/assert/tree/2.6.0"
             },
-            "time": "2026-11-15T13:41:13+00:00"
+            "time": "2026-12-09T11:00:09+00:00"
         }
     ],
     "aliases": [],

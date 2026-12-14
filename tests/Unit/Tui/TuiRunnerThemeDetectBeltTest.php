@@ -24,6 +24,13 @@ use SugarCraft\Core\Util\ColorProfile;
  * Each test pins the FULL environment ColorProfile::detect() reads
  * (defaultEnv() census) so ambient TERM/CI/force vars can never skew a
  * scenario in either direction; originals are restored in tearDown.
+ *
+ * The shared-home sanity pins below answer to the DetectionChain ladder as
+ * re-homed upstream (vendor refresh 2026-12-14): TERM=dumb and NO_COLOR (any
+ * non-empty value, "0" included — presence per no-color.org, not truthiness)
+ * route colourless as Ascii, FORCE_COLOR=1 floors at Ansi. All three answers
+ * keep the phpdup-side routing contract intact: every rung below Ansi renders
+ * Theme::plain() for the 'ansi' default, every rung at-or-above keeps ansi.
  */
 final class TuiRunnerThemeDetectBeltTest extends TestCase
 {
@@ -32,8 +39,9 @@ final class TuiRunnerThemeDetectBeltTest extends TestCase
      * (vendor/sugarcraft/sugar-core/src/Util/ColorProfile.php).
      */
     private const DETECT_ENV_KEYS = [
-        'NO_COLOR', 'CLICOLOR_FORCE', 'FORCE_COLOR',
-        'TERM', 'COLORTERM', 'TERM_PROGRAM', 'WT_SESSION',
+        'NO_COLOR', 'CLICOLOR', 'CLICOLOR_FORCE', 'FORCE_COLOR',
+        'TERM', 'COLORTERM', 'TERM_PROGRAM',
+        'WT_SESSION', 'TMUX', 'STY', 'GOOGLE_CLOUD_SHELL',
         'CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'BUILDKITE',
     ];
 
@@ -117,8 +125,10 @@ final class TuiRunnerThemeDetectBeltTest extends TestCase
     public function testNoColorOnDumbTerminalResolvesDefaultToPlain(): void
     {
         $this->pinDetectEnv(['NO_COLOR' => '1', 'TERM' => 'dumb']);
-        // Shared-home sanity: the detector itself answers NoTty here.
-        $this->assertSame(ColorProfile::NoTty, ColorProfile::detect(null, null));
+        // Shared-home sanity: the detector answers Ascii here — the NO_COLOR/
+        // dumb rung routes colourless below Ansi (chain re-home, P1-10a), and
+        // any rung below Ansi resolves the phpdup default to plain.
+        $this->assertSame(ColorProfile::Ascii, ColorProfile::detect(null, null));
 
         $this->assertSame(self::slotRenders(Theme::plain()), self::slotRenders(TuiRunner::resolveTheme('ansi')));
         $this->assertFalse(self::emitsEscape(TuiRunner::resolveTheme('ansi')));
@@ -137,7 +147,10 @@ final class TuiRunnerThemeDetectBeltTest extends TestCase
     public function testDumbTerminalResolvesDefaultToPlain(): void
     {
         $this->pinDetectEnv(['TERM' => 'dumb']);
-        $this->assertSame(ColorProfile::NoTty, ColorProfile::detect(null, null));
+        // Shared-home sanity: a bare dumb terminal answers Ascii on the
+        // re-homed chain (step 5: colourless rung, decoration kept) — still
+        // below Ansi, so the phpdup default resolves to plain.
+        $this->assertSame(ColorProfile::Ascii, ColorProfile::detect(null, null));
 
         $this->assertSame(self::slotRenders(Theme::plain()), self::slotRenders(TuiRunner::resolveTheme('ansi')));
     }
@@ -146,7 +159,10 @@ final class TuiRunnerThemeDetectBeltTest extends TestCase
     public function testForceColorOverridesDumbTerminal(): void
     {
         $this->pinDetectEnv(['TERM' => 'dumb', 'FORCE_COLOR' => '1']);
-        $this->assertSame(ColorProfile::TrueColor, ColorProfile::detect(null, null));
+        // Shared-home sanity: FORCE_COLOR=1 floors at Ansi on the re-homed
+        // chain (level grammar: 1→ansi, 2→ansi256, true/yes/on/>=3→truecolor),
+        // lifting the dumb terminal above the colourless rung.
+        $this->assertSame(ColorProfile::Ansi, ColorProfile::detect(null, null));
 
         $this->assertSame(self::slotRenders(Theme::ansi()), self::slotRenders(TuiRunner::resolveTheme('ansi')));
         $this->assertTrue(self::emitsEscape(TuiRunner::resolveTheme('ansi')));
@@ -162,13 +178,16 @@ final class TuiRunnerThemeDetectBeltTest extends TestCase
         $this->assertTrue(self::emitsEscape(TuiRunner::resolveTheme('ansi')));
     }
 
-    /** NO_COLOR="0" is falsy per the shared truthy() — colour survives. */
-    public function testNoColorZeroIsNotTruthyAndKeepsAnsi(): void
+    /** NO_COLOR="0" is presence-colourless per the chain's no-color.org grammar — the default resolves to plain. */
+    public function testNoColorZeroPresenceIsColourlessAndRoutesPlain(): void
     {
         $this->pinDetectEnv(['NO_COLOR' => '0', 'TERM' => 'xterm']);
-        $this->assertNotSame(ColorProfile::Ascii, ColorProfile::detect(null, null));
+        // Re-homed chain (vendor refresh 2026-12-14): NO_COLOR counts when set
+        // and non-empty — "0" is a colour-off request, not a falsy no-op (the
+        // old in-core truthy() leg is gone; "" means unset per no-color.org).
+        $this->assertSame(ColorProfile::Ascii, ColorProfile::detect(null, null));
 
-        $this->assertSame(self::slotRenders(Theme::ansi()), self::slotRenders(TuiRunner::resolveTheme('ansi')));
+        $this->assertSame(self::slotRenders(Theme::plain()), self::slotRenders(TuiRunner::resolveTheme('ansi')));
     }
 
     /** Name matching stays case-insensitive through the new detection leg. */

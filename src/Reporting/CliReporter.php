@@ -45,6 +45,13 @@ use Symfony\Component\Console\Output\OutputInterface;
  * filename, and OSC window-title/clipboard payloads drive the terminal of
  * whoever cats the output even under --no-ansi. Clean text stays
  * byte-identical, so the scrub costs nothing on honest trees.
+ *
+ * StatusLine width posture (vendor refresh 2026-12-14): upstream sugar-cli
+ * gave every StatusLine verb an AutoWidth-clamped $width that defaults to the
+ * terminal (long lines now arrive ellipsized). Each call site here passes
+ * width: null — the documented opt-out — so the trailer/banner lines keep
+ * their historical full-message bytes regardless of terminal width (the
+ * count-grammar belts and goldens pin those verbatim).
  */
 final class CliReporter
 {
@@ -125,9 +132,9 @@ final class CliReporter
                     'no clusters above threshold — but %d of %s produced nothing comparable.',
                     $uncomparable,
                     CountPhrase::files($report->files),
-                ), $theme));
+                ), $theme, width: null));
             } else {
-                $out->writeln(StatusLine::success('no clusters above threshold — clean.', $theme));
+                $out->writeln(StatusLine::success('no clusters above threshold — clean.', $theme, width: null));
             }
             $this->renderFileAccounting($report, $theme, $out);
             // Item 4.4: an accepted-only report is not a silent report —
@@ -158,6 +165,7 @@ final class CliReporter
         $out->writeln(StatusLine::info(
             sprintf('%s; showing top %d (sorted by %s)', CountPhrase::phrase(count($clusters), 'cluster'), $shown, $this->sortLabel($report->config->sort)),
             $theme,
+            width: null,
         ));
 
         if ($this->verbosity === self::VERBOSITY_CLUSTERS) {
@@ -211,7 +219,7 @@ final class CliReporter
             CountPhrase::phrase($clusterCount, 'cluster'),
             CountPhrase::phrase($duplicated, 'duplicated line'),
             $totalImpact,
-        ), $theme));
+        ), $theme, width: null));
         $this->renderFileAccounting($report, $theme, $out);
         $this->renderBaselineAppendix($report, $theme, $out);
         $this->renderRollups($report, $theme, $out);
@@ -256,7 +264,7 @@ final class CliReporter
             $accepted,
             $resurfaced,
             $unresolved,
-        ), $theme));
+        ), $theme, width: null));
 
         foreach ($rows as $row) {
             // M-2 (E4 r1): note / paths / ids are attacker-influenced in a
@@ -329,7 +337,7 @@ final class CliReporter
             CountPhrase::phrase($totals['call_sites'], 'call site'),
             CountPhrase::phrase($totals['twin_file_pairs'], 'twin file pair'),
             CountPhrase::phrase($totals['mirrored_directories'], 'mirrored dir'),
-        ), $theme));
+        ), $theme, width: null));
     }
 
     /**
@@ -355,7 +363,7 @@ final class CliReporter
             CountPhrase::phrase($vendored['clusters'], 'cluster'),
             CountPhrase::phrase($vendored['lines'], 'line'),
             $vendored['omitted'] > 0 ? sprintf(' · %d beyond the row cap', $vendored['omitted']) : '',
-        ), $theme));
+        ), $theme, width: null));
     }
 
     /**
@@ -390,7 +398,7 @@ final class CliReporter
             $counts[ClusterScope::LADDER_CROSS_PACKAGE],
             $counts[ClusterScope::LADDER_CROSS_REPO],
             CountPhrase::phrase($reported, 'reported cluster'),
-        ), $theme));
+        ), $theme, width: null));
     }
 
     /**
@@ -433,7 +441,7 @@ final class CliReporter
             $notes[] = CountPhrase::files($report->parseErrors) . ' failed to parse';
         }
         if ($notes !== []) {
-            $out->writeln(StatusLine::warn(implode(' · ', $notes), $theme));
+            $out->writeln(StatusLine::warn(implode(' · ', $notes), $theme, width: null));
         }
         $out->writeln(StatusLine::info(sprintf(
             'files  %d scanned · %d reused · %d processed · %d no blocks · %d parse errors',
@@ -442,7 +450,7 @@ final class CliReporter
             $report->processedFiles ?? 0,
             $report->skippedFiles ?? 0,
             $report->parseErrors,
-        ), $theme));
+        ), $theme, width: null));
     }
 
     /**
@@ -656,9 +664,9 @@ final class CliReporter
         $worst = min($c->confidence, $c->safety);
         $severity = Severity::forScore($worst);
         $out->writeln('  ' . match ($severity) {
-            'High'   => StatusLine::success($confLine, $theme),
-            'Medium' => StatusLine::warn($confLine, $theme),
-            default  => StatusLine::error($confLine, $theme),
+            'High'   => StatusLine::success($confLine, $theme, width: null),
+            'Medium' => StatusLine::warn($confLine, $theme, width: null),
+            default  => StatusLine::error($confLine, $theme, width: null),
         });
     }
 
