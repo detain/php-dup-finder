@@ -710,7 +710,17 @@ jobs:
           PHP
           printf '{"cache_dir":"%s"}' "$PHPDUP_PROBE/.cache" > "$PHPDUP_PROBE/cfg.json"
           cd "$PHPDUP_PROBE"
-          "$GITHUB_WORKSPACE/phpdup.phar" analyze dup --exact-only --no-cache --no-lazy-ast \
+          # 2026-12-14 (CI-repair lane): --min-impact 5 is load-bearing, not
+          # cosmetic — same law as the golden-corpora leg above and the ubuntu
+          # accounting-smoke step. The shipped default floor is 20 (Config.php
+          # since c27af36); this planted ~7-line pair measures 36 dup-lines at
+          # 5 and lands under the default, so flag-off now reports rc=0 with
+          # clusters=0 and reddens this cell's second assertion. The pin is
+          # the F-2 relative-root PATH (files>0 + report written + clusters
+          # survive a known floor), never the default floor itself — growing
+          # the fixture past 20 was rejected: it would silently make the
+          # shipped default a moving target this leg has to re-chase.
+          "$GITHUB_WORKSPACE/phpdup.phar" analyze dup --exact-only --min-impact 5 --no-cache --no-lazy-ast \
             -c "$PHPDUP_PROBE/cfg.json" --json "$PHPDUP_PROBE/rel.json"
           test -f "$PHPDUP_PROBE/rel.json" || { echo "::error::relative-root scan wrote no report — the F-2 silent-zero shipped form is back"; exit 1; }
           php -r '
