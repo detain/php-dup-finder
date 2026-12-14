@@ -324,7 +324,10 @@ final class ClusterScope
         if ($memo === null) {
             return self::compute($c);
         }
-        if ($memo->contains($c)) {
+        // 2026-12-14 (CI-repair lane): offsetExists() replaces the
+        // deprecated-since-8.5 contains() spelling (see the identical
+        // memo-idiom note in HoleCoverage::coverageLazy).
+        if ($memo->offsetExists($c)) {
             return $memo[$c];
         }
         $spread       = self::compute($c);

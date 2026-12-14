@@ -136,7 +136,11 @@ final class HoleCoverage
         if ($memo === null) {
             return self::compute($cluster);
         }
-        if ($memo->contains($cluster)) {
+        // 2026-12-14 (CI-repair lane): offsetExists(), not contains() —
+        // SplObjectStorage::contains() is deprecated since PHP 8.5 and the
+        // two spellings are documented-identical (the 8.5 matrix leg's
+        // failOnDeprecation made this src-attributed call fatal there).
+        if ($memo->offsetExists($cluster)) {
             return $memo[$cluster];
         }
         $coverage       = self::compute($cluster);
