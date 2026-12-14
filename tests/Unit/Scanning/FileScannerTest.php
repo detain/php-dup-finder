@@ -1068,7 +1068,10 @@ final class FileScannerTest extends TestCase
         $display = $tester->getDisplay();
         $this->assertSame(0, $exit, 'scoped named-root run exits 0 (findings ride 0); display was: ' . $display);
         $this->assertStringContainsString(
-            'diff-base HEAD~1: 2 changed file(s) from git diff --name-only HEAD~1..HEAD',
+            // once-S21a re-pin (2026-12-14 guard-drift cure; the sweep commit
+            // 8e6b35d itself banked 'FileScannerTest x6' as out-of-lock
+            // literal pins): CountPhrase grammar, never the '(s)' shape.
+            'diff-base HEAD~1: 2 changed files from git diff --name-only HEAD~1..HEAD',
             $display, 'authoritative admission line — was 0 under the broken join'
         );
         $this->assertStringContainsString(
@@ -1076,7 +1079,7 @@ final class FileScannerTest extends TestCase
             $display, 'ClusterStage must SEE the cohort — its absence was the silent FULL-scan tell'
         );
         $this->assertMatchesRegularExpression(
-            '/diff-base HEAD~1: 2 changed file\(s\).*\n.*scanning/s',
+            '/diff-base HEAD~1: 2 changed files.*\n.*scanning/s',
             $display, 'cohort line keeps its shell-S23 position ahead of discovery'
         );
     }
@@ -1093,7 +1096,8 @@ final class FileScannerTest extends TestCase
 
         $this->assertSame(0, $exit, 'display was: ' . $tester->getDisplay());
         $this->assertStringContainsString(
-            'diff-base HEAD~1: 1 changed file(s) from git diff --name-only HEAD~1..HEAD',
+            // once-S21a re-pin (2026-12-14, see the :1069 note): '1 changed file'.
+            'diff-base HEAD~1: 1 changed file from git diff --name-only HEAD~1..HEAD',
             $tester->getDisplay()
         );
         $this->assertStringContainsString('clone cohort: 1 changed', $tester->getDisplay());
@@ -1109,7 +1113,8 @@ final class FileScannerTest extends TestCase
 
         $display = $tester->getDisplay();
         $this->assertSame(0, $exit, 'display was: ' . $display);
-        $this->assertStringContainsString('diff-base HEAD~1: 1 changed file(s)', $display,
+        // once-S21a re-pin (2026-12-14, see the :1069 note).
+        $this->assertStringContainsString('diff-base HEAD~1: 1 changed file', $display,
             'the quotePath-escaped name mapped into the cohort end-to-end');
         $this->assertStringContainsString('clone cohort: 1 changed', $display);
     }
@@ -1128,7 +1133,9 @@ final class FileScannerTest extends TestCase
 
         $combined = $tester->getErrorOutput() . $tester->getDisplay();
         $this->assertSame(2, $exit, 'empty changed cohort is exit 2 (docs contract: invalid invocation); ' . $combined);
-        $this->assertStringContainsString('no changed files match the named scan root(s)', $combined);
+        // once-S21a re-pin (2026-12-14, see the :1069 note): CountPhrase::noun
+        // singularizes at one — one named root reads 'the named scan root;'.
+        $this->assertStringContainsString('no changed files match the named scan root;', $combined);
         $this->assertStringNotContainsString('scanning ', $combined, 'the refusal precedes any pipeline output');
         $this->assertStringNotContainsString('clone cohort', $combined);
     }
@@ -1454,7 +1461,9 @@ final class FileScannerTest extends TestCase
         $exit   = $tester->execute(['paths' => [$repo], '--diff-base' => '<error>boom']);
         $this->assertSame(0, $exit, 'display was: ' . $tester->getDisplay());
         $this->assertStringContainsString(
-            'diff-base <error>boom: 1 changed file(s) from git diff --name-only <error>boom..HEAD',
+            // once-S21a re-pin (2026-12-14, see the :1069 note); the markup
+            // literal-echo point of this pin is unchanged.
+            'diff-base <error>boom: 1 changed file from git diff --name-only <error>boom..HEAD',
             $tester->getDisplay(),
             'the count echo must render the ref literally, not as markup',
         );
@@ -1838,7 +1847,9 @@ final class FileScannerTest extends TestCase
         $first = $this->s34CommandTester();
         $exit = $first->execute(['paths' => [$dir . '/tree'], '--config' => $dir . '/phpdup.json', '--min-impact' => '0']);
         $this->assertSame(0, $exit, 'display was: ' . $first->getDisplay());
-        $this->assertStringContainsString('1 clusters', $first->getDisplay(), 'premise: the corpus clusters');
+        // once-S21a re-pin (2026-12-14, see the :1069 note): banner reads
+        // '1 cluster ·' (singular), not '1 clusters'.
+        $this->assertStringContainsString('1 cluster', $first->getDisplay(), 'premise: the corpus clusters');
         $this->assertStringNotContainsString('clusters replayed', $first->getDisplay(), 'a cold run never claims replay');
 
         $second = $this->s34CommandTester();

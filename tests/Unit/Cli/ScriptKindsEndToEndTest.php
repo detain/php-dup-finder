@@ -120,12 +120,21 @@ final class ScriptKindsEndToEndTest extends TestCase
         foreach (['1', '4'] as $workers) {
             $tester = $this->tester();
             $exit = $tester->execute([
-                'paths'         => [$this->corpus],
-                '--kinds'       => 'script',
-                '--no-lazy-ast' => true,
-                '--no-cache'    => true,
-                '--apply'       => true,
-                '--workers'     => $workers,
+                'paths'           => [$this->corpus],
+                '--kinds'         => 'script',
+                '--no-lazy-ast'   => true,
+                '--no-cache'      => true,
+                // shell-S48 law (2026-12-14 guard-drift cure, same family
+                // as postclose-reds F3 12146ae): --no-cache does NOT gate
+                // the cluster cache — a warm replay speaks through the
+                // replayed-ranges door BEFORE ReportStage reaches the
+                // script-kind refusal (Command.php:2386), which is not the
+                // door this test pins. --no-incremental is that door's own
+                // stated remedy: clusters are rebuilt from current bytes,
+                // so the SCRIPT-kind refusal is what actually refuses.
+                '--no-incremental' => true,
+                '--apply'          => true,
+                '--workers'        => $workers,
             ]);
             $display = $tester->getDisplay();
             $this->assertSame(1, $exit, "--apply on a script report must be a runtime refusal (workers={$workers})");

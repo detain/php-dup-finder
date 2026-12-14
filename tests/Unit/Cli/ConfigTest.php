@@ -167,6 +167,10 @@ final class ConfigTest extends TestCase
         'baselineOutFile' => '/s33/baseline-out.json',
         'diffBase' => 'HEAD~1',
         'apply' => true,
+        // once-S199 d612f93 added applyDir to the ctor; the roster re-synced
+        // 2026-12-14 (guard-drift cure) — '/s33/apply' is a clean non-null
+        // path, so it differs from the null default and passes the ctor gates.
+        'applyDir' => '/s33/apply',
         'candidateBudget' => 1234,
         'candidateMassFilter' => false,
         'scope' => 'single',

@@ -18,6 +18,7 @@ use Phpdup\Pipeline\NullProgressListener;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\ProgressListener;
 use Phpdup\Pipeline\Stage;
+use Phpdup\Refactor\ApplyRefusal;
 use Phpdup\Refactor\FunctionNameRegistry;
 use Phpdup\Refactor\ReplayedRangesApplyRefusal;
 use Phpdup\Reporting\AuditMdReporter;
@@ -501,8 +502,41 @@ final class ReportStage implements CooperativeStageInterface
                 }
                 $sinceReload = 0;
                 foreach ($rehydrate as $m) {
-                    $reloadLoader->resolve($m);
-                    $rehydrated[] = $m;
+                    try {
+                        $reloadLoader->resolve($m);
+                        $rehydrated[] = $m;
+                    } catch (ApplyRefusal $e) {
+                        // The typed refusals (script/window/fragment/text/
+                        // html legs of resolve()) are deliberate loud gates
+                        // — they keep propagating, never laundered here.
+                        throw $e;
+                    } catch (\RuntimeException $e) {
+                        // guard-drift (2026-12-14, CI repair): engine-040
+                        // half A's law — a relocation miss skips with a
+                        // named degrade note, never kills the run — was
+                        // enforced in the refactor-side escalation sweep
+                        // (rebaseClusters) but the shell-S49 re-serve leg
+                        // (2e212b8) called resolve() bare, so a served-
+                        // from-cache tree that the file's current bytes no
+                        // longer carry (a --trust-in-root-cache poisoned
+                        // blob; same class as any mid-run byte loss) died
+                        // with the loud RuntimeException the sweep had
+                        // closed — ConfigLoaderTest's planted-cache trust
+                        // leg reproduced it. The member stays unloaded:
+                        // every downstream analyzer/sink rides its
+                        // pre-existing unloaded-member lane (SolidAnalyzer
+                        // :83 reads $m->ast === null as a skip), and the
+                        // note joins the once-S37 carrier through the same
+                        // in-array dedup as the two drains below. The
+                        // loader's per-block throw (BlockAstLoader.php:456)
+                        // stays the strict-path backstop for every direct
+                        // caller — containment lives at this consumer.
+                        $note = 'BlockAstLoader: relocated-degrade: skipped re-serve of '
+                            . $e->getMessage();
+                        if (!in_array($note, $state->scanNotes, true)) {
+                            $state->scanNotes[] = $note;
+                        }
+                    }
                     if (++$sinceReload >= 8) {
                         $sinceReload = 0;
                         if ($pump() >= $pumpDue) {

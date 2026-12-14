@@ -684,7 +684,14 @@ final class AntiUnifier
                             if (!$this->walk($tChild, $mChild, $memberIdx, $ctx, $subPath->child($idx))) {
                                 $clean = false;
                             }
-                        } elseif ($tChild !== $mChild && !($tChild === null && $mChild === null)) {
+                        } elseif ($tChild !== $mChild) {
+                            // guard-drift (2026-12-14, phpstan cure): the
+                            // removed trailing term `&& !($tChild === null
+                            // && $mChild === null)` was unreachable-true —
+                            // two nulls ARE identical, so a null/null pair
+                            // never passes the left !== test. Verdict
+                            // unchanged on every shape: null-vs-nonnull
+                            // still mints the hole through the left term.
                             $this->createHole($subPath->child($idx), null, null, $memberIdx, $ctx, 'subtree');
                             $clean = false;
                         }

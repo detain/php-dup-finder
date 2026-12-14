@@ -250,7 +250,13 @@ final class CommandCountGrammarTest extends TestCase
         // Program invariant (once-S62/S34 lineage): every raw echo at the
         // swept Command sinks rides exactly one Markup::escape wrap. The
         // once-S21a sweep must not drop or add any.
+        // Re-pinned 37->42 (2026-12-14 guard-drift cure): once-S199 d612f93
+        // added four wraps (two $applyRoot error sinks, the unreadable-entry
+        // row through ControlText::displayable, the bootstrapStubPath echo)
+        // and shell-S48 bf5034b added one (the replayed-ranges refusal
+        // message). Every venue is a single wrap of an untrusted value —
+        // no drop, no double-wrap — so the one-for-one law holds as-is.
         $src = (string)file_get_contents(dirname(__DIR__, 3) . '/src/Cli/Command.php');
-        self::assertSame(37, substr_count($src, 'Markup::escape'));
+        self::assertSame(42, substr_count($src, 'Markup::escape'));
     }
 }

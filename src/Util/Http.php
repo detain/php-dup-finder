@@ -151,6 +151,12 @@ final class Http
      * @param list<string>|null   $pins      CURLOPT_RESOLVE entries from curlPinEntries(); null = pinning refusal (engine-012 hole c)
      * @param \CurlHandle|null    $curlHandle reused keep-alive handle (pair tier, engine-S21); null = fresh handle for this call
      * @param int                 $timeoutSec total-transfer deadline, enforced in-call by CURLOPT_TIMEOUT on this leg; <= 0 keeps libcurl's own no-total-bound behavior
+     * @param list<string>        $headers   extra request headers APPENDED to the
+     *                                       default Content-Type line, same shape and
+     *                                       law as {@see self::curlPost()}'s leg
+     *                                       (transportHeaders()/Item 8.2's bearer);
+     *                                       the empty default keeps every pre-8.2
+     *                                       caller byte-identical
      *
      * @return array{body: string|null, status: int, retryAfterSec: int|null}
      */

@@ -791,6 +791,20 @@ final class ConfigLoaderTest extends TestCase
         self::assertStringNotContainsString('ignoring the AST cache', $display, 'an opted-in run must not nag');
         self::assertNotEmpty($this->fabricatedMembers($json),
             'the mint is real: trusted reads serve the forged tree — the PoC (decoy_fn @ real.php) reproduces');
+        // guard-drift (2026-12-14, CI repair): the forged tree's members
+        // cannot be re-served from real.php's bytes at ReportStage — the
+        // engine-040 half-A law makes that a NAMED skip, never a silent
+        // one and never a crash. Without the containment arm this leg died
+        // with a RuntimeException before ever writing out-trust.json; a
+        // swallowed-degrade mutant flips the note assert RED.
+        $trusted = json_decode($json, true);
+        self::assertIsArray($trusted);
+        $degrades = array_filter(
+            $trusted['summary']['scan_notes'] ?? [],
+            static fn (string $n): bool => str_contains($n, 'relocated-degrade: skipped re-serve'),
+        );
+        self::assertNotEmpty($degrades,
+            'every un-relocatable served blob must name a degraded re-serve: ' . $display);
 
         // ── --workers 2 twin (H3): forked workers inherit the armed gate ──
         if (function_exists('pcntl_fork')) {

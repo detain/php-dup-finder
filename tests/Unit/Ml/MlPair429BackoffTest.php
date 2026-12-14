@@ -142,6 +142,22 @@ final class MlPair429BackoffTest extends TestCase
      */
     public function testParseRetryAfterGrammar(array $headers, ?int $expected): void
     {
+        // guard-drift (2026-12-14, CI repair): the future-date arm used to
+        // bake gmdate(time() + 3600) at DATA-PROVIDER COLLECTION time,
+        // while the parse leg runs at test-execution time — in a 15-minute
+        // full-suite run that gap reaches minutes and the fixed ±60 band
+        // flips RED (observed shortfall 190s on run 48088067023, the
+        // baseline's 11th failure). The sentinel re-mints inside the test,
+        // collapsing mint→parse to the same second; the ±60 band keeps its
+        // full discriminating power (past-clamp, junk and negative arms
+        // are untouched, and any parser error on the future arm still
+        // lands outside the band — measured drift is now sub-second).
+        $headers = array_map(
+            static fn (string $h): string => $h === 'Retry-After: @FUTURE@'
+                ? 'Retry-After: ' . gmdate('D, d M Y H:i:s', time() + 3600) . ' GMT'
+                : $h,
+            $headers,
+        );
         $delta = abs($expected ?? 0) > 3000 ? 60 : 0; // HTTP-date arms age during the run
         $actual = Http::parseRetryAfter($headers);
         if ($delta === 0) {
@@ -161,7 +177,9 @@ final class MlPair429BackoffTest extends TestCase
             'zero delta'             => [['Retry-After: 0'], 0],
             'case-insensitive name'  => [['RETRY-AFTER:   12'], 12],
             'curl-style CRLF line'   => [["Retry-After: 7\r\n"], 7],
-            'http-date future'       => [['Retry-After: ' . gmdate('D, d M Y H:i:s', time() + 3600) . ' GMT'], 3600],
+            // sentinel, re-minted at test time — see the guard-drift note
+            // in testParseRetryAfterGrammar (collection-time baking aged).
+            'http-date future'       => [['Retry-After: @FUTURE@'], 3600],
             'http-date past clamps'  => [['Retry-After: Wed, 21 Oct 2015 07:28:00 GMT'], 0],
             'junk value'             => [['Retry-After: soon'], null],
             'negative delta'         => [['Retry-After: -5'], null],

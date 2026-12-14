@@ -176,7 +176,9 @@ final class CsvReporterTest extends TestCase
      * same marker decision from the one shared venue (format-level encoding:
      * RFC 4180 quoting, XML escaping, JSON strings — layers on top exactly
      * as its format requires; XML additionally folds literal attribute
-     * whitespace bytes to spaces by spec, not by reporter choice).
+     * whitespace bytes to spaces by spec, not by reporter choice). The one
+     * carve-out is once-S76's GitLab identity arm (location.file stays raw
+     * — see the dated note at its assertion).
      */
     public function testFormulaFixturesDefuseIdenticallyAcrossThreeSurfaces(): void
     {
@@ -216,7 +218,19 @@ final class CsvReporterTest extends TestCase
             // --- GitLab SAST: decoded payload cells ---
             $payload = (new GitLabSastReporter())->build($report);
             $vuln    = $payload['vulnerabilities'][0];
-            $this->assertSame($expected, $vuln['location']['file'], "GitLab location.file — {$fixture}");
+            // Once-S76 carve-out (0728c7a, fixes once-149; re-synced here
+            // 2026-12-14 guard-drift cure): location.file is the SAST
+            // fingerprint arm — GitLab derives the finding's cross-run
+            // issue-matching key from it, so the reporter INTENTIONALLY
+            // emits it byte-faithful raw (a defuse on an `=`-leading path
+            // would re-key the finding and point it at a path that does
+            // not exist). This once-S58 leg is the one the S76 commit
+            // forgot to re-sync; the raw posture itself is pinned by
+            // GitLabSastReporterTest's raw-path + idempotence + display-
+            // legs-still-defuse belt (also 0728c7a). Display legs below
+            // keep the shared venue's decision unchanged.
+            $this->assertSame($fixture, $vuln['location']['file'],
+                "GitLab location.file identity arm stays byte-faithful raw — {$fixture}");
             $this->assertStringContainsString($expected, (string)$vuln['description'],
                 "GitLab signature leg routes through the venue — {$fixture}");
             $this->assertStringStartsWith('F0000000000000007::', (string)$vuln['id'],
