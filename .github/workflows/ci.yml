@@ -148,17 +148,23 @@ jobs:
         if: ${{ ! matrix.primary }}
         # --display-deprecations: the 8.4 legs reported 2 deprecations with
         # only position markers ('DD' ~#744/745); naming them needs the text.
+        # 2026-12-14 (CI-repair lane): --display-notices + --display-warnings
+        # join because the fail flags below make every NOTICE/WARNING a leg
+        # verdict, yet the 2 CI-only notices ran undeletable-in-detail —
+        # a failing category that never prints its own name is the
+        # ceiling-silence shape this repo refuses. Every issue type that
+        # can redden this leg must be legible in its log.
         # once-S93 (once-116): @group network is excluded from every bare
         # suite leg — those arms fetch live external endpoints, and the
         # old shape let a blocked-egress box PASS them vacuously (assertNull
         # is also the shape of 'could not connect'). They run ONCE, loudly,
         # in the dedicated Network-group leg below, which preflights the
         # endpoints and fails-not-passes when unreachable.
-        run: vendor/bin/phpunit --display-deprecations --exclude-group network
+        run: vendor/bin/phpunit --display-deprecations --display-notices --display-warnings --exclude-group network
 
       - name: Run test suite with coverage
         if: ${{ matrix.primary }}
-        run: vendor/bin/phpunit --display-deprecations --exclude-group network --coverage-clover coverage.xml --coverage-text
+        run: vendor/bin/phpunit --display-deprecations --display-notices --display-warnings --exclude-group network --coverage-clover coverage.xml --coverage-text
 
       - name: Golden suite floor (once-S93 — skips fail)
         # The finding: GoldenTest's UPDATE_SNAPSHOTS branch marked itself
