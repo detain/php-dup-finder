@@ -299,9 +299,22 @@ jobs:
           php-version: '8.3'
           # Mirrors the Linux test job MINUS what Windows cannot load /
           # what the maintained Windows arms intentionally exercise by
-          # absence (see header). hash/mbstring only; gmp absent = the
-          # byte-table fallback arm runs.
-          extensions: hash, mbstring
+          # absence (see header). gmp absent = the byte-table fallback
+          # arm runs.
+          # 2026-12-14 (CI-repair lane): intl + ffi join because the TRACKED
+          # composer.lock refuses the install without them — the locked
+          # sugarcraft/sugar-charts and sugar-core require ext-intl and
+          # sugar-pty requires ext-ffi, and this leg failed 'Your lock file
+          # does not contain a compatible set of packages' before a single
+          # test ran (runs 49398693479, 49408780391). Both DLLs ship bundled
+          # in the official Windows PHP 8.3 build, so setup-php only has to
+          # enable them — unlike gmp, which has no Windows bundle here and
+          # keeps its absence-exercised role. No inventoried test on this
+          # job's filter touches FFI or Intl APIs; the extensions restore
+          # the install door, not new tested surface. The Linux legs load
+          # both from the distro build already (that is why the tracked lock
+          # installs there without them being listed).
+          extensions: hash, mbstring, intl, ffi
           coverage: none
           tools: composer:v2
 
