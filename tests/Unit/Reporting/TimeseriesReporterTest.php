@@ -183,7 +183,11 @@ final class TimeseriesReporterTest extends TestCase
     public function testDefaultClockTimestampAlsoEndsInZ(): void
     {
         $previous = date_default_timezone_get();
-        date_default_timezone_set('US/Hawaii');
+        // 2026-12-14 (CI-repair lane): Pacific/Honolulu over the legacy
+        // 'US/Hawaii' alias — the CI runner tzdata lacks backward links
+        // and failOnNotice reddens the leg (see ClusterHistoryCutoffTest's
+        // same-day note). Same -10:00 anchor, canonical name.
+        date_default_timezone_set('Pacific/Honolulu');
         try {
             $record = (new TimeseriesReporter(commitSha: 'abc'))
                 ->buildRecord(new Report(0, 0, 0, [], Config::defaults([])));

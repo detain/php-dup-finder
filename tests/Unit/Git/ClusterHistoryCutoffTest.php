@@ -93,7 +93,12 @@ final class ClusterHistoryCutoffTest extends TestCase
     {
         // S09-era idiom (TimeseriesReporterTest): save, set, finally
         // restore. The offsets span ±14h, half-hour, and a date-line flip.
-        $offsets = ['Asia/Tokyo', 'US/Hawaii', 'Pacific/Kiritimati', 'Australia/Lord_Howe'];
+        // 2026-12-14 (CI-repair lane): Pacific/Honolulu, not the legacy
+        // 'US/Hawaii' backward alias — the CI runner's tzdata carries the
+        // region/city zones but not the backward links, and the invalid-ID
+        // notice trips failOnNotice on all three legs. Same -10:00 offset,
+        // canonical Zone tab name, every version ships it.
+        $offsets = ['Asia/Tokyo', 'Pacific/Honolulu', 'Pacific/Kiritimati', 'Australia/Lord_Howe'];
         $previous = \date_default_timezone_get();
         try {
             foreach ($offsets as $tz) {
