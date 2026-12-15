@@ -477,9 +477,9 @@ history):
 
 | Fixture | Blob id |
 |---------|---------|
-| `notify-exact.json` | `f0789e975988b5020f4f254d6168cae3fcddae81` |
-| `optional-near-dups.json` | `f809569e1fc514cb74c90ea6d64c932673a16051` |
-| `sql-exact.json` | `2e82d34ac3b0d1869e6dfa13be0163a3f08ba855` |
+| `notify-exact.json` | `b937931e5643c2488e421b6dc24cb5fd2f1f8cd4` |
+| `optional-near-dups.json` | `056054eed72ae4292ba8e24f749a3586d4a2d260` |
+| `sql-exact.json` | `4c28226188e9fb5118a4b214254b7322a3842c8c` |
 
 A plugin-side parser regression suite should pin against these bytes,
 not against hand-typed examples.
