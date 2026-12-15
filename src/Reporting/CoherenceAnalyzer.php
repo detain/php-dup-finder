@@ -40,7 +40,11 @@ final class CoherenceAnalyzer
     ) {
         $this->jaccard = new JaccardSimilarity();
         if (!is_finite($outlierThreshold) || $outlierThreshold < 0.0 || $outlierThreshold > 1.0) {
-            throw new \InvalidArgumentException("outlierThreshold out of range (must be a finite number in [0, 1], got $outlierThreshold)");
+            // 2026-12-14 (CI-repair lane): var_export, not the string cast —
+            // PHP 8.5 warns on implicit NAN/INF coercion and failOnWarning
+            // reddens the suite; finite renderings are byte-identical
+            // (same law as the Config constructor guards).
+            throw new \InvalidArgumentException("outlierThreshold out of range (must be a finite number in [0, 1], got " . var_export($outlierThreshold, true) . ')');
         }
     }
 

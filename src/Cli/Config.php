@@ -696,17 +696,24 @@ final class Config
         if (!in_array($normalizationMode, ['strict', 'default', 'aggressive'], true)) {
             throw new \InvalidArgumentException("Invalid normalization mode: $normalizationMode");
         }
+        // 2026-12-14 (CI-repair lane): the non-finite branches below print
+        // through var_export, never the string cast — PHP 8.5 warns on
+        // implicit NAN/INF coercion ('unexpected NAN value was coerced to
+        // string') and failOnWarning turns that warning into the suite
+        // verdict. Finite renderings are byte-identical either way, and
+        // the two behavioural-gate sites (Clusterer/PairScoreWorker) set
+        // this exact precedent long before this comment.
         if (!is_finite($similarityThreshold) || $similarityThreshold < 0 || $similarityThreshold > 1) {
-            throw new \InvalidArgumentException("similarity_threshold out of range (must be a finite number in [0, 1], got $similarityThreshold)");
+            throw new \InvalidArgumentException("similarity_threshold out of range (must be a finite number in [0, 1], got " . var_export($similarityThreshold, true) . ')');
         }
         if (!is_finite($treeThreshold) || $treeThreshold < 0 || $treeThreshold > 1) {
-            throw new \InvalidArgumentException("tree_threshold out of range (must be a finite number in [0, 1], got $treeThreshold)");
+            throw new \InvalidArgumentException("tree_threshold out of range (must be a finite number in [0, 1], got " . var_export($treeThreshold, true) . ')');
         }
         if (!is_finite($optionalBlocksContainment) || $optionalBlocksContainment < 0 || $optionalBlocksContainment > 1) {
-            throw new \InvalidArgumentException("optional_blocks_containment out of range (must be a finite number in [0, 1], got $optionalBlocksContainment)");
+            throw new \InvalidArgumentException("optional_blocks_containment out of range (must be a finite number in [0, 1], got " . var_export($optionalBlocksContainment, true) . ')');
         }
         if (!is_finite($optionalBlocksMinOverlap) || $optionalBlocksMinOverlap < 0 || $optionalBlocksMinOverlap > 1) {
-            throw new \InvalidArgumentException("optional_blocks_min_overlap out of range (must be a finite number in [0, 1], got $optionalBlocksMinOverlap)");
+            throw new \InvalidArgumentException("optional_blocks_min_overlap out of range (must be a finite number in [0, 1], got " . var_export($optionalBlocksMinOverlap, true) . ')');
         }
         if ($optionalBlocksMaxPerCluster < 0) {
             throw new \InvalidArgumentException("optional_blocks_max_per_cluster must be >= 0");
@@ -732,10 +739,10 @@ final class Config
             );
         }
         if (!is_finite($irThreshold) || $irThreshold < 0 || $irThreshold > 1) {
-            throw new \InvalidArgumentException("ir_threshold out of range (must be a finite number in [0, 1], got $irThreshold)");
+            throw new \InvalidArgumentException("ir_threshold out of range (must be a finite number in [0, 1], got " . var_export($irThreshold, true) . ')');
         }
         if (!is_finite($mlPairThreshold) || $mlPairThreshold < 0 || $mlPairThreshold > 1) {
-            throw new \InvalidArgumentException("ml_pair_threshold out of range (must be a finite number in [0, 1], got $mlPairThreshold)");
+            throw new \InvalidArgumentException("ml_pair_threshold out of range (must be a finite number in [0, 1], got " . var_export($mlPairThreshold, true) . ')');
         }
         if ($candidateBudget < 0) {
             throw new \InvalidArgumentException("candidate_budget must be >= 0 (0 = unlimited pair generation)");
@@ -752,7 +759,7 @@ final class Config
             throw new \InvalidArgumentException("max_ted_size must be >= 1 (0 or negative would gate every pair)");
         }
         if (!is_finite($maxHoleCoverage) || $maxHoleCoverage < 0 || $maxHoleCoverage > 1) {
-            throw new \InvalidArgumentException("max_hole_coverage must be a finite number within 0..1 (got $maxHoleCoverage)");
+            throw new \InvalidArgumentException("max_hole_coverage must be a finite number within 0..1 (got " . var_export($maxHoleCoverage, true) . ')');
         }
         if ($mlPairUrl !== '') {
             // once-S54: shape-only admission, zero resolver calls — the
