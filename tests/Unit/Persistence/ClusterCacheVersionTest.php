@@ -22,7 +22,13 @@ use Phpdup\Util\LineRange;
  * ids must never be served. cluster-cache-v5-framing-nul (output-S30,
  * review r1 M1): the pair mint changed Cluster::$pairs payload semantics,
  * so pre-mint v4 blobs replaying empty pairs under a total-adjacency 1.9
- * report must never be served. These tests exercise the version GATE itself — a
+ * report must never be served. cluster-cache-v6-lean-rows-framing-nul
+ * (sh-09, finding shell-009): members no longer serialize as whole
+ * Block rows — the v6 writer persists lean reference rows and the load
+ * rehydrates them against the run's blocks, so pre-v6 fat-member blobs
+ * must never be half-served; the version gate routes them onto the
+ * documented stale-cache path before any payload byte is unserialized.
+ * These tests exercise the version GATE itself — a
  * stale payload that matches the current config key and corpus hash
  * byte-for-byte must still be refused, and the same payload stamped
  * with the live version must load. A version constant with no gate
@@ -37,6 +43,15 @@ use Phpdup\Util\LineRange;
  */
 final class ClusterCacheVersionTest extends TestCase
 {
+    /** Current on-wire parser_version stamp (mirrors ClusterCache's private const). */
+    private const LIVE_VERSION = 'cluster-cache-v6-lean-rows-framing-nul';
+
+    /**
+     * The stamp the pre-sh-09 writer shipped — the fat-member epoch the
+     * v6 bump routes onto the stale-cache path.
+     */
+    private const PRE_BUMP_VERSION = 'cluster-cache-v5-framing-nul';
+
     /**
      * output-S08: fixtures whose load() leg expects a HIT carry the mintable
      * F + 16-hex id shape (the boundary now refuses non-mintable ids).
@@ -102,10 +117,16 @@ final class ClusterCacheVersionTest extends TestCase
      *
      * @param list<Block>  $blocks
      * @param list<Cluster> $clusters
+     * @param list<list<array<string,mixed>>>|null $memberRows  sidecar rows for a
+     *        v6-shaped forge; null writes the bare pre-v6 envelope
      */
-    private function forgePayload(string $parserVersion, string $configKey, array $blocks, array $clusters): void
+    private function forgePayload(string $parserVersion, string $configKey, array $blocks, array $clusters, ?array $memberRows = null): void
     {
-        $payload = serialize(['clusters' => $clusters]);
+        $envelope = ['clusters' => $clusters];
+        if ($memberRows !== null) {
+            $envelope['member_rows'] = $memberRows;
+        }
+        $payload = serialize($envelope);
         file_put_contents(
             $this->tmp . '/clusters.idx',
             "PHPDUP-CCACHE1\n"
@@ -115,6 +136,45 @@ final class ClusterCacheVersionTest extends TestCase
             . "\n"
             . strlen($payload) . ':' . $payload,
         );
+    }
+
+    /**
+     * Mirror of the v6 writer's projection (ClusterCache::memberRow,
+     * sh-09): every cluster ships an EMPTY live members slot and its
+     * member facts as lean reference rows in the parallel
+     * "member_rows" section, so a HIT-expecting forge speaks the current
+     * on-wire grammar. A fat forge at the live stamp is a format
+     * contradiction — refused at the live-slot screen, never served
+     * (pinned in ClusterCacheTest).
+     *
+     * @param list<Cluster> $clusters
+     * @return array{0: list<Cluster>, 1: list<list<array<string,mixed>>>}
+     */
+    private function projectLean(array $clusters): array
+    {
+        $copies = [];
+        $rows   = [];
+        foreach ($clusters as $cluster) {
+            $copy = clone $cluster;
+            $list = [];
+            foreach ($cluster->members as $m) {
+                $list[] = [
+                    'id'             => $m->id,
+                    'file'           => $m->file,
+                    'range'          => [$m->range->start, $m->range->end],
+                    'kind'           => $m->kind,
+                    'structuralHash' => $m->structuralHash,
+                    'size'           => $m->size,
+                    'name'           => $m->name,
+                    'namespace'      => $m->namespace,
+                    'class'          => $m->class,
+                ];
+            }
+            $copy->members = [];
+            $copies[]      = $copy;
+            $rows[]        = $list;
+        }
+        return [$copies, $rows];
     }
 
     public function testStaleV1PayloadIsRefusedByTheVersionGateAlone(): void
@@ -168,16 +228,35 @@ final class ClusterCacheVersionTest extends TestCase
             'a v4 (pre-mint, empty-pairs) snapshot must never be served, even with matching keys');
     }
 
+    public function testStaleV5FatMemberPayloadIsRefusedByTheVersionGateAlone(): void
+    {
+        // sh-09 epoch gate, pinned at the honest pre-bump bytes: a real
+        // v5 snapshot (whole Block members, every other key live) must
+        // MISS wholesale — parser_version is compared from the bounded
+        // header read, so the fat payload the v6 loader could not serve
+        // is never unserialized at all. Non-vacuity: this exact shape
+        // loaded green while v5 was the live contract; the same rows
+        // projected lean load under the live stamp (next test).
+        $blocks  = [$this->block('a', 'h1'), $this->block('b', 'h2')];
+        $cluster = new Cluster('F0123456789abcdef', $blocks, 1.0, true);
+
+        $this->forgePayload(self::PRE_BUMP_VERSION, 'cfg-current', $blocks, [$cluster]);
+
+        $cache = new ClusterCache($this->tmp, 'cfg-current');
+        $this->assertNull($cache->load($blocks),
+            'a v5 (fat whole-Block members) snapshot must never be served, even with matching keys');
+    }
+
     public function testSamePayloadLoadsUnderCurrentVersion(): void
     {
-        $blocks = [$this->block('a', 'h1'), $this->block('b', 'h2')];
-        $cluster = new Cluster('F0123456789abcdef', $blocks, 0.90, false);
+        $blocks               = [$this->block('a', 'h1'), $this->block('b', 'h2')];
+        [$copies, $rowLists] = $this->projectLean([new Cluster('F0123456789abcdef', $blocks, 0.90, false)]);
 
-        $this->forgePayload('cluster-cache-v5-framing-nul', 'cfg-current', $blocks, [$cluster]);
+        $this->forgePayload(self::LIVE_VERSION, 'cfg-current', $blocks, $copies, $rowLists);
 
         $cache = new ClusterCache($this->tmp, 'cfg-current');
         $loaded = $cache->load($blocks);
-        $this->assertNotNull($loaded, 'the only difference is the version stamp — v5-framing-nul is the live contract');
+        $this->assertNotNull($loaded, 'the only difference is the version stamp — v6-lean-rows-framing-nul is the live contract');
         $this->assertCount(1, $loaded);
         $this->assertSame('F0123456789abcdef', $loaded[0]->id);
     }
@@ -210,8 +289,8 @@ final class ClusterCacheVersionTest extends TestCase
         // readable without touching the framed payload at all.
         $prefix = (string) file_get_contents($this->tmp . '/clusters.idx', false, null, 0, 4096);
         $this->assertStringStartsWith("PHPDUP-CCACHE1\n", $prefix);
-        $this->assertStringContainsString("parser_version:cluster-cache-v5-framing-nul\n", $prefix,
-            'output-S30 re-pin: fresh snapshots must carry the v5-framing-nul (pairs-semantics epoch) marker');
+        $this->assertStringContainsString("parser_version:cluster-cache-v6-lean-rows-framing-nul\n", $prefix,
+            'sh-09 re-pin: fresh snapshots must carry the v6-lean-rows-framing-nul (reference-row members) marker');
     }
 
     public function testPreS18RawFormatBlobMissesWholesale(): void
@@ -226,7 +305,7 @@ final class ClusterCacheVersionTest extends TestCase
         file_put_contents(
             $this->tmp . '/clusters.idx',
             serialize([
-                'parser_version' => 'cluster-cache-v5-framing-nul',
+                'parser_version' => self::LIVE_VERSION,
                 'config_key'     => 'cfg-current',
                 'corpus_hash'    => $this->corpusHash($blocks),
                 'clusters'       => [$cluster],

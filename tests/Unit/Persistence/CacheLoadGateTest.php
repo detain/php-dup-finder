@@ -51,7 +51,7 @@ final class CacheLoadGateTest extends TestCase
     private const IDX_VERSION = 'parser-v6-namesentinel';
 
     /** Mirrors ClusterCache's private const. */
-    private const CC_VERSION = 'cluster-cache-v5-framing-nul';
+    private const CC_VERSION = 'cluster-cache-v6-lean-rows-framing-nul';
 
     /** output-S08 mintable id shape (the ClusterCacheTest LIVE_ID form). */
     private const LIVE_ID = 'F0123456789abcdef';
@@ -297,11 +297,30 @@ final class CacheLoadGateTest extends TestCase
 
     public function testClusterCacheLookalikeBaitRoutesThroughWalkAndServes(): void
     {
+        // sh-09 moved the bait's carrier twice over: the v6 member payload
+        // no longer carries ngramBags, and the rows themselves ride the
+        // sidecar section — but a serialized-lookalike spelled inside a
+        // plain row field is exactly the byte-gate tripwire that must
+        // still route to the authoritative walk and serve. The bait rides
+        // the row's 'kind' slot; the row resolves through the id lane
+        // anyway, so the bait touches the gate verdict only.
         $blocks  = [$this->mkblock('a', 'h1')];
-        $blocks[0]->ngramBag = ['note' => 'O:8:"stdClass":0:{} lives only as text here'];
         $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
+        $cluster->members = [];
 
-        $this->forgeClusterBlob($this->clusterLiveMeta($blocks), serialize(['clusters' => [$cluster]]));
+        $this->forgeClusterBlob($this->clusterLiveMeta($blocks), serialize([
+            'clusters'    => [$cluster],
+            'member_rows' => [[
+                [
+                    'id'             => 'a',
+                    'file'           => 'x.php',
+                    'range'          => [1, 1],
+                    'kind'           => 'O:8:"stdClass":0:{} lives only as text here',
+                    'structuralHash' => 'h1',
+                    'size'           => 0,
+                ],
+            ]],
+        ]));
 
         $cache = new ClusterCache($this->cacheDir, 'cfg-key-1');
         SerializedClassAllowList::resetSeamCounters();

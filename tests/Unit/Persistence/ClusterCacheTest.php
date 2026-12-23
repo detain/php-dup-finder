@@ -29,7 +29,7 @@ use Phpdup\Util\LineRange;
 final class ClusterCacheTest extends TestCase
 {
     /** Current on-wire parser_version stamp (mirrors ClusterCache's private const). */
-    private const LIVE_VERSION = 'cluster-cache-v5-framing-nul';
+    private const LIVE_VERSION = 'cluster-cache-v6-lean-rows-framing-nul';
 
     /**
      * output-S08: the load boundary now admits only ids a live writer can
@@ -1136,5 +1136,368 @@ PHP;
         $this->assertNotNull($loaded);
         $this->assertSame(self::LIVE_ID, $loaded[0]->id);
         $this->assertSame(['sql-builder', 'db-op', 'controller-action'], $loaded[0]->patternTags);
+    }
+
+    // ------------------------------------------------------------------
+    // sh-09 (finding shell-009): members persist as LEAN REFERENCE ROWS
+    // (id, file, range, kind, structuralHash, size) — never whole Block
+    // objects. Load rehydrates each row against the run's blocks (id
+    // lane, then the nearest unconsumed same file|structuralHash block);
+    // a row no live block answers is served as a stripped Block built
+    // from the row's own fields — a lane corpus_hash proves
+    // unreachable for honest snapshots. The v6 epoch routes old fat
+    // caches onto the version-gate miss before any payload read.
+    // ------------------------------------------------------------------
+
+    public function testPayloadCarriesNoBlockOrNodeClassHeaders(): void
+    {
+        // The size finding, stated at the byte level: what the v5 writer
+        // embedded (the Block class + every PhpParser node it hung off)
+        // is simply absent from a v6 snapshot, while the row grammar is
+        // visible on the wire.
+        $blocks  = [$this->mkblock('a', 'h1'), $this->mkblock('b', 'h2')];
+        $block   = $blocks[0];
+        $block->canonical = $block->ast;
+        $block->ngramBag  = ['deadbeef' => 3];
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        $cache->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
+
+        $bytes = (string) file_get_contents($this->tmp . '/clusters.idx');
+        $this->assertStringNotContainsString('Phpdup\\Extraction\\Block', $bytes,
+            'sh-09: whole Block rows must never ride the cluster payload again');
+        $this->assertStringNotContainsString('PhpParser\\Node', $bytes,
+            'sh-09: the members\' canonical/AST trees are exactly the fat the cure removes');
+        $this->assertStringContainsString('structuralHash', $bytes, 'the lean row grammar IS on the wire');
+        $this->assertStringContainsString('cfg-key-1', $bytes);
+    }
+
+    public function testReplayMembersRideStoredRowsWithLiveEnrichment(): void
+    {
+        // Round-trip identity, the [C-1]-honest form: a warm replay hands
+        // back SNAPSHOT Blocks built from the stored rows — never this
+        // run's live object in the live slot (a pre-sh-09 fat replay also
+        // shipped stale hints, as copies; the BlockAstLoader sweep owns
+        // re-anchoring, and snapping live positions at load would steal
+        // its escalation claim book: pinned end-to-end by
+        // BlockAstLoaderTest::testWarmTranspositionAtCliLevelStaysOnTruth).
+        // Every consumer-read field still answers: the row carries name/
+        // namespace/class, the live twin lends bags/shapes, and the run
+        // stamps are ReportStage restamp territory (asserted below as
+        // honestly absent, so nobody mistakes cache bytes for labels).
+        $blocks = [$this->mkblock('a', 'h1'), $this->mkblock('b', 'h2')];
+        $blocks[0]->size        = 12;
+        $blocks[0]->namespace   = 'App\\Svc';
+        $blocks[0]->class       = 'Notifier';
+        $blocks[0]->name        = 'send';
+        $blocks[0]->ngramBag    = ['cafe0000' => 1];
+        $blocks[0]->canonical   = $blocks[0]->ast;
+        $blocks[0]->shapeMethods = ['send' => ['a', 'b']];
+        $blocks[0]->repo        = 'app';
+        $blocks[0]->scope       = 'single';
+        $blocks[0]->vendored    = true;
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        $cache->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
+
+        $loaded = (new ClusterCache($this->tmp, 'cfg-key-1'))->load($blocks);
+        $this->assertNotNull($loaded);
+        $m0 = $loaded[0]->members[0];
+        $this->assertNotSame($blocks[0], $m0, 'the replay slot carries a snapshot, never the live object');
+        $this->assertSame('a', $m0->id, 'stored hint identity');
+        $this->assertSame('x.php', $m0->file);
+        $this->assertSame('1-1', (string) $m0->range, 'the hint stays as stored — the loader re-anchors');
+        $this->assertSame('method', $m0->kind);
+        $this->assertSame('h1', $m0->structuralHash);
+        $this->assertSame(12, $m0->size);
+        $this->assertSame('App\\Svc', $m0->namespace, 'name slots ride the row');
+        $this->assertSame('App\\Svc\\Notifier::send', $m0->qualifiedName());
+        $this->assertSame(['cafe0000' => 1], $m0->ngramBag, 'the live twin lends the bags');
+        $this->assertSame(['send' => ['a', 'b']], $m0->shapeMethods, '...and the shape fingerprints');
+        $this->assertFalse($m0->isAstUnloaded(), 'the twin holds its pair — the snapshot rides the same references (pre-v6 embed posture)');
+        $this->assertSame($blocks[0]->ast, $m0->ast, 'pair lending is reference-cheap — zero tree bytes on the wire');
+        $this->assertSame($blocks[0]->canonical, $m0->canonical);
+        $this->assertSame('', $m0->repo, 'run stamps are ReportStage restamp territory, not cache bytes');
+        $this->assertFalse($m0->vendored);
+        $m1 = $loaded[0]->members[1];
+        $this->assertSame('b', $m1->id);
+        $this->assertTrue($m1->isAstUnloaded(), 'a twin that holds no complete pair ships the snapshot unloaded — BlockAstLoader reload lane');
+        $this->assertFalse(isset($m1->canonical), 'pair-or-nothing: the two slots move together');
+    }
+
+    public function testRenumberedRunLendsEnrichmentThroughTheContentLane(): void
+    {
+        // The renumbering hazard-4 pinned at the KEY level now also has a
+        // SNAPSHOT answer: ids re-mint differently, the corpus_hash still
+        // binds, every row keeps its own stored hint, and the bags/shapes
+        // are lent by the file|structuralHash content-lane twin.
+        $blocks = [$this->mkblock('a', 'h1'), $this->mkblock('b', 'h2')];
+        $cache  = new ClusterCache($this->tmp, 'cfg');
+        $cache->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
+
+        $renumbered = [$this->mkblock('z9', 'h1'), $this->mkblock('z8', 'h2')];
+        $renumbered[0]->ngramBag = ['fresh1' => 2];
+        $loaded = $cache->load($renumbered);
+        $this->assertNotNull($loaded, 'corpus key ignores scan-index ids (unchanged v4 promise)');
+        $this->assertCount(2, $loaded[0]->members);
+        $this->assertSame('a', $loaded[0]->members[0]->id, 'the row names the replay identity');
+        $this->assertNotSame($renumbered[0], $loaded[0]->members[0]);
+        $this->assertSame(['fresh1' => 2], $loaded[0]->members[0]->ngramBag,
+            'content-lane twin: same file+hash lends this run\'s bags');
+        $this->assertNull($loaded[0]->members[1]->ngramBag, 'the second member answers from its own twin (bag-less both sides)');
+    }
+
+    public function testUnresolvableRowStillLoadsWholeFromItsOwnFields(): void
+    {
+        // The in-step fallback honesty: a well-shaped row no live twin
+        // answers (only a blob contradicting its own corpus_hash can do
+        // this — here an over-count of the shared file|hash token) loads
+        // whole from its own fields, and even the RESOLVABLE rows ship as
+        // stored-hint snapshots (the name/namespace/class slots the
+        // forger left out honestly degrade to null here — the writer
+        // always fills them).
+        $a = $this->mkblock('a', 'h1');
+        $b = $this->mkblock('b', 'h1');
+        $b->range = new LineRange(2, 3);
+        $blocks   = [$a, $b];
+
+        $over = new Cluster(self::LIVE_ID, [$a, $b], 1.0, true);
+        $over->members = [];
+        $this->forgeClusterBlob($this->liveMeta($blocks), serialize([
+            'clusters'    => [$over],
+            'member_rows' => [[
+                ['id' => 'a', 'file' => 'x.php', 'range' => [1, 1], 'kind' => 'method', 'structuralHash' => 'h1', 'size' => 7],
+                ['id' => 'b', 'file' => 'x.php', 'range' => [2, 3], 'kind' => 'method', 'structuralHash' => 'h1', 'size' => 9],
+                ['id' => 'ghost', 'file' => 'x.php', 'range' => [5, 6], 'kind' => 'method', 'structuralHash' => 'h1', 'size' => 11],
+            ]],
+        ]));
+
+        $loaded = (new ClusterCache($this->tmp, 'cfg-key-1'))->load($blocks);
+        $this->assertNotNull($loaded);
+        [$m0, $m1, $m2] = $loaded[0]->members;
+        $this->assertSame('a', $m0->id, 'resolvable rows land as stored-hint snapshots');
+        $this->assertNotSame($a, $m0, 'never the live object in the live slot ([C-1] hint discipline)');
+        $this->assertSame('1-1', (string) $m0->range);
+        $this->assertSame(7, $m0->size, 'the row size beats the live block size — stored facts win');
+        $this->assertSame('b', $m1->id);
+        $this->assertNotSame($b, $m1);
+        $this->assertInstanceOf(Block::class, $m2);
+        $this->assertNotSame($a, $m2, 'the surplus row is its own snapshot, never a double-claim');
+        $this->assertSame('ghost', $m2->id);
+        $this->assertSame('x.php', $m2->file);
+        $this->assertSame('5-6', (string) $m2->range);
+        $this->assertSame('method', $m2->kind);
+        $this->assertSame('h1', $m2->structuralHash);
+        $this->assertSame(11, $m2->size);
+        $this->assertTrue($m2->isAstUnloaded(), 'the AST lane self-heals through BlockAstLoader');
+        $this->assertFalse(isset($m2->canonical), 'the row vouches for no tree — canonical stays absent, the serialized-graph posture');
+        $this->assertNull($m2->namespace);
+        $this->assertNull($m2->name);
+        $this->assertSame('<method>', $m2->qualifiedName(), 'a row\'s honesty: the bare kind, never an invented name');
+    }
+
+    public function testSameEpochFatMemberIsRefusedNotHalfLoaded(): void
+    {
+        // A whole Block inside the live slot of a CURRENT-version blob
+        // (only a forgery can be there — the version gate routes honest
+        // pre-bump files to a plain miss): the live-slot screen proves
+        // the contradiction and refuses in the established exit-1
+        // grammar, before the sidecar is even consulted.
+        $blocks  = [$this->mkblock('a', 'h1')];
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
+        $this->forgeClusterBlob($this->liveMeta($blocks), serialize(['clusters' => [$cluster]]));
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        try {
+            $served = $cache->load($blocks);
+            $this->fail('fat member must refuse; got ' . ($served === null ? 'a miss' : 'a served cluster list'));
+        } catch (\RuntimeException $e) {
+            $this->assertMatchesRegularExpression(
+                '/cluster #0 embeds 1 member object in the live slot — whole Block rows never ride the v6 payload/',
+                $e->getMessage(),
+            );
+            $this->assertStringContainsString('delete the cache directory', $e->getMessage());
+        }
+    }
+
+    public function testStaleV5FatSnapshotIsAMissAtTheGateNotADecode(): void
+    {
+        // The bump's whole point on a warm upgrade: the real pre-bump
+        // bytes (v5 stamp, fat members) land on the documented
+        // stale-cache path — a clean header-only miss, the payload never
+        // opened. assertHeaderOnlyMiss hides its poison behind the SAME
+        // discriminator, so the belt proves the gate, not the walker.
+        $blocks = [$this->mkblock('a', 'h1')];
+        $this->assertHeaderOnlyMiss($blocks, [
+            'parser_version' => 'cluster-cache-v5-framing-nul',
+            'config_key'     => 'cfg-key-1',
+            'corpus_hash'    => $this->corpusHash($blocks),
+        ]);
+
+        // ...and the slot self-heals: the next save speaks v6 and hits.
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        $cache->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
+        $this->assertNotNull($cache->load($blocks), 'one-time invalidation, then hits again');
+    }
+
+    public function testMemberRowShapeBreachesRefuse(): void
+    {
+        // The admit-screen roster: wrong-typed fields, missing fields and
+        // broken ranges contradict the writer, so they refuse loudly —
+        // never a degraded rehydrate, never a TypeError walkabout.
+        $blocks = [$this->mkblock('a', 'h1')];
+        $good   = ['id' => 'a', 'file' => 'x.php', 'range' => [1, 1], 'kind' => 'method', 'structuralHash' => 'h1', 'size' => 2];
+
+        $cases = [
+            'id not a string'      => [['id' => 42] + $good, '/"id" field is int, not a string/'],
+            'size missing'         => [(function () use ($good) { unset($good['size']); return $good; })(), '/"size" field is null, not an int/'],
+            'range reversed'       => [['range' => [5, 3]] + $good, '/not a \[start, end\] pair of ints \(start <= end\)/'],
+            'range over-long'      => [['range' => [1, 2, 3]] + $good, '/not a \[start, end\] pair of ints \(start <= end\)/'],
+            'range string'         => [['range' => '1-1'] + $good, '/not a \[start, end\] pair of ints \(start <= end\)/'],
+            'member a bare string' => ['nope', '/cluster #0 member #0 is string, not a lean member row/'],
+        ];
+
+        foreach ($cases as $label => [$row, $regex]) {
+            $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
+            $cluster->members = [];
+            $this->forgeClusterBlob($this->liveMeta($blocks), serialize([
+                'clusters'    => [$cluster],
+                'member_rows' => [[$row]],
+            ]));
+            try {
+                $served = (new ClusterCache($this->tmp, 'cfg-key-1'))->load($blocks);
+                $this->fail("[$label] shape breach must refuse; got " . ($served === null ? 'a miss' : 'a served list'));
+            } catch (\RuntimeException $e) {
+                $this->assertMatchesRegularExpression($regex, $e->getMessage(), "[$label] refusal grammar");
+                $this->assertStringContainsString('delete the cache directory', $e->getMessage());
+            }
+        }
+    }
+
+    public function testMembersSectionOfAlienKindRefuses(): void
+    {
+        // Cluster-shaped but no members list at all (uninitialized
+        // typed): the isset arm turns what used to be a load-time
+        // surface into the same exit-1 refusal grammar.
+        $blocks = [$this->mkblock('a', 'h1')];
+        $ghost  = unserialize(sprintf(
+            'O:%d:"%s":1:{s:2:"id";s:%d:"%s";}',
+            strlen(Cluster::class),
+            Cluster::class,
+            strlen(self::LIVE_ID),
+            self::LIVE_ID,
+        ), ['allowed_classes' => [Cluster::class]]);
+        $this->assertInstanceOf(Cluster::class, $ghost, 'fixture: valid id, members never arrived');
+
+        $this->forgeClusterBlob($this->liveMeta($blocks), serialize(['clusters' => [$ghost]]));
+        try {
+            $served = (new ClusterCache($this->tmp, 'cfg-key-1'))->load($blocks);
+            $this->fail('members-less cluster must refuse; got ' . ($served === null ? 'a miss' : 'a served list'));
+        } catch (\RuntimeException $e) {
+            $this->assertMatchesRegularExpression(
+                '/cluster #0 carries its members as nothing at all — this build writes an empty live slot and lean rows beside it/',
+                $e->getMessage(),
+            );
+        }
+    }
+
+    public function testMissingMemberRowsSectionIsRefused(): void
+    {
+        // An empty live slot is the v6 posture — but only WITH its sidecar.
+        // A blob that strips the section cannot rehydrate anybody, so it
+        // refuses in the same grammar instead of serving hollow clusters.
+        $blocks  = [$this->mkblock('a', 'h1')];
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
+        $cluster->members = [];
+        $this->forgeClusterBlob($this->liveMeta($blocks), serialize(['clusters' => [$cluster]]));
+
+        try {
+            $served = (new ClusterCache($this->tmp, 'cfg-key-1'))->load($blocks);
+            $this->fail('section-less payload must refuse; got ' . ($served === null ? 'a miss' : 'a served list'));
+        } catch (\RuntimeException $e) {
+            $this->assertMatchesRegularExpression(
+                '/the payload carries no "member_rows" section/',
+                $e->getMessage(),
+            );
+            $this->assertStringContainsString('delete the cache directory', $e->getMessage());
+        }
+    }
+
+    public function testShortMemberRowsSectionIsRefused(): void
+    {
+        // Writer invariant: one row list per cluster, positionally. A
+        // section that runs out mid-payload contradicts it — the second
+        // cluster refuses with the short-section reason, never half-
+        // hydrates into a memberless cluster.
+        $a = $this->mkblock('a', 'h1');
+        $b = $this->mkblock('b', 'h2');
+        $one = new Cluster(self::LIVE_ID, [$a], 1.0, true);
+        $two = new Cluster('Fdeadbeefcafe0012', [$b], 1.0, true);
+        $one->members = [];
+        $two->members = [];
+        $this->forgeClusterBlob($this->liveMeta([$a, $b]), serialize([
+            'clusters'    => [$one, $two],
+            'member_rows' => [[
+                ['id' => 'a', 'file' => 'x.php', 'range' => [1, 1], 'kind' => 'method', 'structuralHash' => 'h1', 'size' => 3],
+            ]],
+        ]));
+
+        try {
+            $served = (new ClusterCache($this->tmp, 'cfg-key-1'))->load([$a, $b]);
+            $this->fail('short row section must refuse; got ' . ($served === null ? 'a miss' : 'a served list'));
+        } catch (\RuntimeException $e) {
+            $this->assertMatchesRegularExpression(
+                '/cluster #1 has no lean member-row list beside it \(the section is shorter than the cluster list\)/',
+                $e->getMessage(),
+            );
+        }
+    }
+
+    public function testSizeBudgetOfTheLeanPayloadAgainstTheFatEmbed(): void
+    {
+        // The finding's economy, pinned at fixture scale: members
+        // carrying canonical trees and 300-entry n-gram bags — the exact
+        // payload the v5 writer embedded — cost the v6 snapshot only
+        // their rows. An order of magnitude is the contracted floor;
+        // the same bytes shipped fat serialize past it by a wide margin.
+        $blocks = [];
+        for ($i = 0; $i < 8; $i++) {
+            $block = $this->mkblock('m' . $i, 'hash-' . $i);
+            $bag   = [];
+            for ($g = 0; $g < 300; $g++) {
+                $bag[sha1('gram-' . $i . '-' . $g)] = $g;
+            }
+            $block->ngramBag  = $bag;
+            $block->canonical = $block->ast;
+            $block->size      = 64;
+            $blocks[]         = $block;
+        }
+        $cluster = new Cluster(self::LIVE_ID, $blocks, 1.0, true);
+
+        $cache = new ClusterCache($this->tmp, 'cfg');
+        $cache->save($blocks, [$cluster]);
+        $lean = (int) filesize($this->tmp . '/clusters.idx');
+        $fat  = strlen(serialize(['clusters' => [$cluster]]));   // what the v5 writer framed
+
+        $this->assertGreaterThan(0, $lean, 'non-vacuity: the snapshot exists');
+        $this->assertLessThan(intdiv($fat, 10), $lean,
+            sprintf('lean snapshot %d B must be under 1/10 of the fat embed %d B', $lean, $fat));
+
+        // And the lean snapshot still serves the full round-trip.
+        $loaded = $cache->load($blocks);
+        $this->assertNotNull($loaded);
+        $this->assertCount(8, $loaded[0]->members);
+        $this->assertEquals(
+            array_map(
+                static fn (Block $b): array => [$b->id, $b->file, (string) $b->range, $b->kind, $b->structuralHash, $b->size],
+                $blocks,
+            ),
+            array_map(
+                static fn (Block $m): array => [$m->id, $m->file, (string) $m->range, $m->kind, $m->structuralHash, $m->size],
+                $loaded[0]->members,
+            ),
+            'the budget win never cost the fields the wire stores',
+        );
+        $this->assertSame($blocks[0]->ngramBag, $loaded[0]->members[0]->ngramBag, 'the bags ride the twin lane');
     }
 }
