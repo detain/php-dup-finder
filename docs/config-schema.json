@@ -20,7 +20,7 @@
         "exclude_reset": {
             "type": "boolean",
             "default": false,
-            "description": "Opt-out of the item-5.2 append-merge for exclude lists. Excludes normally STACK across defaults -> profile -> root config -> CLI dict -> per-directory layers (deduped); \"exclude_reset\": true discards every INHERITED layer below the resetting one (stock defaults AND profile) so only the config-file/dict lists survive. Also honored per-directory: a .phpdup.json carrying it resets the inherited chain for that subtree at scan time (once-S28), and the --auto-tune probe counts the tree with it applied. Shape-checked boolean — any non-boolean value exits 2. CLI: none (config-file family key)."
+            "description": "Opt-out of the item-5.2 append-merge for exclude lists. Excludes normally STACK across defaults -> profile -> root config -> CLI dict -> per-directory layers (deduped); \"exclude_reset\": true discards every INHERITED layer below the resetting one (stock defaults AND profile) so only the config-file/dict lists survive. Also honored per-directory: a .phpdup.json carrying it resets the inherited chain for that subtree at scan time (once-S28), and the --auto-tune probe counts the tree with it applied. An accepted subtree layer is no longer anonymous: each one records a `per-directory config active: <file> steers its subtree` scan note, and the CLI-only `--no-per-dir-configs` flag (no config-file key) makes every subtree layer — reset included — inert for one run (sh-06). Shape-checked boolean — any non-boolean value exits 2. CLI: none (config-file family key)."
         },
         "min_block_size": {
             "type": "integer",

@@ -300,7 +300,8 @@ class Command extends SymfonyCommand
         // ── Configuration ──────────────────────────────────────────────────
         $this
             ->addOption('config', 'c', InputOption::VALUE_REQUIRED, 'Path to phpdup.json config file')
-            ->addOption('validate-config', null, InputOption::VALUE_NONE, 'Validate the --config file against the documented schema and exit (no analysis is run)');
+            ->addOption('validate-config', null, InputOption::VALUE_NONE, 'Validate the --config file against the documented schema and exit (no analysis is run)')
+            ->addOption('no-per-dir-configs', null, InputOption::VALUE_NONE, 'Ignore every per-directory .phpdup.json layer in the scanned tree (root decision only); sh-06 opt-out for a planted silencer layer, CLI-only like --trust-in-root-cache');
 
         // ── Detection tuning ───────────────────────────────────────────────
         // once-S24 (php-dup-finder-once-047): first-order detection knobs
@@ -512,7 +513,7 @@ class Command extends SymfonyCommand
 Options grouped by category:
 
 {$head}<comment>Configuration</comment>
-{$item}--config, --validate-config
+{$item}--config, --validate-config, --no-per-dir-configs
 
 {$head}<comment>Detection tuning</comment>
 {$item}--min-block-size, --mode, --similarity, --max-df, --candidate-budget,
@@ -722,7 +723,7 @@ HELP;
             return $admitted['code'];
         }
 
-        return $this->dispatch($input, $output, $admitted['config'], $admitted['buildPipeline'], $admitted['runtimeOptions'], $admitted['diffCohort']);
+        return $this->dispatch($input, $output, $admitted['config'], $admitted['buildPipeline'], $admitted['runtimeOptions'], $admitted['diffCohort'], $admitted['perDirConfigNotes']);
     }
 
     /**
@@ -772,6 +773,7 @@ HELP;
         // auto-tune probe sits in the same door: its band must see the
         // profile's exclude list (php-dup-finder-shell-043), and every
         // admission failure short-circuits before the pipeline.
+        $perDirConfigNotes = [];
         try {
             // once-S27 (php-dup-finder-once-031): resolveProfile now fills
             // its OWN $profileOverrides tier (it no longer gap-fills
@@ -783,13 +785,24 @@ HELP;
 
             $autoTuneExactOnly = $this->resolveAutoTune($input, $output, $paths, $overrides, $profileExclude, $profileOverrides);
 
-            $config = $this->doorConfigLoader()->load(
+            $loader = $this->doorConfigLoader();
+            $config = $loader->load(
                 paths: $paths,
                 configFile: $input->getOption('config'),
                 overrides: $overrides,
                 profileExclude: $profileExclude,
                 profileOverrides: $profileOverrides,
             );
+            // sh-06 (php-dup-finder-shell-006): the loader recorded one
+            // disclosure note per accepted per-directory layer (and the
+            // opt-out note when --no-per-dir-configs disabled discovery).
+            // Captured at the door because exactly one load per run rides
+            // it (the retired-reload note below keeps this true); the pump
+            // in runAnalysis() folds them into the scan-notes channel at
+            // the first Preprocessing frame — after ScanningStage's path
+            // census settled (so the 'N path(s) skipped' attribution
+            // stays clean) and before ReportStage builds the payload.
+            $perDirConfigNotes = $loader->perDirectoryConfigNotes();
         } catch (\RuntimeException | \InvalidArgumentException | \TypeError $e) {
             // Invalid config, un-coercible numeric flag values, and rejected
             // --profile values surface as the conventional friendly exit 2,
@@ -1307,6 +1320,7 @@ HELP;
             'buildPipeline'  => $buildPipeline,
             'runtimeOptions' => $runtimeOptions,
             'diffCohort'     => $diffCohort,
+            'perDirConfigNotes' => $perDirConfigNotes,
         ];
     }
 
@@ -1546,6 +1560,14 @@ HELP;
             // Rides the flat resolver like window_oversized;
             // root-only key, so a per-dir .phpdup.json cannot carry it.
             $overrides['honor_gitignore'] = true;
+        }
+        if ($input->getOption('no-per-dir-configs')) {
+            // sh-06: deliberately NOT a flat-resolver ride — the key has no
+            // Config property (CLI-only, like --trust-in-root-cache). It
+            // exists solely so ConfigLoader::admit() sees the opt-out at the
+            // discovery door; an unknown-to-schema key reaching the resolver
+            // would demand a KNOWN_KEYS row and break the schema parity belt.
+            $overrides['no_per_dir_configs'] = true;
         }
         if ($input->getOption('symbols')) {
             // Rides the flat resolver like honor_gitignore;
@@ -2282,6 +2304,11 @@ HELP;
      *                                      cohort resolved at admission (realpaths),
      *                                      pre-set on every PipelineState this
      *                                      driver creates; null without --diff-base
+     * @param list<string>      $perDirConfigNotes sh-06: the loader's
+     *                                      per-directory-layer disclosure
+     *                                      notes, forwarded to the headless
+     *                                      CLI arm's runAnalysis() seeding
+     *                                      (tui/watch lanes stay stderr-only)
      */
     private function dispatch(
         InputInterface $input,
@@ -2290,6 +2317,7 @@ HELP;
         \Closure $buildPipeline,
         array $opts,
         ?array $diffCohort = null,
+        array $perDirConfigNotes = [],
     ): int {
         $tuiRunner = new TuiRunner();
 
@@ -2372,7 +2400,13 @@ HELP;
             return (new WatchRunner($pipeline, $rebuild, $output, $logger, $scanRoot))->run();
         }
 
-        return $this->runAnalysis($config, $buildPipeline, $diffCohort, $output)['exit'];
+        // sh-06: only the headless CLI arm seeds the per-directory layer
+        // notes into the scan channel. The TUI observes the run through its
+        // model (renderScanNotes has no home on the dashboard), and watch
+        // rebuilds create fresh states per tick; both still get the loader's
+        // warnOnSkip `phpdup: warning:` echo on stderr at admission time,
+        // which is the disclosure surface for those lanes.
+        return $this->runAnalysis($config, $buildPipeline, $diffCohort, $output, $perDirConfigNotes)['exit'];
     }
 
     /**
@@ -2387,10 +2421,18 @@ HELP;
      *                                      cohort resolved at admission (realpaths),
      *                                      pre-set on every PipelineState this
      *                                      driver creates; null without --diff-base
+     * @param list<string>      $perDirConfigNotes sh-06: the loader's
+     *                                      per-directory-layer disclosure notes
+     *                                      (accepted layers, or the
+     *                                      --no-per-dir-configs opt-out line),
+     *                                      seeded into the scan-notes channel at
+     *                                      the first Preprocessing frame; empty
+     *                                      for every legacy caller (audit lane
+     *                                      keeps the stderr-only posture)
      *
      * @return array{exit: int, state: PipelineState}
      */
-    protected function runAnalysis(Config $config, \Closure $buildPipeline, ?array $diffCohort, OutputInterface $output): array
+    protected function runAnalysis(Config $config, \Closure $buildPipeline, ?array $diffCohort, OutputInterface $output, array $perDirConfigNotes = []): array
     {
         $state    = new PipelineState($config);
         if ($diffCohort !== null) {
@@ -2453,8 +2495,33 @@ HELP;
         // dump. Report posture is untouched: un-armed runs still claim with
         // the warning line and render.
         $replayClaimed = false;
+        $perDirNotesSeeded = false;
         try {
             foreach ($gen as $yielded) {
+                if (!$perDirNotesSeeded
+                    && $perDirConfigNotes !== []
+                    && $yielded === Stage::Preprocessing
+                ) {
+                    // sh-06 (php-dup-finder-shell-006): seed the loader's
+                    // per-directory-layer disclosure notes onto the shared
+                    // scan-notes channel. The FIRST Preprocessing frame is
+                    // the seam: ScanningStage has already drained its own
+                    // skip notes and computed the 'path(s) skipped' census
+                    // (so the census never mis-attributes these config
+                    // disclosures), while ReportStage has not yet built the
+                    // summary payload — the notes ride summary.scan_notes[]
+                    // and the E-12 all-skipped door sees them, which is
+                    // precisely what turns the planted-silencer run from a
+                    // naked '0 files / exit 0' into a named refusal.
+                    // Dedupe per note (ReportStage's channel idiom) because
+                    // an in-stage yield can hand the same frame again.
+                    foreach ($perDirConfigNotes as $note) {
+                        if (!in_array($note, $state->scanNotes, true)) {
+                            $state->scanNotes[] = $note;
+                        }
+                    }
+                    $perDirNotesSeeded = true;
+                }
                 if (!$replayClaimed
                     && $yielded === Stage::Reporting
                     && $state->clustersReplayed

@@ -28,6 +28,21 @@ final class ConfigLoader
     private array $loadNotes = [];
 
     /**
+     * sh-06 (php-dup-finder-shell-006): one note per per-directory config
+     * layer the most recent discovery walk ACCEPTED (path + admitted keys),
+     * in discovery order — plus the opt-out note when the CLI-only
+     * `--no-per-dir-configs` flag disarmed discovery on a live load. Kept
+     * separate from skipNotes() (skips) and loadNotes() (admission
+     * diagnostics) so neither roster's "clean run records nothing" contract
+     * moves; the analyze driver drains this channel into
+     * {@see \Phpdup\Pipeline\PipelineState::$scanNotes} so the disclosures
+     * ride the census line, the JSON summary and the demanded sinks.
+     *
+     * @var list<string>
+     */
+    private array $perDirConfigNotes = [];
+
+    /**
      * @param bool $warnOnSkip  emit each recorded skip note as a
      *                          "phpdup: warning: ..." line on STDERR, the
      *                          same contract FileScanner keeps. Notes are
@@ -78,6 +93,35 @@ final class ConfigLoader
     public function loadNotes(): array
     {
         return $this->loadNotes;
+    }
+
+    /**
+     * sh-06 (php-dup-finder-shell-006): the per-directory config disclosure
+     * channel. One note per ACCEPTED `.phpdup.json` layer naming the file
+     * and the keys it was admitted to steer, in discovery order; one opt-out
+     * note when `--no-per-dir-configs` disarmed discovery on a live load.
+     * Callers drain this into the run's scan-notes surface so a planted
+     * layer can never decide "0 files" in silence (the finding's complaint).
+     *
+     * @return list<string>
+     */
+    public function perDirectoryConfigNotes(): array
+    {
+        return $this->perDirConfigNotes;
+    }
+
+    /**
+     * Record one per-directory config disclosure. Mirrors
+     * {@see self::addSkipNote()}'s contract: the note is always collected,
+     * warnOnSkip also echoes it — the terminal sees the WHY line even when
+     * the run's report carries the census.
+     */
+    private function addPerDirectoryConfigNote(string $note): void
+    {
+        $this->perDirConfigNotes[] = $note;
+        if ($this->warnOnSkip) {
+            fwrite(STDERR, "phpdup: warning: {$note}\n");
+        }
     }
 
     private function addLoadNote(string $note): void
@@ -196,6 +240,31 @@ final class ConfigLoader
     ): Config {
         $this->skipNotes = [];
         $this->loadNotes = [];
+        $this->perDirConfigNotes = [];
+        // sh-06 (php-dup-finder-shell-006): the CLI-only --no-per-dir-configs
+        // opt-out (registered in Command::configure(), flipped into the
+        // override dict by parseCliOverrides beside --honor-gitignore) rides
+        // $overrides and materializes HERE, completely: discovery never
+        // walks, the map Config receives is empty, and neither
+        // ScanningStage's exclude overlay nor any per-file effectiveFor()
+        // copy can see a planted layer. The flag deliberately mints no
+        // Config field and no config-file key (the honest twin of
+        // --trust-in-root-cache, engine-006 posture: an opt-out this broad
+        // must be explicit per invocation, so it exists in neither
+        // KNOWN_KEYS nor docs/config-schema.json — root or subtree files
+        // naming it fail as the unknown key they are). The opt-out note
+        // lands on the disclosure channel only on a LIVE load; the
+        // --validate-config probe already passes $discoverPerDirectory=false
+        // for its own reason (no walk under a schema probe) and must not
+        // double-speak.
+        $noPerDirConfigs = (bool)($overrides['no_per_dir_configs'] ?? false);
+        if ($noPerDirConfigs && $discoverPerDirectory) {
+            $this->addPerDirectoryConfigNote(
+                'per-directory config discovery disabled by --no-per-dir-configs — '
+                . 'any .phpdup.json layers in the scanned tree are inert this run'
+            );
+        }
+        $discoverPerDirectory = $discoverPerDirectory && !$noPerDirConfigs;
         // once-S138 (fixes once-076 / DD-03): the `_description` metadata
         // strip — ONE law, ONE shared door. Every bundled profile ships a
         // top-level `_description` (35/35 files under profiles/) and
@@ -1404,7 +1473,28 @@ final class ConfigLoader
                     if ($dir === false) {
                         continue;
                     }
-                    $out[$dir] = $this->shapeOverrides($payload);
+                    $dict = $this->shapeOverrides($payload);
+                    $out[$dir] = $dict;
+                    // sh-06 (php-dup-finder-shell-006): every ACCEPTED layer
+                    // announces itself — the file that steers a subtree is
+                    // exactly who the "0 files" census needs to name. One
+                    // note per accepted layer (path + the admitted key list,
+                    // never a per-key spam line), minted on the disclosure
+                    // channel: STDERR under warnOnSkip so the default run
+                    // sees the why, drained by Command into the run's
+                    // scan-notes surface so the census, the JSON summary
+                    // and the demanded sinks carry it too. The key list is
+                    // the ADMISSION answer (shapeOverrides' emitted keys,
+                    // which is what the per-file copy actually carries —
+                    // 'kinds' surfaces as its emitted 'allowed_kinds'
+                    // spelling, honest to the dict the subtree actually
+                    // steers with).
+                    $this->addPerDirectoryConfigNote(
+                        'per-directory config active: ' . $file->getPathname()
+                        . ' steers its subtree (admitted keys: '
+                        . ($dict === [] ? 'none' : implode(', ', array_keys($dict)))
+                        . ')'
+                    );
                 }
             } catch (\UnexpectedValueException $e) {
                 // A directory went unreadable/vanished between list and descend

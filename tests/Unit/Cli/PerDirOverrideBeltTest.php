@@ -68,6 +68,15 @@ use PHPUnit\Framework\TestCase;
  * assert 'sort' as the naturally-orphaned real key; 'sort' is refused
  * now, so the arm pins the mirror — the planted orphan still bites and a
  * truly honored key must not misfire.
+ *
+ * sh-06 (php-dup-finder-shell-006): the admission channel went LOUD.
+ * Every accepted per-directory layer records one disclosure note (file +
+ * admitted keys) that Command drains into the run's scan-notes surface,
+ * and the CLI-only --no-per-dir-configs flag renders the whole subtree
+ * class inert. The flag intentionally joins none of the rosters this belt
+ * counts (not KNOWN_KEYS, not the schema, not Config) — the five legs
+ * below pin the channel, the opt-out, both refusal voices, and that
+ * zero-movement posture.
  */
 final class PerDirOverrideBeltTest extends TestCase
 {
@@ -549,6 +558,157 @@ final class PerDirOverrideBeltTest extends TestCase
      * mirror — the planted orphan still bites and an honored key must
      * not misfire.
      */
+    /**
+     * sh-06 (php-dup-finder-shell-006): the discovery channel is LOUD.
+     * The finding's exact shape — a planted `.phpdup.json` deep in the
+     * tree carrying exclude_reset + exclude:["**"] — zeroes the scan;
+     * the census named no WHO. Every ACCEPTED layer must therefore
+     * record one note naming the file and its admitted keys (the
+     * emitted shapeOverrides spelling, so 'kinds' surfaces as
+     * 'allowed_kinds'), in discovery order, once per layer — and a
+     * clean run (no layers) must still record nothing.
+     */
+    public function testAcceptedPerDirLayerAnnouncesItselfOnTheDisclosureChannel(): void
+    {
+        [$root, $sub] = $this->makeTree();
+        mkdir($sub . '/deep', 0777, true);
+        file_put_contents($sub . '/deep/.phpdup.json', json_encode([
+            'exclude_reset' => true,
+            'exclude'       => ['**'],
+        ]) ?: '{}');
+
+        $loader = new ConfigLoader(warnOnSkip: false);
+        $loader->load([$root], null);
+        $notes = $loader->perDirectoryConfigNotes();
+
+        self::assertCount(1, $notes, 'one note per accepted layer, not per-key spam');
+        self::assertStringStartsWith(
+            'per-directory config active: ' . $sub . '/deep/.phpdup.json steers its subtree (admitted keys: ',
+            $notes[0],
+            'the note must name the deciding file at its front (sh-06)',
+        );
+        self::assertStringContainsString('admitted keys: exclude, exclude_reset)', $notes[0]);
+
+        // A run with NO layers records nothing (the channel stays as clean
+        // as skipNotes()/loadNotes(): silence means silence).
+        [$clean] = $this->makeTree();
+        $quiet = new ConfigLoader(warnOnSkip: false);
+        $quiet->load([$clean], null);
+        self::assertSame([], $quiet->perDirectoryConfigNotes(), 'a tree without layers must leave the channel empty');
+    }
+
+    /**
+     * sh-06: the CLI-only --no-per-dir-configs opt-out, consumed inside
+     * ConfigLoader::admit() through the override dict. The SAME planted
+     * silencer goes fully inert: the per-directory map is empty, no layer
+     * note exists, and the channel carries exactly one opt-out line
+     * (byte-pinned) so the operator's own decision is also on the record.
+     */
+    public function testNoPerDirConfigsOverridesRenderPlantedLayersInert(): void
+    {
+        [$root, $sub] = $this->makeTree();
+        file_put_contents($sub . '/.phpdup.json', json_encode([
+            'exclude_reset' => true,
+            'exclude'       => ['**'],
+        ]) ?: '{}');
+
+        $loader = new ConfigLoader(warnOnSkip: false);
+        $config = $loader->load([$root], null, ['no_per_dir_configs' => true]);
+
+        self::assertSame([], $config->perDirectoryOverrides, 'the opt-out must empty the discovery map entirely');
+        self::assertSame(
+            ['per-directory config discovery disabled by --no-per-dir-configs — '
+                . 'any .phpdup.json layers in the scanned tree are inert this run'],
+            $loader->perDirectoryConfigNotes(),
+            'the opt-out note is byte-pinned doctrine prose (sh-06)',
+        );
+    }
+
+    /**
+     * sh-06: the flag is CLI-only, so `no_per_dir_configs` is NOT a config
+     * key anywhere — a per-directory file naming it fails the load through
+     * the generic unknown-key screen, in the same voice the root tier uses
+     * (an opt-out this broad must be an explicit per-invocation decision;
+     * a planted layer may not disarm the disclosure that exposes it, and
+     * the key stays out of KNOWN_KEYS so the schema-parity and admission-
+     * totality belts — and docs/PLUGINS.md's counts — never move).
+     */
+    public function testFlagKeyNamedInPerDirFileFailsTheLoadAsUnknown(): void
+    {
+        [$root, $sub] = $this->makeTree();
+        file_put_contents($sub . '/.phpdup.json', json_encode(['no_per_dir_configs' => true]) ?: '{}');
+
+        $loader = new ConfigLoader(warnOnSkip: false);
+        try {
+            $loader->load([$root], null);
+            self::fail('a per-directory file naming the CLI-only flag must fail the load');
+        } catch (\RuntimeException $e) {
+            self::assertSame(
+                "Unknown config key 'no_per_dir_configs' in " . $sub . '/.phpdup.json',
+                $e->getMessage(),
+                'the refusal must ride the generic unknown-key voice, byte-for-byte (sh-06)',
+            );
+        }
+    }
+
+    /**
+     * sh-06: same posture at the ROOT config tier — the root phpdup.json
+     * cannot carry the flag either (mirrors the documented
+     * --trust-in-root-cache grammar: CLI-only keys fail the load
+     * wherever a file names them).
+     */
+    public function testFlagKeyNamedInRootConfigFileFailsTheLoadAsUnknown(): void
+    {
+        [$root] = $this->makeTree();
+        file_put_contents($root . '/phpdup.json', json_encode(['no_per_dir_configs' => true]) ?: '{}');
+
+        $loader = new ConfigLoader(warnOnSkip: false);
+        try {
+            $loader->load([$root], $root . '/phpdup.json');
+            self::fail('the root config file must not carry the CLI-only flag key');
+        } catch (\RuntimeException $e) {
+            self::assertSame(
+                "Unknown config key 'no_per_dir_configs' in " . $root . '/phpdup.json',
+                $e->getMessage(),
+            );
+        }
+    }
+
+    /**
+     * sh-06 structural pins for the CLI-only posture: the key sits in
+     * neither KNOWN_KEYS nor docs/config-schema.json nor Config, and the
+     * flag option itself is registered on the analyze command (the
+     * DocFlagParity belt cross-checks the docs row against this argv).
+     */
+    public function testFlagIsCliOnlyInAllThreeDataTiers(): void
+    {
+        $known = (new \ReflectionClass(ConfigLoader::class))->getConstant('KNOWN_KEYS');
+        self::assertIsArray($known);
+        self::assertFalse(
+            in_array('no_per_dir_configs', $known, true),
+            'the flag key must stay out of KNOWN_KEYS (schema parity + admission totality never move)',
+        );
+
+        $schema = json_decode((string)file_get_contents(dirname(__DIR__, 3) . '/docs/config-schema.json'), true);
+        self::assertIsArray($schema);
+        self::assertArrayNotHasKey(
+            'no_per_dir_configs',
+            $schema['properties'] ?? [],
+            'docs/config-schema.json documents config keys, not CLI-only flags (sh-06 posture, like trust_in_root_cache)',
+        );
+
+        self::assertFalse(
+            (new \ReflectionClass(Config::class))->hasProperty('noPerDirConfigs'),
+            'no Config property: the opt-out materializes inside the loader door, dead state is forbidden',
+        );
+
+        $command = new \Phpdup\Cli\Command();
+        self::assertTrue(
+            $command->getDefinition()->hasOption('no-per-dir-configs'),
+            'the analyze command must register --no-per-dir-configs (argv half of the CLI-only pair)',
+        );
+    }
+
     public function testPlantedOrphanIsCaughtByTheSameMechanism(): void
     {
         $emitted   = self::emittedKeys();
