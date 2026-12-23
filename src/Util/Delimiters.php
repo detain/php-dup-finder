@@ -24,4 +24,10 @@ final class Delimiters
 
     /** Joins parts in Hash::ofMany multi-input hashing. */
     public const HASH_JOIN = "\0";
+
+    /** Labels the implemented-interfaces list in ShapeFingerprint kind: rows. */
+    public const IMPL_TAG = ':impl:';
+
+    /** Joins (type, depth cap) before the crc32 bucket hash in ShapeletSketch. */
+    public const SKETCH_BUCKET_JOIN = '|';
 }

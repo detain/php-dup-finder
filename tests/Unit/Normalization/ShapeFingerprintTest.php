@@ -7,6 +7,7 @@ use PhpParser\Node;
 use PhpParser\NodeFinder;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Extraction\Block;
+use Phpdup\Util\Delimiters;
 use Phpdup\Util\LineRange;
 use Phpdup\Fingerprint\SubtreeHasher;
 use Phpdup\Normalization\Normalizer;
@@ -20,6 +21,15 @@ use Phpdup\Parsing\AstParser;
  */
 final class ShapeFingerprintTest extends TestCase
 {
+    public function testImplTagIsTheDelimitersConstantCarryingTheHistoricalBytes(): void
+    {
+        // eng-13 — the implemented-interfaces label is centralised in
+        // Delimiters; the constant must carry the exact four-plus-two bytes
+        // the hard-coded literal emitted (the row pins below keep the
+        // assembled spelling honest end-to-end).
+        $this->assertSame(':impl:', Delimiters::IMPL_TAG);
+    }
+
     public function testSkeletonBlanksOnlyTheDeclarationName(): void
     {
         $class = $this->classNode('class Alpha { public function go(): void {} }');

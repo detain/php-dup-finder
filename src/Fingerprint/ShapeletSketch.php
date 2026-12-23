@@ -5,6 +5,7 @@ namespace Phpdup\Fingerprint;
 
 use PhpParser\Node;
 use Phpdup\Util\AstSerializer;
+use Phpdup\Util\Delimiters;
 use Phpdup\Util\Popcount;
 
 /**
@@ -57,7 +58,7 @@ final class ShapeletSketch
         $cap = $depth > 7 ? 7 : $depth;
         $type = AstSerializer::shortType($node);
         // crc32 is cheap and good enough for bucket distribution.
-        $bucket = (crc32($type . '|' . $cap)) & 63;
+        $bucket = (crc32($type . Delimiters::SKETCH_BUCKET_JOIN . $cap)) & 63;
         $bits |= 1 << $bucket;
         foreach ($node->getSubNodeNames() as $sub) {
             $val = $node->$sub;

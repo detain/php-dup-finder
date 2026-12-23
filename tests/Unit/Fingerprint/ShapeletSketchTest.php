@@ -6,6 +6,7 @@ namespace Phpdup\Tests\Unit\Fingerprint;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Fingerprint\ShapeletSketch;
 use Phpdup\Parsing\AstParser;
+use Phpdup\Util\Delimiters;
 use Phpdup\Util\Popcount;
 
 final class ShapeletSketchTest extends TestCase
@@ -153,5 +154,24 @@ final class ShapeletSketchTest extends TestCase
         $this->assertSame(0.0, ShapeletSketch::overlap(0xFFFFFFFF, ~0xFFFFFFFF));
         // Full word against itself: 64/64.
         $this->assertSame(1.0, ShapeletSketch::overlap(-1, -1));
+    }
+
+    public function testBucketJoinIsTheDelimitersConstantCarryingTheHistoricalByte(): void
+    {
+        // eng-13 — the (type, depth-cap) join in the crc32 bucket hash is
+        // centralised in Delimiters; the constant must carry the exact byte
+        // the hard-coded literal emitted, or every sketch would move.
+        $this->assertSame('|', Delimiters::SKETCH_BUCKET_JOIN);
+    }
+
+    public function testSketchesAreByteIdenticalToThePreRoutingValues(): void
+    {
+        // eng-13 — frozen sketches captured BEFORE the delimiter routing;
+        // any drift in the join byte (or the bucket math) breaks this pin.
+        $parser = new AstParser();
+        $fn = $parser->parseCode('<?php function f($x) { return $x + 1; }')[0];
+        $cls = $parser->parseCode('<?php class C { public function m(): void { for ($i=0;$i<10;$i++) { yield $i; } } }')[0];
+        $this->assertSame(27021598838231184, ShapeletSketch::sketch($fn));
+        $this->assertSame(732902954369540, ShapeletSketch::sketch($cls));
     }
 }

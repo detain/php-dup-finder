@@ -6,6 +6,7 @@ namespace Phpdup\Normalization;
 use PhpParser\Node\Identifier;
 use PhpParser\Node;
 use Phpdup\Extraction\Block;
+use Phpdup\Util\Delimiters;
 use Phpdup\Util\LineRange;
 use Phpdup\Fingerprint\SubtreeHasher;
 
@@ -268,7 +269,7 @@ final class ShapeFingerprint
         }
         if ($implements !== []) {
             sort($implements);
-            $row .= ':impl:' . implode(',', $implements);
+            $row .= Delimiters::IMPL_TAG . implode(',', $implements);
         }
         return $row;
     }
