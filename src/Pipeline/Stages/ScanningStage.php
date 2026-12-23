@@ -189,6 +189,20 @@ final class ScanningStage implements CooperativeStageInterface
                 }
                 if (++$sinceYield >= self::YIELD_EVERY) {
                     $sinceYield = 0;
+                    // E-07 (php-dup-finder-once-026): the soft-cancel
+                    // contract (CooperativeStageInterface docblock,
+                    // PipelineState::isCancelled — "MUST consult between
+                    // yields") is now polled HERE. ScanningStage was the
+                    // only cooperative stage with zero poll sites, so a
+                    // first-press cancel waited out EVERY remaining root
+                    // and the sort/dedupe tail before Pipeline's
+                    // between-stage checkpoint noticed it. Break out of
+                    // both loops at the interval boundary (RefactorStage's
+                    // arm idiom: reset, poll, break) — worst-case lag one
+                    // YIELD_EVERY batch, and the walk stops mid-root.
+                    if ($state->isCancelled()) {
+                        break 2;
+                    }
                     $state->sampleMemory();
                     $state->debug($output, sprintf('scanning: %s scanned so far [%s]', CountPhrase::files($state->totalFiles), MemoryDebug::getMemoryUsage()));
                     // Update scannedFiles only at yield intervals so the TUI
@@ -198,6 +212,19 @@ final class ScanningStage implements CooperativeStageInterface
                     yield Stage::Scanning;
                 }
             }
+        }
+        // E-07 (php-dup-finder-once-026): re-check before the tail. The
+        // walk can finish all roots with the flag set only armed between
+        // the last yield-boundary and the loop end (no further boundary
+        // to notice it); either way a cancelled run must not pay for
+        // sorting/deduping a list the abandoned pipeline never consumes
+        // (Pipeline.php skips every stage but Reporting once cancelled),
+        // and the early return matches the sibling idiom (RefactorStage/
+        // ClusterStage bail before their phase tails). The stage's
+        // summary lines stay the completion path's — an aborted scan
+        // says nothing, exactly like an aborted refactor.
+        if ($state->isCancelled()) {
+            return;
         }
         sort($files);
 
