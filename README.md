@@ -65,8 +65,8 @@ highlight the duplication.
 The GIF is one deliberately capped demo — `--limit=2` over
 `tests/Fixtures`, so it shows two clusters. A real run is bigger: a
 self-scan of phpdup's own tree, `bin/phpdup analyze src`, ends with
-`262 files · 8428 blocks · 101 clusters · 5934 duplicated lines ·
-4038 total impact`, its largest cluster an EXACT match on 57 members
+`262 files · 8434 blocks · 102 clusters · 5962 duplicated lines ·
+4062 total impact`, its largest cluster an EXACT match on 57 members
 (impact 162), and the CLI prints the top 50 by impact (`--limit`).
 
 ---
