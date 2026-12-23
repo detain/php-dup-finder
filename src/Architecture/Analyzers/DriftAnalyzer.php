@@ -10,6 +10,7 @@ use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
 use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\ObservationDescriptor;
+use Phpdup\Util\TextTruncator;
 
 /**
  * Item 4.1: the drift analyzer — classifies WHAT diverges between the
@@ -687,12 +688,27 @@ final class DriftAnalyzer implements ArchitecturalAnalyzer
         return '<divergent>';
     }
 
+    /**
+     * One-line posture for a value embedded in a drift message: trim,
+     * flatten every C0 control byte and DEL to a visible space (the old
+     * arm collapsed only \r/\n and leaked the rest to the sinks —
+     * output-026), then cap through the shared {@see TextTruncator}
+     * venue so this file carries no second truncation body. The byte
+     * ceiling cuts at the last UTF-8-complete boundary; the '…' suffix
+     * policy is deliberately THIS call site's, mirroring the venue's
+     * per-venue suffix law. On pure-ASCII input below the ceiling the
+     * result is byte-identical to the historic body.
+     *
+     * The flatten regex is byte-wise (no `/u`) on purpose: C0/DEL bytes
+     * never occur inside a well-formed UTF-8 multi-byte sequence, so the
+     * sweep cannot sever a codepoint even on malformed input.
+     */
     private function clip(string $text, int $max = 90): string
     {
-        $text = str_replace(["\r", "\n"], ' ', trim($text));
-        if (strlen($text) <= $max) {
-            return $text;
-        }
-        return substr($text, 0, $max - 1) . '…';
+        $flat = preg_replace('/[\x00-\x1F\x7F]/', ' ', trim($text)) ?? '';
+
+        [$body, $truncated] = TextTruncator::cap($flat, 1, $max - 1);
+
+        return $truncated ? $body . '…' : $body;
     }
 }

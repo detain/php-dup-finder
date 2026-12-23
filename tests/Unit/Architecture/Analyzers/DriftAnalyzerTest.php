@@ -292,6 +292,95 @@ final class DriftAnalyzerTest extends TestCase
             'NEGATIVE CONTROL: a 2-vs-2 split is disagreement, not an odd one out');
     }
 
+    // ------------------------------------------------- clip venue (output-026)
+
+    public function testClipSeversAtTheUtf8BoundaryNotMidCodepoint(): void
+    {
+        // The old byte-cut emitted the dangling lead byte of the é that
+        // straddled the ceiling (offset 88 of the row repr) and shipped
+        // the raw tab straight through. The TextTruncator venue backs the
+        // cut off to the last complete character and the flatten arm owns
+        // the control bytes.
+        $value   = str_repeat('x', 86) . "\t" . 'é' . str_repeat('y', 10);
+        $odd     = 'public function handle() { $m = ' . var_export($value, true) . '; report($m); }';
+        $uniform = 'public function handle() { $m = "disk"; report($m); }';
+
+        $cluster = $this->inlineCluster([$uniform, $uniform, $odd]);
+        (new AntiUnifier(null, true, 3))->unify($cluster);
+
+        $findings = (new DriftAnalyzer(self::VOCAB))->analyze($cluster);
+        self::assertCount(1, $findings);
+        self::assertSame('drift-odd-one-out', $findings[0]->code);
+        $message = $findings[0]->message;
+
+        self::assertStringContainsString("'" . str_repeat('x', 86) . " \u{2026}", $message,
+            'the cut backs off to the last complete character and the marker rides');
+        self::assertSame(0, preg_match('/\xC3/', $message),
+            'no dangling lead byte may reach the sink');
+        self::assertTrue(mb_check_encoding($message, 'UTF-8'),
+            'the whole message decodes cleanly');
+        self::assertSame(0, preg_match('/[\x00-\x1F\x7F]/', $message),
+            'no raw C0 or DEL byte survives the flatten arm');
+    }
+
+    public function testClipFlattensControlBytesWithoutTruncating(): void
+    {
+        // Below the ceiling the venue returns the body verbatim — the only
+        // transformation is the control-byte flatten (\t -> visible space),
+        // widened from the historic \r\n-only collapse.
+        $majority = 'public function handle() { $m = "α\tβ"; report($m); }';
+        $odd      = 'public function handle() { $m = "plain"; report($m); }';
+
+        $cluster = $this->inlineCluster([$majority, $majority, $odd]);
+        (new AntiUnifier(null, true, 3))->unify($cluster);
+
+        $findings = (new DriftAnalyzer(self::VOCAB))->analyze($cluster);
+        self::assertCount(1, $findings);
+        self::assertSame('drift-odd-one-out', $findings[0]->code);
+        self::assertStringContainsString("'α β'", $findings[0]->message,
+            'the tab lands as one visible space, nothing truncates');
+        self::assertSame(0, preg_match('/[\x00-\x1F\x7F]/', $findings[0]->message),
+            'no raw C0 byte in the message');
+    }
+
+    public function testClipKeepsPureAsciiInputByteIdentical(): void
+    {
+        // The golden-safety pin: under the venue cap the ASCII body is the
+        // historic substr result (ceiling minus one byte, then the marker).
+        $long      = str_repeat('a', 95); // repr = 97 bytes > the 90 ceiling
+        $odd       = 'public function handle() { $m = "' . $long . '"; report($m); }';
+        $uniform   = 'public function handle() { $m = "disk"; report($m); }';
+
+        $cluster = $this->inlineCluster([$uniform, $uniform, $odd]);
+        (new AntiUnifier(null, true, 3))->unify($cluster);
+
+        $findings = (new DriftAnalyzer(self::VOCAB))->analyze($cluster);
+        self::assertCount(1, $findings);
+        self::assertStringContainsString("'" . str_repeat('a', 88) . "\u{2026}", $findings[0]->message,
+            'the 89-byte repr cut (quote + 88 a\'s), then the ellipsis — the old formula on ASCII');
+    }
+
+    public function testClipEllipsizesAValueSittingExactlyAtTheCeiling(): void
+    {
+        // Disclosed one-byte edge (O-23): the historic body passed a value
+        // of exactly $max bytes through uncut, while any longer value lost
+        // a byte to the marker. The venue's single threshold (cap at
+        // $max - 1, marker composed here) clips both cases alike — a
+        // 90-byte repr now reads 89 bytes + …, one byte shorter than
+        // before, and never overruns its budget by the marker's width.
+        $edge      = str_repeat('b', 88); // repr = exactly 90 bytes
+        $odd       = 'public function handle() { $m = "' . $edge . '"; report($m); }';
+        $uniform   = 'public function handle() { $m = "disk"; report($m); }';
+
+        $cluster = $this->inlineCluster([$uniform, $uniform, $odd]);
+        (new AntiUnifier(null, true, 3))->unify($cluster);
+
+        $findings = (new DriftAnalyzer(self::VOCAB))->analyze($cluster);
+        self::assertCount(1, $findings);
+        self::assertStringContainsString("'" . str_repeat('b', 88) . "\u{2026}", $findings[0]->message,
+            'the ceiling-exact repr gains the marker (the old body kept it raw)');
+    }
+
     // ------------------------------------------------------- posture & safety
 
     public function testAnalyzerIsInertWithoutAVocabulary(): void
