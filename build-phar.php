@@ -130,12 +130,25 @@ $skipGit = isset($opts['no-git']);
 
 // once-177 (PKG-05): --compress used to accept ANY token. `--compress=gzip`
 // (the natural spelling, while this header documents gz|bz2) matched nothing,
-// fell through to the GZ branch, and the raw interpolation at the rename leg
-// minted `phpdup.phar.gzip` — GZIP bytes under a word that names no codec,
-// warning-free. The flag now admits only the two real codec tokens; anything
-// else refuses the build before a single archive byte is spent. An absent
-// flag (or an empty value) keeps its historical meaning: no compression.
-if ($compress !== false && $compress !== '' && !in_array($compress, ['gz', 'bz2'], true)) {
+// fell through to the GZ branch and renamed the artifact after the bogus word
+// (raw string interpolation at the old :572), a warning-free mislabel. The
+// flag now admits only the two real codec tokens; anything else refuses the
+// build before a single archive byte is spent. An ABSENT flag (or the bare
+// valueless spelling) keeps its historical meaning: no compression. The
+// explicit EMPTY request `--compress=` is refused too (E-46 fix round 1,
+// reviews/exec/E-46-r1.md FINDING 1): getopt('compress::') DROPS the key
+// entirely for that spelling (echo-proved in the verdict), so the argv scan
+// below is the only venue that can ever see it — someone who asked for a
+// codec gets a refusal naming the set, not a silent uncompressed artifact.
+foreach ($_SERVER['argv'] ?? [] as $arg) {
+    if ($arg === '--compress=') {
+        $compress = ''; // route into the shared refusal below
+        break;
+    }
+}
+// The '' value reaching the guard exists ONLY via that argv scan — getopt
+// cannot deliver '' natively — and strict in_array() then refuses it.
+if ($compress !== false && !in_array($compress, ['gz', 'bz2'], true)) {
     fwrite(STDERR, sprintf(
         "build-phar: --compress=%s is not a supported token — allowed are [gz,bz2]\n",
         $compress
