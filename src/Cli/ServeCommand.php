@@ -64,6 +64,17 @@ use Symfony\Component\Console\Output\OutputInterface;
  *   `Content-Length: 999999` sit in the read window until the deadline
  *   answered 408; the instant 200 is restored, while the shape/conflict
  *   refusals above still fire for every method.
+ * - The mirror law (shell-030): a BODY-CARRYING method with NO framing
+ *   at all — no `Content-Length` (none arrived) and no `Transfer-
+ *   Encoding` (refused above) — answers 411 `Length Required` before the
+ *   arriving tail is absorbed and before the application is consulted.
+ *   Pre-step such a POST was answered from whatever body bytes happened
+ *   to share the first read: a `POST /jobs` could be ACCEPTED on a body
+ *   the transport never framed (202 + job id on pre-buffered tail), and
+ *   a request whose tail had not arrived yet dispatched as an accidental
+ *   empty body. An explicit `Content-Length: 0` stays a framed empty
+ *   body and dispatches; the body-less verbs above keep their no-wait
+ *   arm.
  * - The method+path pair is matched against an allow-list before the
  *   body is read, so unknown routes do not consume request bytes.
  * - Request framing is HTTP/1.1 without chunked bodies (shell-047): a
@@ -487,6 +498,7 @@ final class ServeCommand extends SymfonyCommand
         403 => 'Forbidden',
         404 => 'Not Found',
         408 => 'Request Timeout',
+        411 => 'Length Required',
         413 => 'Payload Too Large',
         415 => 'Unsupported Media Type',
         431 => 'Request Header Fields Too Large',
@@ -1078,6 +1090,30 @@ final class ServeCommand extends SymfonyCommand
         }
         $expected = $lengths === [] ? null : $lengths[0];
 
+        // shell-030 (sh-28): no framing arrived at all for a method that
+        // can carry a payload — no Transfer-Encoding (refused above), no
+        // Content-Length (this guard). The daemon cannot bound a body it
+        // was never told the size of, so the request is refused HERE:
+        // before the pre-buffered tail below is handed anywhere, and
+        // before the trust gate or the application see a byte of it.
+        // Pre-step, a `POST /jobs` whose JSON rode the first read was
+        // absorbed and ACCEPTED (202 + job id) on unframed bytes, and a
+        // request whose tail had not arrived yet dispatched as an
+        // accidental empty body. RFC 9110 15.5.12 reserves 411 for this
+        // exact verdict. The method gate is shell-031's — fail-CLOSED, so
+        // an unrecognised verb keeps the requirement — and body-less
+        // GET/HEAD/OPTIONS/DELETE are still answered from the header
+        // section alone, untouched.
+        if ($expected === null && self::methodCarriesBody($method)) {
+            $this->writeStatus(
+                $client,
+                411,
+                self::HTTP_REASON[411],
+                '{"error":"Content-Length is required"}'
+            );
+            return;
+        }
+
         // Extract request headers into a lowercase-keyed array for
         // case-insensitive lookup (required for Authorization) — done on
         // the header section alone, before any body byte is awaited.
@@ -1130,8 +1166,9 @@ final class ServeCommand extends SymfonyCommand
         // payload that cannot exist is never oversize), and the
         // request is answered from the header section alone, promptly.
         // Every refusal that precedes this point — invalid/conflicting
-        // Content-Length shapes, Transfer-Encoding, route 404, the
-        // trust verdict — is untouched: they all fire BEFORE the arming.
+        // Content-Length shapes, the 411 missing-length verdict,
+        // Transfer-Encoding, route 404, the trust verdict — is untouched:
+        // they all fire BEFORE the arming.
         if ($expected !== null && self::methodCarriesBody($method)) {
             if ($expected < 0 || $expected > Application::MAX_BODY_BYTES) {
                 $this->writeStatus($client, 413, 'Payload Too Large');
