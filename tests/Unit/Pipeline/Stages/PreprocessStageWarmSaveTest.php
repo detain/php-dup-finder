@@ -24,6 +24,12 @@ use Symfony\Component\Console\Output\NullOutput;
  *     touch-on-use moves only the mtime, never the inode). Pre-fix the
  *     save pass rebuilt its map from the whole $blocks array — replayed
  *     entries included — so every entry was re-persisted on every run.
+ *     The PARTIALLY-WARM leg (fix round 1, finding 1) is the mutation-
+ *     sensitive pin: with one file mutated the save pass DOES run, and
+ *     pre-fix its map carried the three replayed entries too — only the
+ *     mutated snapshot may move there (gut the scoping filter at the save
+ *     pass and that leg reddens while every fully-warm arm stays green,
+ *     because a fully-warm run never reaches the save pass at all).
  *  2. ZERO-BLOCK POSITIVE HIT — a corpus file that parses clean but
  *     extracts nothing (a const-only class yields zero comparable
  *     blocks even at minBlockSize 1) is `no blocks` on the
@@ -93,6 +99,42 @@ final class PreprocessStageWarmSaveTest extends TestCase
         foreach ($seed as $name => $witness) {
             $this->assertSame($witness, $afterWarm[$name], 'a forked fully-warm replay rewrites zero entries');
         }
+    }
+
+    public function testPartiallyWarmRunMovesOnlyTheMutatedEntry(): void
+    {
+        // sh-02 fix round 1 (finding 1): THE scoping regression pin. One
+        // file goes stale by CONTENT, the other three stay replayed hits —
+        // this is the shape where the save pass RUNS and where pre-fix its
+        // map was rebuilt from ALL blocks (the three replayed entries
+        // included), rewriting every .idx on every warm-collateral run.
+        // Post-fix only the mutated snapshot may move; gutting the
+        // scoping filter reddens exactly this test.
+        [$corpus, $cache] = $this->makeCorpus(4, withZeroBlockFile: false);
+        $this->runPreprocess($corpus, $cache, workers: 1); // cold seed
+        $seed = $this->censusIdx($cache);
+        $this->assertCount(4, $seed, 'precondition: four entries cached cold');
+
+        $stale = $corpus . '/mod1.php';
+        file_put_contents($stale, (string) file_get_contents($stale)
+            . "\nfunction sh02_partial_" . substr(md5($stale), 0, 8) . "() { \$t = 1; if (\$t) { return 4; } return 5; }\n");
+
+        $warm = $this->runPreprocess($corpus, $cache, workers: 1);
+        $this->assertSame(1, $warm['processed'], 'precondition: exactly the mutated file recomputed');
+        $this->assertSame(3, $warm['reused'], 'precondition: the other three replayed from cache');
+
+        $after = $this->censusIdx($cache);
+        $this->assertCount(4, $after, 'the partial run adds no entries');
+        $moved = [];
+        foreach ($seed as $name => $witness) {
+            if ($witness !== $after[$name]) {
+                $moved[] = $name;
+            }
+        }
+        $this->assertSame([sha1($stale) . '.idx'], $moved,
+            'sh-02 scoped save: the mutated entry moves (fresh inode + new content hash in its bytes); the three unchanged replays keep inode AND bytes — pre-fix all four moved');
+        $this->assertNotSame($seed[$moved[0]][1], $after[$moved[0]][1],
+            'non-vacuity: the moved entry really is the stale file, content included');
     }
 
     public function testZeroBlockFileReplaysAsAPositiveHitEndToEnd(): void

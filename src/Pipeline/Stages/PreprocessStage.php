@@ -426,17 +426,21 @@ final class PreprocessStage implements CooperativeStageInterface
                 // sh-02 (php-dup-finder-shell-002, fix 3): straggler sets
                 // below the pool's fork floor (or serial hosts / workers=1
                 // — one predicate: WorkerPool::runsSerially) drive the SAME
-                // task in-process and never ENTER the pool. runStreaming()
-                // would have taken its internal `yield from $task($items)`
-                // fallback arm for exactly these counts, so the row stream
-                // is byte-identical either way and the fork==serial parity
-                // law holds by identity; the skip keeps the stage's decision
-                // explicit at the call site (the finding's absent check) and
-                // pins 1-7 file sets away from pool machinery entirely —
+                // task in-process and never reach the pool's fork machinery.
+                // runStreaming() would have taken its internal
+                // `yield from $task($items)` fallback arm for exactly these
+                // counts, so the row stream is byte-identical either way and
+                // the fork==serial parity law holds by identity. The lane
+                // below carries runStreaming's ENTRY effects too (fix round
+                // 1, finding 2): the once-180 reap tick and the shell-S12
+                // pre-armed-cancel quiet abort. The skip keeps the stage's
+                // decision explicit at the call site (the finding's absent
+                // check) and pins 1-7 file sets away from pool machinery —
                 // the socketpair/fork seam stays at zero there, proven by
-                // tests/Unit/Pipeline/Stages/PreprocessStageStragglerSerialTest.
+                // tests/Unit/Pipeline/Stages/PreprocessStageWarmSaveTest::
+                // testStragglerSetBypassesThePoolWhileAFullSetPools.
                 $coldGen = WorkerPool::runsSerially($workerCount, count($toProcess))
-                    ? $task($toProcess)
+                    ? self::serialBypassLane($pool, $task, $toProcess, $cancel)
                     : $pool->runStreaming($toProcess, $task, $cancel);
             }
 
@@ -1070,6 +1074,37 @@ final class PreprocessStage implements CooperativeStageInterface
         };
 
         return [$task, $pool];
+    }
+
+    /**
+     * sh-02 (php-dup-finder-shell-002) fix round 1 (finding 2): the classic
+     * straggler bypass drives $task in-process — but runStreaming's ENTRY
+     * arm did two cheap things the bypass must not silently drop: the
+     * once-180 non-blocking reap tick (even a no-work call sweeps abandoned
+     * children; the hygiene beat a long-lived serve loop leans on, whose
+     * only call sites live inside runStreaming) and the shell-S12
+     * pre-armed-cancel quiet abort (a cancel armed before the first pull
+     * starts nothing at all). This lane mirrors BOTH in the same order and
+     * with the same first-pull timing as the pooled path: the empty-items
+     * leg reaches runStreaming's reap and stops at its `!$items` return
+     * before any fork (the socketpair seam stays at zero), then the entry
+     * cancel check, then the exact $task stream the pool's internal serial
+     * fallback yields — rows and counters unchanged, entry semantics equal.
+     *
+     * @param \Closure(list<string>):\Generator<int, array<string, mixed>> $task
+     * @param list<string> $items non-empty (the call site gates on it)
+     */
+    private static function serialBypassLane(
+        WorkerPool $pool,
+        \Closure $task,
+        array $items,
+        ?\Closure $cancel,
+    ): \Generator {
+        yield from $pool->runStreaming([], $task, $cancel);
+        if ($cancel !== null && $cancel()) {
+            return;
+        }
+        yield from $task($items);
     }
 
     /**
