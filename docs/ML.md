@@ -110,8 +110,10 @@ predated the pair tier and contradicted itself; it is retired here.
   The documented local-sidecar topology is no longer refused outright
   (once-084): the opt-in `ml_pair_allow_private` (root config key,
   default off, root config only — a
-  subtree `.phpdup.json` carrying it is refused loudly; no argv
-  spelling exists or is advertised — once-041) admits the
+  subtree `.phpdup.json` carrying it is refused loudly; the argv twin
+  `--ml-pair-allow-private` completed its registration leg at shell-S43,
+  superseding the once-041-era flagless posture — both spellings merge
+  in `ConfigLoader::load` into the one pair-admission door) admits the
   private families (loopback, RFC 1918, CGNAT, link-local, ULA,
   embedded/NAT64 forms thereof), while 0.0.0.0/8, 192.0.0.0/24,
   198.18.0.0/15 and multicast/reserved stay refused either way. Every
@@ -256,9 +258,9 @@ routable address publishes an open scorer to everyone who can reach
 the port. The client half of the pairing follows the URL gate above:
 a loopback (or any private-family) `--ml-pair-url` is refused unless
 the `ml_pair_allow_private` opt-in admits those families (root config
-key; see Transport posture), while a gate-allowed public address
-needs no opt-in — reserved non-private spaces stay refused either
-way.
+key or the `--ml-pair-allow-private` flag; see Transport posture),
+while a gate-allowed public address needs no opt-in — reserved
+non-private spaces stay refused either way.
 
 ## Training data
 

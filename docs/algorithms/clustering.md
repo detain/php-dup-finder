@@ -460,10 +460,12 @@ non-match.
 or file paths — the request body is structural signal only (node counts,
 operator/statement histograms, Jaccard floor, bag sizes, …) so the
 sidecar sees no proprietary logic. Sidecar deployment is local-only in
-practice: the transport refuses non-loopback hosts by shape (SSRF
-posture, see `docs/ML.md`), the request is a plain POST, and a private
-address family needs the root-only config key `ml_pair_allow_private`
-(no CLI flag at this tip). The model is an oracle, not an authority:
+practice: the transport gate refuses the private families by default
+(SSRF posture, see `docs/ML.md`), the request is a plain POST, and a
+private address family needs the opt-in `ml_pair_allow_private` — root
+config key or its argv twin `--ml-pair-allow-private` (registered at
+shell-S43; both merge into the one pair-admission door). The model is
+an oracle, not an authority:
 it only ever ADDS an edge the AST tiers declined,
 never re-weights or removes an existing one.
 

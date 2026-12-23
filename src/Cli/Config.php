@@ -416,19 +416,20 @@ final class Config
         // CGNAT, link-local, ULA) — the documented local-sidecar
         // topology. Default false keeps the full refused-space posture
         // ([OWNER] ruling: opt-in only). Root-only config key
-        // `ml_pair_allow_private` (a subtree .phpdup.json is refused);
-        // the argv flag --ml-pair-allow-private is NOT yet registered in
-        // the Command.php option roster — no argv spelling exists at this
-        // tip (Symfony refuses it as an unknown option) and lands with a
-        // later option-roster leg, matching the schema description.
+        // `ml_pair_allow_private` (a subtree .phpdup.json is refused),
+        // mirrored by the argv flag --ml-pair-allow-private, registered
+        // in the Command.php option roster at shell-S43 (VALUE_NONE —
+        // an absent flag never lands the key); both spellings merge in
+        // ConfigLoader::load into the one pair-admission door, matching
+        // the schema description.
         // Reserved non-private spaces
         // (0.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, multicast) stay
         // refused either way; see MlPairClient::pairUrlAdmissionError().
         public readonly bool $mlPairAllowPrivate = false,
         // Item 8.2 (`phpdup audit` judgment layer) — a four-key root-only
         // config family consumed ONLY by the audit command; analyze never
-        // reads them and no argv spelling exists for any of them (the
-        // ml_pair_allow_private config-file-key precedent). llm_url is the
+        // reads them and the family stays config-file-only (CLI: none for
+        // all four keys — no argv mirror is booked). llm_url is the
         // endpoint BASE ('/annotate' + '/themes' are appended at the
         // transport); the empty default keeps the whole LLM pass OFF and
         // hermetic. The bearer token rides ONLY the PHPDUP_LLM_TOKEN env
@@ -451,7 +452,7 @@ final class Config
         // Item 3.1 ingestion (MINE-D): the idiom-census demand knob
         // (config-file key `idiom_mining`, JSON bool; deliberately NO CLI
         // flag — the Command.php option roster is another lane's live file,
-        // same staging posture as ml_pair_allow_private's argv leg). True:
+        // and the key stays config-file-only at this tip). True:
         // PreprocessStage arms the census — the worker mines every parsed
         // file's statement lists through SubtreeMiner (riding the SAME
         // one-walker capture as the 2.1 fragment leg, no second traversal,
@@ -589,7 +590,7 @@ final class Config
         // Item 2.2 (ROLLUP): corpus-awareness demand knob (config-file key
         // `corpus_rollups`, JSON bool; deliberately NO CLI flag — the
         // Command.php option roster is another lane's live file, same
-        // staging posture as idiom_mining/ml_pair_allow_private). True:
+        // staging posture as idiom_mining). True:
         // ReportStage runs RollupAnalyzer over the FULL ranked cluster set
         // plus the retained blocks and scanned files, and the JSON report
         // gains the conditional trailing `summary.rollups` block (per-file

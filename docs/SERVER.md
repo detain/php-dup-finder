@@ -957,10 +957,10 @@ broadcast, localhost deny-list) — so by default a loopback or
 private-range sidecar URL is refused at admission. The
 `ml_pair_allow_private` opt-in (once-S54, default off, root config
 only — subtree `.phpdup.json` copies are refused) admits the private
-families; reserved space stays refused even with it on. The argv
-spelling `--ml-pair-allow-private` is not registered yet — the opt-in
-is config-file-only at this tip (see the flag's row in
-[docs/CLI.md](CLI.md#analyze--options)).
+families; reserved space stays refused even with it on. The argv twin
+`--ml-pair-allow-private` registered at shell-S43 (see the flag's row in
+[docs/CLI.md](CLI.md#analyze--options)); both spellings merge in
+`ConfigLoader::load` into the one pair-admission door.
 The gate-checked addresses are then the dialled addresses (curl
 `CURLOPT_RESOLVE`; stream rewrite + explicit `Host` + `ssl.peer_name`),
 the gate decision is computed once per client instance and one reused
