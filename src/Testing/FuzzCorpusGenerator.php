@@ -71,9 +71,12 @@ final class FuzzCorpusGenerator
         }
 
         $this->ensureDirectory($dir);
-        // Seeded mt_rand keeps generation deterministic for fuzz tests.
-        // We explicitly avoid \Random\Randomizer because that class is
-        // PHP 8.2+ and this codebase's floor is 8.1.
+        // Seeded mt_rand keeps generation deterministic for fuzz tests:
+        // mt_srand() pins the exact draw sequence, so a fixed seed
+        // reproduces identical bytes. \Random\Randomizer is available on
+        // this codebase's 8.3 floor, but it mints a different sequence for
+        // the same seed — swapping engines would reshape every generated
+        // corpus, so the mt_rand choice here is deliberate.
         mt_srand($this->seed);
         $manifest = [];
         foreach ($plan as $template => $rows) {
