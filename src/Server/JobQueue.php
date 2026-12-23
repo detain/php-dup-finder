@@ -117,7 +117,7 @@ final class JobQueue
      *
      * @return float Unix timestamp with microseconds.
      */
-    protected function now(): float
+    private function now(): float
     {
         return microtime(true);
     }
