@@ -1529,6 +1529,20 @@ HELP
         // that hid the status the caller must name.
         $hops = 0;
         while (true) {
+            if ((int) hrtime(true) >= $deadlineNs) {
+                // E-23 fix 1 (r1 F1): the chain budget covers the DIAL
+                // phase too. pipeStream enforces the total once bytes
+                // flow; this consult makes a hop that completed as the
+                // total expired stop BEFORE another per-operation window
+                // is spent dialing the next one. No handle is open here:
+                // the previous hop closed at its decision, and no target
+                // has been dialed yet — nothing to write, nothing to
+                // close. Grammar mirrors the hop refusals (state the
+                // refusal, then the nothing-fetched guarantee).
+                $io->error('Download refused: the redirect chain passed its wall-clock deadline'
+                    . ' before the next hop was dialed. Nothing further was fetched or written.');
+                return false;
+            }
             $ctxOpts = [
                 'http' => [
                     'method'        => 'GET',
@@ -1669,9 +1683,9 @@ HELP
      * The absolute target of a redirect reply (E-23). One hop's header
      * block goes in (the loop dials with follow_location=0, so there is
      * never a chain to disambiguate); a Location whose shape this
-     // client cannot honestly resolve — absent, repeated, control-byte
-     // contaminated, scheme-relative, or based on an unparseable URL —
-     // answers null: "no usable target", never a guessed dial.
+     * client cannot honestly resolve — absent, repeated, control-byte
+     * contaminated, scheme-relative, or based on an unparseable URL —
+     * answers null: "no usable target", never a guessed dial.
      *
      * @param array<array-key, mixed> $finalHeaders
      */

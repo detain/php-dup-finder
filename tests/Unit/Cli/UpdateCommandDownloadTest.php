@@ -242,6 +242,53 @@ final class UpdateCommandDownloadTest extends TestCase
         $this->assertFileDoesNotExist($dest);
     }
 
+    // -- chain budget across hops (E-23 fix 1, r1 F1) ------------------------
+
+    public function testChainDeadlineRefusesBeforeDialingTheNextHop(): void
+    {
+        // A hop whose reply arrives AFTER the shared chain deadline must
+        // not spend another dial: the top-of-loop consult refuses before
+        // hop 2 is requested at all. The slow responder stalls hop 1's
+        // header phase past a 0.3s budget; hop 2's arm records (marker)
+        // every request it receives, so the empty marker is the positive
+        // zero-dial proof — the same discipline as the canary legs.
+        $hop2Dialed = $this->scratchFile('hop2-was-dialed.flag');
+        $responder = static function (string $request) use ($hop2Dialed): string {
+            if (str_contains($request, 'GET /slow')) {
+                file_put_contents($hop2Dialed, 'dialed');
+                return "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nSLOWOK";
+            }
+            usleep(1_000_000); // stall hop 1's reply past the chain budget
+            return "HTTP/1.1 302 Found\r\nLocation: /slow\r\n"
+                . "Content-Length: 4\r\n\r\nRING";
+        };
+
+        [$pid, $port, $server] = $this->forkHttpServer($responder, 5, 2);
+        $dest = $this->scratchFile('artifact.phar');
+        $io   = $this->style($buffer);
+        try {
+            $deadlineNs = (int) hrtime(true) + 300_000_000;
+            $start      = microtime(true);
+            $ok         = (new E23DownloadSeam())->downloadWithDeadline(
+                "http://127.0.0.1:$port/start", $dest, $io, $deadlineNs);
+            $elapsed = microtime(true) - $start;
+            $messages = self::flatten($buffer->fetch());
+            clearstatcache();
+        } finally {
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+
+        $this->assertFalse($ok, 'a chain that passed its budget never dials the next hop');
+        $this->assertStringContainsString('Download refused: the redirect chain passed its wall-clock deadline', $messages);
+        $this->assertStringContainsString('before the next hop was dialed', $messages);
+        $this->assertStringContainsString('Nothing further was fetched or written.', $messages);
+        $this->assertFileDoesNotExist($dest);
+        $this->assertFileDoesNotExist($hop2Dialed,
+            'THE r1 F1 SPINE: hop 2 was refused before the dial — the stalled chain costs zero extra requests');
+        $this->assertLessThan(4.0, $elapsed, 'the refusal lands in-call, not on the next hop\'s windows');
+    }
+
     // -- target resolution + hop-admission units (no servers) ----------------
 
     public function testRedirectTargetResolvesHonestShapesOnly(): void
@@ -548,6 +595,17 @@ class E23DownloadSeam extends UpdateCommand
     public function hopVerdict(string $from, string $to): ?string
     {
         return $this->redirectHopRefusal($from, $to);
+    }
+
+    /** Real downloadFile with the chain-budget seam threaded (E-23 fix 1). */
+    public function downloadWithDeadline(string $url, string $dest, SymfonyStyle $io, int $deadlineNs): bool
+    {
+        $this->downloadDeadlineOverride = $deadlineNs;
+        try {
+            return $this->downloadFile($url, $dest, $io);
+        } finally {
+            $this->downloadDeadlineOverride = null;
+        }
     }
 
     #[\Override]
