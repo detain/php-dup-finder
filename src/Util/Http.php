@@ -36,7 +36,13 @@ use Phpdup\Ml\LegacyStreamPost;
  * Failure posture (once-S46 doctrine: a refusal must never look like a
  * success): every transport failure, pinning refusal, non-2xx status
  * and over-cap response yields null — never a truncated or empty body
- * that a caller could mistake for a valid verdict. `MlPairClient`
+ * that a caller could mistake for a valid verdict. The engine-013
+ * smuggling guard ({@see self::refuseSmuggledHeaders()}) is the one
+ * deliberate shape this class does NOT collapse into null: a caller-
+ * supplied request header carrying a CR or LF byte is a contract
+ * breach, not a network event, so it throws loudly at the first
+ * statement of both detailed legs — before any handle or socket
+ * exists. `MlPairClient`
  * additionally passes its fork-guarded reused handle (engine-S21
  * keep-alive); `MlClient` passes null and gets a fresh handle per call,
  * which is the right economics for one dial per cluster.
@@ -127,7 +133,11 @@ final class Http
      * @param list<string>        $headers   extra request headers APPENDED to the
      *                                       default Content-Type line (Item 8.2's
      *                                       audit bearer); the empty default keeps
-     *                                       every pre-8.2 caller byte-identical
+     *                                       every pre-8.2 caller byte-identical;
+     *                                       an entry carrying CR or LF is header
+     *                                       smuggling — refused with an
+     *                                       InvalidArgumentException before the
+     *                                       handle is touched (engine-013)
      *
      * @return string|null raw response body, or null on refusal/transport error/non-2xx/over-cap
      */
@@ -156,12 +166,19 @@ final class Http
      *                                       law as {@see self::curlPost()}'s leg
      *                                       (transportHeaders()/Item 8.2's bearer);
      *                                       the empty default keeps every pre-8.2
-     *                                       caller byte-identical
+     *                                       caller byte-identical; the engine-013
+     *                                       CR/LF guard binds first, so a forged
+     *                                       entry throws before the handle exists
      *
      * @return array{body: string|null, status: int, retryAfterSec: int|null}
      */
     public static function curlPostDetailed(string $url, string $body, ?array $pins, ?\CurlHandle $curlHandle, int $timeoutSec, int $maxResponseBytes, array $headers = []): array
     {
+        // engine-013: the caller-contract check runs BEFORE the pin
+        // refusal — a forged header is a bug in the caller whatever
+        // the dial would have decided, and it must never be masked
+        // behind a plausible null.
+        self::refuseSmuggledHeaders($headers);
         if ($pins === null) {
             return ['body' => null, 'status' => 0, 'retryAfterSec' => null];
         }
@@ -277,7 +294,11 @@ final class Http
      * @param list<string>        $headers   extra request headers APPENDED to the
      *                                      pin's own header block (Item 8.2 audit
      *                                      bearer); the empty default keeps the
-     *                                      pre-8.2 request bytes identical
+     *                                      pre-8.2 request bytes identical; an
+     *                                      entry carrying CR or LF is header
+     *                                      smuggling — refused with an
+     *                                      InvalidArgumentException before any dial
+     *                                      (engine-013)
      * @param int $timeoutSec total-transfer deadline per this method's docblock; <= 0 disables the total bound and keeps the wrapper's per-operation behavior
      *
      * @return string|null raw response body, or null on refusal/transport error/non-2xx/over-cap/late, or short against a declared Content-Length; a cut-short body that declares NO length is handed up unchanged for the caller's decode fence to refuse (see {@see self::declaredLengthMismatch()}'s absent-CL note)
@@ -304,13 +325,21 @@ final class Http
      * same "silence" the once-S70 classifier already reasons about.
      *
      * @param null|array{url: string, header: string, peer_name: string|null} $pin pinnedStreamRequest() shape; null = refusal, dial nothing
-     * @param list<string>        $headers   extra request headers (see streamPost)
+     * @param list<string>        $headers   extra request headers (see streamPost;
+     *                                      the engine-013 CR/LF guard binds here
+     *                                      first — a forged entry throws before the
+     *                                      context is even built)
      * @param int $timeoutSec total-transfer deadline per streamPost's docblock; <= 0 disables the total bound
      *
      * @return array{body: string|null, status: int, retryAfterSec: int|null}
      */
     public static function streamPostDetailed(?array $pin, string $body, int $timeoutSec, int $maxResponseBytes, array $headers = []): array
     {
+        // engine-013: caller-contract check first — same law as the
+        // curl leg's comment above; the stream leg is where the finding
+        // bit, because the wrapper SPLITS this context 'header' string
+        // on CRLF, so one forged entry silently becomes two headers.
+        self::refuseSmuggledHeaders($headers);
         if ($pin === null) {
             return ['body' => null, 'status' => 0, 'retryAfterSec' => null];
         }
@@ -412,6 +441,40 @@ final class Http
             return ['body' => null, 'status' => $httpCode, 'retryAfterSec' => $retryAfterSec];
         }
         return ['body' => $resp, 'status' => $httpCode, 'retryAfterSec' => $retryAfterSec];
+    }
+
+    /**
+     * engine-013 (request-header smuggling): both POST legs write the
+     * caller's $headers straight into the outbound request — the stream
+     * leg joins them into the context 'header' block (where the wrapper
+     * treats CRLF as the line delimiter, so an embedded break CREATES a
+     * header line), the curl leg merges them into CURLOPT_HTTPHEADER —
+     * so any CR or LF byte inside an entry smuggles arbitrary headers
+     * onto the wire. The live leg is LlmClient's bearer: tokenFromEnv()
+     * trims edge whitespace only, so an env value with an embedded CRLF
+     * reaches this transport intact. This method is the single choke
+     * point every caller-supplied request header passes through, and a
+     * match is a caller contract breach, not a transport event: unlike
+     * the null-body failure posture it throws loudly, from the first
+     * statement of both detailed legs, before any handle or socket
+     * exists. The offending value is never echoed into the message —
+     * it may carry the bearer token.
+     *
+     * @param list<string> $headers
+     *
+     * @throws \InvalidArgumentException on the first entry carrying a CR or LF byte
+     */
+    private static function refuseSmuggledHeaders(array $headers): void
+    {
+        foreach ($headers as $index => $header) {
+            if (preg_match('/[\r\n]/', $header) === 1) {
+                throw new \InvalidArgumentException(
+                    'Http request header #' . $index . ' carries a CR or LF byte — request-header '
+                    . 'smuggling refused before any dial (engine-013); the offending value is not '
+                    . 'echoed because it may carry a bearer token'
+                );
+            }
+        }
     }
 
     /**

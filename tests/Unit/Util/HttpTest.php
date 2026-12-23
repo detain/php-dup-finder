@@ -238,6 +238,115 @@ final class HttpTest extends TestCase
     }
 
     // =====================================================================
+    // engine-013: request-header smuggling guard. A CR or LF byte in a
+    // caller-supplied header throws at the Http choke point BEFORE any
+    // dial, on both legs of the family; the plain delegates ride their
+    // detailed twins, so the pins below cover all four entry points.
+    // Deliberately NO requireCurl() on the curl pins: the guard binds
+    // ahead of curl_init(), so it holds on a curl-less host too (and
+    // its absence would itself be the mutation signal).
+    // =====================================================================
+
+    public function testStreamLegRefusesCrlfBearerWithoutDialing(): void
+    {
+        [$pid, $port, $server] = $this->forkHttpServer(self::echoResponse(), 2);
+        try {
+            $pin = ['url' => "http://127.0.0.1:$port/score", 'header' => "Content-Type: application/json\r\n", 'peer_name' => null];
+            $this->expectException(\InvalidArgumentException::class);
+            // The exact finding shape: an Authorization line whose value
+            // carries a CRLF, smuggling a second header after it (the
+            // LlmClient tokenFromEnv leg rides the transport verbatim).
+            Http::streamPost($pin, '{}', 2, self::CAP, ['Authorization: Bearer x' . "\r\n" . 'X-Injected: 1']);
+        } finally {
+            $this->assertNoConnectionArrived($server);
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+    }
+
+    public function testStreamLegRefusesBareCarriageReturn(): void
+    {
+        // The guard is /[\r\n]/ — a lone CR is a line break to the
+        // wrapper as well, refused just the same, and on the detailed
+        // leg directly.
+        $this->expectException(\InvalidArgumentException::class);
+        Http::streamPostDetailed(null, '{}', 2, self::CAP, ['X-Trace: a' . "\r" . 'b']);
+    }
+
+    public function testCurlLegRefusesNewlineBearerWithoutHandleOrDial(): void
+    {
+        [$pid, $port, $server] = $this->forkHttpServer(self::echoResponse(), 2);
+        try {
+            $this->expectException(\InvalidArgumentException::class);
+            Http::curlPost("http://127.0.0.1:$port/score", '{}', [], null, 2, self::CAP, ['Authorization: Bearer x' . "\n" . 'X-Injected: 1']);
+        } finally {
+            $this->assertNoConnectionArrived($server);
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+    }
+
+    public function testSmugglingGuardPrecedesPinningRefusal(): void
+    {
+        // The guard is a caller-contract check, not a transport event:
+        // it fires even on the arm that would have returned its null
+        // without dialing — a forged header must never be masked behind
+        // a plausible refusal, on either leg.
+        $this->expectException(\InvalidArgumentException::class);
+        Http::curlPostDetailed('http://127.0.0.1:9/score', '{}', null, null, 2, self::CAP, ["X-Trace: a\rb"]);
+    }
+
+    public function testStreamPostCarriesCleanMultiHeaderBlock(): void
+    {
+        // Full-request echo (not the first-line+Host reflector): the
+        // clean entries must arrive as SEPARATE legitimate header
+        // lines — proof the guard leaves the historical concat
+        // semantics byte-identical for CR/LF-free callers.
+        $echoAll = static function (string $request): string {
+            return "HTTP/1.1 200 OK\r\nContent-Length: " . strlen($request) . "\r\n\r\n" . $request;
+        };
+        [$pid, $port, $server] = $this->forkHttpServer($echoAll, 5, 1);
+        try {
+            $pin = [
+                'url'       => "http://127.0.0.1:$port/score",
+                'header'    => "Content-Type: application/json\r\nHost: ml.invalid:$port\r\n",
+                'peer_name' => null,
+            ];
+            $resp = Http::streamPost($pin, '{}', 3, 1_048_576, ['Authorization: Bearer t0ken', 'User-Agent: phpdup/test ml-pair']);
+            self::assertIsString($resp, 'clean multi-header stream dial failed');
+            $split = strpos($resp, "\r\n\r\n");
+            self::assertIsInt($split, 'echoed request must carry the header/body separator');
+            $head = substr($resp, 0, $split);
+            // Echoed request lines end CRLF: PCRE multiline $ binds
+            // before the \n, so the \r must be matched explicitly.
+            self::assertMatchesRegularExpression('/^Authorization: Bearer t0ken\r?$/mi', $head);
+            self::assertMatchesRegularExpression('/^User-Agent: phpdup\/test ml-pair\r?$/mi', $head);
+            self::assertSame(1, preg_match_all('/^Authorization:/mi', $head), 'the bearer must arrive as exactly one header line');
+        } finally {
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+    }
+
+    public function testCurlPostCarriesCleanMultiHeaderBlock(): void
+    {
+        self::requireCurl();
+        $echoAll = static function (string $request): string {
+            return "HTTP/1.1 200 OK\r\nContent-Length: " . strlen($request) . "\r\n\r\n" . $request;
+        };
+        [$pid, $port, $server] = $this->forkHttpServer($echoAll, 5, 1);
+        try {
+            $resp = Http::curlPost("http://127.0.0.1:$port/score", '{"pairs":[]}', [], null, 3, 1_048_576, ['Authorization: Bearer t0ken', 'X-Trace-Id: abc123']);
+            self::assertIsString($resp, 'clean multi-header curl dial failed');
+            self::assertMatchesRegularExpression('/^Authorization: Bearer t0ken\r?$/mi', $resp);
+            self::assertMatchesRegularExpression('/^X-Trace-Id: abc123\r?$/mi', $resp);
+        } finally {
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+    }
+
+    // =====================================================================
     // Total-deadline enforcement, arm-agnostic (php-dup-finder-once-189,
     // once-S43): once-S92 could only promise in-call refusal on the
     // >= 8.4 arm — the pre-8.4 arm's single stream_get_contents had no
