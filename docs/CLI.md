@@ -148,6 +148,7 @@ shape).
   Disclosure posture (roster-S64, fixes roster-033; OWNER ruling
   2026-12-03, arm (a)): the tier ships raw-but-disclosed, never redacted.
   admit-roster: js mjs cjs jsx ts tsx json tpl twig yaml yml sh bash zsh css scss html
+
   These classes are secret-dense by nature (deploy YAML, shell scripts,
   configs), and blanking governs MATCHING only: every surface that embeds
   member source text — the HTML source panes, the JSON source/evidence
@@ -161,9 +162,10 @@ shape).
   (NUL/LF/CR/ESC) — never secrets: other control bytes in a minted name
   ride raw, and the fold stream is control-free via the tokenizer gate,
   not the mint substitute. No redaction knob exists because redaction
-  was not the ruling. Ship and
-  store a report written over a secret-dense tree like the sources it
-  quotes; the class docblock in `src/Text/TextBlockFactory.php` is the
+  was not the ruling. A report
+  written over a secret-dense tree contains those secrets — ship and
+  store it like the sources it quotes; the class docblock in
+  `src/Text/TextBlockFactory.php` is the
   authority and the README carries the same posture for readers.
 
 Not selectable: `window` — the synthetic marker item 1.2's extraction puts on

@@ -271,6 +271,7 @@ jq '.clusters | length' dupes.json
 **Text-kind disclosure posture.** When the text tier is armed (`--kinds`
 naming it), phpdup folds non-PHP files into matchable blocks:
 admit-roster: js mjs cjs jsx ts tsx json tpl twig yaml yml sh bash zsh css scss html
+
 These are secret-dense classes by nature (deploy YAML, shell scripts,
 configs, templates). Blanking governs MATCHING only — the folded evidence
 carries the blanked projection — while every surface that embeds member
@@ -284,8 +285,9 @@ raw file path and line coordinates. Where the report mints strings
 (cluster names, the fold stream) the scrubbed class is the stream-forging
 control bytes only (NUL/LF/CR/ESC) — other control bytes in a minted name
 ride raw, and the fold stream's control-free status comes from the
-tokenizer gate; secrets are scrubbed nowhere. Ship and store a report written over a secret-dense tree
-like the sources it quotes. The text-tier entry in
+tokenizer gate; secrets are scrubbed nowhere. A report written over a
+secret-dense tree contains those secrets — ship and store it like the
+sources it quotes. The text-tier entry in
 [`docs/CLI.md`](docs/CLI.md#block-kinds) states the same posture in full.
 
 Full reference: [`docs/CLI.md`](docs/CLI.md)
