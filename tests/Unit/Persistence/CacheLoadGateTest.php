@@ -51,7 +51,7 @@ final class CacheLoadGateTest extends TestCase
     private const IDX_VERSION = 'parser-v6-namesentinel';
 
     /** Mirrors ClusterCache's private const. */
-    private const CC_VERSION = 'cluster-cache-v6-lean-rows-framing-nul';
+    private const CC_VERSION = 'cluster-cache-v7-lean-rows-lineage-framing-nul';
 
     /** output-S08 mintable id shape (the ClusterCacheTest LIVE_ID form). */
     private const LIVE_ID = 'F0123456789abcdef';
@@ -297,7 +297,7 @@ final class CacheLoadGateTest extends TestCase
 
     public function testClusterCacheLookalikeBaitRoutesThroughWalkAndServes(): void
     {
-        // sh-09 moved the bait's carrier twice over: the v6 member payload
+        // sh-09 moved the bait's carrier twice over: the lean member payload
         // no longer carries ngramBags, and the rows themselves ride the
         // sidecar section — but a serialized-lookalike spelled inside a
         // plain row field is exactly the byte-gate tripwire that must

@@ -318,6 +318,150 @@ final class WarmReplayReportParityTest extends TestCase
         return $out === '' ? '' : "\n--- last lines ---\n" . implode("\n", array_slice(explode("\n", $out), -8));
     }
 
+    // ------------------------------------------------------------------
+    // sh-09 fix round 1 (C1): cross-cluster SHARED members.
+    // ------------------------------------------------------------------
+
+    /**
+     * The once-022 pair above never lists one block under two clusters, so
+     * it cannot see the reference-graph breach the lean rows introduced:
+     * the Clusterer re-adds phase-1 exact buckets into similarity clusters
+     * (medoid ball splits too), and BlockAstLoader's engine-040 sweep
+     * dedupes replayed members by spl_object_id — a loader that mints one
+     * DISTINCT snapshot per row double-counts the class, the surplus
+     * degrades (relocated-degrade notes) and whole clusters starve below
+     * the floor (review round 1 Critical 1: 14→12, 27 notes, on exactly
+     * this corpus shape). This pair pins the other axis: warm replay of a
+     * corpus that DOES share members stays byte-identical to cold.
+     *
+     * The corpus is the repo's own src/Reporting subtree — the shape the
+     * reviewer's craft starves on the reference-minting build (an if/
+     * foreach family repeated inside one file plus near variants across
+     * files) — topped up with a planted byte-identical twin pair in one
+     * file so the same-file repeat leg cannot drift away with the sources.
+     * Non-vacuity is read off the cache bytes themselves: at least one
+     * member id must occur in two clusters' row lists, or the pair below
+     * proves nothing and this belt re-pins red with a pointer.
+     */
+    public function testWarmReplayOfCrossClusterSharedMembersStaysByteParity(): void
+    {
+        $corp  = $this->tmp . '/collcorp';
+        $cache = $this->tmp . '/collcache';
+        mkdir($corp, 0o775, true);
+        mkdir($cache, 0o775, true);
+
+        $copied = 0;
+        foreach (glob(dirname(__DIR__, 2) . '/src/Reporting/*.php') ?: [] as $file) {
+            copy($file, $corp . '/' . basename($file));
+            $copied++;
+        }
+        self::assertGreaterThanOrEqual(
+            20,
+            $copied,
+            'the src/Reporting subtree is the C1 corpus substrate; it moved — re-pin this belt',
+        );
+        file_put_contents($corp . '/IntraTwin.php', <<<'PHP'
+            <?php
+
+            namespace Parity\Twin;
+
+            class IntraTwin
+            {
+                public function guardOne(string $path): bool
+                {
+                    if (!is_dir($path)) {
+                        return false;
+                    }
+                    clearstatcache(true, $path);
+                    return is_readable($path);
+                }
+
+                public function guardTwo(string $path): bool
+                {
+                    if (!is_dir($path)) {
+                        return false;
+                    }
+                    clearstatcache(true, $path);
+                    return is_readable($path);
+                }
+            }
+            PHP);
+
+        // ————— COLD on the collision corpus.
+        $cold = $this->analyzeCollision($cache, $this->tmp . '/coldcoll.json');
+        self::assertSame(0, $cold['rc'], 'cold collision run must exit 0' . $this->tailOf($cold['out']));
+        $coldReport = $this->report($this->tmp . '/coldcoll.json');
+        self::assertGreaterThanOrEqual(1, (int) $coldReport['summary']['clusters'],
+            'the collision corpus must produce clusters or the pair is vacuous');
+
+        // Teeth witness, straight off the wire: some member id must ride
+        // TWO clusters' lean row lists (the v5 embed shared one object
+        // across exactly these rows).
+        $idx  = (string) file_get_contents($cache . '/clusters.idx');
+        $rows = substr($idx, (int) strpos($idx, 'member_rows'));
+        preg_match_all('/s:2:"id";s:10:"([0-9a-f]{8}_\d+)";/', $rows, $found);
+        $counts = array_count_values($found[1]);
+        $shared = array_filter($counts, static fn (int $n): bool => $n > 1);
+        self::assertNotEmpty($shared,
+            'the corpus no longer shares a stored member across clusters — this belt went vacuous;'
+            . ' re-pin the collision substrate (sh-09 fix round 1, C1)');
+
+        // ————— WARM: same bytes, same cache.
+        $warm = $this->analyzeCollision($cache, $this->tmp . '/warmcoll.json');
+        self::assertSame(0, $warm['rc'], 'warm replay must exit 0' . $this->tailOf($warm['out']));
+        self::assertMatchesRegularExpression('/reused \d+ clusters from cache/', $warm['out'],
+            'the replay witness: the cluster cache must actually serve this run');
+        self::assertStringNotContainsString('relocated-degrade', $warm['out'],
+            'the sweep must degrade NOTHING on a shared-member replay (the C1 breach signature)');
+        $warmBytes = (string) file_get_contents($this->tmp . '/warmcoll.json');
+        self::assertStringNotContainsString('relocated-degrade', $warmBytes,
+            '...and no relocation note may reach the report either');
+
+        self::assertSame(
+            $this->stripRunState((string) file_get_contents($this->tmp . '/coldcoll.json')),
+            $this->stripRunState($warmBytes),
+            'a shared-member warm replay must equal the cold scan byte-for-byte, bar the run-state lines',
+        );
+    }
+
+    /**
+     * The C1 pair runs the DEFAULT knobs (min-impact 10) — the reviewer's
+     * exact posture — with only cache_dir and --workers 1 pinned.
+     *
+     * @return array{rc:int,out:string}
+     */
+    private function analyzeCollision(string $cacheDir, string $jsonPath): array
+    {
+        $config = $this->tmp . '/collcfg.json';
+        if (!is_file($config)) {
+            file_put_contents($config, (string) json_encode(['cache_dir' => $cacheDir]));
+        }
+        $cmd = sprintf(
+            '%s %s analyze %s --json %s --workers 1 --config %s 2>&1',
+            escapeshellarg(PHP_BINARY),
+            escapeshellarg(dirname(__DIR__, 2) . '/bin/phpdup'),
+            escapeshellarg($this->tmp . '/collcorp'),
+            escapeshellarg($jsonPath),
+            escapeshellarg($config),
+        );
+        $lines = [];
+        exec($cmd, $lines, $rc);
+        return ['rc' => $rc, 'out' => implode("\n", $lines)];
+    }
+
+    /** Drop exactly the three run-state summary lines, witnessed present. */
+    private function stripRunState(string $json): string
+    {
+        foreach (['clusters_replayed', 'files_reused', 'files_processed'] as $field) {
+            $pattern = $field === 'clusters_replayed'
+                ? '/\n\s*"clusters_replayed": (?:true|false),/'
+                : '/\n\s*"' . $field . '": \d+,/';
+            self::assertSame(1, preg_match($pattern, $json), "run-state key {$field} present exactly once");
+            $json = (string) preg_replace($pattern, '', $json, 1);
+        }
+        return $json;
+    }
+
     private function rrmdir(string $dir): void
     {
         foreach (glob($dir . '/*') ?: [] as $f) {

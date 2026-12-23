@@ -24,9 +24,13 @@ use Phpdup\Util\LineRange;
  * so pre-mint v4 blobs replaying empty pairs under a total-adjacency 1.9
  * report must never be served. cluster-cache-v6-lean-rows-framing-nul
  * (sh-09, finding shell-009): members no longer serialize as whole
- * Block rows — the v6 writer persists lean reference rows and the load
+ * Block rows — the writer persists lean reference rows and the load
  * rehydrates them against the run's blocks, so pre-v6 fat-member blobs
- * must never be half-served; the version gate routes them onto the
+ * must never be half-served. cluster-cache-v7-lean-rows-lineage-framing-nul
+ * (sh-09 fix round 1): the rows gained the fragmentLineage slot (the
+ * html_script fold's re-derivation key — a v6 row cannot answer it, so
+ * v6-lean blobs would half-serve the mixed-language lane), so the v6
+ * epoch joins the routed history; the version gate sends it onto the
  * documented stale-cache path before any payload byte is unserialized.
  * These tests exercise the version GATE itself — a
  * stale payload that matches the current config key and corpus hash
@@ -44,13 +48,21 @@ use Phpdup\Util\LineRange;
 final class ClusterCacheVersionTest extends TestCase
 {
     /** Current on-wire parser_version stamp (mirrors ClusterCache's private const). */
-    private const LIVE_VERSION = 'cluster-cache-v6-lean-rows-framing-nul';
+    private const LIVE_VERSION = 'cluster-cache-v7-lean-rows-lineage-framing-nul';
 
     /**
      * The stamp the pre-sh-09 writer shipped — the fat-member epoch the
-     * v6 bump routes onto the stale-cache path.
+     * v6 bump routed onto the stale-cache path.
      */
     private const PRE_BUMP_VERSION = 'cluster-cache-v5-framing-nul';
+
+    /**
+     * The stamp the sh-09 v6 writer shipped — the lineage-less lean-row
+     * epoch the v7 bump routes onto the same stale path (a v6 row can
+     * never answer the html_script fold's re-derivation question, so
+     * half-serving it would rebuild clusters the cold run reports).
+     */
+    private const PRE_FIX_VERSION = 'cluster-cache-v6-lean-rows-framing-nul';
 
     /**
      * output-S08: fixtures whose load() leg expects a HIT carry the mintable
@@ -139,13 +151,13 @@ final class ClusterCacheVersionTest extends TestCase
     }
 
     /**
-     * Mirror of the v6 writer's projection (ClusterCache::memberRow,
-     * sh-09): every cluster ships an EMPTY live members slot and its
-     * member facts as lean reference rows in the parallel
-     * "member_rows" section, so a HIT-expecting forge speaks the current
-     * on-wire grammar. A fat forge at the live stamp is a format
-     * contradiction — refused at the live-slot screen, never served
-     * (pinned in ClusterCacheTest).
+     * Mirror of the writer's projection (ClusterCache::memberRow,
+     * sh-09/sh-09-r1): every cluster ships an EMPTY live members slot
+     * and its member facts as lean reference rows — including the v7
+     * lineage slot — in the parallel "member_rows" section, so a
+     * HIT-expecting forge speaks the current on-wire grammar. A fat
+     * forge at the live stamp is a format contradiction — refused at
+     * the live-slot screen, never served (pinned in ClusterCacheTest).
      *
      * @param list<Cluster> $clusters
      * @return array{0: list<Cluster>, 1: list<list<array<string,mixed>>>}
@@ -168,6 +180,7 @@ final class ClusterCacheVersionTest extends TestCase
                     'name'           => $m->name,
                     'namespace'      => $m->namespace,
                     'class'          => $m->class,
+                    'lineage'        => $m->fragmentLineage,
                 ];
             }
             $copy->members = [];
@@ -233,7 +246,7 @@ final class ClusterCacheVersionTest extends TestCase
         // sh-09 epoch gate, pinned at the honest pre-bump bytes: a real
         // v5 snapshot (whole Block members, every other key live) must
         // MISS wholesale — parser_version is compared from the bounded
-        // header read, so the fat payload the v6 loader could not serve
+        // header read, so the fat payload the lean loader could not serve
         // is never unserialized at all. Non-vacuity: this exact shape
         // loaded green while v5 was the live contract; the same rows
         // projected lean load under the live stamp (next test).
@@ -247,6 +260,39 @@ final class ClusterCacheVersionTest extends TestCase
             'a v5 (fat whole-Block members) snapshot must never be served, even with matching keys');
     }
 
+    public function testStaleV6LineageLessPayloadIsRefusedByTheVersionGateAlone(): void
+    {
+        // sh-09 fix round 1 epoch gate, pinned at the honest pre-fix
+        // bytes: a real v6 snapshot (lean rows WITHOUT the lineage slot,
+        // every other key live) must MISS wholesale. The v6 grammar is
+        // otherwise still admittable — the lineage key is optional in
+        // the row screen — so only the version stamp can route it, and
+        // it must do so from the bounded header read, before any
+        // payload byte is unserialized. Half-serving v6 would rebuild
+        // html_script clusters the cold run reports (the fold's
+        // (position, lineage) re-derivation can't answer from a
+        // lineage-less row). Non-vacuity: this exact payload loaded
+        // green while v6 was the live contract.
+        $blocks               = [$this->block('a', 'h1'), $this->block('b', 'h2')];
+        [$copies, $rowLists] = $this->projectLean([new Cluster('F0123456789abcdef', $blocks, 0.90, false)]);
+        foreach ($rowLists as $position => $list) {
+            foreach ($list as $rowIndex => $row) {
+                unset($row['lineage']); // the v6 writer never emitted the slot
+                $rowLists[$position][$rowIndex] = $row;
+            }
+        }
+
+        $this->forgePayload(self::PRE_FIX_VERSION, 'cfg-current', $blocks, $copies, $rowLists);
+
+        $cache = new ClusterCache($this->tmp, 'cfg-current');
+        $this->assertNull($cache->load($blocks),
+            'a v6 (lineage-less lean rows) snapshot must never be served, even with matching keys');
+
+        // ...and the slot self-heals: the next save speaks v7 and hits.
+        $cache->save($blocks, [new Cluster('F0123456789abcdef', $blocks, 0.90, false)]);
+        $this->assertNotNull($cache->load($blocks), 'one-time invalidation, then hits again');
+    }
+
     public function testSamePayloadLoadsUnderCurrentVersion(): void
     {
         $blocks               = [$this->block('a', 'h1'), $this->block('b', 'h2')];
@@ -256,7 +302,7 @@ final class ClusterCacheVersionTest extends TestCase
 
         $cache = new ClusterCache($this->tmp, 'cfg-current');
         $loaded = $cache->load($blocks);
-        $this->assertNotNull($loaded, 'the only difference is the version stamp — v6-lean-rows-framing-nul is the live contract');
+        $this->assertNotNull($loaded, 'the only difference is the version stamp — v7-lean-rows-lineage-framing-nul is the live contract');
         $this->assertCount(1, $loaded);
         $this->assertSame('F0123456789abcdef', $loaded[0]->id);
     }
@@ -289,8 +335,8 @@ final class ClusterCacheVersionTest extends TestCase
         // readable without touching the framed payload at all.
         $prefix = (string) file_get_contents($this->tmp . '/clusters.idx', false, null, 0, 4096);
         $this->assertStringStartsWith("PHPDUP-CCACHE1\n", $prefix);
-        $this->assertStringContainsString("parser_version:cluster-cache-v6-lean-rows-framing-nul\n", $prefix,
-            'sh-09 re-pin: fresh snapshots must carry the v6-lean-rows-framing-nul (reference-row members) marker');
+        $this->assertStringContainsString("parser_version:cluster-cache-v7-lean-rows-lineage-framing-nul\n", $prefix,
+            'sh-09-r1 re-pin: fresh snapshots must carry the v7-lean-rows-lineage-framing-nul (reference-row members + lineage) marker');
     }
 
     public function testPreS18RawFormatBlobMissesWholesale(): void

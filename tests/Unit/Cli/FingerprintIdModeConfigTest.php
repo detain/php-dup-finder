@@ -288,8 +288,8 @@ final class FingerprintIdModeConfigTest extends TestCase
         // Leg (iii) — the current-state inventory, non-vacuous partner
         // of the law above. The ClusterCache rider HAS landed: the
         // output-S30 M1 pairs-semantics bump folded the era, and the
-        // sh-09 (shell-009) lean-member-rows epoch re-bumped to
-        // 'cluster-cache-v6-lean-rows-framing-nul', folding the same
+        // sh-09 (shell-009) lean-member-rows epoch, re-bumped at fix round 1 to
+        // 'cluster-cache-v7-lean-rows-lineage-framing-nul', folding the same
         // roster era (the deliberate re-pin this docblock always
         // commanded at the landing); IndexStore provably still rides its
         // pre-fold stamp, its rider pending. A further un-noticed move
@@ -305,9 +305,9 @@ final class FingerprintIdModeConfigTest extends TestCase
             . ' re-pin this inventory and keep the fold law green'
         );
         $this->assertSame(
-            'cluster-cache-v6-lean-rows-framing-nul',
+            'cluster-cache-v7-lean-rows-lineage-framing-nul',
             $this->storeToken(ClusterCache::class, 'PARSER_VERSION'),
-            'ClusterCache::PARSER_VERSION moved again — the sh-09 v6 lean-rows epoch is gone;'
+            'ClusterCache::PARSER_VERSION moved again — the sh-09-r1 v7 lean-rows-lineage epoch is gone;'
             . ' re-pin this inventory and keep the fold law green'
         );
     }

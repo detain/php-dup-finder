@@ -33,10 +33,11 @@ use Phpdup\Util\LineRange;
  *     <blank line>
  *     <byte-length>:<serialize(['clusters' => Cluster[], 'member_rows' => row lists])>
  *
- * Since sh-09 (finding shell-009, epoch v6) each Cluster inside that
+ * Since sh-09 (finding shell-009, epochs v6/v7) each Cluster inside that
  * payload ships with an EMPTY live members slot; the member facts ride
  * the parallel "member_rows" section as LEAN REFERENCE ROWS —
- * `['id', 'file', 'range', 'kind', 'structuralHash', 'size']`, one row
+ * `['id', 'file', 'range', 'kind', 'structuralHash', 'size']` plus the
+ * v7 fold/name riders (fragmentLineage, name, namespace, class), one row
  * list per cluster — never whole Block objects; the load leg rehydrates
  * every row against this run's blocks (see the member-reference
  * contract below the layout).
@@ -59,29 +60,46 @@ use Phpdup\Util\LineRange;
  * members embedded each block's ENTIRE payload — canonical tree, n-gram
  * bag, every attribute — so the snapshot was multiples of the data a
  * warm replay actually consumes, and the load leg inflated every member
- * back out of that dead copy. A v6 row carries the stored hint the pre-
+ * back out of that dead copy. A v7 row carries the stored hint the pre-
  * v6 embed kept — the cold run's id ({@see
  * \Phpdup\Pipeline\Stages\PreprocessStage}'s mint is content-derived),
- * file, range, kind, structuralHash, size — plus the three cheap name
- * slots (name, namespace, class) that the refactor/report lanes match
- * on. The load rebuilds each member as a fresh SNAPSHOT Block from the
- * row — deliberately NOT this run's live object in the live slot: a
- * replayed member must carry its stored hint so the
+ * file, range, kind, structuralHash, size — plus the cheap scalar riders
+ * the refactor/report lanes read off members: the three name slots (name,
+ * namespace, class) and, since the r1 fix round, the fragmentLineage
+ * fold witness (a list of strings) that is a window fold's ONLY
+ * re-derivation key — {@see \Phpdup\Extraction\BlockAstLoader}::
+ * deriveHtmlScript() compares each live window's class list against it,
+ * so an html_script member without its lineage is unanchorable and the
+ * loader refuses (v5 carried the lineage inside the embedded copy; omit
+ * it and every warm --kinds html_script replay dies). The load rebuilds
+ * each member as a fresh SNAPSHOT Block from the row — deliberately NOT
+ * this run's live object in the live slot: a replayed member must carry
+ * its stored hint so the
  * {@see \Phpdup\Extraction\BlockAstLoader} [C-1] sweep keeps owning
  * freshness proofs, escalation and the claim book (pre-sh-09 that is
- * exactly what the fat replay shipped: stale hints as copies). The
+ * exactly what the fat replay shipped: stale hints as copies). Rows
+ * naming the SAME block id resolve to ONE shared snapshot object across
+ * the whole payload — the serialization reference-graph law the pre-v6
+ * embed got for free (PHP serialize stores a multiply-referenced object
+ * once) and the assumption engine-040's per-object dedupe is written
+ * against: medoid-ball splits legitimately hand one Block to several
+ * clusters, and distinct per-row copies of the same block inflate the
+ * stale-member multiset past its live twins, starving honest second
+ * claimants and silently shrinking clusters below the report floor. The
  * live twin resolved for a row (id lane first, else the nearest
- * unconsumed block with the same file + structuralHash) lends only its
+ * unconsumed block with the same file + structuralHash) lends its
  * content-derived enrichment — n-gram/IR bags and shape fingerprints —
  * which is byte-equal for the same class and rides the replay as
  * references, never as serialized fat; when the twin still holds its
- * parsed ast/canonical pair — the normal posture at cache-load time,
- * since ClusterStage's post-formation eviction exempts exactly the kinds
- * RefactorStage needs trees for — the snapshot rides those references,
- * the same in-memory shape the pre-v6 embed handed every member (and
- * the reason the loader-less library lanes keep working); a twin that
- * gave its AST up ships the snapshot unloaded, where the
- * {@see \Phpdup\Extraction\BlockAstLoader} reload lane is legitimate.
+ * parsed ast/canonical pair — the posture on the loader-less library
+ * lanes and for the unload-exempt fold kinds (script/window/fragment/
+ * text, which carry the synthetic trees that can never be reloaded) —
+ * the snapshot rides those references too, the same in-memory shape the
+ * pre-v6 embed handed every member; a twin that gave its AST up (the
+ * default lazyAst CLI lane, where every non-exempt block is stripped
+ * before clustering starts) ships the snapshot unloaded, where the
+ * {@see \Phpdup\Extraction\BlockAstLoader} reload lane — and, for
+ * html_script, the lineage-keyed window re-derivation — is legitimate.
  * repo/scope/package/vendored ride
  * ReportStage's run-context restamp, the identical law the pre-v6
  * replay already relied on. The token tier (item 7.1) never
@@ -211,7 +229,20 @@ final class ClusterCache
     // payload byte is unserialized — one-time wholesale self-invalidation,
     // the v3/v4/v5 precedent, never a half-load. The era word folds the
     // FingerprintIdMode::CACHE_IDENTITY roster exactly as v5 did.
-    private const PARSER_VERSION = 'cluster-cache-v6-lean-rows-framing-nul';
+    // 'cluster-cache-v7-lean-rows-lineage-framing-nul' (sh-09 fix round,
+    // review r1 findings C1/C2): every lean member row now ALSO carries
+    // the fragmentLineage fold witness — a pre-v7 row roster left
+    // html_script members lineage-less, which made the loader's window
+    // re-derivation throw on every warm replay of that opt-in kind. The
+    // v6 epoch cannot serve the v7 contract (its writer never emitted
+    // the slot), so the stamp moves once more: v6-era snapshots take the
+    // documented stale-cache MISS, exactly as the fat v5 blobs did. The
+    // load side additionally restores the serialization reference-graph
+    // law the v6 rows silently broke — rows naming the SAME block id
+    // resolve to ONE shared snapshot object across clusters, which is
+    // what engine-040's per-object dedupe (and therefore faithful warm
+    // replay on colliding corpora) was written against.
+    private const PARSER_VERSION = 'cluster-cache-v7-lean-rows-lineage-framing-nul';
 
     public function __construct(
         private readonly string $cacheDir,
@@ -349,6 +380,12 @@ final class ClusterCache
         // pinned there keep their exact refusal grammar).
         $memberRows = $payload['member_rows'] ?? null;
 
+        // sh-09-r1 (C1): canonical-id reference table — one snapshot
+        // object per distinct row id across the WHOLE payload (the memo
+        // the pre-v6 serializer's reference graph handed for free).
+        /** @var array<string, \Phpdup\Extraction\Block> $sharedById */
+        $sharedById = [];
+
         foreach ($clusters as $position => $cluster) {
             if (!$cluster instanceof Cluster) {
                 throw self::corrupt(
@@ -402,7 +439,7 @@ final class ClusterCache
                     );
                 }
             }
-            // sh-09 (shell-009): the v6 wire grammar ships every
+            // sh-09 (shell-009): the v7 wire grammar ships every
             // cluster with an EMPTY live members slot and its member
             // facts as lean reference rows in the sidecar section —
             // a slot that carries entries (an old fat snapshot caught
@@ -427,7 +464,7 @@ final class ClusterCache
             if ($cluster->members !== []) {
                 throw self::corrupt(
                     sprintf(
-                        'cluster #%d embeds %d member %s in the live slot — whole Block rows never ride the v6 payload',
+                        'cluster #%d embeds %d member %s in the live slot — whole Block rows never ride the v7 payload',
                         $position,
                         count($cluster->members),
                         count($cluster->members) === 1 ? 'object' : 'objects',
@@ -457,7 +494,27 @@ final class ClusterCache
             $claimed = [];
             $members = [];
             foreach ($rowsForCluster as $memberPosition => $row) {
-                $lean  = self::admitMemberRow($row, $position, $memberPosition, $file);
+                $lean = self::admitMemberRow($row, $position, $memberPosition, $file);
+                // sh-09-r1 (review r1 finding C1): the reference-graph
+                // law. Rows are canonical-id references, so two rows
+                // naming the same id denote the SAME block — the
+                // medoid-ball split and the exact-bucket re-add hand one
+                // Block to several clusters, and pre-v6 the serializer
+                // stored such an object ONCE (PHP's native reference
+                // table), so the replay shared one instance exactly like
+                // the cold run. Distinct per-row copies would double the
+                // stale-member multiset past the block's single live
+                // twin, engine-040's per-object dedupe would not collapse
+                // them, and the claim book would starve (and drop) an
+                // honest member. One shared snapshot per id, first
+                // occurrence's twin resolution serves all of them;
+                // members sharing the snapshot within one cluster (only
+                // a forgery can phrase that) share too — v5's
+                // r:-reference payloads behaved identically.
+                if ($lean['id'] !== '' && isset($sharedById[$lean['id']])) {
+                    $members[] = $sharedById[$lean['id']];
+                    continue;
+                }
                 $twin  = $lean['id'] !== '' && isset($liveById[$lean['id']]) ? $liveById[$lean['id']] : null;
                 if ($twin !== null
                     && ($twin->file !== $lean['file'] || $twin->structuralHash !== $lean['structuralHash'])) {
@@ -500,7 +557,11 @@ final class ClusterCache
                 if ($twin !== null) {
                     $claimed[spl_object_id($twin)] = true;
                 }
-                $members[] = self::snapshotBlock($lean, $twin);
+                $snapshot = self::snapshotBlock($lean, $twin);
+                if ($lean['id'] !== '') {
+                    $sharedById[$lean['id']] = $snapshot;
+                }
+                $members[] = $snapshot;
             }
             $cluster->members = $members;
         }
@@ -584,18 +645,23 @@ final class ClusterCache
 
     /**
      * The sh-09 (shell-009) lean member row: the stored hint (the cold
-     * run's id, file, range, kind, hash, size) plus the three cheap name
-     * slots the refactor/report lanes match on (name/namespace/class —
-     * ApplyExtractor's findNodeInStmts pairs by kind+range+NAME, and
-     * qualifiedName() feeds the pattern tags), so the replay snapshot is
-     * complete without any Block enrichment. The heavy fat (n-gram bags,
+     * run's id, file, range, kind, hash, size) plus the cheap scalar
+     * riders the refactor/report lanes read off members — the three name
+     * slots (name/namespace/class — ApplyExtractor's findNodeInStmts
+     * pairs by kind+range+NAME, and qualifiedName() feeds the pattern
+     * tags) and, since the r1 fix round, the fragmentLineage fold
+     * witness ({@see \Phpdup\Extraction\Block::$fragmentLineage}, a list
+     * of strings; the ONLY re-derivation key BlockAstLoader::
+     * deriveHtmlScript has for a warm html_script replay, so it is a
+     * correctness slot, not enrichment fat — v5 carried it inside every
+     * embedded copy). The heavy fat (n-gram bags,
      * canonical trees, run stamps) is deliberately absent: the bags and
      * shapes are re-attached from this run's live twin at load, the trees
      * reload through the BlockAstLoader lane, and RepoLabels/VendorMarker
      * restamp the scope labels in ReportStage — the identical field
      * surfaces, rebuilt where they are honestly cheapest.
      *
-     * @return array{id:string,file:string,range:array{int,int},kind:string,structuralHash:string,size:int,name:?string,namespace:?string,class:?string}
+     * @return array{id:string,file:string,range:array{int,int},kind:string,structuralHash:string,size:int,name:?string,namespace:?string,class:?string,lineage:list<string>}
      */
     private static function memberRow(Block $member): array
     {
@@ -609,11 +675,12 @@ final class ClusterCache
             'name'           => $member->name,
             'namespace'      => $member->namespace,
             'class'          => $member->class,
+            'lineage'        => $member->fragmentLineage,
         ];
     }
 
     /**
-     * Validate one decoded member entry against the row contract the v6
+     * Validate one decoded member entry against the row contract the v7
      * writer mints, returning the row with its keys narrowed to the
      * shaped array (unknown extra keys are dropped, mirroring the
      * header's unknown-key skip). Anything else — a whole Block from a
@@ -623,9 +690,13 @@ final class ClusterCache
      * The three name slots are NULLABLE and optional: absent or null
      * degrades the snapshot's qualifiedName() to the honest bare kind,
      * which is the serialized-graph posture the pre-v6 loaders already
-     * served for AST-less members.
+     * served for AST-less members. The lineage slot is an OPTIONAL list
+     * of strings (absent = the plain [] a non-fold member carries; the
+     * optionality is the same grammar class as the nullable name riders
+     * — the v7 writer always emits it, a forged row may leave it out
+     * exactly as it may leave a name out).
      *
-     * @return array{id:string,file:string,range:array{int,int},kind:string,structuralHash:string,size:int,name:?string,namespace:?string,class:?string}
+     * @return array{id:string,file:string,range:array{int,int},kind:string,structuralHash:string,size:int,name:?string,namespace:?string,class:?string,lineage:list<string>}
      */
     private static function admitMemberRow(mixed $row, int $clusterPosition, int $memberPosition, string $file): array
     {
@@ -634,7 +705,8 @@ final class ClusterCache
             throw self::corrupt(
                 sprintf(
                     '%s is %s, not a lean member row this build writes (id, file, range, kind, '
-                    . 'structuralHash, size, plus nullable name, namespace, class) — whole Block objects never ride the v6 payload',
+                    . 'structuralHash, size, plus nullable name, namespace, class and a list lineage) '
+                    . '— whole Block objects never ride the v7 payload',
                     $where,
                     get_debug_type($row),
                 ),
@@ -675,7 +747,25 @@ final class ClusterCache
             }
             $name[$key] = $have;
         }
-        /** @var array{id:string,file:string,range:array{int,int},kind:string,structuralHash:string,size:int,name:?string,namespace:?string,class:?string} $lean */
+        // sh-09-r1 (C2): the fold witness rides the row. A window fold's
+        // class list is plain strings — grammar-validate it like every
+        // other slot, refuse anything the writer cannot have minted.
+        $lineage = $row['lineage'] ?? [];
+        if (!is_array($lineage) || !array_is_list($lineage)) {
+            throw self::corrupt(
+                sprintf('%s has a member row whose "lineage" field is %s, not a list of strings', $where, get_debug_type($lineage)),
+                $file,
+            );
+        }
+        foreach ($lineage as $lineagePosition => $cls) {
+            if (!is_string($cls)) {
+                throw self::corrupt(
+                    sprintf('%s has a member row whose "lineage" entry #%d is %s, not a string', $where, $lineagePosition, get_debug_type($cls)),
+                    $file,
+                );
+            }
+        }
+        /** @var array{id:string,file:string,range:array{int,int},kind:string,structuralHash:string,size:int,name:?string,namespace:?string,class:?string,lineage:list<string>} $lean */
         $lean = [
             'id'             => $row['id'],
             'file'           => $row['file'],
@@ -686,6 +776,7 @@ final class ClusterCache
             'name'           => $name['name'],
             'namespace'      => $name['namespace'],
             'class'          => $name['class'],
+            'lineage'        => $lineage,
         ];
         return $lean;
     }
@@ -699,24 +790,33 @@ final class ClusterCache
      * hints (pre-sh-09 the fat replay shipped the same stale hints as
      * embedded copies; snapping the member to the live position at load
      * would silently pre-empt the escalation and its claim book, which
-     * BlockAstLoaderTest's warm-transposition belt pins). The live twin,
-     * when one resolves (id lane, else nearest-unconsumed content lane),
-     * lends its content-derived enrichment — n-gram/IR bags and the
-     * shape fingerprints, reference-cheap and byte-equal for the same
-     * class — and, whenever the twin still holds its parsed ast/canonical
-     * pair at this point in the run (the normal posture: ClusterStage's
-     * post-formation eviction exempts the kinds RefactorStage needs trees
-     * for, and pre-v6 every replayed member arrived with a deserialized
-     * copy of that pair), the pair too, BY REFERENCE, so the loader-less
-     * library lanes and the token tier (item 7.1 — no PHP parse to
-     * reload) stay on their documented posture. A twin that gave its AST
-     * up (or no twin at all) ships the snapshot unloaded, where the
-     * BlockAstLoader reload lane is legitimate.
+     * BlockAstLoaderTest's warm-transposition belt pins). Rows naming
+     * one id arrive as ONE shared snapshot object (the load caller's
+     * reference memo) — the v5 serialization graph's law, which the
+     * sweep's per-object engine-040 dedupe is written against. The live
+     * twin, when one resolves (id lane, else nearest-unconsumed content
+     * lane), lends its content-derived enrichment — n-gram/IR bags and
+     * the shape fingerprints, reference-cheap and byte-equal for the
+     * same class. Whenever the twin still holds its parsed ast/canonical
+     * pair at this point in the run — the posture on the loader-less
+     * library lanes (which default to lazyAst=false) and for the
+     * unload-exempt fold kinds script/window/fragment/text, whose
+     * synthetic trees can never be re-derived — the pair rides too, BY
+     * REFERENCE, mirroring the deserialized copy pre-v6 every replayed
+     * member arrived with (v5's save rode AFTER ClusterStage::unloadAsts
+     * stripped ast but not canonical); the token tier (item 7.1 — no PHP
+     * parse to reload) stays on that posture by construction. A twin
+     * that gave its AST up — the ordinary default lazyAst CLI lane,
+     * where every non-exempt block is stripped BEFORE clustering, and
+     * the html_script class, which no unload exempts — ships the
+     * snapshot unloaded, where the BlockAstLoader reload lane (and, for
+     * html_script, the lineage-keyed window re-derivation the v7 row
+     * now carries) is legitimate.
      * repo/scope/package/vendored stay
      * ReportStage's restamp to serve, exactly as for a pre-v6 replay.
      * The wire never carries a single tree byte either way.
      *
-     * @param array{id:string,file:string,range:array{int,int},kind:string,structuralHash:string,size:int,name:?string,namespace:?string,class:?string} $row
+     * @param array{id:string,file:string,range:array{int,int},kind:string,structuralHash:string,size:int,name:?string,namespace:?string,class:?string,lineage:list<string>} $row
      */
     private static function snapshotBlock(array $row, ?Block $twin): Block
     {
@@ -732,6 +832,9 @@ final class ClusterCache
         $block->id             = $row['id'];
         $block->structuralHash = $row['structuralHash'];
         $block->size           = $row['size'];
+        // C2 (item 7.2b): the fold's (position, lineage) re-derivation
+        // key rides the row — v5 carried it inside the embedded copy.
+        $block->fragmentLineage = $row['lineage'];
         $attached = false;
         if ($twin !== null) {
             $block->ngramBag     = $twin->ngramBag;

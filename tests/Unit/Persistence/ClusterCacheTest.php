@@ -29,7 +29,7 @@ use Phpdup\Util\LineRange;
 final class ClusterCacheTest extends TestCase
 {
     /** Current on-wire parser_version stamp (mirrors ClusterCache's private const). */
-    private const LIVE_VERSION = 'cluster-cache-v6-lean-rows-framing-nul';
+    private const LIVE_VERSION = 'cluster-cache-v7-lean-rows-lineage-framing-nul';
 
     /**
      * output-S08: the load boundary now admits only ids a live writer can
@@ -1140,12 +1140,13 @@ PHP;
 
     // ------------------------------------------------------------------
     // sh-09 (finding shell-009): members persist as LEAN REFERENCE ROWS
-    // (id, file, range, kind, structuralHash, size) — never whole Block
-    // objects. Load rehydrates each row against the run's blocks (id
+    // (id, file, range, kind, structuralHash, size, plus the v7 nullable
+    // fold/name riders) — never whole Block objects. Load rehydrates
+    // each row against the run's blocks (id
     // lane, then the nearest unconsumed same file|structuralHash block);
     // a row no live block answers is served as a stripped Block built
     // from the row's own fields — a lane corpus_hash proves
-    // unreachable for honest snapshots. The v6 epoch routes old fat
+    // unreachable for honest snapshots. The v7 epoch routes old fat
     // caches onto the version-gate miss before any payload read.
     // ------------------------------------------------------------------
 
@@ -1153,7 +1154,7 @@ PHP;
     {
         // The size finding, stated at the byte level: what the v5 writer
         // embedded (the Block class + every PhpParser node it hung off)
-        // is simply absent from a v6 snapshot, while the row grammar is
+        // is simply absent from a v7 snapshot, while the row grammar is
         // visible on the wire.
         $blocks  = [$this->mkblock('a', 'h1'), $this->mkblock('b', 'h2')];
         $block   = $blocks[0];
@@ -1313,7 +1314,7 @@ PHP;
             $this->fail('fat member must refuse; got ' . ($served === null ? 'a miss' : 'a served cluster list'));
         } catch (\RuntimeException $e) {
             $this->assertMatchesRegularExpression(
-                '/cluster #0 embeds 1 member object in the live slot — whole Block rows never ride the v6 payload/',
+                '/cluster #0 embeds 1 member object in the live slot — whole Block rows never ride the v7 payload/',
                 $e->getMessage(),
             );
             $this->assertStringContainsString('delete the cache directory', $e->getMessage());
@@ -1334,7 +1335,7 @@ PHP;
             'corpus_hash'    => $this->corpusHash($blocks),
         ]);
 
-        // ...and the slot self-heals: the next save speaks v6 and hits.
+        // ...and the slot self-heals: the next save speaks v7 and hits.
         $cache = new ClusterCache($this->tmp, 'cfg-key-1');
         $cache->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
         $this->assertNotNull($cache->load($blocks), 'one-time invalidation, then hits again');
@@ -1403,7 +1404,7 @@ PHP;
 
     public function testMissingMemberRowsSectionIsRefused(): void
     {
-        // An empty live slot is the v6 posture — but only WITH its sidecar.
+        // An empty live slot is the v7 posture — but only WITH its sidecar.
         // A blob that strips the section cannot rehydrate anybody, so it
         // refuses in the same grammar instead of serving hollow clusters.
         $blocks  = [$this->mkblock('a', 'h1')];
@@ -1457,7 +1458,7 @@ PHP;
     {
         // The finding's economy, pinned at fixture scale: members
         // carrying canonical trees and 300-entry n-gram bags — the exact
-        // payload the v5 writer embedded — cost the v6 snapshot only
+        // payload the v5 writer embedded — cost the v7 snapshot only
         // their rows. An order of magnitude is the contracted floor;
         // the same bytes shipped fat serialize past it by a wide margin.
         $blocks = [];
@@ -1499,5 +1500,140 @@ PHP;
             'the budget win never cost the fields the wire stores',
         );
         $this->assertSame($blocks[0]->ngramBag, $loaded[0]->members[0]->ngramBag, 'the bags ride the twin lane');
+    }
+
+    // ------------------------------------------------------------------
+    // sh-09 fix round 1: C1 (reference-graph law) + C2 (lineage slot).
+    // ------------------------------------------------------------------
+
+    public function testLineageRidesTheRowAndBackThroughEveryLane(): void
+    {
+        // C2 belt: BlockAstLoader::deriveHtmlScript re-derives an unloaded
+        // html_script fold by matching (position, fragmentLineage, ns/class)
+        // against the CURRENT bytes — v5 carried the lineage inside the
+        // embedded copy, so a lean row that drops it makes the loader refuse
+        // (reviewer round 1, Critical 2). The row therefore owns the slot.
+        $blocks = [$this->mkblock('a', 'h1'), $this->mkblock('b', 'h2')];
+        $blocks[0]->kind            = 'html_script';
+        $blocks[0]->fragmentLineage = ['slice', 'stmt', 'markup', 'stmt', 'slice'];
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        $cache->save($blocks, [new Cluster(self::LIVE_ID, $blocks, 1.0, true)]);
+
+        $loaded = (new ClusterCache($this->tmp, 'cfg-key-1'))->load($blocks);
+        $this->assertNotNull($loaded);
+        $this->assertSame(['slice', 'stmt', 'markup', 'stmt', 'slice'], $loaded[0]->members[0]->fragmentLineage,
+            'the fold witness round-trips through the lean row');
+        $this->assertSame([], $loaded[0]->members[1]->fragmentLineage, 'a lineage-free member stays free');
+
+        // The fallback lane carries it too: a row no twin answers must still
+        // vouch for its fold (the ghost arm of the over-count forgery).
+        $a = $this->mkblock('a', 'h1');
+        $ghostHost = new Cluster(self::LIVE_ID, [$a], 1.0, true);
+        $ghostHost->members = [];
+        $this->forgeClusterBlob($this->liveMeta([$a]), serialize([
+            'clusters'    => [$ghostHost],
+            'member_rows' => [[
+                ['id' => 'ghost', 'file' => 'x.php', 'range' => [5, 6], 'kind' => 'html_script',
+                    'structuralHash' => 'h1', 'size' => 11, 'lineage' => ['slice', 'ghost']],
+            ]],
+        ]));
+        $loaded = (new ClusterCache($this->tmp, 'cfg-key-1'))->load([$a]);
+        $this->assertNotNull($loaded);
+        $this->assertSame(['slice', 'ghost'], $loaded[0]->members[0]->fragmentLineage,
+            'even an unanchored row re-serves its lineage — the loader asks the ROW, not the corpus');
+    }
+
+    public function testLineageGrammarRefusalsAndOptionalSlot(): void
+    {
+        // The lineage slot is grammar-checked like every other: a non-list
+        // or a non-string entry is a format contradiction that refuses in the
+        // established exit-1 shape. ABSENCE is not — the slot is optional in
+        // the screen (a forged pre-v7 row stays admissible bytes; only the
+        // version gate is allowed to route the v6 epoch, which it does
+        // header-side in ClusterCacheVersionTest).
+        $a = $this->mkblock('a', 'h1');
+        $row = static fn (mixed $lineage): array => [
+            'id' => 'a', 'file' => 'x.php', 'range' => [1, 1], 'kind' => 'method',
+            'structuralHash' => 'h1', 'size' => 7, 'lineage' => $lineage,
+        ];
+
+        $cases = [
+            'string not a list'  => [$row('nope'), '/"lineage" field is string, not a list of strings/'],
+            'assoc not a list'   => [$row(['k' => 'slice']), '/"lineage" field is .*, not a list of strings/'],
+            'entry not a string' => [$row([42]), '/"lineage" entry #0 is int, not a string/'],
+            'late entry poisoned' => [$row(['slice', 3.5]), '/"lineage" entry #1 is float, not a string/'],
+        ];
+        foreach ($cases as $label => [$forged, $pattern]) {
+            $cluster = new Cluster(self::LIVE_ID, [$a], 1.0, true);
+            $cluster->members = [];
+            $this->forgeClusterBlob($this->liveMeta([$a]), serialize([
+                'clusters'    => [$cluster],
+                'member_rows' => [[$forged]],
+            ]));
+            try {
+                $served = (new ClusterCache($this->tmp, 'cfg-key-1'))->load([$a]);
+                $this->fail($label . ': must refuse; got ' . ($served === null ? 'a miss' : 'a served list'));
+            } catch (\RuntimeException $e) {
+                $this->assertMatchesRegularExpression($pattern, $e->getMessage(), $label);
+            }
+        }
+
+        // Absent slot: admissible, degrades to [] (the v6-row posture at the
+        // live stamp is a forgery case, not a writer case — pinned here so
+        // the SCREEN's optionality never silently hardens or loosens).
+        $cluster = new Cluster(self::LIVE_ID, [$a], 1.0, true);
+        $cluster->members = [];
+        $bare = $row([]);
+        unset($bare['lineage']);
+        $this->forgeClusterBlob($this->liveMeta([$a]), serialize([
+            'clusters'    => [$cluster],
+            'member_rows' => [[$bare]],
+        ]));
+        $loaded = (new ClusterCache($this->tmp, 'cfg-key-1'))->load([$a]);
+        $this->assertNotNull($loaded, 'the lineage slot is optional in the row screen');
+        $this->assertSame([], $loaded[0]->members[0]->fragmentLineage);
+    }
+
+    public function testSharedMemberIdsServeOneReplaySnapshotAcrossClusters(): void
+    {
+        // C1 belt (the reference-graph law): the Clusterer shares members
+        // across clusters — the phase-1 exact-bucket re-add and the medoid
+        // ball split list the same block under two clusters. v5's serialize
+        // stored that block ONCE and its replay served one shared object,
+        // which is what BlockAstLoader's engine-040 $seenMember ledger
+        // (spl_object_id dedupe) balances against: per-row DISTINCT
+        // re-materialization double-counts the class, the sweep degrades
+        // the surplus (relocated-degrade notes) and clusters starve below
+        // the floor (reviewer round 1, Critical 1: two clusters lost, 27
+        // notes on the Reporting-corpus craft). Rows are canonical-id
+        // REFERENCES, so equal ids must resolve to equal objects — one
+        // snapshot per id, memoized across the whole load.
+        $blocks  = [$this->mkblock('a', 'h1'), $this->mkblock('b', 'h2')];
+        $cluster = new Cluster(self::LIVE_ID, [$blocks[0], $blocks[1]], 1.0, true);
+        $second  = new Cluster('Fabcd0123456789ef', [$blocks[0]], 0.80, false);
+
+        $cache = new ClusterCache($this->tmp, 'cfg-key-1');
+        $cache->save($blocks, [$cluster, $second]);
+
+        $loaded = (new ClusterCache($this->tmp, 'cfg-key-1'))->load($blocks);
+        $this->assertNotNull($loaded);
+        $this->assertCount(2, $loaded);
+        $this->assertSame(2, count($loaded[0]->members) + 0);
+        $this->assertCount(1, $loaded[1]->members);
+        $sharedA = $loaded[0]->members[0];
+        $sharedB = $loaded[1]->members[0];
+        $this->assertSame('a', $sharedA->id);
+        $this->assertSame('a', $sharedB->id);
+        $this->assertSame($sharedA, $sharedB,
+            'the same canonical id answers with the SAME object across clusters (v5 serialize identity)');
+        $this->assertNotSame($blocks[0], $sharedA, 'the shared object is still a snapshot, never the live block');
+
+        // The memo is load-scoped, not process-sticky: a second fresh load
+        // re-serves its own pair with the same internal identity.
+        $again = (new ClusterCache($this->tmp, 'cfg-key-1'))->load($blocks);
+        $this->assertNotNull($again);
+        $this->assertSame($again[0]->members[0], $again[1]->members[0], 'determinism across loads');
+        $this->assertNotSame($sharedA, $again[0]->members[0], 'no cross-load object leak');
     }
 }

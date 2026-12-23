@@ -91,6 +91,109 @@ final class HtmlScriptAcceptanceTest extends TestCase
         self::assertCount(2, $decoded['clusters'], 'exactly the chrome pair and the babel pair cluster');
     }
 
+    /**
+     * sh-09 fix round 1 (C2): a WARM run must re-derive every html_script
+     * fold, on both the serial and the fork lane. The lean cluster cache
+     * (v6) served html_script members without their fragmentLineage, so
+     * BlockAstLoader::deriveHtmlScript() — the ONLY honest reload lane for
+     * this kind, "folds are re-derived from raw text, never guessed" —
+     * compared the current window's class sequence against an empty
+     * lineage, failed, and the whole run halted with HtmlFragmentApply
+     * Refusal (exit 1) where v5 replayed green. The fold witness now rides
+     * the lean row; this pair is the belt: cold rc 0, warm rc 0 on
+     * --workers 1 AND on the default fork lane, replay witness present,
+     * no refusal anywhere, report byte-equal bar the three run-state
+     * lines.
+     */
+    public function testWarmReplayReDerivesEveryFoldOnBothLanes(): void
+    {
+        // Reviewer's C1 posture reproduced deterministically: five fixture
+        // specimens doubled to ten files — each with a true twin — so the
+        // escaped-window fold (stmt/markup interleaved, 8-class lineage)
+        // clusters and must reload. Only the escaped-window specimens are
+        // namespace-renamed per copy (their fold identity is the window
+        // pair's byte-content); the chrome/babel twins copy verbatim and
+        // cluster exactly like the cold five-file pair above.
+        $corp = $this->tmp . '/warmcorp';
+        mkdir($corp, 0o777, true);
+        $renamed = 0;
+        foreach (glob(__DIR__ . '/../Fixtures/html-script/*.phtml') ?: [] as $file) {
+            $bytes = (string) file_get_contents($file);
+            for ($copy = 1; $copy <= 2; $copy++) {
+                $mutated = str_replace(
+                    'namespace Phpdup\Fixtures\EscapedWindow;',
+                    "namespace Phpdup\\Fixtures\\EW{$copy};",
+                    $bytes,
+                    $count,
+                );
+                $renamed += $count === 1 ? 1 : 0;
+                file_put_contents(
+                    $corp . '/' . basename($file, '.phtml') . "-{$copy}.phtml",
+                    $mutated,
+                );
+            }
+        }
+        self::assertSame(2, $renamed, 'the escaped-window specimen is the lineage carrier (one file, two copies); it moved — re-pin');
+
+        $cold = $this->cli([
+            'analyze', $corp,
+            '--kinds', 'html_script',
+            '--min-impact', '5',
+            '--workers', '1',
+            '--json', $this->tmp . '/wcold.json',
+        ]);
+        self::assertSame(0, $cold['exit'], 'cold opt-in run must exit 0: ' . $cold['combined']);
+        $coldReport = json_decode((string) file_get_contents($this->tmp . '/wcold.json'), true);
+        self::assertIsArray($coldReport);
+        $foldMembers = 0;
+        foreach ($coldReport['clusters'] as $cluster) {
+            foreach ($cluster['members'] as $member) {
+                if ($member['kind'] === 'html_script') {
+                    $foldMembers++;
+                }
+            }
+        }
+        self::assertGreaterThanOrEqual(4, $foldMembers,
+            'the corpus must fold-cluster (chrome+babel+escaped families) or the pair is vacuous');
+
+        $warmSerial = $this->cli([
+            'analyze', $corp,
+            '--kinds', 'html_script',
+            '--min-impact', '5',
+            '--workers', '1',
+            '--json', $this->tmp . '/wwarm1.json',
+        ]);
+        self::assertSame(0, $warmSerial['exit'], 'warm serial replay must exit 0 — never the fold refusal: ' . $warmSerial['combined']);
+        self::assertStringContainsString('reused', $warmSerial['combined'], 'the replay witness must fire');
+        self::assertStringNotContainsString('could not re-derive', $warmSerial['combined']);
+
+        $warmFork = $this->cli([
+            'analyze', $corp,
+            '--kinds', 'html_script',
+            '--min-impact', '5',
+            '--json', $this->tmp . '/wwarm2.json',
+        ]);
+        self::assertSame(0, $warmFork['exit'], 'warm FORK replay must exit 0 too (both lanes reload folds): ' . $warmFork['combined']);
+        self::assertStringContainsString('reused', $warmFork['combined'], 'the replay witness must fire on the fork lane');
+        self::assertStringNotContainsString('could not re-derive', $warmFork['combined']);
+
+        $strip = static function (string $json): string {
+            foreach (['clusters_replayed', 'files_reused', 'files_processed'] as $field) {
+                $pattern = $field === 'clusters_replayed'
+                    ? '/\n\s*"clusters_replayed": (?:true|false),/'
+                    : '/\n\s*"' . $field . '": \d+,/';
+                self::assertSame(1, preg_match($pattern, $json), "run-state key {$field} present exactly once");
+                $json = (string) preg_replace($pattern, '', $json, 1);
+            }
+            return $json;
+        };
+        $cBytes = (string) file_get_contents($this->tmp . '/wcold.json');
+        self::assertSame($strip($cBytes), $strip((string) file_get_contents($this->tmp . '/wwarm1.json')),
+            'serial warm replay must equal the cold scan byte-for-byte, bar the run-state lines');
+        self::assertSame($strip($cBytes), $strip((string) file_get_contents($this->tmp . '/wwarm2.json')),
+            '...and so must the fork-lane replay');
+    }
+
     public function testMixedLanguageApplyRefusesLoudlyAndWritesNothing(): void
     {
         $before = self::hashTree($this->corpus);
