@@ -1315,32 +1315,31 @@ final class ConfigLoader
                     // shapeOverrides() loop, counted as "consumed" by the
                     // belt's property-move proxy, and then never observed by
                     // any per-file reader (the root-only readers receive the
-                    // ROOT config). The 24 keys below are every remaining
-                    // KNOWN_KEYS member: the 14 whose sole readers consume
-                    // the root Config (paths, cache_dir, parallelism,
-                    // workers, incremental, lazy_ast, ted_weights, report,
-                    // normalization, scorer, ir_threshold, ml_pair_url,
-                    // ml_pair_threshold, apply — a subtree value used to
-                    // vanish in silence; ml_pair_url additionally must
-                    // never be planted by a scanned tree, the once-S54
-                    // make-it-loud sidecar law, sibling of the S22 write/
-                    // ref/code family the report/normalization/apply keys
-                    // join here), the 10 whole-run stances that are inert
-                    // per-subtree because clusters, reports and gates span
-                    // the entire run (similarity_threshold, tree_threshold,
-                    // min_cluster_impact, max_df, fail_on_impact,
-                    // max_clusters, candidate_budget, candidate_mass_filter,
-                    // window_oversized, sort — every score
-                    // and tier in the report would carry only one
-                    // directory's stance, chosen ambiguously), and the
-                    // optional_blocks parent (all five sub-knobs have
-                    // root-only readers). lazy_ast specifically: Refactor-
-                    // Stage mints the AST loader from the ROOT flag alone,
-                    // so a per-directory true would unload ASTs the run
-                    // then could never reload. Same loud posture, same
-                    // message voice as the stance and path/ref families
-                    // above; the belt test pins the roster AND the set
-                    // equation KNOWN_KEYS = admitted ∪ refused.
+                    // ROOT config). REFUSED_PER_DIRECTORY is every remaining
+                    // KNOWN_KEYS member: neither admitted by shapeOverrides()
+                    // nor refused by the dedicated era arms above (the
+                    // fingerprint_id_mode / scope / score_mode root-only
+                    // stances, the max_ted_size and
+                    // max_hole_coverage caps, the ml_pair_allow_private
+                    // SSRF door, and the baseline / baseline_out / diff_base
+                    // / debug_log write-and-external-reference family). The
+                    // keys gathered into the roster over its life ride one
+                    // shared law — a subtree value that no per-file reader
+                    // observes must not be allowed to pretend to work; it is
+                    // refused loudly instead (root-Config-only readers,
+                    // whole-run stances inert per-subtree because clusters,
+                    // reports and gates span the entire run, run-wide census
+                    // knobs, and the suppression registers). lazy_ast
+                    // specifically: RefactorStage mints the AST loader from
+                    // the ROOT flag alone, so a per-directory true would
+                    // unload ASTs the run then could never reload. The full
+                    // census — the counts, the admitted/refused/era-arms
+                    // partition, and the KNOWN_KEYS = admitted ∪ refused ∪
+                    // era-arms equation — lives on the constant's docblock,
+                    // pinned doc-vs-code in both directions by
+                    // tests/Unit/Cli/AdmissionTotalityDocblockBeltTest.php.
+                    // Same loud posture, same message voice as the stance
+                    // and path/ref families above.
                     foreach (self::REFUSED_PER_DIRECTORY as $refuseKey) {
                         if (array_key_exists($refuseKey, $payload)) {
                             throw new \RuntimeException(
@@ -1688,17 +1687,25 @@ final class ConfigLoader
 
     /**
      * once-S67 (php-dup-finder-once-077): the admission-totality roster —
-     * the 45 KNOWN_KEYS members that per-directory `.phpdup.json` files may
-     * NOT carry, refused loudly by {@see discoverPerDirectoryOverrides()}.
-     * The equation the belt pins: KNOWN_KEYS (65) = the 10 parents
-     * shapeOverrides() admits (exclude, exclude_reset, min_block_size,
-     * max_block_size, normalization_mode, ngram_size, kinds, db_aware,
-     * trinity_collapse, low_memory) + these 45 + the 10 with dedicated era
-     * arms above the roster check (fingerprint_id_mode, scope,
-     * score_mode, max_ted_size, max_hole_coverage, ml_pair_allow_private,
-     * baseline, baseline_out, diff_base, debug_log). A new KNOWN_KEYS member
-     * that is neither admitted nor refused fails the belt in BOTH
-     * directions.
+     * CENSUS: 46 of the 66 KNOWN_KEYS members may NOT be carried by per-
+     * directory `.phpdup.json` files; discovery refuses them loudly
+     * ({@see discoverPerDirectoryOverrides()}). The equation, pinned doc-
+     * vs-code in both directions by
+     * tests/Unit/Cli/AdmissionTotalityDocblockBeltTest.php:
+     * KNOWN_KEYS (66) = the 10 parents shapeOverrides() admits [exclude,
+     * exclude_reset, min_block_size, max_block_size, normalization_mode,
+     * ngram_size, kinds, db_aware, trinity_collapse, low_memory] + these
+     * 46 + the 10 with dedicated era arms above the roster check
+     * [fingerprint_id_mode, scope, score_mode, max_ted_size,
+     * max_hole_coverage, ml_pair_allow_private, baseline, baseline_out,
+     * diff_base, debug_log]. A new KNOWN_KEYS member that is neither
+     * admitted nor refused fails the belt in BOTH directions — and so does
+     * any edit that moves a roster without moving this census (the drift
+     * once-118 caught: the shipped arithmetic read 65 = 10 + 45 + 10 after
+     * the rosters had grown to 66 = 10 + 46 + 10). The admitted list is
+     * verified against shapeOverrides() BEHAVIOR and the era-arms list
+     * against the partition residual, so neither name list can rot into a
+     * polite fiction either.
      *
      * Item 4.1 (r1 M-1) adds 'drift_flags' to the refused set: it is the
      * root-only analysis vocabulary arming the DriftAnalyzer predicates —

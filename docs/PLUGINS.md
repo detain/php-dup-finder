@@ -54,11 +54,16 @@ behavior, pinned by `tests/Unit/Normalization/`):
 - Plugins are named as FQCNs under `normalization.plugins` in the ROOT
   `phpdup.json` — the only admitted sub-key of `normalization`
   (`docs/config-schema.json`; `Config::normalizationPlugins`).
-- **Root-only**: a per-directory `.phpdup.json` carrying `normalization`
-  (or any of the 45 run-stance keys) is REFUSED loudly at discovery —
-  `ConfigLoader::REFUSED_PER_DIRECTORY` + the refusal loop, belt
-  `tests/Unit/Cli/PerDirOverrideBeltTest.php`. A scanned tree can never
-  name plugin classes, cache dirs, write targets or suppression lists.
+- **Root-only**: a per-directory `.phpdup.json` carrying `normalization` —
+  one of the 46 keys in `ConfigLoader::REFUSED_PER_DIRECTORY` — is REFUSED
+  loudly at discovery, together with 10 more root-only keys refused by
+  dedicated era arms (`fingerprint_id_mode`, the `scope`/`score_mode`
+  stances, the baseline/diff/debug-log write-and-reference family). Belt
+  for the roster: `tests/Unit/Cli/PerDirOverrideBeltTest.php`; belt for
+  this sentence's two counts and the docblock census equation, doc-vs-code
+  in both directions: `tests/Unit/Cli/AdmissionTotalityDocblockBeltTest.php`.
+  A scanned tree can never name plugin classes, cache dirs, write targets
+  or suppression lists.
 - Names must be **composer-autoloadable**; installing plugin code is a
   dependency-management act, not a phpdup config act.
 - `PluginRegistry::fromClassNames()` gates BEFORE construction
@@ -146,8 +151,9 @@ wire-scoped, never feature-scoped.
 Loudly DEFERRED leg: `POST /analyze` still decodes `paths`/`exact_only`
 and ignores everything else — arming the same roster there was outside
 once-S99's lock (`src/Server/Application.php` roster leg only) and is
-recorded here, so no one mistakes `/analyze` for admission-total. See the
-report row in `reviews/exec/once-S99.impl.md`.
+recorded here, so no one mistakes `/analyze` for admission-total. This
+page is that deferral's permanent record: the decision lives in the prose
+above, not in a lane report.
 
 ## 5. Cache semantics & the relocation note (cite correction)
 
@@ -175,9 +181,10 @@ Plugins participate in the same persistence ground truth every run rides:
 
 **The relocation note's true venue (correcting once-211's text).** The
 finding text cites "the once-029 semantics relocation". In THIS rerun's
-findings ledger (`reviews/findings/php-dup-finder__once.md`) once-029 is the
-SUPPLY-01 composer-lock finding — a cross-reference error baked into the
-plan section and admitted there (once-S99 acceptance 1). Re-derivation:
+findings ledger — a working record that never ships with the tree —
+once-029 is the SUPPLY-01 composer-lock finding, a cross-reference error
+baked into the plan section and admitted there (once-S99 acceptance 1).
+Re-derivation:
 
 - The finding that actually minted the persistence semantics-relocation
   note is **php-dup-finder-once-023** — `BlockAstLoader::relocationDegrades()`
@@ -191,6 +198,6 @@ plan section and admitted there (once-S99 acceptance 1). Re-derivation:
   event: first-run commit `ee25b84`, whose docblock cites
   "php-dup-finder-once-029" in the FIRST-RUN finding numbering. That
   docblock (in `src/Normalization/`) still spells the old number — both
-  files are outside this step's locks; the erratum is disclosed in
-  `reviews/exec/once-S99.impl.md` and pointed at from
-  `src/Persistence/IndexStore.php`.
+  files are outside this step's locks; this §5 is the erratum's permanent
+  record, and `src/Persistence/IndexStore.php` points back at it from its
+  own cache-semantics docblock.
