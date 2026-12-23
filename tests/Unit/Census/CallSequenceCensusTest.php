@@ -564,4 +564,215 @@ final class CallSequenceCensusTest extends TestCase
         self::assertSame(['tick'], $census->calleeTokensIn('f.php', 38, 42),
             'the overflowed sighting joins via the reverse row');
     }
+
+    // ---- eng-24 belt (PERF, zero behavior move): the windowed binary
+    // lookup must answer SET-IDENTICALLY to the retired per-token linear
+    // scan. The identity is PROVEN, not asserted: the legacy loop is
+    // kept verbatim below as a test-local reference reading the SAME
+    // internal state through reflection, and the differential walks the
+    // whole window grid (mirrors the eng-06 §7 differential methodology).
+    // Every fixture shape the step names is in the corpus: a single-line
+    // token, duplicate lines (set semantics), unordered ingest, the
+    // overflow arm, lines across multiple files, numeric-spelled tokens
+    // (array-key normalisation must not turn the emitted list into
+    // ints), boundary hits and misses at every retained line, and
+    // inverted windows. ----------------------------------------------
+
+    /**
+     * The pre-eng-24 linear scan, kept verbatim as the reference oracle:
+     * every distinct token of the file walks its retained-line list,
+     * overflow still counts as INSIDE, final sort is the emission
+     * authority. Reads the census internals through reflection so both
+     * sides always observe the identical frozen state.
+     *
+     * @return list<string>
+     */
+    private static function legacyCalleeTokensIn(CallSequenceCensus $census, string $file, int $startLine, int $endLine): array
+    {
+        $nameIndex    = (new \ReflectionProperty(CallSequenceCensus::class, 'nameIndex'))->getValue($census);
+        $tokensByFile = (new \ReflectionProperty(CallSequenceCensus::class, 'tokensByFile'))->getValue($census);
+        $hits = [];
+        foreach ($tokensByFile[$file] ?? [] as $token => $_) {
+            $entry  = $nameIndex[$token];
+            $member = false;
+            foreach ($entry['lines'][$file] ?? [] as $line) {
+                if ($line >= $startLine && $line <= $endLine) {
+                    $member = true;
+                    break;
+                }
+            }
+            if (!$member && isset($entry['overflow'][$file])) {
+                $member = true;
+            }
+            if ($member) {
+                $hits[] = (string) $token;
+            }
+        }
+        sort($hits);
+        return $hits;
+    }
+
+    public function testWindowedLookupIsSetIdenticalToLegacyLinearScan(): void
+    {
+        $census = new CallSequenceCensus();
+        // a.php: unordered ingest (beta before alpha in the record, then
+        // alpha again), duplicate lines for beta (7,7 — the set answer
+        // mentions beta once), a single-line token (solo), and the
+        // overflow arm (17 tick sightings: lines 20..35 retained, 36
+        // counted as an unretained INSIDE occurrence).
+        $census->recordFileJson('a.php', self::record(['solo'], [25], [[]]));
+        $census->recordFileJson('a.php', self::record(['beta', 'alpha'], [10, 3], [[], []], 3, 10));
+        $census->recordFileJson('a.php', self::record(['beta', 'beta'], [7, 7], [[], []]));
+        $census->recordFileJson('a.php', self::record(['alpha'], [5], [[]]));
+        $census->recordFileJson('a.php', self::record(
+            array_fill(0, 17, 'tick'),
+            range(20, 36),
+            array_fill(0, 17, []),
+            20,
+            36,
+        ));
+        // b.php: 'alpha' shared across files — each file's lines stay
+        // independent, no cross-file leakage either direction.
+        $census->recordFileJson('b.php', self::record(['alpha', 'gamma'], [2, 100], [[], []]));
+        // c.php: 40 distinct tokens (the binary slice at scale) plus a
+        // numeric-spelled name, which PHP key normalisation would fold
+        // to an int in any array-keyed set — the legacy scan emitted
+        // the (string) cast, so the windowed read must too.
+        $names = [];
+        $lines = [];
+        $args  = [];
+        for ($i = 0; $i < 40; $i++) {
+            $names[] = sprintf('tok%02d', $i);
+            $lines[] = $i + 1;
+            $args[]  = [];
+        }
+        $names[] = '123';
+        $lines[] = 41;
+        $args[]  = [];
+        $census->recordFileJson('c.php', self::record($names, $lines, $args, 1, 41));
+
+        // Boundary lattice: every retained-line edge and its neighbour,
+        // so each window opens/closes exactly on, one before, or one
+        // after a member line — the grid the mid-bound mutation cannot
+        // hide from. Plus inverted windows (the empty-answer arms).
+        $edges = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 19, 20, 21, 24, 25, 26, 34, 35, 36, 37, 40, 41, 42, 99, 100, 101];
+        $files = ['a.php', 'b.php', 'c.php', 'missing.php'];
+
+        $windows = [];
+        foreach ($edges as $lo) {
+            foreach ($edges as $hi) {
+                if ($lo <= $hi) {
+                    $windows[] = [$lo, $hi];
+                }
+            }
+        }
+        $windows[] = [6, 5];
+        $windows[] = [36, 35];
+        $windows[] = [100, 2];
+        $windows[] = [42, 41];
+
+        foreach ($files as $file) {
+            foreach ($windows as [$lo, $hi]) {
+                self::assertSame(
+                    self::legacyCalleeTokensIn($census, $file, $lo, $hi),
+                    $census->calleeTokensIn($file, $lo, $hi),
+                    "window [$lo,$hi] of $file: the windowed read must equal the linear scan byte-for-byte",
+                );
+            }
+        }
+
+        // Non-vacuity of the harness itself: the grid really exercises
+        // every named shape (a boundary hit, a boundary miss, the
+        // overflow arm, the numeric spelling surviving as a STRING).
+        // b.php and c.php carry NO overflowed token, so their windows
+        // isolate the line arms; a.php's prove the disclosed law that
+        // the overflow arm joins unconditionally (tick rides every
+        // window of its file, [3,3] and [4,4] alike).
+        self::assertSame(['alpha', 'tick'], $census->calleeTokensIn('a.php', 3, 3),
+            'boundary hit on alpha, plus the unconditional overflow member');
+        self::assertSame(['tick'], $census->calleeTokensIn('a.php', 4, 4),
+            'a window between two retained lines: only the overflow arm remains');
+        self::assertSame(['alpha'], $census->calleeTokensIn('b.php', 2, 2), 'exact lower-boundary hit');
+        self::assertSame([], $census->calleeTokensIn('b.php', 3, 3), 'a window between two retained lines');
+        self::assertSame(['tok04'], $census->calleeTokensIn('c.php', 5, 5), 'slice at scale');
+        self::assertSame(['tick'], $census->calleeTokensIn('a.php', 36, 36), 'overflow counts INSIDE the theme window');
+        self::assertContains('123', $census->calleeTokensIn('c.php', 1, 100));
+        self::assertSame(['123'], $census->calleeTokensIn('c.php', 41, 41),
+            'the numeric spelling is emitted as a string, never an int key (assertSame is type-strict)');
+    }
+
+    public function testWindowedLookupHonoursEmptyRetainedLinesShape(): void
+    {
+        // The legacy loop carried a `?? []` guard for a (token, file)
+        // pair with no retained lines — unreachable through public
+        // ingest (the first sighting always retains), but the guard was
+        // live behaviour, so the windowed read must match it for the
+        // same shape. Crafted in the frozen internals BEFORE any query
+        // of the file (the slice is then built cold over the injected
+        // state; both sides read the identical row).
+        $census = new CallSequenceCensus();
+        $census->recordFileJson('e.php', self::record(['real'], [4], [[]]));
+
+        $tokensByFile = new \ReflectionProperty(CallSequenceCensus::class, 'tokensByFile');
+        $nameIndex    = new \ReflectionProperty(CallSequenceCensus::class, 'nameIndex');
+        $tb = $tokensByFile->getValue($census);
+        $tb['e.php']['ghost']        = true;
+        $ni                          = $nameIndex->getValue($census);
+        $ni['ghost']                 = ['sites' => 0, 'lines' => ['e.php' => []], 'overflow' => []];
+        $tokensByFile->setValue($census, $tb);
+        $nameIndex->setValue($census, $ni);
+
+        self::assertSame(
+            self::legacyCalleeTokensIn($census, 'e.php', 1, 100),
+            $census->calleeTokensIn('e.php', 1, 100),
+        );
+        self::assertSame(['real'], $census->calleeTokensIn('e.php', 1, 100),
+            'an empty-retained-lines pair contributes nothing, exactly like the guard');
+    }
+
+    public function testWindowedLookupFollowsIngestVersion(): void
+    {
+        // The stale-memo arm of the roster-S14 discipline on the NEW
+        // lazy slice: the first query builds at version N, a late
+        // recordFile bumps the version, and the next queries must see
+        // both a grown witness for an old token and a brand-new token
+        // that post-dates the first build.
+        $census = new CallSequenceCensus();
+        $census->recordFileJson('a.php', self::record(['log'], [3], [[]]));
+        self::assertSame(['log'], $census->calleeTokensIn('a.php', 1, 10), 'slice built for the current version');
+
+        $census->recordFileJson('a.php', self::record(['watch', 'log'], [4, 5], [[], []]));
+        self::assertSame(['log', 'watch'], $census->calleeTokensIn('a.php', 1, 10),
+            'a late recordFile must not be memo-hidden');
+        self::assertSame(['watch'], $census->calleeTokensIn('a.php', 4, 4), 'the rebuilt slice honours per-line windows');
+        self::assertSame(['log'], $census->calleeTokensIn('a.php', 5, 5));
+    }
+
+    public function testWindowIndexMemoServesRepeatsFromOneBuild(): void
+    {
+        // The slice is built ONCE per (file, ingest version): the whole
+        // point of eng-24 is that the theming lane's per-member queries
+        // stop re-walking the file, and the gauge proves the repeat
+        // reads are served from memo while the answers stay current.
+        $census = new CallSequenceCensus();
+        $census->recordFileJson('a.php', self::record(['alpha', 'beta'], [2, 30], [[], []]));
+        $census->recordFileJson('b.php', self::record(['gamma'], [5], [[]]));
+        self::assertSame(0, $census->lineTokenIndexBuilt(), 'no windowed read, no slice built');
+
+        self::assertSame(['alpha'], $census->calleeTokensIn('a.php', 1, 10));
+        self::assertSame(['beta'], $census->calleeTokensIn('a.php', 25, 35));
+        self::assertSame(['alpha', 'beta'], $census->calleeTokensIn('a.php', 1, 100));
+        self::assertSame(1, $census->lineTokenIndexBuilt(), 'repeat queries of one file at one version build once');
+
+        self::assertSame(['gamma'], $census->calleeTokensIn('b.php', 1, 100));
+        self::assertSame(2, $census->lineTokenIndexBuilt(), 'each queried file pays its own build');
+
+        $census->recordFileJson('a.php', self::record(['delta'], [50], [[]]));
+        self::assertSame(['delta'], $census->calleeTokensIn('a.php', 45, 55));
+        self::assertSame(3, $census->lineTokenIndexBuilt(), 'the ingest bump resets the whole cache');
+        self::assertSame(['alpha', 'beta', 'delta'], $census->calleeTokensIn('a.php', 1, 100));
+        self::assertSame(['gamma'], $census->calleeTokensIn('b.php', 1, 100));
+        self::assertSame(4, $census->lineTokenIndexBuilt(),
+            'post-bump, each file rebuilds exactly once more — never per query');
+    }
 }

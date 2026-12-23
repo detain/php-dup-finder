@@ -60,7 +60,11 @@ use Phpdup\Util\ControlText;
  * query) and sitesForMethod reads a lazy lowercase-key bucket built
  * behind the SAME ingest-version guard as the rows memos (the nameIndex
  * is only ever read frozen — a query never observes a half-built
- * bucket). The join's location sample is now bounded AT ACCUMULATION
+ * bucket). eng-24 windows the calleeTokensIn line test itself: a lazy
+ * per-file ascending (line, token) slice on the same guard replaces the
+ * per-token linear scan, set-identically (the equality is pinned
+ * differential against a test-local legacy reference).
+ * The join's location sample is now bounded AT ACCUMULATION
  * through the one insertBounded eviction venue, so the law that holds
  * of the window samples — canonical ascending insert, evicting the
  * HIGHEST key, order-invariant survivors — holds everywhere.
@@ -156,6 +160,24 @@ final class CallSequenceCensus
     /** @var array<string, array<string, true>> lowercase match key => token set */
     private array $methodBucket = [];
     private int $bucketVersion = -1;
+
+    // ---- eng-24 (PERF, read-side): the calleeTokensIn windowed line
+    // lookup materialises ONE ascending (line, token) slice per queried
+    // file (plus that file's overflowed-token list) from the frozen
+    // roster-S16 reverse row, behind the same ingest-version guard as
+    // every other lazy structure here. Zero behavior move: the slice
+    // carries exactly the retained lines and overflow marks the legacy
+    // per-token linear scan walked, so the answer SET is identical —
+    // the equality is proven differential in the step's test pins. ----
+    /**
+     * @var array<string, array{pairs: list<array{0:int,1:string}>, overflow: list<string>}>
+     *      file => windowed-lookup projection of the name index
+     */
+    private array $lineTokenIndex = [];
+    private int $lineTokenVersion = -1;
+
+    /** Seam gauge for the eng-24 memo pins — see lineTokenIndexBuilt(). */
+    private int $lineTokenBuilt = 0;
 
     /** Seam gauge for the roster-S14 pins — see rowsConstructed(). */
     private int $rowsConstructed = 0;
@@ -585,31 +607,124 @@ final class CallSequenceCensus
      * signal a theme wants, and dropping it would silently thin the
      * grouping). Disclosed, like the sibling law.
      *
+     * eng-24 (PERF, zero behavior move): the theming lane calls this once
+     * per reported cluster member, so the old shape — every distinct
+     * token of the file linearly scanning its retained-line list — paid
+     * O(tokens × lines) per call. The read now consults one lazily built
+     * ascending (line, token) slice per file ({@see
+     * self::lineTokenIndexFor()}): a binary lower-bound locates the
+     * window and a forward walk collects the members in O(log n +
+     * window + overflow). The membership law above is carried verbatim
+     * from the linear scan (retained lines AND the overflow arm), the
+     * retained data is the SAME nameIndex rows, and the emission venue
+     * is the same final sort — so the answer is set-identical by
+     * construction, which the step's differential pins prove against a
+     * test-local legacy reference rather than merely assert. This leg
+     * is READ-side only: no ingest ordering (the E-06 sort/total-order
+     * law) moves.
+     *
      * Tokens are returned as-written (the miner's spelling), ascending.
      *
      * @return list<string>
      */
     public function calleeTokensIn(string $file, int $startLine, int $endLine): array
     {
+        $index = $this->lineTokenIndexFor($file);
+        $pairs = $index['pairs'];
+        $total = count($pairs);
+
+        // Binary lower bound: the first pair whose retained line reaches
+        // startLine. The inclusive boundary rides the `<` arm — a line
+        // equal to startLine is a member, so $lo lands ON it, not past
+        // it (the eng-24 mutation pin reddens if the mid-arm flips).
+        $lo = 0;
+        $hi = $total;
+        while ($lo < $hi) {
+            $mid = intdiv($lo + $hi, 2);
+            if ($pairs[$mid][0] < $startLine) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid;
+            }
+        }
+
+        // $member is NUL-PREFixed on purpose: admission (roster-S06)
+        // refuses NUL in any name, so the prefix is injective and keeps
+        // set keys from collapsing a numeric-spelled token ("123") into
+        // an int array key — the legacy scan emitted the (string) cast,
+        // so the slice must round-trip strings byte-identically.
+        $member = [];
+        for ($i = $lo; $i < $total && $pairs[$i][0] <= $endLine; $i++) {
+            $member["\0" . $pairs[$i][1]] = true;
+        }
+        foreach ($index['overflow'] as $token) {
+            $member["\0" . $token] = true;
+        }
+
         $hits = [];
-        foreach ($this->tokensByFile[$file] ?? [] as $token => $_) {
-            $entry  = $this->nameIndex[$token];
-            $member = false;
-            foreach ($entry['lines'][$file] ?? [] as $line) {
-                if ($line >= $startLine && $line <= $endLine) {
-                    $member = true;
-                    break;
-                }
-            }
-            if (!$member && isset($entry['overflow'][$file])) {
-                $member = true;
-            }
-            if ($member) {
-                $hits[] = (string) $token;
-            }
+        foreach (array_keys($member) as $key) {
+            $hits[] = substr((string) $key, 1);
         }
         sort($hits);
         return $hits;
+    }
+
+    /**
+     * eng-24 read-side projection: the ONE ascending (line, token) slice
+     * per file plus its overflowed-token list, built lazily from the
+     * frozen roster-S16 reverse row behind the same ingest-version guard
+     * as the rows memos and the method bucket (build-into-local, publish
+     * then stamp, reset-whole-cache on any bump). The slice duplicates
+     * no new data class: every pair is a retained line the linear scan
+     * already walked (≤ MAX_LINES_PER_NAME_FILE per (token, file)), and
+     * only queried files ever materialise. The (line, token) comparator
+     * is a total order — distinct tokens share a line at most once each
+     * per spelling, strcmp never ties on distinct spellings — so the
+     * built slice is a pure function of the frozen index, and window
+     * membership (the existential line test plus the unconditional
+     * overflow arm) cannot depend on build order.
+     *
+     * @return array{pairs: list<array{0:int,1:string}>, overflow: list<string>}
+     */
+    private function lineTokenIndexFor(string $file): array
+    {
+        if ($this->lineTokenVersion !== $this->ingestVersion) {
+            $this->lineTokenIndex  = [];
+            $this->lineTokenVersion = $this->ingestVersion;
+        }
+        $cached = $this->lineTokenIndex[$file] ?? null;
+        if ($cached !== null) {
+            return $cached;
+        }
+
+        $pairs    = [];
+        $overflow = [];
+        foreach ($this->tokensByFile[$file] ?? [] as $token => $_) {
+            foreach ($this->nameIndex[$token]['lines'][$file] ?? [] as $line) {
+                $pairs[] = [$line, (string) $token];
+            }
+            if (isset($this->nameIndex[$token]['overflow'][$file])) {
+                $overflow[] = (string) $token;
+            }
+        }
+        usort($pairs, static fn(array $a, array $b): int => $a[0] <=> $b[0] ?: strcmp($a[1], $b[1]));
+
+        $built = ['pairs' => $pairs, 'overflow' => $overflow];
+        $this->lineTokenIndex[$file] = $built;
+        $this->lineTokenBuilt++;
+        return $built;
+    }
+
+    /**
+     * Cumulative per-file (line, token) slices built by calleeTokensIn
+     * on THIS instance (eng-24 seam gauge, per-instance like
+     * rowsConstructed()): the memo pins assert repeat queries of one
+     * file at one ingest version build once, and the stale-memo arm
+     * asserts a late recordFile rebuilds on the next query.
+     */
+    public function lineTokenIndexBuilt(): int
+    {
+        return $this->lineTokenBuilt;
     }
 
     // ---------------------------------------------------------------- state
