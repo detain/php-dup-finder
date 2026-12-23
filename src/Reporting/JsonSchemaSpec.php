@@ -20,6 +20,33 @@ namespace Phpdup\Reporting;
  * Consumers should treat MAJOR mismatches as hard errors and MINOR
  * mismatches as warnings (existing fields still parse).
  *
+ * NUMERIC RENDERING — the int-when-integral law (once-092, class-wide):
+ *
+ *   Every key this class declares `float` emits through
+ *   {@see \Phpdup\Util\Num::json()}: rounded to the contract precision
+ *   and COLLAPSED TO A JSON INTEGER when the rounded value is whole —
+ *   a `similarity` of 1.0 ships as the bytes `1` (the goldens pin
+ *   exactly this). The rule governs the WHOLE float class, not any one
+ *   field: `clusters[].similarity`/`confidence`/`safety`/
+ *   `hole_coverage`, `pairs[].matchScore`, the
+ *   `declared_twins[].similarity` rows, the config thresholds
+ *   `similarity_threshold` / `tree_threshold` /
+ *   `max_hole_coverage`, and the rollup coverage fields. (An earlier
+ *   note disclosed the behaviour for a single key; this paragraph is
+ *   its class-wide replacement.)
+ *
+ *   Why: PHP's serializer renders whole-valued floats differently
+ *   across minor versions (8.3 emits `1`, 8.4+ emits `1.0` for
+ *   float(1)) and no ini knob unifies them — integer bytes are the one
+ *   rendering every supported version agrees on, so the collapse is a
+ *   deliberate version-invariance law, not a type change: no MAJOR is
+ *   owed and none is implied. Consumers must parse a declared-float
+ *   key as JSON NUMBER: a strict typed data class (Kotlin/TS `double`)
+ *   has to accept int bytes for whole values; non-whole values keep
+ *   their (version-identical) shortest-decimal float rendering. Under
+ *   a `float` declaration a value is never anything but a JSON number
+ *   — only the int/float type TAG of whole values moves.
+ *
  *   - CONDITIONAL-KEY CARVE-OUT (codified 2026-11-29 on the merged
  *     class_shape @7ae44a8 + idiom_census @56638a8 precedent — since
  *     joined by cluster_history (item 4.2), vendored_duplicates (item

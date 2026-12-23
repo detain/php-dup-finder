@@ -37,6 +37,15 @@
 > `string|null` re-verified against the emit path — null ⇔ the empty member
 > list, the once-150 title's "placement-armed" parenthetical is not the
 > condition; API-09/API-10.)
+> (E-41, 2026-12-23: consumer version prose refreshed to shipped truth —
+> `SCHEMA_VERSION` is `"1.10"` (1.9 and 1.10 each added one TRAILING
+> summary key), the summary table gained `type_1_pairs_minted` and
+> `total_lines` (15 → 17 unconditional keys), the int-when-integral
+> numeric law is stated class-wide (mirroring the `JsonSchemaSpec`
+> class-docblock paragraph, once-092), and the Golden-fixtures blob
+> pins re-anchored to `git ls-tree HEAD tests/Golden/` — the E-25
+> schema event regenerated the payloads and this table is what the
+> golden-pin-parity CI gate diffs against.)
 
 ## How the plugin invokes phpdup
 
@@ -69,10 +78,10 @@ phpdup analyze <project-roots> \
     Treat the result as incomplete evidence, never as a clean scan,
     and never as a crash.
 
-## JSON shape (schema 1.8)
+## JSON shape (schema 1.10)
 
 The phpdup JSON output carries a `schema_version` string
-(`Phpdup\Reporting\JsonSchemaSpec::SCHEMA_VERSION`, currently `"1.8"`)
+(`Phpdup\Reporting\JsonSchemaSpec::SCHEMA_VERSION`, currently `"1.10"`)
 at the top level. The full per-version history lives in that class's
 docblock; the bump rules are:
 
@@ -86,6 +95,24 @@ parses `1.7` untouched, and a lenient parser reads any future minor
 payload the same way. Never rely on key order (see *Stability
 contract*).
 
+**Numeric rendering (class-wide rule).** Every key this contract
+declares `float` ships through `Phpdup\Util\Num::json`: rounded to the
+contract precision and collapsed to a JSON INTEGER whenever the rounded
+value is whole — `"similarity": 1` (never `1.0`) is real shipped bytes,
+visible in the config echo and cluster examples below and pinned by
+the goldens. The rule covers the whole float class — `clusters[].similarity`
+/ `confidence` / `safety` / `hole_coverage`, `pairs[].matchScore`,
+`declared_twins[].similarity`, the config thresholds
+`similarity_threshold` / `tree_threshold` / `max_hole_coverage`, and
+the rollup coverage fields — not any single key. It is deliberate
+version-invariance (PHP 8.3 serializes whole floats as `1`, 8.4+ as
+`1.0`; int bytes are what every supported version agrees on), not a
+type change and not a MAJOR event. Parse declared-float keys as JSON
+*number*: a strict typed data class (Kotlin/TS `double`) must accept
+int bytes for whole values; non-whole values keep their shortest-
+decimal float rendering. (Same law, same words, on the source side:
+the `JsonSchemaSpec` class docblock.)
+
 ### Top-level keys
 
 | Key | Type | Since |
@@ -97,7 +124,7 @@ contract*).
 | `clusters` | list&lt;object&gt; | baseline (pre-1.2) |
 | `declared_twins` | list&lt;object&gt; | 1.3 (trailing) |
 
-### `summary` — 15 unconditional keys (`JsonSchemaSpec::summaryShape()`)
+### `summary` — 17 unconditional keys (`JsonSchemaSpec::summaryShape()`)
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -116,6 +143,8 @@ contract*).
 | `parse_failures` | list&lt;object&gt; | Since 1.8 (trailing): per-file parse errors as `{file, message}` rows (once-S37 carrier). |
 | `clusters_replayed` | bool\|null | Since 1.8 (trailing): whether the cluster cache answered this run (once-S37 carrier). `null` = untracked. |
 | `ml_status` | string\|null | Since 1.8 (trailing): the run's MASTER-side pair-scoring client — `'off'` \| `'idle'` \| `'reachable'` \| `'unreachable'`; `null` = no ML client wired. Fork-zone workers dial their own endpoints and those dials are invisible here — the field states the master's knowledge, never a fabrication (E2 disclose). |
+| `type_1_pairs_minted` | int | Since 1.9 (trailing): pair rows at matchTier `exact-hash` across all clusters (output-S30 mint counter). Unconditional — every run states the number (`0` when no exact bucket exists), so no consumer ever parses a presence-dependent shape. |
+| `total_lines` | int\|null | Since 1.10 (trailing): the scanned-LINES denominator over exactly the file set `files_scanned` counts — duplicate DENSITY is client-derivable as `duplicated_lines / total_lines` (E-25/once-058; previously only the numerator shipped). `null` = the producer never committed a denominator (library/server hand-built Reports; a cancelled run — a partial walk is never presented as a full denominator); `0` = an empty corpus was measured. |
 
 Accounting law while all buckets are tracked (non-null):
 `files_scanned = files_reused + files_processed + files_without_blocks + parse_errors`.
@@ -161,16 +190,18 @@ item-1.2 extraction posture.
 | `paths` | list&lt;string&gt; | `$paths` | original echo | The run's scan roots. The committed Goldens redact this key (absolute paths would bind the fixtures to a machine — `tests/Golden/GoldenTest.php`); the wire payload always carries it. |
 | `min_block_size` | int | `$minBlockSize` | original echo | Extraction floor (default 8). |
 | `normalization_mode` | string | `$normalizationMode` | original echo | `'strict'` \| `'default'` \| `'aggressive'`. |
-| `similarity_threshold` | float | `$similarityThreshold` | original echo | `Num::json`-normalized. |
-| `tree_threshold` | float | `$treeThreshold` | original echo | `Num::json`-normalized. |
+| `similarity_threshold` | float | `$similarityThreshold` | original echo | `Num::json`-normalized (whole floats render as ints — the class-wide *Numeric rendering* rule above). |
+| `tree_threshold` | float | `$treeThreshold` | original echo | `Num::json`-normalized (whole floats render as ints — class-wide rule). |
 | `min_cluster_impact` | int | `$minClusterImpact` | original echo | Reporting impact floor. |
-| `max_hole_coverage` | float | `$maxHoleCoverage` | 1.8 (trailing) | `re_expressed` stance; default `1.0` = the rule never fires. `Num::json`-normalized (whole floats render as ints). |
+| `max_hole_coverage` | float | `$maxHoleCoverage` | 1.8 (trailing) | `re_expressed` stance; default `1.0` = the rule never fires — and on the wire a whole value rides as an int (this row once carried the lone carve-out note; the law is now stated class-wide above). |
 | `score_mode` | string | `$scoreMode` | 1.8 (trailing) | `'global'` \| `'per-repo'` \| `'typed'` (item 5.1). |
 | `scope` | string | `$scope` | 1.8 (trailing) | Reported-cluster scope filter: `'all'` (default), `'single'`, `'multi'`, or any exact repo label. |
 | `window_oversized` | bool | `$windowOversized` | 1.8 (trailing) | Item-1.2 statement-window extraction posture (default `true`). |
 
-Actual bytes from a once-S118 probe run at this tip (default knobs,
-schema 1.8):
+Actual bytes from a once-S118 probe run (default knobs; captured under
+schema 1.8 — historical bytes, still shape-current: the `config` echo
+gained no key in 1.9 or 1.10; note `max_hole_coverage` rides as the int
+`1` per the *Numeric rendering* rule):
 
 ```json
 "config": {
@@ -205,22 +236,22 @@ disclaim any emit-order claim there — once-S168).
 | `id` | string | Content-derived cluster id (canonical FindingId stream since 1.3); usable as a stable UI key. |
 | `kind` | string\|null | The members' shared block kind (method/function/closure/foreach/if/…). Null only on a member-less cluster — defensive, never pipeline-emitted (governed nullable by once-S55). |
 | `exact` | bool | True for type-1 (exact-canonical) clusters. |
-| `similarity` | float | Min pairwise similarity (`0..1`). |
-| `confidence` | float | Anti-unification confidence (`0..1`). |
-| `safety` | float | Refactor-safety score (`0..1`). |
+| `similarity` | float | Min pairwise similarity (`0..1`). Whole values ride as JSON ints — *Numeric rendering*. |
+| `confidence` | float | Anti-unification confidence (`0..1`). Whole values ride as JSON ints — *Numeric rendering*. |
+| `safety` | float | Refactor-safety score (`0..1`). Whole values ride as JSON ints — *Numeric rendering*. |
 | `impact` | int | Removable source LINES if the abstraction is applied: union-line coverage of the members (per-file interval dedupe — nested/overlapping members count shared lines once, never twice) × `(members − 1) / members`, rounded to whole lines — all but one copy can disappear, expressed as mean per-copy coverage so an over-split cluster cannot outscore an equal-size exact clone set. A line count, not a node count: the old node-scaled leg `(members − 1) × mean member AST-node size − per-hole parameterization penalty` is retired (it had no meaning on a lines quantity; discounting shaky generalisations rides on `confidence`). |
 | `pattern_tags` | list&lt;string&gt; | e.g. `sql-builder`, `controller-action`, `loop-map`, `config-driven`. |
 | `outlier_members` | list&lt;int&gt; | Indices of members flagged by coherence analysis. |
 | `architectural_findings` | list&lt;object&gt; | `{analyzer, code, severity, message, suggestion}`. |
 | `signature` | string\|null | Suggested abstraction signature — always ONE line (see below). |
 | `members` | list&lt;object&gt; | `{file, start, end, kind, namespace, class, name, size, repo, scope}` — `start`/`end` are 1-based inclusive line numbers (`start` is a method's signature line); `name` is null for anonymous/inner blocks; `size` is the AST node count; `repo` (scan-root basename, `''` when no root matched) and `scope` are trailing additions since 1.4. A scope_labels-ARMED run adds a further trailing `package` key (composer name of the nearest in-root manifest, degrading to the repo label; `''` only without a root match) — CONDITIONAL: unarmed member rows never carry it. |
-| `pairs` | list&lt;object&gt; | `{blockA, blockB, matchTier, matchScore}` — intra-cluster scored edges; `matchTier` names the tier that accepted the pair (a probe's exact pair was labelled `exact-hash`); clusters whose members were grouped without per-pair scoring carry `[]` (see the example). |
+| `pairs` | list&lt;object&gt; | `{blockA, blockB, matchTier, matchScore}` — intra-cluster scored edges; `matchTier` names the tier that accepted the pair (a probe's exact pair was labelled `exact-hash`); clusters whose members were grouped without per-pair scoring carry `[]` (see the example). Since 1.9 every type-1 exact-hash bucket carries its COMPLETE C(n,2) adjacency ladder (rows `matchTier='exact-hash'`, `matchScore=1.0` riding as the int `1`, ids in strcmp order — the mint counter `summary.type_1_pairs_minted` states the same total pre-aggregated). |
 | `holes` | list&lt;object&gt; | Anti-unification parameters — see below. |
 | `scope` | string | `'single'` \| `'multi'` — trailing since 1.4 (`'multi'` when members span ≥2 distinct repos). |
 | `template` | object\|null | `{id, file, start, end}` canonical template: the medoid when recorded, else members[0] — trailing since 1.5. |
 | `source` | object | `{text: string\|null, truncated: bool}` capped template text (200 lines / 8 KiB). `text: null` is the "no source" value (unreadable/refused) — trailing since 1.5. |
 | `evidence_diff` | object\|null | `{member, file, start, end, diff, truncated}` unified diff template↔median-scored peer (120 lines / 6 KiB); null when there is no peer, no pair evidence, or the texts are byte-identical — trailing since 1.5. |
-| `hole_coverage` | float\|null | 0..1 fraction of the template inside hole subtrees; null without an AST — trailing since 1.5. |
+| `hole_coverage` | float\|null | 0..1 fraction of the template inside hole subtrees; null without an AST — trailing since 1.5. Whole values ride as JSON ints — *Numeric rendering*. |
 | `re_expressed` | bool | The operator's `max_hole_coverage` stance is exceeded (default `1.0`: never) — trailing since 1.5. |
 | `hole_fragment` | object\|null | `{stmt_start, stmt_length, code, truncated}` longest hole-free statement run; non-null only when `re_expressed` — trailing since 1.5. |
 | `placement` | object | `{shape, rationale, same_host, lca_namespace, host_packages}` extraction-site advice — trailing since 1.6 (`JsonSchemaSpec::placementShape()`). UNARMED runs keep exactly these five keys: `shape` is one of `'move'` \| `'expression_function'` \| `'data_table'` \| `'defaulted_function'` \| `'parameterized_function'`; `host_packages` is a sorted package list only when members span ≥2 scan roots with readable composer manifests, else null with the reason folded into `rationale` (conservative mode). An idiom-mining-ARMED run (ReportStage arms every run carrying helper-adoption census rows) grows two armed-only host forms — `'trait'` (same-host trait pull-up) and `'base_class'` (sibling same-named method pull-up) — and two CONDITIONAL keys: `canonical` (`{label, file, line, inline_copies, is_member}`, when the item-3.2 canonical-copy probe hits) and `lca_directory` (when armed and the ladder needs the LCA fallback). Unarmed payloads never carry any of them. |
@@ -334,7 +365,8 @@ declaration, ALWAYS present (`[]` when nothing was declared). Row keys
 (`JsonSchemaSpec::declaredTwinShape()`): `file`, `keyword`,
 `reference`, `kind` (`'claim'` | `'directive'`), `line`, `comment`,
 `finding_id` (string|null, directives only), `target_file`
-(string|null), `target_blocks` (int), `similarity` (float|null),
+(string|null), `target_blocks` (int), `similarity` (float|null; whole
+values ride as JSON ints — *Numeric rendering*),
 `cluster_id` (string|null — canonical FindingId of the claimant's
 cluster when it has one), `verdict` (`'holds'` | `'drifted'` |
 `'unresolved'` | `'unmeasurable'` | `'harvested'`).
@@ -431,10 +463,12 @@ forward-slash paths render raw while non-ASCII text (em-dashes and
 similar) arrives `\u`-escaped. Member-id prefixes (`93151627_…`) are
 content-hash derived and shift between corpora.)
 
-## Schema 1.8 — shipped
+## Schema version events — 1.8 → 1.10 shipped
+
+### 1.8 — the E2 emit window
 
 The wire event the once-S37 lane proposed has landed: the E2 emit
-(`JsonSchemaSpec::SCHEMA_VERSION` = `"1.8"`, carriers read unconditionally
+(`JsonSchemaSpec::SCHEMA_VERSION` set to `"1.8"` for that event, carriers read unconditionally
 in `JsonReporter::build()`) puts `summary.scan_notes`,
 `summary.parse_failures` and `summary.clusters_replayed` — plus
 `summary.blocks_oversized` and `summary.ml_status` — on every report body,
@@ -446,9 +480,36 @@ just narrated here. It followed the MINOR rules above: trailing keys in
 the two blocks only, no existing cluster- or summary-shape field changed,
 old consumers unharmed. Continue to ignore unknown trailing keys, always
 — that posture is precisely what made the bump cheap. Separately from
-this version event, the demand-armed CONDITIONAL blocks (armed-key tables
-above) ride 1.8 without a bump under the `JsonSchemaSpec` carve-out:
-unarmed payloads never grow those keys, so no default byte moves.
+these version events, the demand-armed CONDITIONAL blocks (armed-key tables
+above) ride the current schema without a bump under the `JsonSchemaSpec`
+carve-out: unarmed payloads never grow those keys, so no default byte
+moves.
+
+### 1.9 — the exact-tier mint (output-S30, owner ruling 2026-12-03 row 4b)
+
+One TRAILING unconditional summary key: `type_1_pairs_minted` (int).
+No per-row key moved — `matchTier` already discriminates — but exact
+buckets changed what they CARRY: every type-1 ExactHash/1.0 cluster now
+ships its complete C(n,2) adjacency ladder in `pairs[]` (rows at
+`matchTier='exact-hash'`, `matchScore=1.0`, blockA/blockB in
+strcmp-ascending id order). Near-dup tiers keep exactly their scored
+edges, byte-identical to the 1.8 emit. Consumers counting clone
+adjacency from the payload alone: exact-tier rows are TOTAL since 1.9.
+`RollupAnalyzer::pairsOf()` recomputes the same C(n,2) law — the mint
+agrees with that shape.
+
+### 1.10 — the density denominator (E-25, once-058) — CURRENT
+
+One TRAILING unconditional summary key: `total_lines` (int|null) — the
+scanned-LINES denominator over exactly the file set `files_scanned`
+counts. Duplicate DENSITY becomes client-derivable
+(`duplicated_lines / total_lines`); before it, payloads carried only
+the numerator. null ⇔ the producer never committed a denominator
+(library/server hand-built Reports; cancelled runs) — a partial walk
+is never presented as a full denominator; 0 ⇔ an empty corpus was
+measured. An always-emitted key, hence the bump (the conditional-key
+carve-out does not apply). Current shipped value:
+`SCHEMA_VERSION = "1.10"`.
 
 ## Plugin features that map to fields
 
@@ -465,21 +526,23 @@ unarmed payloads never grow those keys, so no default byte moves.
 ## Golden fixtures (digest reference)
 
 The three committed end-to-end payloads under `tests/Golden/` are the
-canonical machine-readable examples of a real schema-1.8 report —
+canonical machine-readable examples of a real schema-1.10 report —
 regenerated only by the sanctioned golden-serial lanes. Their git blob
 ids on current master (re-anchored by once-S119 against
 `git ls-tree HEAD tests/Golden/`; once-S55's payload re-bind moved all
-three blobs under the once-S95-era table, and the `golden-pin-parity`
-gate in `.github/workflows/ci.yml` now fails CI whenever this table
-drifts from `git ls-tree` — the ids are a checked contract, not a
-comment; the once-S39-era snapshot ids at `b1aa72c` live on in git
-history):
+three blobs under the once-S95-era table; the E-25 schema event
+regenerated them again — the `1.10` label and the trailing
+`total_lines` key — and E-41 re-pinned this table to that disk truth;
+the `golden-pin-parity` gate in `.github/workflows/ci.yml` now fails CI
+whenever this table drifts from `git ls-tree` — the ids are a checked
+contract, not a comment; the once-S39-era snapshot ids at `b1aa72c`
+live on in git history):
 
 | Fixture | Blob id |
 |---------|---------|
-| `notify-exact.json` | `b937931e5643c2488e421b6dc24cb5fd2f1f8cd4` |
-| `optional-near-dups.json` | `056054eed72ae4292ba8e24f749a3586d4a2d260` |
-| `sql-exact.json` | `4c28226188e9fb5118a4b214254b7322a3842c8c` |
+| `notify-exact.json` | `a89b9bdec0bb140c234b30b10588abe883a3978b` |
+| `optional-near-dups.json` | `b1fc99b4905c06709348877db4a4ff9920255755` |
+| `sql-exact.json` | `aabb2013e89a6c5e429f2aabcffcb6ba9ee3664a` |
 
 A plugin-side parser regression suite should pin against these bytes,
 not against hand-typed examples.
@@ -487,6 +550,10 @@ not against hand-typed examples.
 ## Stability contract
 
 - Field order is unspecified — never rely on JSON key order.
+- A declared `float` is a JSON NUMBER, never a double-tag request:
+  whole values ship as int bytes (`similarity: 1`) under the
+  class-wide *Numeric rendering* law (see the rule statement under
+  *JSON shape* and the `JsonSchemaSpec` class docblock).
 - New fields arrive only in MINOR bumps and always in TRAILING
   position at their nesting level; the plugin must use
   `getOrDefault`-style access and ignore unknown keys.
