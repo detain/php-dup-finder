@@ -9,9 +9,10 @@ use PhpParser\NodeVisitorAbstract;
 
 /**
  * Collapses the canonical CRUD trinity — *read → mutate → save* —
- * into a single synthetic `__DB_UPSERT__(__DB_T_entity)` token so the
- * ORM-flavoured equivalent of a raw `UPDATE` clusters with the raw
- * `UPDATE`.
+ * into a single synthetic `__DB_UPSERT__(__DB_T_entity)` token so
+ * differently-spelled ORM trinities for the same entity (Active
+ * Record `save()`, Doctrine `persist()`+`flush()`, builder chains)
+ * reduce to one canonical shape.
  *
  * **The pattern**
  *
@@ -27,10 +28,22 @@ use PhpParser\NodeVisitorAbstract;
  * __DB_UPSERT__(__DB_T_user);
  * ```
  *
- * which clusters trivially with the raw equivalent
- * `__DB_QUERY__(__DB_T_users, __DB_V_UPDATE)` (after
- * DbOpCanonicalizer runs)
- * because both blocks reduce to the same shape.
+ * The fold does NOT bridge to the raw-SQL side. A raw
+ * `UPDATE users ...` promoted by {@see DbOpCanonicalizer} becomes
+ * `__DB_WRITE__(__DB_T_users, __DB_V_UPDATE, __DB_COLS_*())` — a
+ * different callee token (`__DB_WRITE__`, not `__DB_UPSERT__`; the
+ * `__DB_QUERY__` callee mints only for verbs its `verbToOp()` fails
+ * to recognise) and a different argument shape (verb and column-set
+ * payload tokens beside the table, not the entity name alone). Both
+ * callee and payload names ride the aggressive pass verbatim — the
+ * structural-function keep plus the deliberate no-op roster in
+ * {@see \Phpdup\Util\IdentifierIds} (engine-002) — so the two token
+ * streams never reduce to the same shape: a trinity fold clusters
+ * with trinity folds of the same entity, a raw UPDATE with raw
+ * folds of the same table/verb/column signature, never across the
+ * divide. The bridge that WOULD merge them — canonicalizing
+ * `__DB_UPSERT__` into the SQL-write fold — is a detection-semantics
+ * change, deliberately left unimplemented.
  *
  * **Recognised read variants**
  *
