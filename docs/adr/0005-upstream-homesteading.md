@@ -131,10 +131,11 @@ classes — `composer.lock` holds sugar-async at
 `dev-master#7e15ddcd77577d519facffa36b330b67aa04aa60` (3d5b6c0's
 vendor-drift refresh moved the pin past the S166-era number in the
 table above), and the installed src greps zero for
-`interface Watcher`, `class PollingWatcher` or `class
-InotifyWatcher`. The watcher cannot adopt a venue that is not on
-disk, and deleting the file would break `phpdup watch` outright, so
-the file stays **retained** under the adopt fate.
+`interface Watcher`, `class PollingWatcher` or
+`class InotifyWatcher`. The watcher cannot adopt a venue that is
+not on disk, and deleting the file would break
+`phpdup analyze --watch` outright, so the file stays **retained**
+under the adopt fate.
 
 What the refresh changes is the contribution target. The real gap
 inventory between the fleet and phpdup's 985-line
@@ -159,20 +160,24 @@ each a propose-upstream, none funded by this step:
    recursive inotify behind a named backend seam
    (`FileWatcher::BACKEND_INOTIFY`) — one offer funds this tier
    and the gap-1 recursion law together.
-3. **`killAllDirectChildren` on sugar-core `Util/Proc/
-   BoundedShutdown`.** The pinned class carries
+3. **`killAllDirectChildren` on sugar-core's
+   `Util/Proc/BoundedShutdown`.** The pinned class carries
    `terminateBounded`/`terminateAndAwaitExit`/`escalate`/
    `waitBounded`/`hasExited`/`reapIfExited` — and no
    direct-children census arm (vendor grep: zero). The
    no-orphan /proc-PPID walk private to `SignalHandler`
    duplicates that arithmetic (once-200); the arm proposal is
    upstream's, and the fold waits for its landing. The migration
-   venue is already booked: `SignalHandler::reapDirectChildren()`'s
-   docblock carries the forward-reference to **once-S106**, the
-   scheduled BoundedShutdown-adoption step that locks
+   venue was booked at **once-S106** — the BoundedShutdown
+   adoption step that locked
    `WorkerPool`/`ServeCommand`/`SignalHandler` for exactly this
-   family. This row books the proposal and funds nothing; the
-   census runs exactly as before.
+   family — which has since LANDED its bounded-drain leg: the
+   cited `SignalHandler::reapDirectChildren()` docblock records
+   the adoption PARTIALLY LANDED (the shared-poll drain now rides
+   the vendor's `waitBounded`). The /proc census arm itself stays
+   in-tree, queued on the upstream arm landing, per once-200.
+   This row books the proposal and funds nothing; the census runs
+   exactly as before.
 4. **`Style::sgrParams` on sugar-style `Style`.** No such member
    exists upstream — the identifier appears in the vendor tree
    only as local variables inside `sugar-cellbuffer`'s private
@@ -230,8 +235,11 @@ demands. **Observable behavior: none.**
   moved UP-05 off the no-venue axis — there the venue is real but
   its pinned copy absent and its contract short of the subtree
   semantics and the inotify tier, so the row now reads as the
-  five-gap proposal inventory. once-S106 still owns the one leg
-  whose venue is real-but-incomplete.
+  five-gap proposal inventory. once-S106 has since landed its leg
+  on the real-but-incomplete venue — the bounded drain now rides
+  the vendor's `waitBounded` — while the /proc census arm stays
+  queued on the upstream `killAllDirectChildren` landing, per
+  once-200.
 - Follow-up implementations ride their own steps (S106 for the
   census/BoundedShutdown family; once-010's remediation family builds
   on Pager's survival), per acceptance item 3.
