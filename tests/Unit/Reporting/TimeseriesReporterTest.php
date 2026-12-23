@@ -383,6 +383,71 @@ final class TimeseriesReporterTest extends TestCase
     }
 
     // ------------------------------------------------------------------
+    // output-019 (O-17) — scanned-repo sha legs are shape-gated:
+    // git's hex grammar (7-64 lowercase hex after trim) or honest null,
+    // never free-form crafted text in the CI row's join key
+    // ------------------------------------------------------------------
+
+    public function testHeadStampPassesTheHexWindowAndRejectsCraftedText(): void
+    {
+        // The detached-HEAD leg reads raw file text. Kept: 7-hex (git's
+        // shortest legal abbreviation) through 64-hex (sha256). Rejected:
+        // too short, too long, uppercase, mixed junk, and a ref name
+        // stamped without the 'ref: ' prefix.
+        $repo = $this->makeRepo('head-window');
+
+        foreach (['deadbee', str_repeat('a', 40), str_repeat('f', 64)] as $kept) {
+            $this->assertNotFalse(file_put_contents($repo . '/.git/HEAD', $kept . "\n"));
+            $this->assertSame($kept, $this->recordFor([$repo])['commit_sha'],
+                "HEAD '$kept' is a legal sha and must survive");
+        }
+
+        foreach (['deadbe', str_repeat('b', 65), 'DEADBEE', 'deadbeef-NOT', 'refs/heads/main'] as $rejected) {
+            $this->assertNotFalse(file_put_contents($repo . '/.git/HEAD', $rejected . "\n"));
+            $this->assertNull($this->recordFor([$repo])['commit_sha'],
+                "HEAD '$rejected' is crafted text and must never stamp the row");
+        }
+    }
+
+    public function testCraftedLooseRefTextYieldsHonestNull(): void
+    {
+        // The loose-ref leg carried trim()'d file content verbatim: any
+        // one-line string in .git/refs/heads/main rode into commit_sha.
+        $repo = $this->makeRepo('loose-crafted');
+        $this->assertNotFalse(file_put_contents($repo . '/.git/refs/heads/main', "deadbeef-NOT\n"));
+
+        $this->assertNull($this->recordFor([$repo])['commit_sha']);
+    }
+
+    public function testCraftedLooseRefFallsThroughToThePackedEntry(): void
+    {
+        // Forge a loose ref over a packed truth: the crafted stamp is
+        // dropped and the real sha answers from packed-refs — the gate
+        // loses nothing a genuine repository could serve.
+        $repo = $this->makeRepo('loose-fallthrough');
+        $sha  = $this->headSha($repo);
+        $this->git($repo, ['pack-refs', '--all']);
+        $this->assertNotFalse(file_put_contents($repo . '/.git/refs/heads/main', "forged stamp\n"));
+
+        $this->assertSame($sha, $this->recordFor([$repo])['commit_sha']);
+    }
+
+    public function testCraftedPackedRefShaYieldsHonestNull(): void
+    {
+        // Same gate on the packed leg: with the loose ref gone, a
+        // packed-refs line naming refs/heads/main carries a non-hex
+        // "sha" — the row answers null, not the forgery.
+        $repo = $this->makeRepo('packed-crafted');
+        $this->assertNotFalse(unlink($repo . '/.git/refs/heads/main'));
+        $this->assertNotFalse(file_put_contents(
+            $repo . '/.git/packed-refs',
+            "# pack-refs with: peeled fully-peeled sorted \ndeadbeef-NOT refs/heads/main\n",
+        ));
+
+        $this->assertNull($this->recordFor([$repo])['commit_sha']);
+    }
+
+    // ------------------------------------------------------------------
     // once-S38 (once-042) — raw non-UTF-8 bytes degrade to U+FFFD,
     // never a falsy encode / blank line in the append-only JSONL
     // ------------------------------------------------------------------

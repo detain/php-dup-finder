@@ -17,7 +17,8 @@ use Phpdup\Util\Version;
  * Each row carries the run's identity (UTC ISO-8601 timestamp — never
  * the host's local offset, so rows join across machines — and the commit
  * sha from an explicit value, a CI env override, or HEAD resolution in
- * the *scanned* repository, packed refs included), the corpus shape
+ * the *scanned* repository, packed refs included — the scanned-repo legs
+ * shape-gated to git's hex grammar, output-019), the corpus shape
  * (files / blocks / parse errors), and the top-line cluster aggregates
  * (count, duplicated lines, total impact, per-tag counters).
  *
@@ -123,6 +124,13 @@ final class TimeseriesReporter
      * (a detached HEAD carries the sha itself; a symbolic HEAD resolves
      * through the loose ref file, then packed-refs — the post-`git
      * pack-refs`/auto-GC case the pre-S05 reader answered with null).
+     *
+     * output-019 (O-17): every value taken from the SCANNED repository's
+     * git files passes {@see parseSha()} before it can stamp a row —
+     * HEAD/loose-ref/packed-ref text is attacker-owned, and the CI JSONL
+     * `commit_sha` is a key consumers join on. The explicit constructor
+     * value and the CI env overrides stay ungated: those are operator
+     * truth, not scanned-repo bytes.
      */
     private function detectCommitSha(Report $report): ?string
     {
@@ -149,7 +157,7 @@ final class TimeseriesReporter
         if (str_starts_with($head, 'ref: ')) {
             return $this->resolveRef($gitDir, trim(substr($head, 5)));
         }
-        return $head;
+        return self::parseSha($head);
     }
 
     /**
@@ -234,6 +242,9 @@ final class TimeseriesReporter
      * Resolve a ref name to its sha: loose ref file first, then packed-refs.
      * Both the git dir and its `commondir` (worktree admin dirs keep HEAD
      * locally but share refs with the main repository) are consulted.
+     * Ref contents are scanned-repo text, so both legs answer only through
+     * {@see parseSha()} (output-019): a forged loose-ref stamp falls through
+     * to the packed entry instead of riding into the row.
      */
     private function resolveRef(string $gitDir, string $ref): ?string
     {
@@ -249,8 +260,8 @@ final class TimeseriesReporter
         foreach (self::refSearchDirs($gitDir) as $dir) {
             $loose = @file_get_contents($dir . '/' . $ref);
             if (is_string($loose)) {
-                $sha = trim($loose);
-                if ($sha !== '') {
+                $sha = self::parseSha($loose);
+                if ($sha !== null) {
                     return $sha;
                 }
             }
@@ -265,12 +276,28 @@ final class TimeseriesReporter
                     continue; // blank, header comment, or peeled-tag suffix
                 }
                 [$sha, $name] = array_pad(explode(' ', $line, 2), 2, '');
-                if ($sha !== '' && $name === $ref) {
-                    return $sha;
+                if ($name === $ref) {
+                    $candidate = self::parseSha($sha);
+                    if ($candidate !== null) {
+                        return $candidate;
+                    }
                 }
             }
         }
         return null;
+    }
+
+    /**
+     * The one sha grammar (output-019): git object ids are 7-64 lowercase
+     * hex — 40 for sha1, 64 for sha256, and as short as 7 for a legal
+     * abbreviation — after trimming. Anything a crafted scanned repo stamps
+     * into HEAD, a loose ref, or a packed-refs line is null, never a
+     * free-form string in the join key of a CI row.
+     */
+    private static function parseSha(string $raw): ?string
+    {
+        $sha = trim($raw);
+        return preg_match('/^[0-9a-f]{7,64}$/', $sha) === 1 ? $sha : null;
     }
 
     /** @return list<string> the git dir, plus its shared commondir when this is a worktree admin dir */
