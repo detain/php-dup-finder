@@ -260,8 +260,9 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
     }
 
     /**
-     * Return type intentionally bare (engine-039, PHP-8.1-floor
-     * convention per AGENTS.md): the previous `?Node\Expr\FuncCall` was
+     * Return type intentionally bare (engine-039, the untyped
+     * enterNode/leaveNode convention under the PHP 8.3 floor per
+     * AGENTS.md): the previous `?Node\Expr\FuncCall` was
      * narrower than the NodeVisitor contract itself — a latent
      * signature-compatibility trap. A null return is php-parser's "no
      * replacement" signal; the explicit @return names only the parts

@@ -58,7 +58,7 @@ final class PathCanonical
      * Comparison key: {@see separators()} plus ASCII-case folding.
      * Length-preserving and locale-independent (strtr, never
      * strtolower — mb/locale behaviour must not steer path identity at
-     * the PHP 8.1 floor). Case folding serves root matching only; it
+     * the PHP 8.3 floor). Case folding serves root matching only; it
      * never reaches an emitted form.
      */
     public static function fold(string $path): string

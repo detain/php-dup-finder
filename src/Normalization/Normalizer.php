@@ -430,8 +430,9 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
     private static array $classCarriesAttrGroups = [];
 
     /**
-     * Return type intentionally bare (engine-039, PHP-8.1-floor
-     * convention per AGENTS.md): NodeVisitorAbstract::leaveNode declares
+     * Return type intentionally bare (engine-039, the untyped
+     * enterNode/leaveNode convention under the PHP 8.3 floor per
+     * AGENTS.md): NodeVisitorAbstract::leaveNode declares
      * no native type and a null return is php-parser's "no replacement"
      * signal. The explicit @return names only the parts this visitor
      * actually returns, so the inherited `null|int|Node|Node[]` contract

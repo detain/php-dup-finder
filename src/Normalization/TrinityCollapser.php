@@ -207,8 +207,9 @@ final class TrinityCollapser extends NodeVisitorAbstract
      * if/else branches, loop bodies, try/catch — anything with a
      * stmt list — gets the same scan.
      *
-     * Return type intentionally bare (engine-039, PHP-8.1-floor
-     * convention per AGENTS.md): NodeVisitorAbstract::leaveNode declares
+     * Return type intentionally bare (engine-039, the untyped
+     * enterNode/leaveNode convention under the PHP 8.3 floor per
+     * AGENTS.md): NodeVisitorAbstract::leaveNode declares
      * none, and php-parser reads a null return as "no replacement" —
      * this visitor mutates $node in place and never replaces it.
      *
