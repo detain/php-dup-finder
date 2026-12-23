@@ -293,7 +293,20 @@ final class GitCli
      * stream end, and the cap is judged on each append, so parent memory
      * is bounded at MAX_OUTPUT_BYTES + one chunk. The clock check is one
      * clock read per loop iteration (per up-to-64 KiB chunk, never per
-     * byte); the select slice remains the only wait.
+     * byte); the pacing sleep remains the only wait.
+     *
+     * once-089: that wait used to be a suppressed stream_select slice —
+     * and stream_select cannot poll proc_open pipes on every platform
+     * (the documented Windows no-op returns at once, or false), so on
+     * those hosts the whole deadline window degraded into a full-CPU
+     * fread/feof spin per git child. The loop now rides the posture
+     * already proven in-repo by ApplyExtractor::lintFile: a portable
+     * usleep(20_000) sitting on the quiet path only. The spin is capped
+     * at 50 polls per second on every host, the deadline stays the law
+     * (it is re-checked at the head of every iteration, so the kill
+     * lands within one poll of the bound), and a child that is actually
+     * streaming never waits on the sleep — the chunk arm continues.
+     * Pinned in tests/Unit/Git/GitCliTest.php.
      *
      * Both watchdog arms SIGKILL the child before returning. The
      * deadline arm reports 'timed-out' with whatever arrived; the cap
@@ -334,12 +347,16 @@ final class GitCli
             if (feof($stdout)) {
                 return [self::READ_COMPLETED, $buffer];
             }
-            // Brief yield so a slow-but-alive git keeps streaming; the
-            // select timeout is the grace, the deadline is the law.
-            $read = [$stdout];
-            $w    = null;
-            $e    = null;
-            @stream_select($read, $w, $e, 0, 50_000);
+            // Portable pacing (once-089, the ApplyExtractor::lintFile
+            // posture): the loop's only wait is a 20 ms sleep on the
+            // quiet path. The suppressed stream_select this replaces
+            // cannot poll proc_open pipes everywhere (Windows: immediate
+            // return or false), and under the @ the broken select turned
+            // every quiet iteration into a busy-spin. The sleep bounds
+            // the poll at 50 iterations per second on every host; the
+            // deadline above stays the law, and a streaming child never
+            // lands here (the chunk arm above continues).
+            usleep(20_000);
         }
     }
 
