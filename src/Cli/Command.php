@@ -46,6 +46,7 @@ use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Logger\ConsoleLogger;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\NullOutput;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -2342,7 +2343,23 @@ HELP;
                 }
                 return $state;
             };
-            $logger = new \Psr\Log\NullLogger();
+            // E-04 (once-013): this lane's watcher notices (inotify
+            // missing, poll fallback, backend census) used to ride a
+            // NullLogger — a plain-CLI watch silently ran on the polling
+            // backend forever. The ConsoleLogger now rides the agreed
+            // stderr venue (the same ConsoleOutputInterface door the
+            // ReportStage census line and the Pager degrade notes use),
+            // so stdout keeps carrying only the analysis render. The map
+            // pins INFO/NOTICE at VERBOSITY_NORMAL: FileWatcher's
+            // fallback notices ARE info-level lines, and the default
+            // ConsoleLogger map would hide them behind -vv — invisible
+            // again, which is the exact defect this step removes. DEBUG
+            // stays gated at -d.
+            $stderr = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
+            $logger = new ConsoleLogger($stderr, [
+                \Psr\Log\LogLevel::NOTICE => OutputInterface::VERBOSITY_NORMAL,
+                \Psr\Log\LogLevel::INFO   => OutputInterface::VERBOSITY_NORMAL,
+            ]);
             return (new WatchRunner($pipeline, $rebuild, $output, $logger, $scanRoot))->run();
         }
 
