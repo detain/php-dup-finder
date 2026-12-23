@@ -41,7 +41,11 @@ final class ApplyReplayDoorTest extends TestCase
     private const WARNING_LEAD = 'phpdup: clusters replayed from the cluster cache — member line ranges';
 
     /** The replay witness (ClusterStage's own announce, non-vacuity). */
-    private const REPLAY_WITNESS = '/reused \d+ clusters from cache/';
+    // E-88 fold: the banner composes through CountPhrase, so a lone replayed
+    // cluster announces "1 cluster". This is a replay OCCURRENCE witness, not
+    // a grammar pin (the singular law lives in ClusterStageReuseBannerTest),
+    // hence the count-agnostic noun.
+    private const REPLAY_WITNESS = '/reused \d+ clusters? from cache/';
 
     private string $tmp;
 

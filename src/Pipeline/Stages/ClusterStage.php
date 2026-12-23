@@ -159,12 +159,20 @@ final class ClusterStage implements CooperativeStageInterface
                 // run that cached them: announce the replay so downstream
                 // lazy AST anchoring knows the bytes moved on disk since.
                 $state->clustersReplayed = true;
-                $state->currentTask = sprintf('Reused %d clusters from cache (corpus unchanged)', count($cached));
+                // E-88 (once-202): the replay banner is headline prose, so it
+                // composes through the shared pluralizer seam — a lone replayed
+                // cluster reads "reused 1 cluster", never "1 clusters". The
+                // 0/2/… arms render exactly as the old hard-coded '%d clusters'
+                // did; only the singular moves.
+                $state->currentTask = sprintf(
+                    'Reused %s from cache (corpus unchanged)',
+                    CountPhrase::phrase(count($cached), 'cluster'),
+                );
                 $state->stageProgress = 1.0;
                 $state->timings['cluster'] = 0.0;
                 $output->writeln(sprintf(
-                    "<info>phpdup</info> reused %d clusters from cache (corpus unchanged since last run)",
-                    count($cached),
+                    "<info>phpdup</info> reused %s from cache (corpus unchanged since last run)",
+                    CountPhrase::phrase(count($cached), 'cluster'),
                 ));
                 yield Stage::Clustering;
                 return;
