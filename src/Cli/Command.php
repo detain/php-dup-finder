@@ -131,6 +131,17 @@ class Command extends SymfonyCommand
     private const REPLAY_PROVENANCE_LINE = '<comment>phpdup: clusters replayed from the cluster cache — member line ranges are from the saving run, not re-derived from current bytes</comment>';
 
     /**
+     * sh-15 (php-dup-finder-shell-015): the ONE refusal text both watch
+     * lanes (headless --watch and --watch --tui) print when no explicit
+     * path was given and the process working directory cannot be read —
+     * the named remedy ("pass an explicit path") replaces the old
+     * `?? getcwd()` leg handing `false` into FileWatcher's string
+     * $scanRoot (TypeError crash, no diagnosis). One const, two seats,
+     * the two legs can never drift wording.
+     */
+    private const WATCH_ROOT_REFUSAL = '<error>phpdup: watch refused — cwd is unavailable — pass an explicit path to watch</error>';
+
+    /**
      * E-49 (php-dup-finder-once-029): THE accepted truthy spelling roster
      * for every boolean-shaped CLI value (--optional-blocks, --dry-run).
      * Admission is membership of the merge of the two halves, the truth
@@ -2313,6 +2324,16 @@ HELP;
             // (watch never chdirs and reuses $config's cacheDir/paths), so
             // every rebuild tick of a long watch runs with the admission-time
             // arm. Pin: tests/Unit/Server/CacheTrustGateTest source-order leg.
+            // sh-15 (php-dup-finder-shell-015): resolve the root BEFORE any
+            // construction — an unavailable cwd (getcwd() false on a deleted
+            // working directory) now refuses with the named fix and exits 2
+            // (the usage-refusal family of this door), never as the old
+            // `?? getcwd()` leg feeding false into a string parameter.
+            $scanRoot = $this->watchScanRoot($config);
+            if ($scanRoot === null) {
+                $output->writeln(self::WATCH_ROOT_REFUSAL);
+                return 2;
+            }
             $pipeline = $buildPipeline(null);
             $rebuild  = static function () use ($config, $diffCohort): PipelineState {
                 $state = new PipelineState($config);
@@ -2321,7 +2342,6 @@ HELP;
                 }
                 return $state;
             };
-            $scanRoot = $config->paths[0] ?? getcwd();
             $logger = new \Psr\Log\NullLogger();
             return (new WatchRunner($pipeline, $rebuild, $output, $logger, $scanRoot))->run();
         }
@@ -2682,8 +2702,14 @@ HELP;
 
         // Build a FileWatcher for the scan root UNDER THE PIPELINE'S OWN
         // exclude view (once-S05 / php-dup-finder-once-021 — the cure and
-        // its reasoning live in makeTuiFileWatcher() below).
+        // its reasoning live in makeTuiFileWatcher() below). sh-15
+        // (php-dup-finder-shell-015): a null watcher means the seam already
+        // emitted the cwd refusal — exit with the usage-refusal code before
+        // the program ever runs.
         $fileWatcher = $this->makeTuiFileWatcher($config, $output, $loop);
+        if ($fileWatcher === null) {
+            return 2;
+        }
 
         // once-S29 (php-dup-finder-once-053): the consumer — live-dispatch
         // arm plus the deferred-window re-enqueue arm — lives in
@@ -2863,16 +2889,25 @@ HELP;
      * would default to anyway) and leaves the backend at AUTO, byte-for-
      * byte the pre-step construction; the once-S05 pins substitute a fire-
      * by-hand loop + BACKEND_POLL for deterministic flushes.
+     *
+     * sh-15 (php-dup-finder-shell-015): returns null — after emitting the
+     * refusal line — when no explicit path exists and the cwd cannot be
+     * read; the caller (runWatchTui) turns that into its exit code. The
+     * watcher is never constructed on a `false` root.
      */
     private function makeTuiFileWatcher(
         Config $config,
         OutputInterface $output,
         ?\React\EventLoop\LoopInterface $loop = null,
         string $backend = FileWatcher::BACKEND_AUTO,
-    ): FileWatcher {
+    ): ?FileWatcher {
         // We need only the first path for now (multi-root support would
         // need one watcher per path).
-        $scanRoot = $config->paths[0] ?? getcwd();
+        $scanRoot = $this->watchScanRoot($config);
+        if ($scanRoot === null) {
+            $output->writeln(self::WATCH_ROOT_REFUSAL);
+            return null;
+        }
 
         return new FileWatcher(
             new ConsoleLogger($output),
@@ -2885,6 +2920,29 @@ HELP;
             // and the pipeline's scan share one view from the first flush.
             $config->exclude,
         );
+    }
+
+    /**
+     * sh-15 (php-dup-finder-shell-015): the watch lanes' ONE getcwd() leg.
+     * An explicit root always wins — including the historical empty-string
+     * spelling (`paths[0] ?? getcwd()` never consulted cwd when a root was
+     * passed, and that stays byte-true). The cwd fallback answers null when
+     * getcwd() fails — on Linux a deleted working directory makes it return
+     * false, and false straight into FileWatcher/WatchRunner's string
+     * $scanRoot was the TypeError this step removes. The null arm follows
+     * the established false-guard idiom of the other two getcwd seats
+     * (the apply-dir leg, absoluteArgvScanRoots): callers refuse with the
+     * named fix, never crash.
+     */
+    private function watchScanRoot(Config $config): ?string
+    {
+        if ($config->paths !== []) {
+            return $config->paths[0];
+        }
+
+        $cwd = getcwd();
+
+        return $cwd === false ? null : $cwd;
     }
 
     private function shouldRunTui(InputInterface $input, OutputInterface $_output): bool
