@@ -1441,19 +1441,27 @@ final class BlockVisitor extends NodeVisitorAbstract
     /**
      * Returns the number of descendant nodes in $node.
      *
-     * SSOT: delegates to AstSerializer::nodeCount() — the single canonical
+     * SSOT: delegates to AstSerializer — the single canonical
      * implementation.  Results are cached in an SplObjectStorage keyed by
      * node identity, so repeated calls on the same node object return
      * instantly.  The cache lives on the BlockVisitor instance, which is
      * created fresh for each extract() call, so it is also per-extraction.
+     *
+     * engine-016: a miss parks the WHOLE subtree bottom-up via
+     * AstSerializer::parkNodeCounts() (the engine-018 collector once
+     * more: tokens, propTag and now counts all ride one pass), so an
+     * enclosing statement's first visit also answers every nested
+     * statement beneath it — the file costs one walk, not one re-walk
+     * per nesting level.  The parked totals are the byte-identical
+     * numbers the standalone per-node re-walk produced (pinned in
+     * BlockExtractorTest); the WindowPacker/emitWindowRuns legs read the
+     * same memo through this seam and see no value move.
      */
     private function nodeCount(Node $node): int
     {
         if ($this->nodeCounts->offsetExists($node)) {
             return $this->nodeCounts[$node];
         }
-        $count = AstSerializer::nodeCount($node);
-        $this->nodeCounts[$node] = $count;
-        return $count;
+        return AstSerializer::parkNodeCounts($node, $this->nodeCounts);
     }
 }

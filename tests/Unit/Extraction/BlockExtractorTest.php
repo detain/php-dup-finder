@@ -234,6 +234,173 @@ final class BlockExtractorTest extends TestCase
         $this->assertSame([], $extractor->prunedTooDeep());
     }
 
+    // ------------------------------------------------------------------
+    // engine-016 — BlockVisitor::nodeCount bottom-up memo parking
+    // ------------------------------------------------------------------
+
+    /**
+     * The byte-identical totals pin (fixture of nested class/method/if
+     * plus a second nest chain): [kind, name, size] captured on the
+     * pre-parking extraction and replayed after — the finding's demand
+     * that "values must not move" while WindowPacker/emitWindowRuns and
+     * the fragment legs keep reading the same memo.
+     */
+    public function testParkedExtractionTotalsAreByteIdentical(): void
+    {
+        $blocks = $this->extract(self::NESTED_COUNT_FIXTURE);
+
+        $actual = array_map(
+            static fn($b): array => [$b->kind, $b->name, $b->size],
+            $blocks
+        );
+        $this->assertSame([
+            ['method', 'find', 23],
+            ['if', null, 8],
+            ['for', null, 11],
+            ['function', 'outer', 17],
+            ['foreach', null, 13],
+            ['while', null, 10],
+            ['try', null, 8],
+        ], $actual, 'parked bottom-up counts must not move any Block->size');
+
+        // Equality pin on Block->size against the standalone per-node
+        // walk (mutation catcher: a wrong constant in the parking fold
+        // diverges here, on every block at once).
+        foreach ($blocks as $b) {
+            $this->assertNotNull($b->ast);
+            $this->assertSame(
+                \Phpdup\Util\AstSerializer::nodeCount($b->ast),
+                $b->size,
+                sprintf('Block(%s:%s) size diverged from the standalone walk', $b->kind, $b->name ?? '-')
+            );
+        }
+    }
+
+    public function testParkNodeCountsAnswersEveryNodeOfTheTree(): void
+    {
+        $parser = (new ParserFactory())->createForNewestSupportedVersion();
+        $ast = $parser->parse(self::NESTED_COUNT_FIXTURE) ?? [];
+        $this->assertNotEmpty($ast);
+
+        $memo = new \SplObjectStorage();
+        foreach ($ast as $top) {
+            $returned = \Phpdup\Util\AstSerializer::parkNodeCounts($top, $memo);
+            $this->assertSame(\Phpdup\Util\AstSerializer::nodeCount($top), $returned);
+        }
+
+        // One entry per distinct walked node, and each entry equals the
+        // answer the standalone re-walk produced for that node.
+        $all = [];
+        foreach ($ast as $top) {
+            foreach (self::walkEveryNode($top) as $node) {
+                $all[] = $node;
+            }
+        }
+        $this->assertCount($memo->count(), $all, 'the memo must hold exactly the walked nodes');
+        foreach ($all as $node) {
+            $this->assertTrue($memo->offsetExists($node));
+            $this->assertSame(
+                \Phpdup\Util\AstSerializer::nodeCount($node),
+                $memo[$node],
+                sprintf('parked count for %s differs from the standalone walk', $node::class)
+            );
+        }
+    }
+
+    public function testNestedStatementHitsTheMemoWithoutRedescending(): void
+    {
+        $parser = (new ParserFactory())->createForNewestSupportedVersion();
+        $ast = $parser->parse(self::NESTED_COUNT_FIXTURE) ?? [];
+        $finder = new \PhpParser\NodeFinder();
+        $method = $finder->findFirst($ast, static fn(\PhpParser\Node $n): bool => $n instanceof Stmt\ClassMethod);
+        $nestedIf = $finder->findFirst($ast, static fn(\PhpParser\Node $n): bool => $n instanceof Stmt\If_);
+        $this->assertInstanceOf(Stmt\ClassMethod::class, $method);
+        $this->assertInstanceOf(Stmt\If_::class, $nestedIf);
+
+        $visitor = new \Phpdup\Extraction\BlockVisitor('virtual.php', 1, 2000, [], static function (): void {});
+        $memo = (new \ReflectionProperty(\Phpdup\Extraction\BlockVisitor::class, 'nodeCounts'))
+            ->getValue($visitor);
+        $this->assertInstanceOf(\SplObjectStorage::class, $memo);
+
+        // First visit of the enclosing statement walks it ONCE and parks
+        // its whole subtree: the memo ends up holding exactly one entry
+        // per node beneath the method.
+        $this->assertSame(
+            \Phpdup\Util\AstSerializer::nodeCount($method),
+            $visitor->countNodes($method)
+        );
+        $entriesAfterOuter = $memo->count();
+        $this->assertSame(\Phpdup\Util\AstSerializer::nodeCount($method), $entriesAfterOuter);
+
+        // The nested statement inside it is then a pure memo hit: zero
+        // new descents (no new entries) and the byte-identical count.
+        $this->assertSame(
+            \Phpdup\Util\AstSerializer::nodeCount($nestedIf),
+            $visitor->countNodes($nestedIf)
+        );
+        $this->assertSame($entriesAfterOuter, $memo->count(), 'the nested statement must not re-walk (or add to) the memo');
+
+        // The reverse order pays the same law: parking the small subtree
+        // first fills it, and the enclosing count then adds ONLY the
+        // nodes outside it — proving the shared-storage skip arm and the
+        // fold identity in one fixture pair.
+        $probe = new class extends \SplObjectStorage {
+            /** @var int */
+            public $sets = 0;
+            public function offsetSet($object, mixed $info = null): void
+            {
+                ++$this->sets;
+                parent::offsetSet($object, $info);
+            }
+        };
+        $innerFirst = \Phpdup\Util\AstSerializer::parkNodeCounts($nestedIf, $probe);
+        $setsForInner = $probe->sets;
+        $outerFirst = \Phpdup\Util\AstSerializer::parkNodeCounts($method, $probe);
+        $this->assertSame(\Phpdup\Util\AstSerializer::nodeCount($nestedIf), $innerFirst);
+        $this->assertSame(\Phpdup\Util\AstSerializer::nodeCount($method), $outerFirst);
+        $this->assertSame($setsForInner + $outerFirst - $innerFirst, $probe->sets,
+            'the enclosing park must skip the already-parked subtree, not re-park it');
+
+        // Re-parking a completed root is a single no-op lookup.
+        $before = $probe->sets;
+        $this->assertSame($outerFirst, \Phpdup\Util\AstSerializer::parkNodeCounts($method, $probe));
+        $this->assertSame($before, $probe->sets, 'a fully parked root must return without any fold writes');
+    }
+
+    /**
+     * @return list<\PhpParser\Node> every node in the subtree, collected
+     *                               independently of the serializer (the
+     *                               primitive-parity oracle idiom)
+     */
+    private static function walkEveryNode(\PhpParser\Node $node): array
+    {
+        $all = [$node];
+        foreach ($node->getSubNodeNames() as $sub) {
+            $val = $node->$sub;
+            if ($val instanceof \PhpParser\Node) {
+                $all = [...$all, ...self::walkEveryNode($val)];
+            } elseif (is_array($val)) {
+                foreach ($val as $v) {
+                    if ($v instanceof \PhpParser\Node) {
+                        $all = [...$all, ...self::walkEveryNode($v)];
+                    }
+                }
+            }
+        }
+        return $all;
+    }
+
+    private const NESTED_COUNT_FIXTURE = <<<'PHP'
+    <?php
+    class Repo {
+        public function find($id) {
+            if ($id) { return $id; } else { return null; }
+            for ($i = 0; $i < 3; $i++) { echo $i; }
+        }
+    }
+    function outer($v) { foreach ($v as $x) { while ($x) { try { echo 1; } catch (\Throwable $e) { echo 2; } } } }
+    PHP;
+
     /**
      * The FUZZ-02 hostile-depth fixture: a 2000-deep if-chain on one line
      * (opens, body, closes) — legal PHP the (iterative) parser survives and

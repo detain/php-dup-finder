@@ -146,6 +146,61 @@ final class AstSerializer
         return $count;
     }
 
+    /**
+     * Walks $root's subtree ONCE, parking every visited node's subtree
+     * count bottom-up into $memo, and returns $root's own count
+     * (engine-016). BlockVisitor's memo used to be filled one classified
+     * statement at a time, so nested statements re-walked their shared
+     * mass once per enclosing level — O(n·depth) on deep files. A miss
+     * now parks the whole subtree under it, so the deepest enclosing
+     * first visit answers every statement below it for free.
+     *
+     * Values are byte-identical to {@see self::nodeCount()} by
+     * construction: children are enumerated through the same
+     * {@see self::collectSubNodes()} pass walk()/propTag() ride
+     * (engine-018's one collector), whose Node/array-element arms pick
+     * exactly the nodes nodeCount() pushes. The forward pass skips any
+     * node already in $memo — sound because a park is the ONLY writer
+     * into $memo and it always completes the full subtree under the root
+     * it parks, so a memo hit always means the whole answer below is
+     * already resident (callers may share one storage across roots).
+     * The reverse pass folds each visited node's count from its
+     * children, all memo-resident by the ordering argument: a pre-order
+     * list places every node strictly before its descendants, so
+     * reversing it visits children before parents. Iterative like
+     * nodeCount() — the engine-004 stack-safety law binds here too.
+     *
+     * @param \SplObjectStorage<Node, int> $memo
+     */
+    public static function parkNodeCounts(Node $root, \SplObjectStorage $memo): int
+    {
+        $order = [];
+        /** @var array<int, list<Node>> $childLists */
+        $childLists = [];
+        $stack = [$root];
+        while ($stack !== []) {
+            $current = array_pop($stack);
+            if ($memo->offsetExists($current)) {
+                continue; // parked subtree: its whole answer is already resident
+            }
+            $i = count($order);
+            $order[$i] = $current;
+            $discardedTag = '';
+            $childLists[$i] = self::collectSubNodes($current, $discardedTag);
+            foreach ($childLists[$i] as $child) {
+                $stack[] = $child;
+            }
+        }
+        for ($i = count($order) - 1; $i >= 0; --$i) {
+            $count = 1;
+            foreach ($childLists[$i] as $child) {
+                $count += $memo[$child];
+            }
+            $memo[$order[$i]] = $count;
+        }
+        return $memo[$root];
+    }
+
     /** @param list<string> $out */
     private static function walk(Node $node, array &$out): void
     {
