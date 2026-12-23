@@ -212,6 +212,71 @@ final class RefactorStageLocalityTest extends TestCase
 
     // -------------------------------------------------------- output identity
 
+    /**
+     * sh-03 fix round 1 (review r1 finding 1): the in-parent drain arm must
+     * carry the same runStreaming ENTRY postures the fork arm gets — the
+     * shell-S12 pre-armed-cancel silent abort (zero rows, zero task runs, so
+     * $state->refactoredClusters cannot move) and the once-180 hygiene reap
+     * tick (the lane enters runStreaming itself; WorkerPool.php:716 runs
+     * before the :718 empty return). Pinned as an arm-parity: identical
+     * collapsed schedule, identical input, identical posture both sides of
+     * the cancel, both sides of its release. The craft never needs pcntl —
+     * a sub-floor schedule takes the in-parent leg on every host.
+     */
+    public function testDrainLaneMatchesTheForkArmEntryPostureUnderPreArmedCancel(): void
+    {
+        $pool = new WorkerPool(workers: 2);
+
+        $taskRuns = 0;
+        $task     = function (array $items) use (&$taskRuns): \Generator {
+            $taskRuns++;
+            foreach ($items as $batch) {
+                foreach ($batch['items'] as $cluster) {
+                    yield ['id' => $cluster->id, 'signature' => 'fn'];
+                }
+            }
+        };
+
+        $armed  = true;
+        $cancel = static function () use (&$armed): bool {
+            return $armed;
+        };
+
+        // One file-connected component = 1 batch: below the pool's
+        // MIN_PARALLEL_ITEMS fork floor, this craft can ONLY reach the drain
+        // arm — the acceptance's "collapsed-schedule craft".
+        $batches = RefactorStage::localityBatches([
+            $this->synthCluster('A', ['fa.php', 'fb.php']),
+            $this->synthCluster('B', ['fa.php', 'fc.php']),
+        ]);
+        $this->assertCount(1, $batches);
+
+        $lane = new \ReflectionMethod(RefactorStage::class, 'serialDrainLane');
+
+        // (a) pre-armed cancel: BOTH arms are silent, byte-equal, and the
+        // task never runs — the counter posture the merge loop would drive
+        // ($state->refactoredClusters++ per row) is pinned at zero rows.
+        $drainRows = $lane->invokeArgs(null, [$pool, $task, $batches, $cancel]);
+        $forkRows  = iterator_to_array($pool->runStreaming($batches, $task, $cancel), false);
+
+        $this->assertSame([], $forkRows, 'pre-armed cancel: the fork arm starts nothing at all (pool :722)');
+        $this->assertSame([], $drainRows, 'pre-armed cancel: the drain arm yields zero rows — same posture');
+        $this->assertSame($forkRows, $drainRows, 'the arms agree byte-for-byte on the cancelled entry');
+        $this->assertSame(0, $taskRuns, 'neither arm ran its task — refactoredClusters cannot move');
+
+        // (b) cancel not armed: the drain delivers the FULL schedule before
+        // any merge (the sh-03 safety law), exactly the rows the pooled leg
+        // produces on the same input.
+        $armed = false;
+        $drainRows = $lane->invokeArgs(null, [$pool, $task, $batches, $cancel]);
+        $forkRows  = iterator_to_array($pool->runStreaming($batches, $task, $cancel), false);
+
+        $this->assertSame([['id' => 'A', 'signature' => 'fn'], ['id' => 'B', 'signature' => 'fn']], $drainRows,
+            'the un-cancelled drain is complete and in schedule order');
+        $this->assertSame($forkRows, $drainRows, 'both arms deliver the identical schedule when not cancelled');
+        $this->assertSame(2, $taskRuns, 'one task run per arm — the noop entry leg never calls it');
+    }
+
     public function testStageForkVersusSerialIsByteIdenticalOnRealLazyLoads(): void
     {
         if (!WorkerPool::isAvailable()) {

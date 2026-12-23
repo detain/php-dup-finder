@@ -584,9 +584,12 @@ final class RefactorStage implements CooperativeStageInterface
         // arm drains the full schedule BEFORE the first merge: every
         // cluster is unified by the task before any release touches it,
         // the same order-of-touch law iterSerial keeps positionally.
+        // sh-03 r1: the drain goes through serialDrainLane(), which enters
+        // the pool for the once-180 reap tick and honours the shell-S12
+        // pre-armed cancel exactly like the fork arm's entry does.
         // The streaming merge is byte-for-byte unchanged on the fork arm.
         $stream = WorkerPool::runsSerially($workers, count($batches))
-            ? iterator_to_array($task($batches), false)
+            ? self::serialDrainLane($pool, $task, $batches, $cancel)
             : $pool->runStreaming($batches, $task, $cancel);
 
         foreach ($stream as $enrichment) {
@@ -645,6 +648,66 @@ final class RefactorStage implements CooperativeStageInterface
         // parent BEFORE forking (see iter()), so both children and parent
         // started from identical fresh ranges and the merged scalars need
         // no positional repair.
+    }
+
+    /**
+     * sh-03 r1 (finding 1): the drain arm entered the parent WITHOUT the two
+     * runStreaming ENTRY side effects the fork arm gets for free — the
+     * once-180 hygiene reap tick and the shell-S12 pre-armed-cancel silent
+     * abort. Both are mirrored here, in the pool's own order.
+     *
+     * The empty-schedule leg below reaches WorkerPool::runStreaming() and
+     * stops at its `if (!$items) return;` (WorkerPool.php:718) — but the
+     * `reapAbandonedChildren()` call that precedes that return
+     * (WorkerPool.php:716, "before the early return on empty items") fires,
+     * so even the no-work entry acts as the hygiene beat a long-lived serve
+     * loop leans on (the socketpair/fork seam at :772+ is never touched).
+     * That entry does NOT carry the cancel arm, though: the shell-S12
+     * pre-armed check sits at WorkerPool.php:722, AFTER the empty return —
+     * so a pre-armed cancel armed between iterParallel's own head probe and
+     * this lane's entry would slip through a bare `runStreaming([])`. The
+     * check is therefore made explicitly here, ahead of the full $task
+     * materialisation, so a cancelled run on a collapsed schedule yields
+     * ZERO rows and leaves $state->refactoredClusters unmoved — the byte
+     * posture the fork arm shows for the identical pre-armed cancel (its
+     * own check runs at :722 on the non-empty schedule).
+     *
+     * sh-03's whole point is ONE batching venue: this lane deliberately
+     * routes the drain through the same WorkerPool::runStreaming ENTRY idiom the
+     * fork arm uses (the venue sh-02 landed for PreprocessStage as
+     * serialBypassLane is `private static` on a different stage and cannot be
+     * reached from RefactorStage without duplicating it — the very split the
+     * step avoids). The task itself is the identical $task closure, so the
+     * un-cancelled rows are unchanged from the raw `iterator_to_array($task())`
+     * the arm used to call.
+     *
+     * @param \Closure(list<array{weight:int, items:list<Cluster>}>): \Generator<int, array<string, mixed>> $task
+     * @param list<array{weight:int, items:list<Cluster>}> $batches
+     * @return list<array<string, mixed>>
+     */
+    private static function serialDrainLane(
+        WorkerPool $pool,
+        \Closure $task,
+        array $batches,
+        ?\Closure $cancel,
+    ): array {
+        // (a) the once-180 hygiene tick, via the pool's own empty-entry leg.
+        // runStreaming is a GENERATOR: its body (and the reap at its head)
+        // only runs once pulled, so the no-work entry is consumed here with
+        // iterator_to_array — the leg yields nothing (the :718 return), the
+        // pull costs one rewind.
+        $noop = static function (array $items): \Generator {
+            yield from [];
+        };
+        iterator_to_array($pool->runStreaming([], $noop, $cancel));
+        // (b) the shell-S12 pre-armed-cancel silent abort (see docblock — the
+        // empty leg returns before the pool's own :722 check).
+        if ($cancel !== null && $cancel()) {
+            return [];
+        }
+        // (c) the identical task the fork arm would have run, materialised
+        // before the first merge (the sh-03 release-seam safety law).
+        return iterator_to_array($task($batches), false);
     }
 
     /**
