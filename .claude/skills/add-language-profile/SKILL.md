@@ -70,9 +70,15 @@ should print `ok`.
 
 ### Step 3 — Register the profile in `src/Cli/ProjectProfileDetector.php`
 
-1. Add the profile name to `KNOWN_PROFILES` (line 18). Keep `'generic'` last:
+1. Add the profile name to `ProjectProfileDetector::KNOWN_PROFILES` (symbol landmark — grep for it; numeric line anchors rot). The shipped constant is a 35-entry multiline `list<string>`: the framework names first (`laravel`, `symfony`, `drupal`, `wordpress`, `myadmin`), then the entire `db-aware-*` pack block. Keep `'generic'` last, e.g.:
    ```php
-   private const KNOWN_PROFILES = ['laravel', 'symfony', 'drupal', 'wordpress', 'codeigniter', 'generic'];
+   private const KNOWN_PROFILES = [
+       'laravel',
+       'symfony',
+       // ... framework peers, then every db-aware-* pack ...
+       'db-aware-phalcon',
+       'generic',
+   ];
    ```
 2. Add a new branch inside the `detectIn()` method **before** the `composer.json` fallback. Use the `$this->any($root, [...])` helper with the markers from Step 1:
    ```php
