@@ -29,7 +29,9 @@ use Phpdup\Clustering\Cluster;
  *   block-size   — average AST node count per member
  *   lines        — total duplicated lines across all members
  *   similarity   — Jaccard or containment edge weight (1.0 for exact)
- *   confidence   — Ranker's [0..1] safety score
+ *   confidence   — Ranker's [0..1] clone-agreement score: similarity
+ *                  adjusted by subtree-hole and namespace-spread
+ *                  penalties (safety is the separate SafetyScorer axis)
  *   name         — first member's qualified name (alphabetical)
  *   file         — first member's file path (alphabetical)
  *   id           — cluster id (alphabetical, mostly for stable diffs)
