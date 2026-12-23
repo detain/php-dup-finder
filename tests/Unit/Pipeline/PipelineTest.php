@@ -168,7 +168,11 @@ final class PipelineTest extends TestCase
 
     /**
      * A writable debug-log path records every debug()-level message the
-     * pipeline pushes (the normal, admitted posture).
+     * pipeline pushes (the normal, admitted posture). E-54 reshaped the
+     * bytes: fresh-open run banner, then one UTC ISO-8601 stamped line per
+     * message — asserted POSITIONALLY, so a dropped or reordered message
+     * still fails. Grammar authority is the DebugLoggerTest banner/stamp
+     * patterns; the two files must agree on one shape.
      */
     public function testPipelineRecordsDebugMessagesToWritableLog(): void
     {
@@ -180,7 +184,17 @@ final class PipelineTest extends TestCase
             );
             (new Pipeline([$this->debugEmittingStage()]))->run($state, $this->debugOutput());
 
-            $this->assertSame("m1\nm2\nm3\n", @file_get_contents($log));
+            $bannerPattern = '/^── run @ \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z pid=\d+ ──$/';
+            $stampedPattern = static fn(string $message): string =>
+                '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z ' . $message . '$/';
+
+            $lines = explode("\n", (string) @file_get_contents($log));
+            $this->assertCount(5, $lines, 'banner + three stamped entries + trailing newline');
+            $this->assertSame('', $lines[4], 'the sink ends on a line boundary');
+            $this->assertMatchesRegularExpression($bannerPattern, $lines[0]);
+            $this->assertMatchesRegularExpression($stampedPattern('m1'), $lines[1]);
+            $this->assertMatchesRegularExpression($stampedPattern('m2'), $lines[2]);
+            $this->assertMatchesRegularExpression($stampedPattern('m3'), $lines[3]);
         } finally {
             @unlink($log);
         }
