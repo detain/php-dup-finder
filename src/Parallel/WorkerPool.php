@@ -153,6 +153,19 @@ final class WorkerPool
     private const VERIFY_KILL_GRACE_SECONDS    = 2.0;
 
     /**
+     * sh-25 (php-dup-finder-shell-027): the parent drain's cyclic-GC
+     * cadence — at most one collect per this many MONOTONIC seconds. The
+     * pre-fix gate fired every 10th stream_select iteration: under load
+     * those iterations sit milliseconds apart (the collect thrash the
+     * finding names — full GC cycles every few hundred microseconds of
+     * streaming), and a quiet-but-unfinished drain — heartbeat spins and
+     * EINTR retries `continue`d past the tail-positioned beat entirely —
+     * could go the whole run without one collect. A time cadence checked
+     * at the loop HEAD binds both ends of that range.
+     */
+    private const GC_COLLECT_INTERVAL_SECONDS = 0.5;
+
+    /**
      * Test seam shrinking the three verification graces by a factor
      * (1.0 = production timing). Production never sets it; tests MUST
      * restore null in a finally — same discipline as
@@ -194,6 +207,32 @@ final class WorkerPool
      * @var (\Closure(): bool)|null
      */
     private static ?\Closure $availabilityProbe = null;
+
+    /**
+     * Test seam for the drain loop's monotonic clock (sh-25,
+     * php-dup-finder-shell-027): null reads the real clock; a probe
+     * returns a fixed/advanced seconds value so the GC cadence gate is
+     * pinned without wall-time waits — the same shape as the serve tier's
+     * reconcile seam (\Phpdup\Server\Application::$asyncClock, shell-032):
+     * ONLY the number is seamed, the interval comparison and the
+     * collection call stay in the drain. Production never installs it;
+     * tests MUST restore null in a finally — same discipline as
+     * {@see setSocketPairFactory()}.
+     *
+     * @var (\Closure(): float)|null
+     */
+    private static ?\Closure $gcClock = null;
+
+    /**
+     * Test seam for the collection beat itself (sh-25): the cadence pins
+     * COUNT collects through a spy installed here — `gc_collect_cycles()`
+     * has no externally visible effect the drain could assert against.
+     * The production default calls the real collector. Production never
+     * installs this; tests MUST restore null in a finally.
+     *
+     * @var (\Closure(): void)|null
+     */
+    private static ?\Closure $gcCycleCollector = null;
 
     /**
      * Children this process ABANDONED — a bounded reap ladder spent its
@@ -329,6 +368,55 @@ final class WorkerPool
     private static function verifyGrace(float $production): float
     {
         return self::$verifyGraceScale === null ? $production : $production * self::$verifyGraceScale;
+    }
+
+    /**
+     * Install the drain-clock test seam (see $gcClock); pass null to
+     * restore the real monotonic clock. Tests MUST restore it in a finally
+     * block: the pool is shared across the whole test process.
+     *
+     * @param (\Closure(): float)|null $clock
+     */
+    public static function setGcClock(?\Closure $clock): void
+    {
+        self::$gcClock = $clock;
+    }
+
+    /**
+     * Install the collect-beat test seam (see $gcCycleCollector); pass
+     * null to restore the real `gc_collect_cycles()` call. Tests MUST
+     * restore it in a finally block.
+     *
+     * @param (\Closure(): void)|null $collector
+     */
+    public static function setGcCycleCollector(?\Closure $collector): void
+    {
+        self::$gcCycleCollector = $collector;
+    }
+
+    /**
+     * The drain's monotonic-seconds read (sh-25): the seamed value in
+     * tests, the real clock otherwise. hrtime is the same monotonic venue
+     * the family's bounded waits run on (SugarCraft BoundedShutdown
+     * "DEADLINES RUN ON hrtime()") — one timing venue, NTP-proof.
+     */
+    private static function gcNow(): float
+    {
+        $clock = self::$gcClock;
+
+        return $clock !== null ? (float) $clock() : hrtime(true) / 1_000_000_000;
+    }
+
+    /** The collection beat itself, seamed for the cadence pins (sh-25). */
+    private static function collectWorkerCycles(): void
+    {
+        $collector = self::$gcCycleCollector;
+        if ($collector !== null) {
+            $collector();
+
+            return;
+        }
+        gc_collect_cycles();
     }
 
     /** @return false|array{0: resource, 1: resource} child end first */
@@ -651,7 +739,10 @@ final class WorkerPool
         // block); the cursor is what makes parsing copy-free anyway.
         $readPos  = [];   // chunk idx → bytes already parsed in $buffers
         $sawDone  = [];   // chunk idx → child's __done sentinel arrived
-        $gcCounter = 0;
+        // sh-25 (php-dup-finder-shell-027): the GC cadence is a monotonic
+        // TIME anchor now (was the select-iteration counter $gcCounter) —
+        // seeded when the drain starts, re-anchored on every collect.
+        $gcLastCollect = self::gcNow();
 
         // Decode with the same explicit class allow-list the disk caches use
         // (IndexStore / ClusterCache via SerializedClassAllowList): worker
@@ -770,6 +861,18 @@ final class WorkerPool
                 if ($cancel !== null && $cancel()) {
                     $cancelledRun = true;
                     break;
+                }
+                // sh-25 (php-dup-finder-shell-027): help PHP's cyclic GC
+                // collect objects created during deserialize/unserialize
+                // round-trips — at most once per GC_COLLECT_INTERVAL_SECONDS
+                // of monotonic time. At the loop HEAD so every wake-up
+                // passes it: data batch, heartbeat spin, EINTR retry (the
+                // pre-fix tail position was unreachable from the latter
+                // two, and the 10-iteration cadence thrashed under load).
+                $gcNow = self::gcNow();
+                if ($gcNow - $gcLastCollect >= self::GC_COLLECT_INTERVAL_SECONDS) {
+                    $gcLastCollect = $gcNow;
+                    self::collectWorkerCycles();
                 }
                 $read   = $pipes;
                 $write  = null;
@@ -967,13 +1070,11 @@ final class WorkerPool
                     // here makes the quiet path exact for one-shot probes.
                     break;
                 }
-                // Help PHP's cyclic GC collect any objects created during
-                // deserialize/unserialize round-trips before the next select.
-                // Collect every 10 iterations to reduce overhead during high-volume streaming.
-                if (++$gcCounter >= 10) {
-                    $gcCounter = 0;
-                    gc_collect_cycles();
-                }
+                // sh-25 (php-dup-finder-shell-027): the old beat lived
+                // HERE — `if (++$gcCounter >= 10) gc_collect_cycles();`,
+                // every 10th data-bearing select iteration. The monotonic
+                // time gate at the loop head replaced it (and its tail
+                // position, which heartbeat/EINTR spins continued past).
             }
 
             // shell-S12: cooperative abort. Every child left in $pids is

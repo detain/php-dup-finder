@@ -2729,6 +2729,116 @@ final class WorkerPoolTest extends TestCase
         $this->assertStringContainsString('auto (CPU-count) worker selection', $auto);
         $this->assertStringNotContainsString('--pool-size', $auto);
     }
+
+    // ── sh-25 (php-dup-finder-shell-027): the parent drain collects on a
+    //    monotonic-TIME cadence, not a select-iteration count ─────────────
+
+    /**
+     * Choreography shared by both cadence pins: two workers, 32 items per
+     * chunk, and the task DRIPS one record per 2 ms — the parent wakes per
+     * arrival burst and re-reads the (seamed) clock at the drain head
+     * dozens of times per run, while the fake clock keeps every lap a
+     * fraction of a millisecond apart. Timing legs follow the E-89 law
+     * (generous windows, monotone outcomes, double-run).
+     *
+     * @return \Closure(array): \Generator
+     */
+    private static function sh25DripTask(): \Closure
+    {
+        return static function (array $batch): \Generator {
+            foreach ($batch as $x) {
+                usleep(2_000);
+                yield 'drip-' . $x;
+            }
+        };
+    }
+
+    public function testGcCadenceCollectsNothingAcrossSubMillisecondDrainLaps(): void
+    {
+        // shell-027, first half: the pre-fix gate fired gc_collect_cycles()
+        // every 10th select iteration — milliseconds apart under load, the
+        // thrash the finding names. With the seamed clock answering every
+        // lap only 0.1 ms apart, a full drip run (dozens of laps, far more
+        // than ten) must collect ZERO times.
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        $this->withCpuEnv('2', function (): void {
+            $reads    = 0;
+            $collects = 0;
+            WorkerPool::setGcClock(static function () use (&$reads): float {
+                $reads++;
+
+                return $reads * 0.0001;
+            });
+            WorkerPool::setGcCycleCollector(static function () use (&$collects): void {
+                $collects++;
+            });
+            try {
+                $pool = new WorkerPool(workers: 2);
+                $seen = [];
+                foreach ($pool->runStreaming(range(1, 64), self::sh25DripTask()) as $record) {
+                    $seen[] = $record;
+                }
+                $expected = array_map(static fn (int $x): string => 'drip-' . $x, range(1, 64));
+                sort($seen);
+                sort($expected);
+                $this->assertSame($expected, $seen, 'the drip run must stream every record intact');
+            } finally {
+                WorkerPool::setGcClock(null);
+                WorkerPool::setGcCycleCollector(null);
+            }
+            // Non-vacuity: the drain really sat through more laps than the
+            // old gate's ten — every while-lap reads the clock at the head.
+            $this->assertGreaterThanOrEqual(12, $reads);
+            $this->assertSame(0, $collects, 'ten-plus sub-millisecond laps must feed no collect');
+        });
+        $this->assertPoolLeftNoStrayChildren();
+    }
+
+    public function testGcCadenceCollectsExactlyOnceWhenTheIntervalElapses(): void
+    {
+        // shell-027, second half: crossing the 0.5 s mark fires EXACTLY one
+        // collect. The clock then freezes just past the boundary, so every
+        // remaining lap sits 0 s from the post-collect anchor — the beat
+        // stays silent for the rest of the run. The iteration-count shape
+        // would collect again on the next tenth lap; an "every loop" shape
+        // collects on every lap; both die on these pins.
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        $this->withCpuEnv('2', function (): void {
+            $reads    = 0;
+            $collects = 0;
+            WorkerPool::setGcClock(static function () use (&$reads): float {
+                $reads++;
+
+                // laps 1..11 stay sub-millisecond apart; from lap 12 the
+                // clock has advanced past the 0.5 s interval and stops.
+                return $reads >= 12 ? 0.6 : $reads * 0.0001;
+            });
+            WorkerPool::setGcCycleCollector(static function () use (&$collects): void {
+                $collects++;
+            });
+            try {
+                $pool = new WorkerPool(workers: 2);
+                $seen = [];
+                foreach ($pool->runStreaming(range(1, 64), self::sh25DripTask()) as $record) {
+                    $seen[] = $record;
+                }
+                $this->assertCount(64, $seen);
+            } finally {
+                WorkerPool::setGcClock(null);
+                WorkerPool::setGcCycleCollector(null);
+            }
+            // Premise: the run outlived the crossing (read 12) by at least
+            // one more lap — so "exactly once" measures the anchored tail,
+            // not an early finish.
+            $this->assertGreaterThanOrEqual(13, $reads);
+            $this->assertSame(1, $collects, 'the interval crossing must feed exactly one collect');
+        });
+        $this->assertPoolLeftNoStrayChildren();
+    }
 }
 
 /**
