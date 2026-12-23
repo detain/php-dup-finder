@@ -35,37 +35,95 @@ The manifest shape (schema 1):
 }
 ```
 
-## Current publication status (last verified against api.github.com 2026-12-04)
+## Current publication status (re-verified against api.github.com 2026-12-23)
 
-Verified against `api.github.com` the day this section was last re-checked:
+Every fact below was re-checked against the live API at the date in the
+heading; the commands that establish them are pinned at the end of this
+section ("Re-check recipe") so any future reader can re-derive the same
+answer instead of trusting this prose.
 
 - **No tag has been published through this workflow chain yet.** The only
-  release, `v1.0.0`, predates the once-S05 signing rebuild and carries **no
-  assets** (the live API still answers `"assets": []`) — so the README's
-  `releases/latest/download/phpdup.phar` (and `.sha256`) URLs currently
-  return HTTP 404. They start working with the first `v*` tag pushed once
-  the `HMAC_SECRET_KEY` secret is configured (the sign step refuses to run
-  without it, so no gate-clean release — and no assets — exists until
-  then). **Traversal status, verified against the repository's Actions
-  secrets list 2026-12-04: `HMAC_SECRET_KEY` is not yet configured** — the
-  first real traversal therefore stops at the sign step with its designed
+  release, `v1.0.0` (published 2026-05-11), predates the once-S05 signing
+  rebuild and its assets are hand-attached: releases here are mutable and
+  assets individually hand-swappable — the once-188 census comment in
+  `.github/workflows/release.yml` names the practice outright ("they have
+  been"). As of the 2026-12-23 re-check the release carries **two** assets,
+  `phpdup.phar` and `phpdup.phar.sha256` — not the designed six: the
+  signed-manifest pair (`phpdup.release.json` + `phpdup.release.json.sig`),
+  `phpdup.build.json` and `phpdup.releasenotes.md` are absent. The README's
+  `releases/latest/download/phpdup.phar` (and `.sha256`) URLs therefore
+  resolve today (HTTP 200 verified 2026-12-23; the live sidecar pins the
+  artifact at `7d70ea6f13227d60f59b82b0ecbdfd85a459f89ca1600f53d711cf0df0fa237c`
+  — the once-S189 re-shipped build), while the manifest URLs still answer
+  HTTP 404. The downloadable phar is an **unsigned** artifact: the plain
+  `phpdup.phar.sha256` sidecar is a manual-install convenience and, as the
+  table above says, is **not trusted by `self:update`**. The six-asset shape
+  starts working with the first `v*` tag pushed once the `HMAC_SECRET_KEY`
+  secret is configured (the sign step refuses to run without it, so no
+  gate-clean release — and no complete asset set — exists until then).
+  **Traversal status, re-verified against the repository's Actions secrets
+  list 2026-12-23: `HMAC_SECRET_KEY` is still not configured** — the first
+  real traversal therefore stops at the sign step with its designed
   refusal, and that stop is the disclosed blocker the once-S126 gate
   accepts, not a workflow defect. The gate needs no key in the tree: the
   real secret reaches it only through the `PHPDUP_UPDATE_VERIFICATION_KEY`
-  job env (below). A
-  published phar then installs fine, but later live `self:update` runs
-  refuse on the compiled placeholder key **by design** — under the interim
-  symmetric scheme there is no key-safe way to lift that refusal, and
-  hand-editing the secret into the constant is the withdrawn path
-  (php-dup-finder-once-027). The ed25519 wire-up in "Signing roadmap" is
-  what makes live updates verify safely.
-- `phpdup self:update` against an asset-less release reports the missing
-  `phpdup.phar` asset and exits 1 — honest refusal, not a client bug.
+  job env (below). A published phar then installs fine, but later live
+  `self:update` runs refuse on the compiled placeholder key **by design** —
+  under the interim symmetric scheme there is no key-safe way to lift that
+  refusal, and hand-editing the secret into the constant is the withdrawn
+  path (php-dup-finder-once-027). The ed25519 wire-up in "Signing roadmap"
+  is what makes live updates verify safely.
+- **`phpdup self:update` against today's live `v1.0.0` refuses before
+  transferring anything**, and it names the real gap: the phar asset is
+  present, so the client reports the missing signed pair — "Release
+  carries no signed manifest (phpdup.release.json +
+  phpdup.release.json.sig). Refusing to install unverifiable bytes." — and
+  exits 1. Against a release with no `phpdup.phar` at all it instead names
+  the missing phar asset and exits 1 the same way. Both refusals are honest
+  client behavior, pinned in `tests/Unit/Cli/UpdateCommandTest.php`.
+- **The six-asset rule above is CI-enforced, not aspirational, as of
+  E-94 (once-188):** the release workflow's post-publish leg
+  "Asset census — the release carries exactly the six staged assets"
+  fetches the release **object** from the API and fails the run when any of
+  the six staged files is missing, or when the release carries an asset the
+  workflow never staged. Today's two-asset `v1.0.0` predates that leg and
+  sits outside the chain — the census binds every future `v*` publish; it
+  does not retroactively flag historical tags. Closing the gap on the
+  signed legs means publishing the next release through the full chain,
+  not hand-attaching the remaining four files.
 - **`composer require --dev detain/php-dup-finder` does not resolve** from a
   fresh stable project: the package's 16 `sugarcraft/*` dependencies are
   pinned to `dev-master#<sha>` (once-S11), and pinned dev-version VCS
   requirements are not resolvable transitively. Install from source until
   upstream tags land (README "Composer — not supported yet").
+
+### Re-check recipe (run it; paste the echo into the commit that re-dates this section)
+
+```bash
+# 1. What does the release object hold? (establishes the asset bullets above)
+timeout 60 gh release view --repo detain/php-dup-finder \
+  --json tagName,name,publishedAt,assets \
+  --jq '{tagName, name, publishedAt, assets: [.assets[].name]}'
+# 2026-12-23T08:19Z answer:
+# {"assets":["phpdup.phar","phpdup.phar.sha256"],"name":"v1.0.0","publishedAt":"2026-05-11T05:51:43Z","tagName":"v1.0.0"}
+
+# 2. Is the signing secret configured yet? (establishes the traversal bullet)
+timeout 60 gh secret list --repo detain/php-dup-finder
+# 2026-12-23T08:19Z answer: four CODACY/CODECOV/SCRUTINIZER rows, no
+# HMAC_SECRET_KEY.
+
+# 3. Do the download URLs answer? (establishes the 200/404 claims)
+for u in phpdup.phar phpdup.phar.sha256 phpdup.release.json; do
+  timeout 30 curl -sIL -o /dev/null \
+    -w "%{http_code} .../releases/latest/download/$u\n" \
+    "https://github.com/detain/php-dup-finder/releases/latest/download/$u"
+done
+# 2026-12-23T08:19Z answer: 200 / 200 / 404.
+```
+
+A six-asset answer on step 1 for a `v*` tag means the workflow chain
+published it and the once-188 census held; any other shape means the
+prose above needs re-dating from a fresh echo, not editing from memory.
 
 ## How it works
 
