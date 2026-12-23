@@ -28,7 +28,8 @@ User-Agent: phpdup/<version> ml-safety
 ```
 
 The `cluster_id` above is real output, not a placeholder: analyzing a
-two-file near-clone fixture emits exactly this id at JSON schema 1.6.
+two-file near-clone fixture emits exactly this id under every shipped JSON
+schema version — the id is not schema-bound.
 Cluster ids are content-derived — `Phpdup\Reporting\FindingId` builds
 them as `F` + the first 16 hex digits of a sha256 over the cluster's
 sorted element digests — so the same clone content always carries the
