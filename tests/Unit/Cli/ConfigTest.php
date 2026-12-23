@@ -356,4 +356,157 @@ final class ConfigTest extends TestCase
         $this->assertSame(['Original\\Plugin'], $original->normalizationPlugins, 'the source roster never mutates');
         $this->assertSame([], $copy->normalizationPlugins);
     }
+
+    // ── E-27 (once-071 / once-171) — numeric ctor integrity ───────────────
+
+    /**
+     * Floor gates: every extraction-shape knob boundary shape (negative,
+     * zero-where-positive-required) must refuse at construction in the
+     * guard-family voice; a hand-built Config used to carry these silently
+     * and zero the corpus downstream.
+     */
+    public function testCtorFloorGatesRefuseBadShapesPerKnob(): void
+    {
+        $refusals = [
+            ['minBlockSize', -5, 'min_block_size must be >= 1'],
+            ['minBlockSize', 0, 'min_block_size must be >= 1'],
+            ['maxBlockSize', -5, 'max_block_size must be >= 1'],
+            ['maxBlockSize', 0, 'max_block_size must be >= 1'],
+            ['ngramSize', -1, 'ngram_size must be >= 2'],
+            ['ngramSize', 0, 'ngram_size must be >= 2'],
+            ['ngramSize', 1, 'ngram_size must be >= 2'],
+            ['minClusterImpact', -1, 'min_cluster_impact must be >= 0'],
+        ];
+        foreach ($refusals as [$param, $poison, $stem]) {
+            try {
+                self::configWith([$param => $poison]);
+                $this->fail("$param accepted " . var_export($poison, true));
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringContainsString($stem, $e->getMessage());
+            }
+        }
+    }
+
+    /**
+     * The at-limit shape of each floor passes — the gates refuse typos,
+     * not documented postures (impact 0 = "report every cluster",
+     * ngram 2, and a degenerate-but-consistent 1..1 window).
+     */
+    public function testCtorFloorGatesAcceptEveryAtLimitShape(): void
+    {
+        $config = self::configWith([
+            'minBlockSize'     => 1,
+            'maxBlockSize'     => 1,
+            'ngramSize'        => 2,
+            'minClusterImpact' => 0,
+        ]);
+        $this->assertSame(1, $config->minBlockSize);
+        $this->assertSame(1, $config->maxBlockSize);
+        $this->assertSame(2, $config->ngramSize);
+        $this->assertSame(0, $config->minClusterImpact);
+    }
+
+    /**
+     * The root pair gate: 50 > 10 survives each single-knob floor, so the
+     * window itself is the misconfiguration — and it admits no block at
+     * all. Same stem as the ConfigLoader same-file door.
+     */
+    public function testCtorRefusesImpossibleRootWindow(): void
+    {
+        try {
+            self::configWith(['minBlockSize' => 50, 'maxBlockSize' => 10]);
+            $this->fail('root window 50 > 10 was accepted');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('min_block_size must be <= max_block_size', $e->getMessage());
+            $this->assertStringContainsString('got 50 > 10', $e->getMessage());
+        }
+    }
+
+    /**
+     * The layered door (once-171): root min 50 under one .phpdup.json
+     * ceiling of 10 — both layers are individually legal, the COMPOSED
+     * window kills every block extraction under the subtree. The census
+     * must speak at root construction (exit-2 venue), never launder into
+     * a per-file worker row.
+     */
+    public function testCtorRefusesLayeredImpossibleWindowAtRootConstruction(): void
+    {
+        try {
+            self::configWith([
+                'minBlockSize'          => 50,
+                'perDirectoryOverrides' => ['/sub' => ['max_block_size' => 10]],
+            ]);
+            $this->fail('composed layered window 50 > 10 was accepted');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('min_block_size must be <= max_block_size', $e->getMessage());
+            $this->assertStringContainsString('in the override chain for /sub', $e->getMessage());
+            $this->assertStringContainsString('composed 50 > 10', $e->getMessage());
+        }
+    }
+
+    /**
+     * Chain-direction pin: the fold is deeper-wins, so a deep re-widening
+     * under a shallow ceiling constructs cleanly while a deep floor that
+     * crosses that ceiling refuses — naming the DEEPEST probed dir whose
+     * own chain is dead.
+     */
+    public function testCensusFoldsDeepestWinsAcrossNestedChains(): void
+    {
+        $ok = self::configWith([
+            'minBlockSize'          => 8,
+            'perDirectoryOverrides' => [
+                '/a'   => ['max_block_size' => 20],
+                '/a/b' => ['min_block_size' => 15],
+            ],
+        ]);
+        $this->assertSame(8, $ok->minBlockSize, 'the root scalars stay untouched by the map');
+
+        try {
+            self::configWith([
+                'minBlockSize'          => 8,
+                'perDirectoryOverrides' => [
+                    '/a'   => ['max_block_size' => 20],
+                    '/a/b' => ['min_block_size' => 30],
+                ],
+            ]);
+            $this->fail('layered window min 30 > max 20 was accepted');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('in the override chain for /a/b', $e->getMessage());
+            $this->assertStringContainsString('composed 30 > 20', $e->getMessage());
+        }
+    }
+
+    /**
+     * False-positive regression for the census design: sibling one-side
+     * narrowings (/a ceilings at 20, /b floors at 40) are legal — no file
+     * is under both. That only stays true because withOverrides() hands
+     * the derived config a TERMINAL (empty) map: re-threading the root
+     * map would let a second derivation fold /b's floor onto /a's
+     * already-merged ceiling and mint an impossible window no real file
+     * ever sees. The pin also proves derived scalars and the no-op
+     * re-derivation.
+     */
+    public function testDerivedConfigsAreTerminalAndSiblingNarrowingNeverReCensuses(): void
+    {
+        $root = self::configWith([
+            'minBlockSize'          => 8,
+            'maxBlockSize'          => 800,
+            'perDirectoryOverrides' => [
+                '/a' => ['max_block_size' => 20],
+                '/b' => ['min_block_size' => 40],
+            ],
+        ]);
+        $this->assertCount(2, $root->perDirectoryOverrides, 'the root keeps the full map');
+
+        $derivedA = $root->effectiveFor('/a/file.php');
+        $this->assertSame(8, $derivedA->minBlockSize);
+        $this->assertSame(20, $derivedA->maxBlockSize);
+        $this->assertSame([], $derivedA->perDirectoryOverrides, 'E-27: a derived config is terminal for the layered map');
+
+        // Double derivation is the correct no-op, not a bogus re-merge:
+        // /b's floor must NOT collide with /a's already-materialized
+        // ceiling (40 > 20 would refuse — or break append-keys — for a
+        // window no file can observe).
+        $this->assertSame($derivedA, $derivedA->effectiveFor('/b/file.php'));
+    }
 }

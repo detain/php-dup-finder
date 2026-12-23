@@ -729,6 +729,111 @@ final class Config
         if ($optionalBlocksMinSegmentLength < 1) {
             throw new \InvalidArgumentException("optional_blocks_min_segment_length must be >= 1");
         }
+        // E-27 (once-071 / once-171): the extraction-shape knobs join the
+        // guard family. These four floors mirror the boundaries ConfigLoader
+        // NUMERIC_KEYS already asserts on the CLI/config-file intake; a
+        // hand-built or override-derived Config used to bypass them with no
+        // door at all, and the failure shape was a silent corpus-wide zero
+        // (a floor of 0 feeds every token run into the extractor; a ceiling
+        // of 0 — or below the floor — admits no block at all; a 1-gram
+        // fingerprint collapses to a bare token histogram; a negative
+        // impact bound is a typo, never a posture: 0 already means
+        // "no filter"). No clamping anywhere: refuse loud at construction.
+        if ($minBlockSize < 1) {
+            throw new \InvalidArgumentException("min_block_size must be >= 1 (0 or negative feeds every token run into the extractor — the floor is a filter, not a knob to disable)");
+        }
+        if ($maxBlockSize < 1) {
+            throw new \InvalidArgumentException("max_block_size must be >= 1 (0 or negative admits no block at all — the ceiling would silently empty the corpus)");
+        }
+        if ($ngramSize < 2) {
+            throw new \InvalidArgumentException("ngram_size must be >= 2 (1-grams carry no sequence information — fingerprints would collapse to token histograms)");
+        }
+        if ($minClusterImpact < 0) {
+            throw new \InvalidArgumentException("min_cluster_impact must be >= 0 (0 already means 'report every cluster'; negative is a typo, never a posture)");
+        }
+        // E-27: the window pair is asserted on the ROOT scalars too, in the
+        // same voice as the ConfigLoader same-file door ("min_block_size
+        // must be <= max_block_size"). The loader door speaks before any
+        // Config is minted on its route; this gate is the last line of
+        // defense behind it — hand-built callers (Phpdup.php, tests, serve)
+        // and every derived instance effectiveFor() materializes pass
+        // through here, so an impossible window can never exist as a value
+        // object regardless of which door composed it.
+        if ($minBlockSize > $maxBlockSize) {
+            throw new \InvalidArgumentException("min_block_size must be <= max_block_size (got $minBlockSize > $maxBlockSize — the window admits no block)");
+        }
+        // E-27 (once-171): the LAYERED window door. ConfigLoader pairs
+        // min/max only within one file's data, so a root layer and a deeper
+        // .phpdup.json can compose an impossible window every individual
+        // layer survives (root min 50, subdir max 10). Left unchecked, the
+        // dead pair materializes inside effectiveFor()'s per-file worker
+        // leg, where a throw launders into a counted parse-failure row and
+        // the subtree yields zero blocks in near-silence. So the census
+        // runs HERE, on the root construction, in the master process: it
+        // replays the exact chain fold effectiveFor performs (prefix
+        // match, strlen-ascending, deeper wins — see that method; the
+        // probe over every map key reproduces every group identity a real
+        // file can see: a file's chain equals the chain of the deepest
+        // override dir containing it, and files matching no layer ride the
+        // root scalars, covered by the pair gate above) and refuses through
+        // the same InvalidArgumentException family, so the misfeed rides
+        // Command's exit-2 door ('phpdup: ' + message) BEFORE any worker
+        // spawns. Derived instances never re-run it: withOverrides() hands
+        // the derived config a TERMINAL (empty) map, which both ends the
+        // bogus double-merge class (a derived base re-censused under a
+        // sibling chain would flag windows no real file ever sees) and
+        // makes effectiveFor on a derived config the correct empty-map
+        // no-op.
+        if ($perDirectoryOverrides !== []) {
+            // Faithful to effectiveFor()'s match rule, which folds an
+            // empty-string key into EVERY file's chain (guard `$dir === ''`
+            // at the top of that match): a '' layer rides first (shortest
+            // strlen, deepest layers win over it), so it narrows the base
+            // every probe shares — and a ''-only impossibility survives the
+            // root-scalar pair gate, thus gets its own check here.
+            $baseMin = $minBlockSize;
+            $baseMax = $maxBlockSize;
+            if (array_key_exists('', $perDirectoryOverrides)) {
+                $global = $perDirectoryOverrides[''];
+                if (isset($global['min_block_size'])) {
+                    $baseMin = (int) $global['min_block_size'];
+                }
+                if (isset($global['max_block_size'])) {
+                    $baseMax = (int) $global['max_block_size'];
+                }
+                if ($baseMin > $baseMax) {
+                    throw new \InvalidArgumentException("min_block_size must be <= max_block_size in the global '' override layer (composed $baseMin > $baseMax — the layered window admits no block)");
+                }
+            }
+            foreach (array_keys($perDirectoryOverrides) as $probeDir) {
+                if ($probeDir === '') {
+                    continue; // its effect rides every chain via the base above
+                }
+                $chain = [];
+                foreach ($perDirectoryOverrides as $layer => $layerData) {
+                    if ($layer !== '' && ($probeDir === $layer || str_starts_with($probeDir, $layer . '/'))) {
+                        $chain[$layer] = $layerData;
+                    }
+                }
+                if ($chain === []) {
+                    continue; // unmatched key: its own files ride the pair gate above (with the '' base folded)
+                }
+                uksort($chain, static fn(string $a, string $b) => strlen($a) <=> strlen($b));
+                $chainMin = $baseMin;
+                $chainMax = $baseMax;
+                foreach ($chain as $layerData) {
+                    if (isset($layerData['min_block_size'])) {
+                        $chainMin = (int) $layerData['min_block_size'];
+                    }
+                    if (isset($layerData['max_block_size'])) {
+                        $chainMax = (int) $layerData['max_block_size'];
+                    }
+                }
+                if ($chainMin > $chainMax) {
+                    throw new \InvalidArgumentException("min_block_size must be <= max_block_size in the override chain for $probeDir (composed $chainMin > $chainMax — the layered window admits no block)");
+                }
+            }
+        }
         // Validate the sort spec eagerly so misconfigured CLI/config calls
         // fail at load time instead of inside the Ranker.
         \Phpdup\Reporting\ClusterSort::parse($sort);
@@ -1273,7 +1378,20 @@ final class Config
             sort:                           $this->sort,
             tedWeights:                     $this->tedWeights,
             normalizationPlugins:           $this->normalizationPlugins,
-            perDirectoryOverrides:          $this->perDirectoryOverrides,
+            // E-27: the derived instance is TERMINAL for the layered map.
+            // effectiveFor() has already folded every matching chain into
+            // $overrides, so re-threading the root map would let a second
+            // derivation double-merge a sibling chain onto an already-
+            // merged base — flagging (and, for append-keys, doubling)
+            // windows no real file ever sees. The empty map also makes
+            // effectiveFor() on a derived config the correct no-op (its
+            // early return hands back the same instance), and it keeps the
+            // root-only E-27 census from ever re-running on a moved base.
+            // The root config keeps the full map (ConfigLoader threads it
+            // through the constructor directly); ScanningStage/ConfigLoader
+            // read only the root's copy, and the cache fingerprint hashes
+            // the root's copy — zero key-namespace change.
+            perDirectoryOverrides:          [],
             dbAware:                        isset($overrides['db_aware'])         ? (bool)$overrides['db_aware']         : $this->dbAware,
             trinityCollapse:                isset($overrides['trinity_collapse']) ? (bool)$overrides['trinity_collapse'] : $this->trinityCollapse,
             dbSymbolsMethods:               isset($overrides['db_symbols_methods'])

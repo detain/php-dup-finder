@@ -1516,6 +1516,37 @@ final class ConfigLoaderTest extends TestCase
         }
     }
 
+    /**
+     * E-27 (once-171): end-to-end impossible-window proof over real files.
+     * Root phpdup.json floors min_block_size at 50; the deeper .phpdup.json
+     * caps max_block_size at 10. Each file survives ConfigLoader's same-file
+     * pairing door in isolation — only the LAYERED composition yields a
+     * window (50 > 10) that admits no block, and left unchecked it would
+     * materialize inside the per-file worker leg as a silently zero-block
+     * subtree. The refusal must ride the root-Config census: a loud
+     * InvalidArgumentException at load time (Command's exit-2 door),
+     * naming the dead chain's directory.
+     */
+    public function testLayeredOverrideRefusesImpossibleComposedWindow(): void
+    {
+        $root = sys_get_temp_dir() . '/phpdup-e27-' . uniqid();
+        mkdir($root . '/sub', 0o777, true);
+        file_put_contents($root . '/phpdup.json', json_encode(['min_block_size' => 50]));
+        file_put_contents($root . '/sub/.phpdup.json', json_encode(['max_block_size' => 10]));
+        try {
+            (new ConfigLoader(warnOnSkip: false))->load(paths: [$root], configFile: $root . '/phpdup.json');
+            $this->fail('layered window min 50 > max 10 was accepted');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('min_block_size must be <= max_block_size', $e->getMessage());
+            $this->assertStringContainsString(
+                'in the override chain for ' . realpath($root . '/sub'),
+                $e->getMessage(),
+            );
+        } finally {
+            self::deleteTree($root);
+        }
+    }
+
     private static function deleteTree(string $dir): void
     {
         if (!is_dir($dir)) {
