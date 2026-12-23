@@ -69,7 +69,7 @@ the field names" into a parameterised function.
   - `observedValues` — one entry per member, in `Cluster::$members`
     order (the walk visits seed-first order, so rows are reordered
     after unification). A row is either a repr string or the
-    canonical gap marker `Hole::MISSING` (the empty string,
+    canonical gap marker `Hole::MISSING` (the empty string
     — NOT a printable fake; reporters project `null`/`absent` from the
     data, never a magic token found in it);
   - `repr` grammar (what an observed row looks like): strings go

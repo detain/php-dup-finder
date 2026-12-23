@@ -1018,8 +1018,9 @@ Two profiles (`generic`, `db-aware-myadmin`) additionally ship a
 `drift_flags` block — the guard/sanitizer/auth/options vocabulary for the
 item 4.1 `DriftAnalyzer`. It is a real admitted stance, end to end:
 `admitProfileDocument` deposits the block AS-IS on the tier above, the root
-`phpdup.json` may carry the same key, and `ConfigLoader::extractDrift-
-Vocabulary()` validates and canonicalizes whichever layer speaks (CLI
+`phpdup.json` may carry the same key, and
+`ConfigLoader::extractDriftVocabulary()` validates and canonicalizes
+whichever layer speaks (CLI
 dict > config file > profile — the db-symbol-pack precedence shape; a
 layer that names the block REPLACES it wholesale, never a per-key blend;
 malformed payloads and unknown sub-keys fail the load loudly). The

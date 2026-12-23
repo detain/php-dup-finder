@@ -107,8 +107,8 @@ Recorded here because the letter is silent:
   expired, or never-completed ids answer an MCP **error result**
   (`isError: true`) whose text tells the caller to re-run
   `analyze` — protocol-level recovery, not a JSON-RPC fault.
-- **Protocol version.** `initialize` pins `2025-06-18`, `tools.list
-  Changed: false`, `serverInfo.name: phpdup-serve`. Notifications are
+- **Protocol version.** `initialize` pins `2025-06-18`,
+  `tools.listChanged: false`, `serverInfo.name: phpdup-serve`. Notifications are
   answered `202 Accepted` with no body and no content-type header, as
   the Streamable-HTTP binding mandates (amended r1: the first shipping
   cut answered `204`; the binding prescribes `202` and strict clients
