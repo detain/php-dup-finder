@@ -362,4 +362,98 @@ final class CacheBlobTest extends TestCase
             'a graph wider than the budget must be refused, never declared clean',
         );
     }
+
+    // ------------------------------------------------------------------
+    // engine-006 (eng-10): wire-parity class-header gate — a smuggle in
+    // a slot the declared-shape walks never enters is named BEFORE the
+    // decode and refused BY the walk, while bait and honest payloads
+    // keep their exact pre-step verdicts.
+    // ------------------------------------------------------------------
+
+    public function testDynamicSlotSmuggleColdMissesViaGateAndWalk(): void
+    {
+        // The finding's shape: a Node whose DECLARED slots are all honest
+        // carries a stdClass in a DYNAMIC property — getSubNodeNames()
+        // never reports it, so pre-eng-10 decode served the forged blob
+        // as a clean HIT with the incomplete class live inside.
+        $payload = self::forgeNodeDynamicSlot();
+
+        // Counter-assert the blind spot the gate owns: the element walk
+        // alone still calls the smuggle's host tree clean.
+        $forged = @unserialize($payload, ['allowed_classes' => true]);
+        self::assertIsArray($forged);
+        self::assertInstanceOf(Node::class, $forged[0]);
+        self::assertTrue(
+            CacheBlob::isCleanTree($forged[0]),
+            'isCleanTree stays blind to the dynamic slot — the header gate is the venue, reverting it is the mutant',
+        );
+
+        SerializedClassAllowList::resetSeamCounters();
+        $decoded = CacheBlob::decode($payload, SerializedClassAllowList::parserClasses(), Node\Stmt::class);
+        $counters = SerializedClassAllowList::seamCounters();
+
+        self::assertNull($decoded, 'a smuggled class in a dynamic slot must cold-miss, never surface');
+        self::assertSame(1, $counters['headerGate'], 'the byte gate names the smuggled header before the decode');
+        self::assertSame(1, $counters['graphWalk'], 'the walk — not the gate — owns the refusal');
+    }
+
+    public function testLookalikeBaitStillServesAfterTheWalkClearsIt(): void
+    {
+        // The parity arm the wire and the two framed stores already pin,
+        // disk-cache edition: `O:8:"stdClass"` spelled as TEXT inside a
+        // string literal trips the header regex (the gate reads raw
+        // bytes, it does not frame strings), the walk then finds no
+        // incomplete, and the honest payload must still decode — a
+        // gate-side refusal would void every warm cache whose AST
+        // carries serialized-lookalike code or comment text.
+        $stmt = new Node\Stmt\Expression(new Node\Scalar\String_('O:8:"stdClass":0:{} is only text here'));
+        $payload = serialize([$stmt]);
+
+        SerializedClassAllowList::resetSeamCounters();
+        $decoded = CacheBlob::decode($payload, SerializedClassAllowList::parserClasses(), Node\Stmt::class);
+        $counters = SerializedClassAllowList::seamCounters();
+
+        self::assertNotNull($decoded, 'bait must never void an honest cache entry');
+        self::assertCount(1, $decoded);
+        self::assertSame(1, $counters['headerGate'], 'the gate flags the spelled header (it does not frame strings)');
+        self::assertSame(1, $counters['graphWalk'], 'the doubt arm routes to the authoritative walk');
+    }
+
+    public function testHonestPayloadPassesTheGateAndSkipsTheWalk(): void
+    {
+        // The wire's cost law applied to this venue: when every header
+        // names an allowed AND resolvable class, no incomplete can exist
+        // anywhere in the graph by construction, so the walk is skipped
+        // entirely — a warm read pays one preg pass on top of the decode,
+        // never the graph walk it gates (shell-S11's 2.13x lesson).
+        $payload = serialize([new Node\Stmt\Expression(new Node\Scalar\Int_(1))]);
+
+        SerializedClassAllowList::resetSeamCounters();
+        $decoded = CacheBlob::decode($payload, SerializedClassAllowList::parserClasses(), Node\Stmt::class);
+        $counters = SerializedClassAllowList::seamCounters();
+
+        self::assertNotNull($decoded, 'the honest list must hit through the gated path');
+        self::assertInstanceOf(Node\Stmt\Expression::class, $decoded[0]);
+        self::assertSame(1, $counters['headerGate'], 'the gate runs once per decode');
+        self::assertSame(0, $counters['graphWalk'], 'a gate-cleared payload must skip findIncompleteClass entirely');
+    }
+
+    /**
+     * Byte-forged [Function_] payload carrying one extra dynamic
+     * property that smuggles a stdClass — the shape a tampered cache
+     * file hides in the slot getSubNodeNames() never reports. Forged
+     * over bytes (not materialised then serialized) so the payload IS
+     * the finding, independent of how this build's serialize() would
+     * re-render a live fixture.
+     */
+    private static function forgeNodeDynamicSlot(): string
+    {
+        $base = serialize(new Node\Stmt\Function_('f'));
+        if (!preg_match('/^O:(\d+):"([^"]+)":(\d+):\{(.*)\}$/s', $base, $m)) {
+            self::fail('serialized Node shape changed — update this fixture');
+        }
+        $evil = 'O:' . $m[1] . ':"' . $m[2] . '":' . ((int)$m[3] + 1) . ':{'
+            . $m[4] . 's:7:"payload";O:8:"stdClass":0:{}}';
+        return 'a:1:{i:0;' . $evil . '}';
+    }
 }

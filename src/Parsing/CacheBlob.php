@@ -34,6 +34,12 @@ use Phpdup\Util\Framing;
  *    E-FUZZ-01): a cyclic or over-shared poison graph spends an
  *    identity revisit or the edge budget and comes back as a cold
  *    miss — never a hang, never a "clean" verdict it did not earn.
+ *    And since engine-006 the walk is fronted by the wire's class-
+ *    header byte gate (shell-S11's
+ *    {@see SerializedClassAllowList::firstUnallowlistedClassHeader()},
+ *    doubt routed through the shared graph walk), so slots the
+ *    declared-shape walk never enters — a Node's DYNAMIC properties —
+ *    cannot smuggle an incomplete class through either.
  *  - **Private file mode.** Fresh dirs are 0700 and blobs are written
  *    0600: a cached AST embeds every string literal of the scanned
  *    source, so on a shared runner group-readable cache files leak
@@ -366,6 +372,28 @@ final class CacheBlob
      * Every rejection path degrades to null (a cache miss) rather than
      * an exception — a corrupted or forged cache must never abort a run.
      *
+     * **Wire-parity byte gate** (engine-006, eng-10): every class header
+     * the payload spells is named BEFORE the decode by
+     * {@see SerializedClassAllowList::firstUnallowlistedClassHeader()}
+     * (the shell-S11 gate the WIRE shipped and shell-S12 extended to
+     * the two framed stores — this closes the family's last unscreened
+     * unserialize). The element walks below follow the DECLARED shape:
+     * {@see self::isCleanTree()} expands `getSubNodeNames()` and the
+     * attributes accessor, so a disallowed class smuggled into a Node's
+     * DYNAMIC property slot decoded into an `__PHP_Incomplete_Class`
+     * and passed the whole walk blind. A gate-clean payload provably
+     * contains no incomplete anywhere — every one originates from
+     * exactly one `O:`/`C:`/`E:` header — and doubt (an off-list name,
+     * a forged framing, lookalike bait inside string data, an
+     * unresolvable-allowed class) routes through the shared graph walk
+     * {@see SerializedClassAllowList::findIncompleteClass()}, which
+     * expands EVERY public slot, dynamic included. The gate mints no
+     * verdict of its own: the walk decides, bait still serves (a
+     * refusal would void every honest cache whose AST carries
+     * serialized-lookalike literals), and its budget-out sentinel is
+     * "not provably clean" — either doubt outcome that fails the walk
+     * degrades to a cold miss like every other refusal here.
+     *
      * Element screening follows the element's nature: {@see Node}
      * elements get the full recursive tree walk; any other admitted
      * element (the token-stream caches' plain value objects) must prove
@@ -383,6 +411,11 @@ final class CacheBlob
      */
     public static function decode(string $payload, array $allowedClasses, string $elementClass): ?array
     {
+        // engine-006: the C-speed header pass runs over the raw bytes
+        // BEFORE the decode it gates — same envelope contract as
+        // WorkerPool::decodeFrame() and the two framed stores, so
+        // AstCache/TokenCache reach parity with the rest of the family.
+        $suspect = SerializedClassAllowList::firstUnallowlistedClassHeader($payload, $allowedClasses);
         try {
             $data = @unserialize($payload, ['allowed_classes' => $allowedClasses]);
         } catch (\Throwable) {
@@ -397,6 +430,16 @@ final class CacheBlob
         // addressed consumers must never receive a forged map whose
         // elements all screen clean (engine-S23b r1 N-1).
         if (!array_is_list($data)) {
+            return null;
+        }
+        if ($suspect !== null
+            && SerializedClassAllowList::findIncompleteClass($data) !== null
+        ) {
+            // Doubt routed, verdict rendered: the walk names the smuggle
+            // (a poisoned slot — including the dynamic ones the element
+            // walks never enter) or returns SCAN_UNRESOLVED (an
+            // inspection that did not finish). Either way the entry is
+            // not provably clean: cold miss, re-parse rebuilds it honest.
             return null;
         }
         foreach ($data as $element) {

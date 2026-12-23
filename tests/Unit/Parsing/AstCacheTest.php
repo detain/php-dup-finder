@@ -327,6 +327,50 @@ final class AstCacheTest extends TestCase
         $this->assertSame(7, $loadedComments[0]->revision);
     }
 
+    public function testNodeSmuggledDynamicPropertyFailsClosedToMiss(): void
+    {
+        // engine-006 (eng-10), the Node edition of the Comment-property
+        // case above: isCleanTree follows the DECLARED shape —
+        // getSubNodeNames() and the attributes accessor — so an object
+        // smuggled into a Node's DYNAMIC property slot was invisible to
+        // every screen and materialised as __PHP_Incomplete_Class inside
+        // an accepted "clean" hit. The wire-parity class-header gate now
+        // names the smuggled header BEFORE the decode and routes doubt
+        // through the shared graph walk, which expands every public slot
+        // — the dynamic ones included.
+        $evil = self::nodeWithDynamicProp('payload', new \stdClass());
+
+        // Counter-assert the blind spot the gate owns: the declared-shape
+        // tree screen ALONE still calls this host node clean — reverting
+        // the header pass (the mutation the plan names) makes the
+        // end-to-end refusal below go green-on-red again.
+        $this->assertTrue(
+            CacheBlob::isCleanTree($evil),
+            'the smuggle must stay invisible to isCleanTree — the byte gate is the one venue here',
+        );
+
+        // The parser list renders the smuggle as an incomplete class in
+        // the dynamic slot (the walk's target shape) while the honest
+        // declared slots decode untouched.
+        $payload = serialize([$evil]);
+        $decoded = @unserialize($payload, ['allowed_classes' => SerializedClassAllowList::parserClasses()]);
+        $this->assertIsArray($decoded);
+        $this->assertInstanceOf(Node\Stmt\Function_::class, $decoded[0]);
+        $this->assertInstanceOf(\__PHP_Incomplete_Class::class, ((array)$decoded[0])['payload'] ?? null);
+
+        $cache = $this->cache();
+        $cache->put($this->sourceFile, $this->parseSource());
+
+        // Positive control: the same key served an honest single-Function_
+        // list must HIT — the gate screens smuggles, it does not void
+        // the cache.
+        file_put_contents($this->onlyBlob(), CacheBlob::frame(serialize([new Node\Stmt\Function_('f')])));
+        $this->assertNotNull($cache->get($this->sourceFile), 'honest nodes must keep cache-hitting through the gate');
+
+        file_put_contents($this->onlyBlob(), CacheBlob::frame($payload));
+        $this->assertNull($cache->get($this->sourceFile), 'smuggled Node property must fail closed to a miss');
+    }
+
     public function testDeepAstIsNotCachedAndDoesNotThrow(): void
     {
         // ~4k node levels — inside the serialize() stack-guard crash zone
@@ -636,6 +680,30 @@ final class AstCacheTest extends TestCase
         $built = @unserialize($payload, ['allowed_classes' => true]);
         if (!$built instanceof \PhpParser\Comment) {
             self::fail('extended payload did not restore a real Comment');
+        }
+        return $built;
+    }
+
+    /**
+     * A real Node carrying one extra DYNAMIC property, materialised by
+     * restoring a hand-extended serialize payload — the shape a hostile
+     * blob smuggles through when every DECLARED slot of the node is
+     * honest. The silence-operator hides PHP 8.2+'s dynamic-property
+     * creation deprecation at fixture materialisation (the same idiom
+     * as commentWithProps above); the object graph the screens inspect
+     * is unaffected.
+     */
+    private static function nodeWithDynamicProp(string $prop, mixed $value): Node\Stmt\Function_
+    {
+        $base = serialize(new Node\Stmt\Function_('f'));
+        if (!preg_match('/^O:(\d+):"([^"]+)":(\d+):\{(.*)\}$/s', $base, $m)) {
+            self::fail('serialized Node shape changed — update this fixture');
+        }
+        $payload = 'O:' . $m[1] . ':"' . $m[2] . '":' . ((int)$m[3] + 1) . ':{'
+            . $m[4] . serialize($prop) . serialize($value) . '}';
+        $built = @unserialize($payload, ['allowed_classes' => true]);
+        if (!$built instanceof Node\Stmt\Function_) {
+            self::fail('extended payload did not restore a real Function_');
         }
         return $built;
     }
