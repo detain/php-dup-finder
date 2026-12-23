@@ -540,6 +540,93 @@ final class RollupAnalyzerTest extends TestCase
         new RollupAnalyzer(seedPairCap: 0);
     }
 
+    public function testRidesAnInjectedParserInstanceThroughTheSeam(): void
+    {
+        // O-12 (b): the seam stores the run's gateway and the sweep parses
+        // THROUGH it. A broken file makes the shared instance's public
+        // $lastError the witness: only a parse performed on the injected
+        // object can leave a fresh error behind.
+        $dir = $this->tmpDir('seam');
+        $php = $dir . '/Broken.php';
+        file_put_contents($php, "<?php\nclass Broken { public function o( {}\n");
+
+        $parser = new AstParser();
+        $this->assertNull($parser->lastError);
+        $analyzer = new RollupAnalyzer(relRoots: [$dir], parser: $parser);
+        $rollups = $analyzer->analyze([], [], [$php]);
+        // Honest zeros survive the failed parse (the established posture)...
+        $this->assertSame(0, $rollups['totals']['call_sites']);
+        // ...the sweep really ran (the file reached the facts set)...
+        $this->assertSame(1, $rollups['totals']['files']);
+        $this->assertSame(0, $rollups['totals']['comparable_lines']);
+        // ...and it happened on the injected gateway (identity by side
+        // effect: $lastError is set by parseCode on THIS instance only).
+        $this->assertNotNull($parser->lastError);
+
+        // The same broken bytes parsed through a default seam show the
+        // analyzer works without an injected parser (hermetic call sites).
+        $viaDefault = (new RollupAnalyzer(relRoots: [$dir]))->analyze([], [], [$php]);
+        $this->assertSame($rollups, $viaDefault);
+    }
+
+    public function testDefaultSeamMintsAFreshParserPerAnalyzer(): void
+    {
+        // `new AstParser()` in the promoted default evaluates per call, so
+        // two construction-default analyzers never share an instance.
+        $read = new \ReflectionProperty(RollupAnalyzer::class, 'parser');
+        $read->setAccessible(true);
+
+        $a = new RollupAnalyzer();
+        $b = new RollupAnalyzer();
+        $this->assertNotSame($read->getValue($a), $read->getValue($b));
+
+        $shared = new AstParser();
+        $c = new RollupAnalyzer(parser: $shared);
+        $this->assertSame($shared, $read->getValue($c));
+    }
+
+    public function testSuperKindDispatchPreservesTheTallyContract(): void
+    {
+        // O-12 (c) witness: Scalar IS an Expr (a bare string literal counts
+        // as one expression), Stmt\Expression wrappers never count, and
+        // Name/Identifier nodes are excluded from the expression total.
+        // `$x = A::class;` is Assign + Variable + ClassConstFetch = 3 Exprs
+        // (Name 'A' and Identifier 'class' are not Expr).
+        $dir = $this->tmpDir('dispatch');
+        $php = $dir . '/E.php';
+        file_put_contents($php, "<?php\n'A';\n\$x = A::class;\n");
+
+        $rollups = (new RollupAnalyzer(relRoots: [$dir]))->analyze([], [], [$php]);
+        $this->assertSame(4, $rollups['totals']['expressions']);
+        $this->assertSame(0, $rollups['totals']['call_sites']);
+    }
+
+    public function testReportStageWiresTheRollupOntoTheSharedParser(): void
+    {
+        // O-12 (b) wiring belt: the construction site must ride the
+        // stage-hoisted report parser, never a private default — the
+        // golden/pipeline legs exercise the shape, this belt pins the
+        // seam so a future edit cannot silently drop the wiring.
+        $source = (string) file_get_contents(
+            dirname(__DIR__, 3) . '/src/Pipeline/Stages/ReportStage.php',
+        );
+        $this->assertStringContainsString(
+            'new RollupAnalyzer(relRoots: $config->paths, parser: $reportParser ??= new AstParser())',
+            $source,
+            'the rollup mount must pass the shared report-tier parser',
+        );
+        $this->assertStringContainsString(
+            '$reportParser = new AstParser();',
+            $source,
+            'the reload loader leg must be the stage minter of the shared parser',
+        );
+        $this->assertStringContainsString(
+            '$reloadLoader = new BlockAstLoader(new AstCache(\'\'), $reportParser, $config);',
+            $source,
+            'the release-ledger reload loader must ride the same parser',
+        );
+    }
+
     public function testSqlTallyInterpolatedDegradesHonestly(): void
     {
         $dir = $this->tmpDir('sql');

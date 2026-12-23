@@ -497,6 +497,14 @@ final class ReportStage implements CooperativeStageInterface
         // source mutation adds one, and it arrives loud.
         $released    = RefactorStage::releaseLedger();
         $rehydrated  = [];
+        // O-12 (b): one report-tier AstParser for the whole stage, minted
+        // by the first leg that needs it — the release-ledger reload
+        // loader assigns it and the rollup sweep adopts whatever it finds
+        // through ??=, so both legs ride the same instance. AstParser
+        // keeps no per-file state beyond $lastError (every parse resets
+        // it), and the two legs run sequentially in this generator, so
+        // sharing is behavior-identical.
+        $reportParser = null;
         if ($released !== []) {
             /** @var array<int, Block> $pending */
             $pending = [];
@@ -513,7 +521,9 @@ final class ReportStage implements CooperativeStageInterface
                 }
             }
             if ($rehydrate !== []) {
-                $reloadLoader = new BlockAstLoader(new AstCache(''), new AstParser(), $config);
+                // O-12 (b): first minter of the stage parser — the rollup leg adopts it.
+                $reportParser = new AstParser();
+                $reloadLoader = new BlockAstLoader(new AstCache(''), $reportParser, $config);
                 if (!$state->clustersReplayed) {
                     $reloadLoader->trustFreshScan();
                 }
@@ -747,7 +757,7 @@ final class ReportStage implements CooperativeStageInterface
         $rollups = null;
         if ($config->corpusRollups) {
             $state->currentTask = 'rolling up corpus awareness';
-            $rollups = (new RollupAnalyzer(relRoots: $config->paths))->analyze(
+            $rollups = (new RollupAnalyzer(relRoots: $config->paths, parser: $reportParser ??= new AstParser()))->analyze(
                 $clusters,
                 $state->blocks,
                 $state->files,

@@ -61,9 +61,12 @@ use Phpdup\Util\PathCanonical;
  * FuncCall (NullsafeMethodCall / PropertyFetch / New are not in that
  * set), which is the f08 letter's exact list.
  *
- * Cost is disclosed: one php-parser pass per file at report time,
+ * Cost is disclosed: one read and one parse per file at report time,
  * file-at-a-time so memory stays bounded by the largest single file.
- * It is synchronous like the {@see DeclaredTwinAnalyzer} pass that
+ * Since O-12 the sweep rides the run's AstParser through the constructor
+ * seam (ReportStage hoists one report-tier parser), never a private
+ * cache-blind instance. It is synchronous like the
+ * {@see DeclaredTwinAnalyzer} pass that
  * mounts beside it in ReportStage — the whole-corpus sweep is the item's
  * acknowledged price; a cooperative (chunk-yielded) leg is a named
  * follow-up, not a silent skip.
@@ -118,7 +121,6 @@ final class RollupAnalyzer
     /** Per-file fact keys that roll up into totals by plain summation. */
     private const SUM_KEYS = ['functions', 'methods', 'classes', 'interfaces', 'traits', 'enums', 'expressions', 'call_sites', 'sql_refs', 'sql_tableless', 'file_lines'];
 
-    private readonly AstParser $parser;
     private readonly NodeFinder $finder;
     private readonly JaccardSimilarity $jaccard;
     private readonly ContainmentSimilarity $containment;
@@ -135,19 +137,27 @@ final class RollupAnalyzer
      *                         roster slice and the per-group seed build
      *                         honour it (output-009), so the knob is the
      *                         one cap the run respects.
+     * @param AstParser $parser the AST gateway the sweep parses through
+     *                         (O-12 (b) seam). AstParser is stateless
+     *                         beyond the per-call $lastError, so riding
+     *                         the RUN's instance (ReportStage hoists one
+     *                         for the whole report tier) is behavior-
+     *                         identical to a private default — while a
+     *                         default construction keeps every other
+     *                         call site (tests, benches) hermetic.
      */
     public function __construct(
         public readonly float $twinFileThreshold = self::DEFAULT_TWIN_FILE_THRESHOLD,
         public readonly int $minFilesPerDirPair = self::DEFAULT_MIN_FILES_PER_DIR_PAIR,
         private readonly array $relRoots = [],
         public readonly int $seedPairCap = self::SEED_PAIR_CAP,
+        private readonly AstParser $parser = new AstParser(),
     ) {
         if ($seedPairCap < 1) {
             throw new \InvalidArgumentException(
                 'RollupAnalyzer seedPairCap must be >= 1, got ' . $seedPairCap,
             );
         }
-        $this->parser = new AstParser();
         $this->finder = new NodeFinder();
         $this->jaccard = new JaccardSimilarity();
         $this->containment = new ContainmentSimilarity();
@@ -507,7 +517,10 @@ final class RollupAnalyzer
     }
 
     /**
-     * One file's token facts from a single throwaway parse. A file that
+     * One file's token facts from a single throwaway parse of the bytes
+     * read once here (O-12 (a): the parse and the line count see the same
+     * string; O-12 (b): the gateway is the constructor seam's parser).
+     * A file that
      * cannot be read or parsed yields honest zeros — parse accounting
      * already reports the failure; the rollup must not crash the report.
      *
@@ -530,7 +543,11 @@ final class RollupAnalyzer
             return $facts;
         }
         $facts['file_lines'] = $this->countLines($contents);
-        $stmts = $this->parser->parseFile($path);
+        // O-12 (a): the parse rides the bytes already read above — one
+        // read per file, and the tallies can never disagree with the
+        // counted lines (the old parseFile() re-read the path and could
+        // parse bytes that differ from the bytes whose lines were counted).
+        $stmts = $this->parser->parseCode($contents);
         if ($stmts === null) {
             return $facts;
         }
@@ -538,48 +555,57 @@ final class RollupAnalyzer
         $decl = [];
         $calls = [];
         $tables = [];
+        // O-12 (c): one traversal, two EXCLUSIVE dispatches. The old flat
+        // chain tested up to twelve instanceof legs on every node — names,
+        // identifiers and variables included. Super-kind membership is
+        // verified against nikic/php-parser 5: Stmt and Expr are disjoint,
+        // every Scalar IS an Expr (string literals count as expressions —
+        // the retired inline comment claiming otherwise was false, the
+        // counters were right), and the six declaration species are
+        // pairwise-disjoint Stmts. Same tallies, same document order.
         foreach ($this->finder->find($stmts, static fn(Node $n): bool => true) as $n) {
             if ($n instanceof Node\Expr) {
-                // Expression membership is orthogonal to the species
-                // chain below: a call site IS an expression (counted in
-                // both keys by design); a string scalar is a Scalar, not
-                // an Expr, and feeds only the SQL tally.
+                // A call site IS an expression: counted in both keys by
+                // design; a string scalar rides this branch too and feeds
+                // the expression count plus the SQL tally.
                 $facts['expressions']++;
-            }
-            if ($n instanceof Node\Stmt\ClassMethod) {
-                $facts['methods']++;
-                $decl[] = 'm:' . $n->name->toString();
-            } elseif ($n instanceof Node\Stmt\Function_) {
-                $facts['functions']++;
-                $decl[] = 'f:' . $n->name->toString();
-            } elseif ($n instanceof Node\Stmt\Class_) {
-                if ($n->isAnonymous()) {
-                    continue; // no name, no declaration identity (BlockExtractor CLASS_KIND law)
+                if ($n instanceof Node\Expr\MethodCall || $n instanceof Node\Expr\StaticCall || $n instanceof Node\Expr\FuncCall) {
+                    // The CallGraph species set (the codebase precedent named
+                    // in the class docblock); dynamic targets count as call
+                    // sites but carry no distinct label.
+                    $facts['call_sites']++;
+                    $label = $this->callLabel($n);
+                    if ($label !== null) {
+                        $calls[$label] = true;
+                    }
+                } elseif ($n instanceof Node\Scalar\String_) {
+                    $this->tallySql((string) $n->value, $facts, $tables);
+                } elseif ($n instanceof Node\Scalar\InterpolatedString) {
+                    $this->tallySql($this->interpolated($n), $facts, $tables);
                 }
-                $facts['classes']++;
-                $decl[] = 'c:' . ($n->name?->toString() ?? '');
-            } elseif ($n instanceof Node\Stmt\Interface_) {
-                $facts['interfaces']++;
-                $decl[] = 'i:' . ($n->name?->toString() ?? '');
-            } elseif ($n instanceof Node\Stmt\Trait_) {
-                $facts['traits']++;
-                $decl[] = 't:' . ($n->name?->toString() ?? '');
-            } elseif ($n instanceof Node\Stmt\Enum_) {
-                $facts['enums']++;
-                $decl[] = 'e:' . ($n->name?->toString() ?? '');
-            } elseif ($n instanceof Node\Expr\MethodCall || $n instanceof Node\Expr\StaticCall || $n instanceof Node\Expr\FuncCall) {
-                // The CallGraph species set (the codebase precedent named
-                // in the class docblock); dynamic targets count as call
-                // sites but carry no distinct label.
-                $facts['call_sites']++;
-                $label = $this->callLabel($n);
-                if ($label !== null) {
-                    $calls[$label] = true;
+            } elseif ($n instanceof Node\Stmt) {
+                if ($n instanceof Node\Stmt\ClassMethod) {
+                    $facts['methods']++;
+                    $decl[] = 'm:' . $n->name->toString();
+                } elseif ($n instanceof Node\Stmt\Function_) {
+                    $facts['functions']++;
+                    $decl[] = 'f:' . $n->name->toString();
+                } elseif ($n instanceof Node\Stmt\Class_) {
+                    if ($n->isAnonymous()) {
+                        continue; // no name, no declaration identity (BlockExtractor CLASS_KIND law)
+                    }
+                    $facts['classes']++;
+                    $decl[] = 'c:' . ($n->name?->toString() ?? '');
+                } elseif ($n instanceof Node\Stmt\Interface_) {
+                    $facts['interfaces']++;
+                    $decl[] = 'i:' . ($n->name?->toString() ?? '');
+                } elseif ($n instanceof Node\Stmt\Trait_) {
+                    $facts['traits']++;
+                    $decl[] = 't:' . ($n->name?->toString() ?? '');
+                } elseif ($n instanceof Node\Stmt\Enum_) {
+                    $facts['enums']++;
+                    $decl[] = 'e:' . ($n->name?->toString() ?? '');
                 }
-            } elseif ($n instanceof Node\Scalar\String_) {
-                $this->tallySql((string) $n->value, $facts, $tables);
-            } elseif ($n instanceof Node\Scalar\InterpolatedString) {
-                $this->tallySql($this->interpolated($n), $facts, $tables);
             }
         }
         $facts['declaration_names'] = count(array_unique($decl));
