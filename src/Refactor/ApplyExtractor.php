@@ -2585,6 +2585,21 @@ final class ApplyExtractor
                     $cluster->id,
                     $miss->getMessage(),
                 ));
+            } catch (\Throwable $failure) {
+                if (!$failure instanceof \TypeError) {
+                    throw $failure;
+                }
+                // O-07 (php-dup-finder-output-007): the slot EXISTS but is
+                // a typed property the placeholder cannot legally occupy —
+                // the legacy ConstFetch::$name path the AntiUnifier lift
+                // now retires at the mint, and the sibling typed shapes it
+                // deliberately keeps as refusals (ClassConstFetch::$name,
+                // Param::$type, Arg::$name). PHP's typed-property
+                // enforcement threw a raw TypeError here ('Cannot assign
+                // Variable to property ...') and the apply summary carried
+                // it unclassified beside the named doors; from now on the
+                // eleventh family door speaks instead.
+                throw TypedSlotApplyRefusal::forHole($cluster, $hole, $this->pathKey($path));
             }
         }
 

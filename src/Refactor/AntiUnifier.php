@@ -669,6 +669,30 @@ final class AntiUnifier
             $tVal = $template->$sub;
             $mVal = $member->$sub;
 
+            // O-07 (php-dup-finder-output-007): a diverging bare constant
+            // is ONE divergence at the whole fetch — the walk never enters
+            // ConstFetch::$name. That property is typed `Name`, so a hole
+            // path ending there minted a placement the apply leg can never
+            // assign: the placeholder Variable threw a raw PHP TypeError
+            // ('Cannot assign Variable to property ConstFetch::$name') into
+            // the Skipped spine, unclassified. Equal fetch names pass at
+            // the child key exactly as the recursion into them did;
+            // divergent names mint one subtree hole at the fetch itself,
+            // whose rows still read the constants' own names — repr() of a
+            // ConstFetch pretty-prints its name, byte-identically to the
+            // retired inner-Name row.
+            if ($template instanceof Node\Expr\ConstFetch && $sub === 'name'
+                && $tVal instanceof Node\Name && $mVal instanceof Node\Name
+            ) {
+                if (AstSerializer::scalarPart($tVal) === AstSerializer::scalarPart($mVal)) {
+                    $this->markPassed($ctx, $memberIdx, $path->child($sub)->key());
+                    continue;
+                }
+                $this->createHole($path, $template, $member, $memberIdx, $ctx, 'subtree');
+                $clean = false;
+                continue;
+            }
+
             if ($tVal instanceof Node && $mVal instanceof Node) {
                 if (!$this->walk($tVal, $mVal, $memberIdx, $ctx, $path->child($sub))) {
                     $clean = false;
@@ -1151,6 +1175,12 @@ final class AntiUnifier
         if ($template instanceof Node\Scalar\InterpolatedString) return 'literal';
         if ($template instanceof Node\Expr\Variable)             return 'identifier';
         // VarLikeIdentifier extends Identifier, so the Identifier check below already covers it.
+        // O-07 law: 'name' holes may only sit at slots the placeholder can
+        // legally occupy (FuncCall::$name is `Name|Expr`). The walk guards
+        // the one typed-name parent it retires (ConstFetch::$name — see
+        // walk()); every other typed-slot shape (Identifier parents like
+        // ClassConstFetch::$name/Param::$type) is a placement the extractor
+        // refuses by name through TypedSlotApplyRefusal, never as raw TypeError.
         if ($template instanceof Node\Identifier)                return 'name';
         if ($template instanceof Node\Name)                      return 'name';
         return 'subtree';

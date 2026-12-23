@@ -19,6 +19,7 @@ use Phpdup\Refactor\OptionalBlockApplyRefusal;
 use Phpdup\Refactor\ReplayedRangesApplyRefusal;
 use Phpdup\Refactor\ScriptKindApplyRefusal;
 use Phpdup\Refactor\TextKindApplyRefusal;
+use Phpdup\Refactor\TypedSlotApplyRefusal;
 use Phpdup\Refactor\WindowApplyRefusal;
 use Phpdup\Util\LineRange;
 
@@ -31,7 +32,7 @@ use Phpdup\Util\LineRange;
  * OUTPUT. Every message the typed classes in the family mint — the six
  * kind doors plus the three transactional siblings (once-S47 counted
  * eight; output-S03's free-variable door makes nine; shell-S48's
- * replayed-ranges door makes ten) — is byte-pinned
+ * replayed-ranges door makes ten; O-07's typed-slot door makes eleven) — is byte-pinned
  * here (prose included — these literals are the words the pre-fold files
  * carried, so an edit to any CORE/KIND/SUFFIX constant reddens this belt
  * instead of silently re-shaping an operator-facing refusal). The SCRIPT
@@ -201,6 +202,24 @@ final class ApplyRefusalFamilyBeltTest extends TestCase
             . 'unchanged; no member files were rewritten and no apply artifact was written. Re-run with '
             . '--no-incremental to rebuild the clusters and their ranges from the current bytes.',
             $replay->getMessage(),
+        );
+
+        // O-07 (php-dup-finder-output-007) joins the transactional run as
+        // the eleventh door: the typed-slot placement the placeholder
+        // Variable can never legally occupy (legacy ConstFetch::$name paths
+        // the AntiUnifier lift retires at the mint; ClassConstFetch::$name,
+        // Param::$type, Arg::$name stay this door's callers). Byte-pinned
+        // so an edit redds the belt instead of re-shaping the Skipped row
+        // operators read when a cached cluster meets the lift.
+        $typed = TypedSlotApplyRefusal::forHole($cluster, new Hole('__P0', 'subtree'), 'stmts/0/expr/args/0/value/name');
+        $this->assertInstanceOf(ApplyRefusal::class, $typed);
+        $this->assertInstanceOf(\RuntimeException::class, $typed);
+        $this->assertSame(
+            'ApplyExtractor: refusing cluster C-b1 — hole __P0 addresses stmts/0/expr/args/0/value/name, a typed '
+            . 'property of the generalized AST that cannot host the placeholder Variable; the path is a pre-lift '
+            . 'or hand-built hole — re-scan with --no-incremental to rebuild the cluster with whole-node holes; '
+            . 'no files were written.',
+            $typed->getMessage(),
         );
     }
 

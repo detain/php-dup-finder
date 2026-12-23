@@ -101,6 +101,31 @@ final class HoleDescriptorTest extends TestCase
         self::assertSame([1], $absentIndexes, 'exactly the guard-less member is absent (seed is the larger member)');
     }
 
+    public function testLiftedConstantFetchHoleCarriesTheFetchDescriptor(): void
+    {
+        // O-07 (php-dup-finder-output-007): the whole ConstFetch is the
+        // birth node, so the template descriptor witnesses the FETCH —
+        // never the retired Name-in-a-typed-slot shape. The rows keep
+        // reading the constants' own names through repr().
+        [$a, $b] = self::methodPair(
+            'public function a($x) { mark(SOME); }',
+            'public function b($x) { mark(OTHER); }',
+        );
+        $cluster = new Cluster('C1', [$a, $b], 0.9, false);
+        (new AntiUnifier())->unify($cluster);
+
+        $hole = $cluster->holes[0] ?? null;
+        self::assertNotNull($hole, 'the diverging constant must surface as a hole');
+        self::assertSame('subtree', $hole->kind);
+        self::assertNotNull($hole->templateDescriptor);
+        self::assertSame(
+            'Expr_ConstFetch',
+            $hole->templateDescriptor['type'],
+            'the descriptor names the fetch the hole actually addresses',
+        );
+        self::assertSame(['SOME', 'OTHER'], $hole->observedValues);
+    }
+
     public function testSerializeRoundTripPreservesTheSidecar(): void
     {
         [$a, $b] = self::methodPair(

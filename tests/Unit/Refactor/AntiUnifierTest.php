@@ -843,6 +843,75 @@ final class AntiUnifierTest extends TestCase
         ], $holes, 'member b2 (y(3)) observes its own value in both holes — no gap, no degradation');
     }
 
+    public function testDivergingConstantFetchMintsOneSubtreeHoleAtTheWholeFetch(): void
+    {
+        // O-07 (php-dup-finder-output-007): `mark(SOME)` vs `mark(OTHER)`
+        // used to mint the hole INSIDE ConstFetch::$name — a path ending at
+        // a property typed `Name`. The dry surface published it as a
+        // bindable parameter; the apply leg assigned the placeholder
+        // Variable into the typed slot and died as a raw, unclassified
+        // TypeError. The walk stops at the fetch: one subtree hole, rows
+        // still reading the constants' own names (repr of a ConstFetch
+        // pretty-prints its name, byte-identically to the retired shape).
+        $cluster = $this->clusterFor([
+            'function o07_a($x) { mark(SOME); }',
+            'function o07_b($x) { mark(OTHER); }',
+        ]);
+        (new AntiUnifier())->unify($cluster);
+
+        $holes = [];
+        foreach ($cluster->holes as $h) {
+            $holes[] = [$h->placeholder, $h->kind, $h->observedValues];
+        }
+        $this->assertSame(
+            [['__P0', 'subtree', ['SOME', 'OTHER']]],
+            $holes,
+            'the whole fetch is the hole — a diverging constant never mints inside the typed name slot',
+        );
+
+        $this->assertSame(
+            ['__P0' => ['stmts', 0, 'expr', 'args', 0, 'value']],
+            $cluster->holePaths,
+            'the hole path ends at the argument slot — the trailing "name" segment is gone',
+        );
+    }
+
+    public function testEqualConstantFetchNamesPassAtTheFetchWithoutAPlaceholderHole(): void
+    {
+        // The lift's pass arm keeps shared structure shared: two members
+        // fetching the SAME constant mint no hole (the child key still
+        // passes, so backfill witnesses stay honest).
+        $cluster = $this->clusterFor([
+            'function o07_c($x) { mark(SAME); }',
+            'function o07_d($x) { mark(SAME); }',
+        ]);
+        (new AntiUnifier())->unify($cluster);
+
+        $this->assertSame([], $cluster->holes, 'a shared constant is shared structure, not a parameter');
+        $this->assertSame([], $cluster->holePaths);
+    }
+
+    public function testConstantFetchHoleStaysDenseWhenLaterMembersShareTheSeedConstant(): void
+    {
+        // Member c walks a path that is already a hole: the holesByPath
+        // door observes its own fetch — its row reads 'SOME', not a gap,
+        // not the seed repr backfill, and the count never trails.
+        $cluster = $this->clusterFor([
+            'function o07_e($x) { mark(SOME); }',
+            'function o07_f($x) { mark(OTHER); }',
+            'function o07_g($x) { mark(SOME); }',
+        ]);
+        (new AntiUnifier())->unify($cluster);
+
+        $this->assertCount(1, $cluster->holes);
+        $this->assertSame(
+            ['SOME', 'OTHER', 'SOME'],
+            $cluster->holes[0]->observedValues,
+            'one row per member, positionally dense — the re-sharing member observes the constant it fetched',
+        );
+        $this->assertFalse($cluster->holes[0]->isDegraded());
+    }
+
     /**
      * Measured on master BEFORE the carry-forward refactor (output-014
      * rebase): seed pick + hole set as they were BEFORE the carry-forward
