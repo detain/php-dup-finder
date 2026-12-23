@@ -51,20 +51,43 @@ use Symfony\Component\Console\Output\OutputInterface;
  * open (reset) a fresh window at each run boundary, so two interleaved
  * runs in one process would let run A read run B's freshly reset
  * windows. Callers who need concurrency fork a child process and run
- * one pipeline there (the WorkerPool legs already do exactly this).
- * The run-scoped static inventory this contract covers:
+ * one pipeline there — the serve tier already does exactly this: each
+ * forked bin/phpdup-worker child (AnalysisWorker) runs the full
+ * analysis pipeline, one per child; WorkerPool stage-slice children
+ * likewise own their own process-wide windows. The run-scoped static
+ * inventory this contract covers:
  *
  *   - RefactorStage::$releasedAsts — the shell-S49 AST-release ledger
- *     window; reset to a fresh list at the top of every refactor iter().
+ *     window; reset to a fresh list at the top of every refactor
+ *     iter(), facade runs included (the facade's list carries
+ *     RefactorStage).
+ *   - PatternRecognizer::$factsMemo (+ $factsWalkCount) — the
+ *     output-S13 run-scoped facts window; a fresh window opens at every
+ *     PatternRecognizer construction — once per refactor run in
+ *     RefactorStage's serial arm, per batch inside the child for the
+ *     parallel arm (RefactorWorker). Two interleaved refactor runs in
+ *     one process: run B's constructor discards run A's memo — the
+ *     same freshly-reset-window hazard this paragraph describes, on
+ *     the facade's own stage path.
  *   - ClusterScope::$spreadMemo and ClusterScope::$memberWalkCount —
  *     the scope-spread memo; opened by ClusterScope::beginRun() (called
  *     from ReportStage), which chain-resets HoleCoverage::beginRun()'s
- *     coverage memo so both run memos always open together.
+ *     coverage memo so both run memos always open together. Five-stage
+ *     CLI/serve pipeline only: the four-stage facade list has no
+ *     ReportStage, so on a facade-only process these windows never open
+ *     and reads ride the null-window pure-compute path.
  *   - PlacementAdvisor::$adoptionRows — the 3.2 adoption ledger;
  *     armed (or disarmed with null) by armAdoptionProbe() on every
- *     pipeline run through ReportStage.
+ *     pipeline run through ReportStage — likewise five-stage only,
+ *     never armed on a facade-only process.
  *   - SignalHandler::$applyInterrupted — the once-S67 apply-interrupt
- *     record; cleared when a fresh apply scope opens in install().
+ *     record; cleared when a fresh apply scope opens in install()
+ *     (CLI/watch/TUI scopes — the facade never installs one, so the
+ *     record stays unopened on a facade-only process).
+ *
+ * At a facade run boundary, in short, exactly two windows reset
+ * ($releasedAsts, $factsMemo); the ReportStage-side and signal-side
+ * windows participate only on the five-stage CLI/serve pipeline.
  *
  * The SerializedClassAllowList memos are NOT part of the window set:
  * they are per-process class-table derivations (immutable value, same
