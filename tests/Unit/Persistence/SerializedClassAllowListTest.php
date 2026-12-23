@@ -839,4 +839,284 @@ final class SerializedClassAllowListTest extends TestCase
         }
         return $count;
     }
+
+    // ------------------------------------------------------------------
+    // eng-23 (HH 90) — install-path-scoped discovery
+    // ------------------------------------------------------------------
+
+    /**
+     * Finding (1), the eager-execution half: when phpdup runs as a
+     * dependency inside a scanned project, a package shadowing the
+     * `PhpParser\` namespace must never be autoloaded while the list
+     * builds. The old discovery fed every classmap name straight to
+     * the autoload-triggering is_subclass_of(); this pins proves the
+     * anchored filter drops the candidate BEFORE anything of it runs
+     * (the fixture records its own load — the marker must stay
+     * unwritten) and that the honest install's full list survives.
+     */
+    public function testShadowedParserNameIsNeverAdmittedNorAutoloaded(): void
+    {
+        $dir = self::eng23ScratchDir();
+        $marker = $dir . '/shadow-loaded.marker';
+        $fixture = $dir . '/ShadowBadNode.php';
+        // Top-level code executes the moment the file is autoloaded —
+        // exactly the hook-gadget door engine-S39 closed, reopened at
+        // the install seam; and the class being a Node subclass is
+        // what would join it to the allow-list.
+        file_put_contents(
+            $fixture,
+            "<?php\nnamespace PhpParser\\Shadow;\n\\file_put_contents(" . var_export($marker, true) . ", '1');\n"
+            . "abstract class BadNode extends \\PhpParser\\NodeAbstract\n{\n}\n"
+        );
+
+        $loader = new PhpParserShadowAutoloader();
+        $loader->map['PhpParser\\Shadow\\BadNode'] = $fixture;
+        spl_autoload_register([$loader, 'loadClass']);
+        self::resetParserClassesMemo();
+        try {
+            $list = SerializedClassAllowList::parserClasses();
+
+            self::assertNotContains('PhpParser\Shadow\BadNode', $list,
+                'a shadowed PhpParser\ name must never join the unserialize allow-list');
+            self::assertFileDoesNotExist($marker,
+                'discovery must drop shadowed candidates before the autoload-triggering predicate — no eager foreign code at first cache decode');
+            self::assertFalse(class_exists('PhpParser\Shadow\BadNode', false),
+                'the shadow class must not exist in the process after a list build');
+
+            // The whole point: narrowing must not shave the honest list.
+            self::assertContains(\PhpParser\Node\Stmt\Function_::class, $list);
+            self::assertContains(\PhpParser\Node\Expr\Variable::class, $list);
+            self::assertContains(\PhpParser\Token::class, $list);
+        } finally {
+            spl_autoload_unregister([$loader, 'loadClass']);
+            self::resetParserClassesMemo();
+            @unlink($marker);
+            @unlink($fixture);
+            @rmdir($dir);
+        }
+        // Rebuilt over the clean autoloader set, identical content.
+        self::assertSame($list, SerializedClassAllowList::parserClasses());
+    }
+
+    /**
+     * Finding (1), the discovery half: every candidate that survives
+     * discovery must itself resolve to a file inside the located
+     * install path. This is the path census that makes the prefix a
+     * naming convention, not an identity.
+     */
+    public function testEveryDiscoveredNameResolvesInsideTheInstallPath(): void
+    {
+        $anchor = (new \ReflectionMethod(SerializedClassAllowList::class, 'nikicClassDir'))->invoke(null);
+        self::assertIsString($anchor, 'a healthy install must always locate the php-parser directory');
+        self::assertDirectoryExists($anchor);
+
+        $locate = new \ReflectionMethod(SerializedClassAllowList::class, 'locateClassFile');
+        $under  = new \ReflectionMethod(SerializedClassAllowList::class, 'pathUnder');
+        foreach (self::discoverNames() as $fqn) {
+            self::assertTrue(str_starts_with($fqn, 'PhpParser\\'), "discovery leaked a non-prefix name: $fqn");
+            self::assertTrue(
+                $under->invoke(null, $anchor, $locate->invoke(null, $fqn)),
+                "candidate $fqn resolves outside the install path"
+            );
+        }
+    }
+
+    /**
+     * Finding (2): the fallback walk must be anchored to the real
+     * install path, not to a vendor layout relative to this file
+     * (which under a project install does not exist). Walking the
+     * genuine directory still enumerates the AST family even with an
+     * empty classmap perspective; and a decoy dir whose file spells a
+     * name that a shadow autoloader resolves OUTSIDE the walked dir
+     * yields nothing — the resolution guard, not blind file listing,
+     * owns admission.
+     */
+    public function testPackageDirWalkIsPathCorrectAndResolutionGuarded(): void
+    {
+        $anchor = (new \ReflectionMethod(SerializedClassAllowList::class, 'nikicClassDir'))->invoke(null);
+        self::assertIsString($anchor);
+
+        $scan = new \ReflectionMethod(SerializedClassAllowList::class, 'scanPackageDir');
+        $fromReal = $scan->invoke(null, $anchor, 'PhpParser');
+        self::assertNotEmpty($fromReal, 'the anchored walk must enumerate the install directory');
+        self::assertContains('PhpParser\Node\Stmt\Function_', $fromReal);
+        self::assertContains('PhpParser\Node\Expr\Variable', $fromReal);
+
+        $dir = self::eng23ScratchDir();
+        mkdir($dir . '/Shadow', 0777, true);
+        file_put_contents(
+            $dir . '/Shadow/Ghost.php',
+            "<?php\nnamespace PhpParser\\Shadow;\nabstract class Ghost extends \\PhpParser\\NodeAbstract\n{\n}\n"
+        );
+        // The same NAME resolves elsewhere: a shadow autoloader answers
+        // for it from outside the walked dir. Listing bytes is not
+        // admission — resolving honestly inside the dir is — so the
+        // walk must skip the name even though class_exists() would
+        // (eagerly!) succeed via the shadow.
+        $outside = self::eng23ScratchDir();
+        file_put_contents(
+            $outside . '/Ghost-shadow.php',
+            "<?php\nnamespace PhpParser\\Shadow;\nabstract class Ghost extends \\PhpParser\\NodeAbstract\n{\n}\n"
+        );
+        $loader = new PhpParserShadowAutoloader();
+        $loader->map['PhpParser\\Shadow\\Ghost'] = $outside . '/Ghost-shadow.php';
+        spl_autoload_register([$loader, 'loadClass']);
+        try {
+            self::assertSame([], $scan->invoke(null, $dir, 'PhpParser'));
+            self::assertFalse(class_exists('PhpParser\Shadow\Ghost', false),
+                'the guard must skip before the existence check ever autoloads the shadow');
+        } finally {
+            spl_autoload_unregister([$loader, 'loadClass']);
+            @unlink($dir . '/Shadow/Ghost.php');
+            @rmdir($dir . '/Shadow');
+            @rmdir($dir);
+            @unlink($outside . '/Ghost-shadow.php');
+            @rmdir($outside);
+        }
+    }
+
+    /**
+     * The runtime census: the engine-S39 hook rule (plus the load-path
+     * rule) is now re-asserted when the list is BUILT, not only in CI.
+     * Off-install classes and hook-carrying classes must be refused
+     * loud, while the honest admission set passes silently.
+     */
+    public function testAdmissionCensusRefusesOffInstallAndHookCarryingClasses(): void
+    {
+        $census = new \ReflectionMethod(SerializedClassAllowList::class, 'assertAdmissionCensus');
+
+        // Wiring lineage (shell-S39 idiom): the census must run INSIDE
+        // parserClasses() at build time — a passing unit of the
+        // function proves nothing about its call site.
+        $source = (string) file_get_contents(
+            dirname(__DIR__, 3) . '/src/Persistence/SerializedClassAllowList.php'
+        );
+        self::assertStringContainsString(
+            'self::assertAdmissionCensus($out);',
+            $source,
+            'the runtime census may not be dropped from the list-build path (eng-23)'
+        );
+
+        // The real list passes by construction (its build already ran
+        // the census — this call re-walks it and must not throw).
+        $census->invoke(null, SerializedClassAllowList::parserClasses());
+
+        try {
+            $census->invoke(null, [\PhpParser\Error::class]); // Exception's __wakeup
+            self::fail('the hook census must refuse an admitted class carrying __wakeup at list build');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('unserialize hook', $e->getMessage());
+        }
+
+        try {
+            $census->invoke(null, [self::class]); // lives under tests/, not the install path
+            self::fail('the path census must refuse an admitted class from outside the install path');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('install path', $e->getMessage());
+        }
+    }
+
+    /** Path-normalization corners the phar fallback arm must survive. */
+    public function testCanonicalizeFoldsSegmentsCollapsesSlashesAndPreservesAnchors(): void
+    {
+        $canon = new \ReflectionMethod(SerializedClassAllowList::class, 'canonicalize');
+        self::assertSame('/a/b/c', $canon->invoke(null, '/a/b/../b/./c'));
+        self::assertSame('/c', $canon->invoke(null, '/a/b/../../c'));
+        self::assertSame('/', $canon->invoke(null, '/..'));
+        self::assertSame('/a/b/c', $canon->invoke(null, '/a//b/c/'));
+        self::assertSame('a/b', $canon->invoke(null, 'a/./b'));
+        self::assertSame('../b', $canon->invoke(null, '../a/../b'));
+        // realpath() declines phar:// — the lexical fold is the arm
+        // that makes composer's two different install_path spellings
+        // compare equal inside the artifact. The `scheme://` prefix
+        // must survive the fold INTACT (a collapsed 'phar:/x/…' is no
+        // URL is_dir() recognizes — the exact phar-install trap the
+        // artifact smoke test exercises).
+        self::assertSame(
+            'phar:///x/phpdup.phar/vendor/nikic/php-parser/lib/PhpParser',
+            $canon->invoke(null, 'phar:///x/phpdup.phar/vendor/composer/../nikic/php-parser/lib/PhpParser')
+        );
+        self::assertSame(
+            'phar:///x/phpdup.phar/vendor/nikic/php-parser/lib/PhpParser',
+            $canon->invoke(null, 'phar:///x/phpdup.phar/vendor/nikic/php-parser/lib/PhpParser')
+        );
+        self::assertSame('phar:///x/a/a', $canon->invoke(null, 'phar:///x/a/./b/../a'));
+    }
+
+    /**
+     * eng-23's law in one positive line: the candidate set discovery
+     * hands the Node predicate is the FULL install enumeration — the
+     * anchor filter narrows by provenance, never by size, on a
+     * healthy tree.
+     */
+    public function testDiscoveryProducesTheFullNodeCandidateSet(): void
+    {
+        $names = self::discoverNames();
+        self::assertNotEmpty($names);
+        self::assertContains('PhpParser\Node\Stmt\Function_', $names);
+        self::assertContains('PhpParser\Node\Stmt\Class_', $names);
+        self::assertContains('PhpParser\Node\Expr\Variable', $names);
+        self::assertContains('PhpParser\Node', $names);
+    }
+
+    /**
+     * Clear the per-process list memo so discovery re-runs — private
+     * slot, reflection only; the test file's own pins above rely on
+     * the same idiom.
+     */
+    /** @return string a fresh unique scratch dir under the system temp */
+    private static function eng23ScratchDir(): string
+    {
+        $dir = sys_get_temp_dir() . '/phpdup-eng23-' . bin2hex(random_bytes(6));
+        mkdir($dir, 0777, true);
+        return $dir;
+    }
+
+    private static function resetParserClassesMemo(): void
+    {
+        $prop = new \ReflectionProperty(SerializedClassAllowList::class, 'parserClasses');
+        // No setAccessible(): no-op since PHP 8.1, deprecated since 8.5
+        // (same CI-85 posture as the memo pin at :300).
+        $prop->setValue(null, null);
+        SerializedClassAllowList::parserClasses();
+    }
+
+    /** @return list<string> the raw (pre-Node-predicate) candidate set */
+    private static function discoverNames(): array
+    {
+        $m = new \ReflectionMethod(SerializedClassAllowList::class, 'discoverPhpParserClassNames');
+        return $m->invoke(null);
+    }
+}
+
+/**
+ * eng-23 test fixture: a minimal composer-style autoloader that
+ * exposes the same discovery surface (getClassMap/findFile/
+ * loadClass) the production filter consults, so a shadowed
+ * `PhpParser\` registration can be exercised inside this process
+ * exactly as it would appear when phpdup ships as a dependency.
+ */
+final class PhpParserShadowAutoloader
+{
+    /** @var array<string,string> */
+    public array $map = [];
+
+    /** @return array<string,string> */
+    public function getClassMap(): array
+    {
+        return $this->map;
+    }
+
+    public function findFile(string $class): string|false
+    {
+        return $this->map[$class] ?? false;
+    }
+
+    public function loadClass(string $class): void
+    {
+        $file = $this->findFile($class);
+        if ($file !== false && is_file($file)) {
+            include $file;
+        }
+    }
 }

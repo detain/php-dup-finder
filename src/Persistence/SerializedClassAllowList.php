@@ -47,6 +47,26 @@ namespace Phpdup\Persistence;
  * it calls clean provably cannot decode an `__PHP_Incomplete_Class` —
  * so the decode skips the graph walk the pre-S11 paths ran over every
  * frame / every warm load (2.13x the cost it gated).
+ *
+ * **eng-23 (HH 90):** PhpParser-family admission is anchored to the
+ * real install path, not to the name prefix the classmap spells. Every
+ * discovered candidate must resolve — through
+ * {@see self::nikicClassDir()} + {@see self::locateClassFile()}, which
+ * consult `ClassLoader::findFile()` WITHOUT loading anything — to a
+ * file inside the recorded nikic/php-parser install directory before
+ * the autoload-triggering Node predicate ever sees it, and the finished
+ * list re-passes the engine-S39 hook census plus a load-path census at
+ * BUILD time ({@see self::assertAdmissionCensus()}), not only in CI.
+ * A package shadowing the `PhpParser\` prefix in a host project can
+ * therefore no longer have its top-level file code executed eagerly at
+ * the first cache/wire decode, and a shadow that extends a Node can no
+ * longer join the list — the gadget door engine-S39 closed stays shut
+ * across the install seam too. When no install path can be located,
+ * discovery REFUSES loudly
+ * ({@see self::discoverPhpParserClassNames()}) instead of silently
+ * shrinking the list to {@see self::BLOB_VALUE_CLASSES} and voiding
+ * every AST cache read (finding (2)'s fail-quiet posture).
+ *
  * {@see self::findIncompleteClass()} stays the authoritative graph walk
  * (the moved shell-S19 screen) for every payload the gate cannot clear —
  * it never lost a verdict to the gate: the gate REFUSES nothing, doubt
@@ -59,6 +79,15 @@ namespace Phpdup\Persistence;
  */
 final class SerializedClassAllowList
 {
+    /**
+     * The composer package whose recorded install path anchors all
+     * `PhpParser\`-family admission (eng-23). The prefix is a naming
+     * convention, not an identity — only files resolving inside THIS
+     * package's install directory are treated as the real parser
+     * family, whoever registered the name.
+     */
+    private const NIKIC_PACKAGE = 'nikic/php-parser';
+
     /**
      * The non-Node PhpParser classes that legitimately appear inside a
      * real cache blob or worker frame. This is the sanctioned
@@ -214,16 +243,25 @@ final class SerializedClassAllowList
      * plus {@see self::BLOB_VALUE_CLASSES}.
      *
      * Candidate *names* are discovered from composer's class map
-     * (falling back to a package-directory walk when the tree ships
-     * without one); membership is decided by the Node property — the
-     * prefix alone never admits a class (engine-S39).
+     * (falling back to a walk of the located install directory when
+     * the tree ships without one), and eng-23 admits a name only when
+     * the file the autoloader would load it from sits inside the real
+     * nikic/php-parser install path — the prefix alone never admits a
+     * class, and neither does a shadowed registration of it.
+     * Membership is then decided by the Node property (engine-S39),
+     * and the finished list re-passes the hook census at build time
+     * via {@see self::assertAdmissionCensus()}.
      *
-     * Memoized per-process. The predicate consults triggers the
+     * Memoized per-process. The predicate consults trigger the
      * one-time autoload of the library (~300 class files, most already
-     * live in any process that reaches this path) and keeps the list
+     * live in any process that reaches this path) and keep the list
      * deterministic instead of load-order dependent.
      *
      * @return list<class-string>
+     * @throws \RuntimeException inherited from
+     *         {@see self::discoverPhpParserClassNames()} and
+     *         {@see self::assertAdmissionCensus()}: a broken or
+     *         shadowed install refuses to build the list.
      */
     public static function parserClasses(): array
     {
@@ -234,7 +272,10 @@ final class SerializedClassAllowList
         foreach (self::discoverPhpParserClassNames() as $fqn) {
             // is_subclass_of() consults the autoloader, so this both
             // narrows the candidate name and keeps the predicate
-            // deterministic.
+            // deterministic. eng-23: candidates arrive here only after
+            // their files were anchored to the install path WITHOUT
+            // being loaded, so this autoload can never execute a
+            // shadowed package's top-level code.
             if (is_subclass_of($fqn, \PhpParser\Node::class)) {
                 $out[] = $fqn;
             }
@@ -247,6 +288,7 @@ final class SerializedClassAllowList
             $out[] = $extra;
         }
         $out = array_values(array_unique($out));
+        self::assertAdmissionCensus($out);
         self::$parserClasses = $out;
         return $out;
     }
@@ -745,14 +787,44 @@ final class SerializedClassAllowList
 
     /**
      * Every class, interface or trait name composer's autoloader knows
-     * under the `PhpParser\` prefix — candidate names only. Nothing is
-     * admitted on this list; {@see self::parserClasses()} decides
-     * membership.
+     * under the `PhpParser\` prefix — candidate names only, and (since
+     * eng-23) only names whose FILE resolves inside the located
+     * nikic/php-parser install directory. Nothing is admitted on this
+     * list; {@see self::parserClasses()} decides membership.
+     *
+     * Why the path scoping: the old form handed every prefixed classmap
+     * name straight to the autoload-triggering `is_subclass_of()`
+     * predicate. When phpdup runs as a dependency inside a scanned
+     * project, a package shadowing the `PhpParser\` namespace had its
+     * top-level file code executed eagerly at the first cache/wire
+     * decode — and any such shadow that extends a Node joined the
+     * unserialize allow-list, reopening the hook-gadget door
+     * engine-S39 closed. Locating each candidate through
+     * {@see self::locateClassFile()} never includes the file, so a
+     * shadow is dropped BEFORE anything of it can run.
+     *
+     * Why the fallback is loud (finding (2)): the historical directory
+     * walk was hardcoded `vendor/nikic/php-parser` relative to this
+     * file — under a project install that path does not exist, and the
+     * list silently shrank to {@see self::BLOB_VALUE_CLASSES} alone,
+     * turning every AST blob into a permanent cache miss. The walk now
+     * rides the anchored install directory, and empty or unlocatable
+     * discovery throws instead of serving a short list.
      *
      * @return list<string>
+     * @throws \RuntimeException when no install path can be located, or
+     *         when discovery produced zero candidates
      */
     private static function discoverPhpParserClassNames(): array
     {
+        $anchor = self::nikicClassDir();
+        if ($anchor === null) {
+            throw new \RuntimeException(
+                'SerializedClassAllowList: cannot locate the ' . self::NIKIC_PACKAGE
+                . ' install path; refusing to build the unserialize allow-list blind (eng-23).'
+            );
+        }
+
         $out = [];
         foreach (spl_autoload_functions() ?: [] as $autoloader) {
             if (!is_array($autoloader) || count($autoloader) !== 2) {
@@ -765,22 +837,236 @@ final class SerializedClassAllowList
             /** @var array<string,string> $classMap */
             $classMap = $loader->getClassMap();
             foreach (array_keys($classMap) as $fqn) {
-                if (is_string($fqn) && str_starts_with($fqn, 'PhpParser\\')) {
+                if (!is_string($fqn) || !str_starts_with($fqn, 'PhpParser\\')) {
+                    continue;
+                }
+                if (self::pathUnder($anchor, self::locateClassFile($fqn))) {
                     $out[] = $fqn;
                 }
             }
         }
+
         // If the project was installed without composer's classmap
         // optimizer (`composer install` without `-o`) the map will be
         // empty for these namespaces. Fall back to walking the package
-        // directory directly.
+        // directory directly — eng-23: the REAL install directory,
+        // resolved by {@see self::nikicClassDir()}, not a path relative
+        // to this file that only exists in a phpdup dev checkout.
         if ($out === []) {
-            $out = self::scanPackageDir(__DIR__ . '/../../vendor/nikic/php-parser/lib/PhpParser', 'PhpParser');
+            $out = self::scanPackageDir($anchor, 'PhpParser');
         }
-        return array_values(array_unique($out));
+
+        $out = array_values(array_unique($out));
+        if ($out === []) {
+            throw new \RuntimeException(
+                'SerializedClassAllowList: php-parser discovery produced no classes under ' . $anchor
+                . '; refusing the value-objects-only list that would silently void every AST cache read (eng-23).'
+            );
+        }
+        return $out;
     }
 
     /**
+     * The absolute directory the genuine `PhpParser\` class files live
+     * in — the install-path anchor eng-23 scopes discovery to. Three
+     * arms, strongest first:
+     *  (a) composer's recorded install path for
+     *      {@see self::NIKIC_PACKAGE} — tamper-evident: it names where
+     *      the installer put the real package regardless of what any
+     *      autoload registration claims for the namespace;
+     *  (b) where the autoloader itself resolves the base
+     *      `PhpParser\Node` interface (a path lookup —
+     *      {@see self::locateClassFile()} never loads anything), which
+     *      covers installs whose composer runtime metadata was
+     *      stripped;
+     *  (c) this package's own dev-checkout layout — the historical
+     *      hardcoded path, genuinely correct only in a phpdup working
+     *      tree.
+     * All arms report through {@see self::canonicalize()}, so phar://
+     * paths (which realpath() declines) and composer's literal `/../`
+     * install_path spellings still compare equal. Null when no arm
+     * resolves; only {@see self::discoverPhpParserClassNames()} turns
+     * that into a loud refusal — it must never reach the cache readers.
+     */
+    private static function nikicClassDir(): ?string
+    {
+        if (class_exists(\Composer\InstalledVersions::class)) {
+            if (\Composer\InstalledVersions::isInstalled(self::NIKIC_PACKAGE)) {
+                $path = \Composer\InstalledVersions::getInstallPath(self::NIKIC_PACKAGE);
+                if ($path !== null && $path !== '') {
+                    $dir = self::canonicalize($path . '/lib/PhpParser');
+                    if (is_dir($dir)) {
+                        return $dir;
+                    }
+                }
+            }
+        }
+        $nodeFile = self::locateClassFile(\PhpParser\Node::class);
+        if ($nodeFile !== null) {
+            $dir = self::canonicalize(dirname($nodeFile));
+            if (is_dir($dir)) {
+                return $dir;
+            }
+        }
+        $dir = self::canonicalize(__DIR__ . '/../../vendor/nikic/php-parser/lib/PhpParser');
+        return is_dir($dir) ? $dir : null;
+    }
+
+    /**
+     * Resolve a class name to the file the autoloader WOULD load it
+     * from, without loading anything: the first registered loader that
+     * exposes `findFile()` and answers with an existing file wins —
+     * the same first-responder order `spl_autoload()` follows — so the
+     * answer predicts which bytes `class_exists()`/`is_subclass_of()`
+     * would execute. Loaders without a path API (closures) stay
+     * invisible here; {@see self::assertAdmissionCensus()} is the belt
+     * that still names the file any admitted class actually loaded
+     * from. Canonicalized for direct comparison against
+     * {@see self::nikicClassDir()}.
+     */
+    private static function locateClassFile(string $fqn): ?string
+    {
+        foreach (spl_autoload_functions() ?: [] as $autoloader) {
+            if (!is_array($autoloader) || count($autoloader) !== 2) {
+                continue;
+            }
+            $loader = $autoloader[0];
+            if (!is_object($loader) || !method_exists($loader, 'findFile')) {
+                continue;
+            }
+            $file = $loader->findFile($fqn);
+            if (is_string($file) && $file !== '' && is_file($file)) {
+                return self::canonicalize($file);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * True when $file sits at or below $dir (both canonical
+     * spellings). Every miss direction here is SAFE: the candidate
+     * drops from the list, blobs naming it decode as incomplete, and
+     * the stores treat that as a cache miss — never as a gadget.
+     */
+    private static function pathUnder(string $dir, ?string $file): bool
+    {
+        if ($file === null) {
+            return false;
+        }
+        return $file === $dir || str_starts_with($file, $dir . '/');
+    }
+
+    /**
+     * A single comparable spelling for a path: realpath() where it
+     * answers (it returns the platform form; it DECLINES phar://
+     * streams), lexical normalization always — '.' and '..' segments,
+     * duplicate separators, backslashes folded to '/', one trailing
+     * separator stripped. Composer's installed.php emits literal
+     * `/../` install paths and classmap paths take a different
+     * `$vendorDir`-relative shape, so a prefix comparison that skipped
+     * this would drop legitimate classes (the fail-quiet eng-23
+     * exists to kill). A stream-wrapper prefix (`scheme://`) is kept
+     * whole — the phar fallback arm runs exactly where realpath
+     * declines, and an is_dir-able phar URL must survive the fold.
+     */
+    private static function canonicalize(string $path): string
+    {
+        $real = realpath($path);
+        if ($real !== false) {
+            $path = $real;
+        }
+        $path = strtr($path, '\\', '/');
+        if ($path === '') {
+            return '';
+        }
+        $scheme = '';
+        if (preg_match('#^([a-z0-9+.\-]+)://#i', $path, $m) === 1) {
+            $scheme = $m[1] . '://';
+            $path   = substr($path, strlen($scheme));
+        }
+        $absolute = str_starts_with($path, '/');
+        /** @var list<string> $segments */
+        $segments = [];
+        foreach (explode('/', $path) as $segment) {
+            if ($segment === '' || $segment === '.') {
+                continue;
+            }
+            if ($segment === '..') {
+                if ($segments !== [] && end($segments) !== '..') {
+                    array_pop($segments);
+                } elseif (!$absolute) {
+                    $segments[] = '..';
+                }
+                continue;
+            }
+            $segments[] = $segment;
+        }
+        $rebuilt = implode('/', $segments);
+        if ($absolute) {
+            $rebuilt = '/' . $rebuilt;
+        }
+        if ($rebuilt === '') {
+            return $scheme !== '' ? $scheme . '/' : ($absolute ? '/' : '.');
+        }
+        return $scheme . $rebuilt;
+    }
+
+    /**
+     * eng-23: the engine-S39 hook census re-asserted at LIST BUILD
+     * time, not only in CI, next to the load-path census that names
+     * any admitted class actually resolved from. Every admitted class
+     * must (1) have come from a file under the install anchor — the
+     * loaded graph is the final authority, whatever the pre-load
+     * locator predicted — and (2) expose no unserialize-reachable
+     * magic hook (`__destruct`/`__wakeup`/`__unserialize`, inherited
+     * ones included, the exact census
+     * {@see \Phpdup\Tests\Unit\Persistence\SerializedClassAllowListTest}
+     * pins for CI). A breach means the install is shadowed or a
+     * dependency drifted into gadget territory; the caches halt loud
+     * instead of serving an allow-list that names a hook.
+     *
+     * @param list<class-string> $list
+     * @throws \RuntimeException on the first offender
+     */
+    private static function assertAdmissionCensus(array $list): void
+    {
+        $anchor = self::nikicClassDir();
+        $hooks  = ['__destruct', '__wakeup', '__unserialize'];
+        foreach ($list as $class) {
+            // Admitted by construction: the Node predicate (or the
+            // ::class constant of a hard dependency) already loaded
+            // every entry by the time the census runs.
+            $reflection = new \ReflectionClass($class);
+            $file       = $reflection->getFileName();
+            if ($file === false || $anchor === null || !self::pathUnder($anchor, self::canonicalize($file))) {
+                throw new \RuntimeException(
+                    'SerializedClassAllowList: admitted class ' . $class
+                    . ' loaded from outside the ' . self::NIKIC_PACKAGE . ' install path ('
+                    . ($file === false ? 'no source file' : $file)
+                    . ') — refusing a shadowed allow-list (eng-23).'
+                );
+            }
+            foreach ($hooks as $hook) {
+                if ($reflection->hasMethod($hook)) {
+                    throw new \RuntimeException(
+                        'SerializedClassAllowList: admitted class ' . $class . ' carries the unserialize hook '
+                        . $hook . ' (declared by ' . $reflection->getMethod($hook)->getDeclaringClass()->getName()
+                        . ') — the engine-S39 census now fails at list build, not only in CI (eng-23).'
+                    );
+                }
+            }
+        }
+    }
+
+    /**
+     * Every type the package directory under $dir actually spells, by
+     * PSR-4 relative path. eng-23: each derived name is re-resolved
+     * through the autoloader and admitted only when the resolution
+     * lands inside the walked directory itself — a shadowing package
+     * answering first for the same name can never be pulled in by a
+     * walk of the honest dir (the hijacked name simply drops out: a
+     * cache miss, never a gadget).
+     *
      * @return list<string>
      */
     private static function scanPackageDir(string $dir, string $namespace): array
@@ -799,6 +1085,9 @@ final class SerializedClassAllowList
             $rel = (string)preg_replace('/\.php$/', '', $rel);
             $rel = str_replace(['/', '\\'], '\\', $rel);
             $fqn = rtrim($namespace, '\\') . '\\' . $rel;
+            if (!self::pathUnder($dir, self::locateClassFile($fqn))) {
+                continue; // resolution escapes the walked dir — shadowed name, skipped
+            }
             if (class_exists($fqn) || interface_exists($fqn) || trait_exists($fqn)) {
                 $out[] = $fqn;
             }
