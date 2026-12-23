@@ -74,6 +74,22 @@ use Phpdup\Util\IdentifierIds;
  * gate for both paths, so an over-budget pair is refused identically
  * whether or not its inputs were already memoised).
  *
+ * SELF-DEFENCE CEILING (engine-007): the caller-side max_ted_size gate
+ * is a CONFIG value, and a raised knob hands this decoder trees it has
+ * no obligation to survive — a near-identical pair just under a raised
+ * cap pays the full key-root cross-product (quadratic time AND
+ * quadratic treedist memory: every substituted row materialises a
+ * whole m-wide array) and has measured past 120 s / fatal RSS on the
+ * lane box. The decoder therefore defends itself: any pair with a
+ * member larger than MAX_NODES is refused with REFUSE and a counted
+ * pre-DP gate refusal BEFORE any DP allocation (the check rides
+ * countOf()'s memoised node count, so it costs an O(n) walk at most,
+ * once per distinct root). MAX_NODES is 4× the DEFAULT max_ted_size —
+ * default postures (where the 800-node extraction ceiling already
+ * bounds every block) never see it fire, which is why every golden and
+ * every in-cap verdict stays bit-identical; it is strictly the
+ * raised-knob hazard that self-defends here.
+ *
  * The DP itself is budget-banded (engine-009, second half): cells whose
  * positional lower bound |r − c| already exceeds the budget cannot lie
  * on an accepting alignment, so they are never computed and read back as
@@ -106,6 +122,18 @@ final class AptedDistance
     public const REFUSE = 0.0;
 
     /**
+     * Self-defence ceiling (engine-007): the largest post-order node
+     * count this decoder will run a DP for, per tree. Derived constant,
+     * one source of truth pinned by tests: 4 × Clusterer::DEFAULT_MAX_TED_SIZE
+     * (800) = 3200. The default max_block_size extraction ceiling (800)
+     * keeps every production pair fourfold under it, so the ceiling is
+     * inert except under a raised max_ted_size knob — exactly the
+     * hazard posture it defends. Refusing above it is a counted pre-DP
+     * gate refusal (see diagnostics()['gate']).
+     */
+    public const MAX_NODES = 3200;
+
+    /**
      * Sentinel returned by ted() when the true edit distance exceeds the
      * budget band. Engine-S09 r1 (MEDIUM-2) made this explicit: it lives
      * in the negative domain, strictly below every legitimate cost and
@@ -118,6 +146,7 @@ final class AptedDistance
     private readonly EditCostModel $costModel;
     private readonly int $scaler;
     private readonly bool $unnumbered;
+    private readonly int $maxNodes;
 
     // engine-S09 r1 (LOW-3): hit-vs-cold and gate-vs-band refusals must
     // be observable, or the shared-gate pins (MEDIUM-1/MEDIUM-2) cannot
@@ -129,7 +158,7 @@ final class AptedDistance
     private int $tupleMemoHits = 0;
     /** @var int DP-input tuple memo lookups that computed a fresh entry */
     private int $tupleMemoCold = 0;
-    /** @var int pairs refused by a pre-DP gate (size delta / sketch bound / depth pre-flight) */
+    /** @var int pairs refused by a pre-DP gate (size delta / sketch bound / depth pre-flight / node-count ceiling) */
     private int $gateRefusals = 0;
     /** @var int pairs refused because their true distance exceeded the budget band */
     private int $bandRefusals = 0;
@@ -146,9 +175,15 @@ final class AptedDistance
     /** @var \WeakMap<Node, array{labels: list<string>, ll: list<int>, kr: list<int>, costs: list<int>, worst: int}> */
     private \WeakMap $tupleMemo;
 
-    public function __construct(?EditCostModel $costModel = null, bool $unnumbered = false)
+    public function __construct(?EditCostModel $costModel = null, bool $unnumbered = false, int $maxNodes = self::MAX_NODES)
     {
+        if ($maxNodes < 1) {
+            throw new \InvalidArgumentException(
+                'maxNodes must be >= 1 (0 or negative would refuse every DP pair); got ' . $maxNodes . '.',
+            );
+        }
         $this->costModel = $costModel ?? new EditCostModel(EditCostModel::MODEL_DEFAULT);
+        $this->maxNodes  = $maxNodes;
         // Quantise per-node costs to small ints so the DP can stay
         // int-only. Scaler 2 covers the semantic-model {0.5, 1, 1.5, 2}
         // exactly as {1, 2, 3, 4}.
@@ -184,10 +219,10 @@ final class AptedDistance
      * sources observable. "hits" counts tuple-memo lookups served from a
      * cached entry, "cold" counts lookups that computed a fresh entry;
      * "gate" counts pre-DP refusals (size delta / sketch bound / depth
-     * pre-flight), "band" counts OVER_BUDGET refusals from the banded DP.
-     * A pin that must prove a cache-hit pair went through the SAME gate
-     * as a cold one reads these instead of trusting a symmetric
-     * 0.0 == 0.0.
+     * pre-flight / engine-007 node-count ceiling), "band" counts
+     * OVER_BUDGET refusals from the banded DP. A pin that must prove a
+     * cache-hit pair went through the SAME gate as a cold one reads
+     * these instead of trusting a symmetric 0.0 == 0.0.
      *
      * @return array{hits: int, cold: int, gate: int, band: int}
      */
@@ -244,6 +279,23 @@ final class AptedDistance
         if ($sa === 0 || $sb === 0) {
             return $sa === $sb ? 1.0 : self::REFUSE;
         }
+
+        // engine-007 self-defence ceiling: a member larger than MAX_NODES
+        // is refused BEFORE any DP allocation — no flatten tuple, no
+        // treedist row, nothing. The caller-side max_ted_size gate is
+        // config (a raised knob admits monsters); this decoder answers
+        // for itself. Counted through the same gateRefusals seam as the
+        // other pre-DP gates, and evaluated on every entry path (cold or
+        // memo-warm) exactly like them: countOf() is memoised, so the
+        // warm repeat costs an O(1) probe and refuses identically.
+        // In-cap pairs (every default-posture pair — the 800-node
+        // extraction ceiling keeps them fourfold under) are untouched,
+        // bit for bit.
+        if ($sa > $this->maxNodes || $sb > $this->maxNodes) {
+            $this->gateRefusals++;
+            return self::REFUSE;
+        }
+
         $worstUpfront = max($sa, $sb);
         $sizeBudget = (int)ceil((1.0 - $threshold) * $worstUpfront);
         if (abs($sa - $sb) > $sizeBudget) {

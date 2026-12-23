@@ -15,6 +15,7 @@ use Phpdup\Normalization\Normalizer;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Parallel\PairScoreWorker;
 use Phpdup\Similarity\JaccardSimilarity;
+use Phpdup\Similarity\AptedDistance;
 use Phpdup\Similarity\TreeEditDistance;
 use Phpdup\Util\LineRange;
 use Phpdup\Util\CanonicalNodePool;
@@ -348,6 +349,50 @@ final class TedSizeGateTest extends TestCase
 
         $edges = $worker->score([['R-A', 'R-B']]);
         $this->assertSame('jaccard', $edges[0][3]);
+    }
+
+    // ------------------------------------------------------------------
+    // eng-05 (engine-007): the DECODER's self-defence ceiling under a
+    // RAISED knob — both engines ride it through the shared facade, so
+    // Parallel/ needed no edit to gain the defence.
+    // ------------------------------------------------------------------
+
+    public function testOverCeilingPairUnderRaisedCapFallsThroughBothEngines(): void
+    {
+        // The finding's hazard posture: max_ted_size raised to 4000 lets
+        // a ~3.4k-node near-identical pair past the per-pair gate, where
+        // pre-eng-05 it paid the full key-root cross-product (past 120 s
+        // on the lane box — eng-05.impl.md echoes). AptedDistance now
+        // refuses above MAX_NODES (3200) with the REFUSE grammar the
+        // engines already apply to a refuted tree lens: no edge, no
+        // matrix, wall well under a second — identically in BOTH scoring
+        // legs (the fork PairScoreWorker and the serial scorer), which
+        // is the acceptance's proof that the shared venue covers the
+        // fork without touching PairScoreWorker.php.
+        [$a, $b] = $this->realPair(185);
+        $cap = 4000;
+        $this->assertLessThanOrEqual($cap, $a->size, 'fixture must pass the raised per-pair gate');
+        $this->assertLessThanOrEqual($cap, $b->size, 'fixture must pass the raised per-pair gate');
+        $na = \Phpdup\Util\AstSerializer::nodeCount($a->canonical);
+        $nb = \Phpdup\Util\AstSerializer::nodeCount($b->canonical);
+        $this->assertGreaterThan(AptedDistance::MAX_NODES, $na, 'fixture must be over the decoder ceiling');
+        $this->assertGreaterThan(AptedDistance::MAX_NODES, $nb, 'fixture must be over the decoder ceiling');
+
+        $index  = $this->indexOf($a, $b);
+        $t0     = microtime(true);
+        $edges  = $this->worker($index, $cap)->score([['R-A', 'R-B']]);
+        $wallW  = microtime(true) - $t0;
+        $t0     = microtime(true);
+        $clusters = $this->serialClusterer($cap)->cluster($index, null);
+        $wallS  = microtime(true) - $t0;
+
+        $this->assertSame([], $edges, 'a ceiling-refuted tree lens mints no jaccard edge (the bag gate accepts, the TED verdict is REFUSE < threshold)');
+        $this->assertLessThan(1.0, $wallW, 'the fork leg pays O(nodes), not the grid');
+        $this->assertLessThan(1.0, $wallS, 'the serial leg rides the same shared venue');
+        foreach ($clusters as $c) {
+            $this->assertNotContains('jaccard', array_column($c->pairs, 'matchTier'),
+                'no pair may claim a TED-confirmed jaccard tier over a refused verdict');
+        }
     }
 
     // ------------------------------------------------------------------
