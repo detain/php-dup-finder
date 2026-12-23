@@ -277,6 +277,60 @@ final class RefactorStageLocalityTest extends TestCase
         $this->assertSame(2, $taskRuns, 'one task run per arm — the noop entry leg never calls it');
     }
 
+    /**
+     * sh-03 fix round 2 (review r2 finding): the CANCEL half of the drain
+     * arm's entry leg is pinned by the posture test above; this leg pins the
+     * REAP half — the once-180 hygiene tick the lane earns from the pool's
+     * empty-entry pull. Observed exactly the way WorkerPoolTest's abandoned-
+     * ledger family observes it (ReflectionProperty on $abandonedPids, the
+     * entry-sweep retirement): seed a pid that can NEVER exist on this
+     * kernel (far above the 2^22 pid_max ceiling — the ESRCH arm of
+     * BoundedShutdown::pidExited retires it the moment any sweep runs),
+     * invoke the lane un-cancelled, and require the ledger drained. Delete
+     * the lane's empty-entry leg and the vanished pid outlives every row of
+     * the drain — this test goes red while the whole battery stays green
+     * without it, which is precisely the mutation r2 proved.
+     */
+    public function testDrainLaneEntryLegTicksTheOnceReapOfTheAbandonedLedger(): void
+    {
+        if (!WorkerPool::isAvailable() || !function_exists('pcntl_waitpid') || !function_exists('posix_kill')) {
+            $this->markTestSkipped('pcntl/posix unavailable — no abandoned ledger to sweep on this host');
+        }
+
+        $ledger   = new \ReflectionProperty(WorkerPool::class, 'abandonedPids');
+        $original = $ledger->getValue(null);
+        $vanished = 99999999; // > 2^22 pid_max ceiling: never a real process, only the sweep can retire it
+
+        $task = static function (array $items): \Generator {
+            foreach ($items as $batch) {
+                foreach ($batch['items'] as $cluster) {
+                    yield ['id' => $cluster->id, 'signature' => 'fn'];
+                }
+            }
+        };
+        // One component, cancel NEVER armed: the drain must travel its full
+        // entry leg (tick) and then its schedule.
+        $batches = RefactorStage::localityBatches([$this->synthCluster('R', ['ra.php', 'rb.php'])]);
+        $this->assertCount(1, $batches);
+
+        $pool = new WorkerPool(workers: 2);
+        $lane = new \ReflectionMethod(RefactorStage::class, 'serialDrainLane');
+
+        $ledger->setValue(null, array_merge($original, [$vanished]));
+        try {
+            $rows = $lane->invokeArgs(null, [$pool, $task, $batches, null]);
+
+            $this->assertCount(1, $rows, 'the un-cancelled drain still delivers its full schedule');
+            $this->assertNotContains(
+                $vanished,
+                $ledger->getValue(null),
+                'the drain arm entered the pool, so the once-180 reap tick retired the vanished pid — a drain lane that skips the empty-entry leg leaves it on the ledger forever',
+            );
+        } finally {
+            $ledger->setValue(null, $original);
+        }
+    }
+
     public function testStageForkVersusSerialIsByteIdenticalOnRealLazyLoads(): void
     {
         if (!WorkerPool::isAvailable()) {
