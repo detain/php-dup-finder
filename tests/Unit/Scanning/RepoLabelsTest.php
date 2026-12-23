@@ -7,6 +7,7 @@ use PhpParser\Node;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Extraction\Block;
 use Phpdup\Scanning\RepoLabels;
+use Phpdup\Util\BoundedFileRead;
 use Phpdup\Util\LineRange;
 
 /**
@@ -225,6 +226,32 @@ final class RepoLabelsTest extends TestCase
         $this->assertSame(basename($R), $labels->packageOf("$R/B.php"));
         $this->assertCount(1, $labels->notes(), 'two files, one directory, one note');
         $this->assertStringContainsString('corrupt composer.json', $labels->notes()[0]);
+    }
+
+    public function testOversizedManifestStatCappedToBudgetNoteWithoutAbsorption(): void
+    {
+        // shell-007: a giant composer.json must ride the EXISTING ''
+        // degrade arm with a budget-naming note — refused on its stat,
+        // never absorbed. The belt reconstructs the whole sentence from
+        // BoundedFileRead::MAX_MANIFEST_BYTES, pinning this door to the
+        // ONE shared constant (VendorMarkerTest pins the other door to
+        // the same number the same way).
+        $R = $this->tree();
+        file_put_contents("$R/A.php", "<?php\n");
+        $pad            = str_repeat('x', BoundedFileRead::MAX_MANIFEST_BYTES + 1024);
+        file_put_contents("$R/composer.json", (string) json_encode(['name' => 'belt/oversized', 'description' => $pad]));
+        unset($pad);
+
+        $labels = RepoLabels::forRoots([$R]);
+        $before = memory_get_usage();
+        $this->assertSame(basename($R), $labels->packageOf("$R/A.php"),
+            'an over-budget manifest degrades to the repo word, exactly like the unreadable arm');
+        $delta = memory_get_usage() - $before;
+
+        $this->assertCount(1, $labels->notes(), 'one directory, one note');
+        $this->assertSame('repo labels: composer.json at ' . $R . ' exceeds the ' . BoundedFileRead::MAX_MANIFEST_BYTES . '-byte manifest budget — package label degraded for files under it', $labels->notes()[0]);
+        $this->assertLessThan(1_000_000, $delta,
+            'the 2MiB+ plant was stat-refused, not absorbed (the pre-cap door allocated MBs here)');
     }
 
     public function testHostileCharsetPackageNameDegrades(): void

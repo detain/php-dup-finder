@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace Phpdup\Scanning;
 
 use Phpdup\Extraction\Block;
+use Phpdup\Util\BoundedFileRead;
+use Phpdup\Util\BoundedReadResult;
 
 /**
  * Item 5.1 — run-scoped repo/package/scope labels for scanned blocks.
@@ -44,10 +46,13 @@ use Phpdup\Extraction\Block;
  * consumer reads them.
  *
  * Fail-open law (skip-with-note, FileScanner/VendorMarker lineage): an
- * unreadable or corrupt composer.json does not kill the run — files
- * under it lose ONLY the package leg (the repo leg stands, the name
- * degrades to the repo label) and the event surfaces at most once per
- * directory via {@see self::notes()}. Absent manifests are the normal
+ * unreadable, oversized or corrupt composer.json does not kill the run —
+ * files under it lose ONLY the package leg (the repo leg stands, the
+ * name degrades to the repo label) and the event surfaces at most once
+ * per directory via {@see self::notes()}. Oversized is decided by the
+ * shared stat-cap door ({@see BoundedFileRead}, sh-07 / shell-007): a giant
+ * manifest is refused on its size BEFORE absorption, riding the exact
+ * ''-degrade arm this law already had. Absent manifests are the normal
  * case and earn no note.
  *
  * The static trio ({@see self::labelOf()}, {@see self::stamp()},
@@ -298,8 +303,8 @@ final class RepoLabels
     /**
      * Read a composer.json 'name' honestly:
      *   null  — no manifest at this directory (keep walking up)
-     *   ''    — manifest present but unusable (unreadable/corrupt/
-     *           nameless/hostile charset): note once, degrade
+     *   ''    — manifest present but unusable (unreadable/over-budget/
+     *           corrupt/nameless/hostile charset): note once, degrade
      *   string — the sanitized package name.
      */
     private function manifestName(string $manifest): ?string
@@ -307,12 +312,19 @@ final class RepoLabels
         if (!is_file($manifest)) {
             return null;
         }
-        $raw = @file_get_contents($manifest);
-        if ($raw === false) {
+        // shell-007: stat-cap before absorption — an over-budget
+        // manifest degrades through this door's EXISTING honest arm
+        // ('' + note), the note just names the budget as the cause.
+        $read = BoundedFileRead::readManifest($manifest);
+        if ($read->failedLeg === BoundedReadResult::LEG_BUDGET) {
+            $this->note('repo labels: composer.json at ' . dirname($manifest) . ' exceeds the ' . BoundedFileRead::MAX_MANIFEST_BYTES . '-byte manifest budget — package label degraded for files under it');
+            return '';
+        }
+        if (!$read->ok()) {
             $this->note('repo labels: unreadable composer.json at ' . dirname($manifest) . ' — package label degraded for files under it');
             return '';
         }
-        $data = json_decode($raw, true);
+        $data = json_decode($read->contents, true);
         if (!is_array($data)) {
             $this->note('repo labels: corrupt composer.json at ' . dirname($manifest) . ' — package label degraded for files under it');
             return '';

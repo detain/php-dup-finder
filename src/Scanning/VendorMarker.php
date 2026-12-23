@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace Phpdup\Scanning;
 
 use Phpdup\Extraction\Block;
+use Phpdup\Util\BoundedFileRead;
+use Phpdup\Util\BoundedReadResult;
 
 /**
  * Item 5.2 (W2b) — vendored third-party copy marker.
@@ -54,7 +56,8 @@ use Phpdup\Extraction\Block;
  * memo). The composer.lock map lives per root: a package declared by one
  * root's lock says nothing about another root's tree.
  *
- * Fail-open law (skip-with-note, FileScanner lineage): an unreadable or
+ * Fail-open law (skip-with-note, FileScanner lineage): an unreadable,
+ * over-budget (stat-capped via {@see BoundedFileRead}, shell-007) or
  * corrupt composer.lock does not kill the run — the affected root loses
  * ONLY its lock-path leg and the event surfaces once via
  * {@see self::notes()}; an unreadable source file simply yields no
@@ -117,12 +120,19 @@ final class VendorMarker
             if (!is_file($lockPath)) {
                 continue;
             }
-            $raw = @file_get_contents($lockPath);
-            if ($raw === false) {
+            // shell-007: stat-cap before absorption — an over-budget
+            // lock rides this door's EXISTING honest-degrade arm (leg
+            // disabled for the root + note), the note names the budget.
+            $read = BoundedFileRead::readManifest($lockPath);
+            if ($read->failedLeg === BoundedReadResult::LEG_BUDGET) {
+                $this->note('vendor marker: composer.lock at ' . $trimmed . ' exceeds the ' . BoundedFileRead::MAX_MANIFEST_BYTES . '-byte manifest budget — package-name path leg disabled for this root');
+                continue;
+            }
+            if (!$read->ok()) {
                 $this->note('vendor marker: unreadable composer.lock at ' . $trimmed . ' — package-name path leg disabled for this root');
                 continue;
             }
-            $data = json_decode($raw, true);
+            $data = json_decode($read->contents, true);
             if (!is_array($data)) {
                 $this->note('vendor marker: corrupt composer.lock at ' . $trimmed . ' — package-name path leg disabled for this root');
                 continue;

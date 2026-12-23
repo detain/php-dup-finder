@@ -7,6 +7,7 @@ use PhpParser\Node;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Extraction\Block;
 use Phpdup\Scanning\VendorMarker;
+use Phpdup\Util\BoundedFileRead;
 use Phpdup\Util\LineRange;
 
 /**
@@ -222,6 +223,38 @@ final class VendorMarkerTest extends TestCase
         } finally {
             chmod($lock, 0o644); // keep tearDown unlink happy
         }
+    }
+
+    public function testOversizedLockStatCappedToBudgetNoteWithoutAbsorption(): void
+    {
+        // shell-007: the lock leg shares the repo-label doors' stat-cap
+        // venue (one constant, two call sites). A giant composer.lock
+        // disables ONLY this root's leg — the pre-existing unreadable-
+        // arm posture — and the note is belt-pinned to
+        // BoundedFileRead::MAX_MANIFEST_BYTES, the same constant
+        // RepoLabelsTest pins the other door to.
+        $root = $this->tmp . '/appLockHuge';
+        mkdir($root, 0o775, true);
+        $pad = str_repeat('x', BoundedFileRead::MAX_MANIFEST_BYTES + 1024);
+        file_put_contents($root . '/composer.lock', (string) json_encode([
+            'packages'     => [['name' => 'someone/mail', 'version' => '1.0.0', 'description' => $pad]],
+            'packages-dev' => [],
+        ]));
+        unset($pad);
+
+        $before = memory_get_usage();
+        $marker = new VendorMarker([$root]);
+        $delta  = memory_get_usage() - $before;
+
+        self::assertCount(1, $marker->notes());
+        self::assertSame('vendor marker: composer.lock at ' . $root . ' exceeds the ' . BoundedFileRead::MAX_MANIFEST_BYTES . '-byte manifest budget — package-name path leg disabled for this root', $marker->notes()[0]);
+        self::assertSame(
+            '',
+            $marker->describe($root . '/include/mail/x.php')['signal'],
+            'an over-budget lock disables the leg, it never guesses (and never marks what it could not read)',
+        );
+        self::assertLessThan(1_000_000, $delta,
+            'the 2MiB+ plant was stat-refused, not absorbed (the pre-cap door allocated MBs here)');
     }
 
     // ------------------------------------------------------- M-1 (r1): root-boundary law
