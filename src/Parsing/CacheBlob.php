@@ -40,6 +40,13 @@ use Phpdup\Util\Framing;
  *    doubt routed through the shared graph walk), so slots the
  *    declared-shape walk never enters — a Node's DYNAMIC properties —
  *    cannot smuggle an incomplete class through either.
+ *    And since eng-11 (engine-020) the same bounded-walk doctrine fronts
+ *    the gate on the WRITE side: {@see self::exceedsDepth()} carries the
+ *    identity seen-set AND the pushed-entry budget, so a hand-glued
+ *    cycle — closing through node slots or dodging the identity book-
+ *    keeping through a reference-cycled array — is refused as depth-
+ *    exceeded instead of spinning the gate that exists to stop hostile
+ *    shapes.
  *  - **Private file mode.** Fresh dirs are 0700 and blobs are written
  *    0600: a cached AST embeds every string literal of the scanned
  *    source, so on a shared runner group-readable cache files leak
@@ -145,6 +152,24 @@ final class CacheBlob
      * an unchecked remainder is not a passed inspection).
      */
     private const CLEAN_TREE_EDGES = SerializedClassAllowList::SHAPE_SCAN_EDGES;
+
+    /**
+     * Pushed-entry budget for the {@see self::exceedsDepth()} WRITE-side
+     * gate (engine-020, eng-11): the exact companion the decode walk
+     * above already spends — a poison graph that dodges the identity
+     * set by growing instead of closing (a cycle that closes through a
+     * REFERENCE-CYCLED ARRAY never revisits a node identity, and the
+     * array branch never raises the level, so no depth cap can ever
+     * catch it) must still hit a bounded refusal, never an unbounded
+     * spin. Same one-truth doctrine as {@see self::CLEAN_TREE_EDGES}:
+     * the number is the family shape-scan budget
+     * ({@see SerializedClassAllowList::SHAPE_SCAN_EDGES}), and budget-
+     * out here answers TRUE — the same fail-closed "depth exceeded"
+     * every caller already speaks (at worst one cold miss / one loud
+     * pre-flight refusal; an honest parsed tree is orders of magnitude
+     * under five million edges).
+     */
+    private const DEPTH_GATE_EDGES = SerializedClassAllowList::SHAPE_SCAN_EDGES;
 
     private function __construct()
     {
@@ -583,14 +608,50 @@ final class CacheBlob
      * serialize(). Iterative with early exit; the walk costs one linear
      * pass over the AST, far below a cache miss's re-parse.
      *
+     * engine-020 (eng-11): the gate is also CYCLE-SAFE, the write-side
+     * mirror of the identity law {@see self::isCleanTree()} established
+     * for the decode side (engine-S04). Two bounded arms decide every
+     * non-honest graph, both failing closed as depth-exceeded (return
+     * true) — the refusal every caller already speaks (AstCache,
+     * BlockExtractor, and the engine-017 pre-flights in Normalizer,
+     * AstSerializer, IrLifter, AptedDistance):
+     *
+     *  - an `spl_object_id` seen-set: honest writers produce object
+     *    TREES — php-parser mints fresh nodes per slot — so any
+     *    identity revisit (a closing cycle or a shared alias) is a
+     *    hand-glued graph outside anything the cache may hold. The
+     *    depth cap happened to rescue plain NODE cycles (each lap
+     *    raises the level until `$depth > $max` fires) — but only
+     *    after ~$max laps, only when $max defaults, and with an answer
+     *    the walk never earned; the revisit rule owns the verdict at
+     *    the second visit instead, for every budget.
+     *  - the {@see self::DEPTH_GATE_EDGES} pushed-entry budget: a
+     *    cycle that closes through a REFERENCE-CYCLED ARRAY never
+     *    revisits a node identity at all (the buried node entries are
+     *    never popped) and never raises the level, so NEITHER older
+     *    arm can catch it — pre-step, that shape spun the stack to
+     *    memory death (reproduced: 2 GiB exhausted). Budget-out is
+     *    the catch-all refusal, mirroring the stores'
+     *    SCAN_UNRESOLVED / isCleanTree's edge-budget doctrine with the
+     *    direction flipped to fail-closed for this gate's answer type.
+     *    Same convention as isCleanTree's $edgeBudget: the parameter
+     *    lets the shape tests exercise the arm in microseconds;
+     *    production callers always take the default.
+     *
      * @param array<mixed> $nodes
      */
-    public static function exceedsDepth(array $nodes, int $max = self::MAX_DEPTH): bool
-    {
+    public static function exceedsDepth(
+        array $nodes,
+        int $max = self::MAX_DEPTH,
+        int $edgeBudget = self::DEPTH_GATE_EDGES
+    ): bool {
         $stack = [];
         foreach ($nodes as $node) {
             $stack[] = [$node, 0];
         }
+        /** @var array<int,true> $seen walked object identities */
+        $seen = [];
+        $pushes = count($nodes);
         while ($stack !== []) {
             [$value, $level] = array_pop($stack);
             if ($value === null || is_scalar($value)) {
@@ -598,6 +659,9 @@ final class CacheBlob
             }
             if (is_array($value)) {
                 foreach ($value as $item) {
+                    if (++$pushes > $edgeBudget) {
+                        return true; // budget-out: fail closed, never spin
+                    }
                     $stack[] = [$item, $level];
                 }
                 continue;
@@ -605,11 +669,19 @@ final class CacheBlob
             if (!$value instanceof Node) {
                 continue; // depth gate, not a validator — decode screens shapes
             }
+            $id = spl_object_id($value);
+            if (isset($seen[$id])) {
+                return true; // cycle/alias: fail closed as depth-exceeded
+            }
+            $seen[$id] = true;
             $depth = $level + 1;
             if ($depth > $max) {
                 return true;
             }
             foreach ($value->getSubNodeNames() as $name) {
+                if (++$pushes > $edgeBudget) {
+                    return true;
+                }
                 $stack[] = [$value->$name, $depth];
             }
         }

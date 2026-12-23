@@ -30,6 +30,15 @@ use PHPUnit\Framework\TestCase;
  * cold miss that completes, never an infinite spin of the stack walk,
  * and an exhausted edge budget is a screening FAILURE, never a "clean"
  * verdict. The pins below drive the verbatim byte shapes of the finding.
+ *
+ * engine-020 (eng-11): the bounded-walk doctrine reaches the WRITE side
+ * — the exceedsDepth() gate carries an spl_object_id seen-set AND the
+ * family's pushed-entry budget, so a hand-glued cycle fails closed as
+ * depth-exceeded instead of spinning: node-identity revisits (cycles
+ * and aliases alike) through the seen-set, reference-cycled arrays that
+ * dodge the identity bookkeeping through the budget. Cyclic refusal,
+ * alias strictness parity with isCleanTree, the budget discriminator,
+ * and the untouched `>` depth-cap boundary are pinned below.
  */
 final class CacheBlobTest extends TestCase
 {
@@ -455,5 +464,173 @@ final class CacheBlobTest extends TestCase
         $evil = 'O:' . $m[1] . ':"' . $m[2] . '":' . ((int)$m[3] + 1) . ':{'
             . $m[4] . 's:7:"payload";O:8:"stdClass":0:{}}';
         return 'a:1:{i:0;' . $evil . '}';
+    }
+
+    // ------------------------------------------------------------------
+    // engine-020 (eng-11): the write-side exceedsDepth() gate is
+    // cycle-safe — an spl_object_id seen-set fails a hand-glued graph
+    // closed as depth-exceeded on the first identity revisit, while the
+    // honest `>` depth-cap arithmetic passes through untouched.
+    // ------------------------------------------------------------------
+
+    public function testBranchingNodeCycleFailsClosedAsDepthExceeded(): void
+    {
+        // The finding's shape, crafted purely in memory (the gate runs
+        // BEFORE serialize(), so no blob and no unserialize are needed):
+        // two real Nodes glued with a branching back-edge. Pre-step the
+        // walk answered TRUE here only by luck — the depth cap fires
+        // after roughly one $max-lap descent, so the refusal silently
+        // depended on the default budget (see the $max = 100_000 arm
+        // below for where that luck runs out) and on WHICH slot of the
+        // fan the LIFO happened to pop first. The revisit rule owns the
+        // verdict at the second visit of A instead: bounded, budget-
+        // independent, and the identity law the decode side already
+        // documents ("grew per lap, not just looped").
+        $a = new Node\Stmt\Class_('A');
+        $b = new Node\Stmt\Class_('B');
+        $a->stmts = [$b, $b];
+        $b->stmts = [$a];
+
+        $start = microtime(true);
+        self::assertTrue(
+            CacheBlob::exceedsDepth([$a]),
+            'a hand-glued cyclic graph must fail closed as depth-exceeded, not spin the write gate',
+        );
+        self::assertLessThan(
+            5.0,
+            microtime(true) - $start,
+            'the seen-set answers on the first revisit — microseconds, not one MAX_DEPTH lap',
+        );
+    }
+
+    public function testLinearNodeCycleFailsClosedIndependentOfBudget(): void
+    {
+        // The minimal glue: A -> B -> A through one slot each — and the
+        // arm that pins the budget-independence the pre-step walk never
+        // had. With $max defaulted the old depth cap eventually caught
+        // this; hand it a budget no lap could realistically exhaust
+        // and the PRE-STEP walk grinds for 100_000 laps, while the
+        // revisit rule answers at the second visit of A either way.
+        $a = new Node\Stmt\Class_('A');
+        $b = new Node\Stmt\Class_('B');
+        $a->stmts = [$b];
+        $b->stmts = [$a];
+
+        self::assertTrue(CacheBlob::exceedsDepth([$a]));
+        $start = microtime(true);
+        self::assertTrue(
+            CacheBlob::exceedsDepth([$a], 100_000_000),
+            'a graph no realistic budget can walk must still refuse on the revisit, not on the count',
+        );
+        self::assertLessThan(
+            5.0,
+            microtime(true) - $start,
+            'the 100M-lap grind is the mutant, not the contract',
+        );
+    }
+
+    public function testReferenceCycledArrayFailsClosedOnThePushBudget(): void
+    {
+        // The genuinely UNBOUNDED pre-step shape — the one the finding's
+        // "spins forever" names, and the reason the seen-set alone is
+        // not the whole guard: the loop closes through a REFERENCE-
+        // CYCLED ARRAY parked in a node slot. The array branch never
+        // raises the level, and LIFO buries the node entries under an
+        // ever-growing pile of same-level re-pushes, so no node is ever
+        // REVISITED (they are never popped), the level never reaches
+        // $max, and no identity check can fire — reproduced on the
+        // pre-step code: 2 GiB allowed-memory exhaustion (rc=255),
+        // never an answer. The pushed-entry budget is the catch-all:
+        // it fails the walk closed as depth-exceeded. The small
+        // injected budget (isCleanTree's $edgeBudget convention — pro-
+        // duction callers take the 5M default) proves refusal completes
+        // in microseconds; the honest control under the SAME budget
+        // proves it is the growing graph, not the shape size, that
+        // spends it.
+        $a = new Node\Stmt\Class_('A');
+        $kids = [$a];
+        $kids[] = &$kids; // serialize()-style R: self-edge, in memory
+        $a->stmts = $kids;
+
+        $start = microtime(true);
+        self::assertTrue(
+            CacheBlob::exceedsDepth([$a], CacheBlob::MAX_DEPTH, 1_000),
+            'a cycle that dodges the identity set by growing must still hit the bounded refusal',
+        );
+        self::assertLessThan(
+            5.0,
+            microtime(true) - $start,
+            'budget-out is a completion, not a memory death — pre-step this call never returned',
+        );
+
+        self::assertFalse(
+            CacheBlob::exceedsDepth(self::nestedChain(100), CacheBlob::MAX_DEPTH, 1_000),
+            'the same budget serves an honest graph that walks under it — the refusal is caused by the growth, not the ceiling',
+        );
+    }
+
+    public function testSharedAliasFailsClosedOnTheWriteSideToo(): void
+    {
+        // Parity with the decode-side law (testAliasedSubtreeIsRefusedNotServed):
+        // an honest php-parser tree mints fresh nodes per slot, so a
+        // shared identity — cycle or not — is outside anything an honest
+        // writer produces, and the refusal direction is a cold miss /
+        // loud pre-flight, never poisoned data. This is a DISCLOSED
+        // behavior move: the pre-step gate answered false on a bare
+        // alias (no depth grew); the airtight rule says true.
+        $shared = new Node\Stmt\Class_('S');
+        $root = new Node\Stmt\Class_('A');
+        $root->stmts = [$shared, $shared];
+
+        self::assertTrue(
+            CacheBlob::exceedsDepth([$root]),
+            'the revisit law must be airtight against graphs that only grow the stack',
+        );
+    }
+
+    public function testDepthCapBoundaryPairHoldsThroughTheGuard(): void
+    {
+        // The guard must be an identity discriminator ONLY: honest
+        // chains revisit nothing, so the `>` boundary grammar passes
+        // through untouched. nestedChain($n) nests its deepest Node one
+        // level below $n Class_ wrappers, so the maximum node depth is
+        // exactly $n + 1: AT budget answers false, one level past answers
+        // true — pinned both under an explicit budget and under the
+        // shared CacheBlob::MAX_DEPTH itself.
+        self::assertFalse(
+            CacheBlob::exceedsDepth(self::nestedChain(7), 8),
+            'a graph of maximum depth 8 is WITHIN budget 8 (the cap is `>`, not `>=`)',
+        );
+        self::assertTrue(
+            CacheBlob::exceedsDepth(self::nestedChain(8), 8),
+            'a graph of maximum depth 9 exceeds budget 8',
+        );
+        self::assertFalse(
+            CacheBlob::exceedsDepth(self::nestedChain(CacheBlob::MAX_DEPTH - 1)),
+            'the shared budget stays reachable — bound guard-rail, not a blanket ban',
+        );
+        self::assertTrue(
+            CacheBlob::exceedsDepth(self::nestedChain(CacheBlob::MAX_DEPTH)),
+            'one level past the shared budget is refused',
+        );
+    }
+
+    /**
+     * A chain nesting $levels Class_ statements through their stmts slot
+     * over a trailing Nop: every instance is fresh (no alias, no cycle),
+     * and the deepest Node sits at maximum depth $levels + 1, which is
+     * what the boundary pair above asserts against both budgets.
+     *
+     * @return array<int, Node>
+     */
+    private static function nestedChain(int $levels): array
+    {
+        $node = new Node\Stmt\Nop();
+        for ($i = 0; $i < $levels; $i++) {
+            $outer = new Node\Stmt\Class_('C' . $i);
+            $outer->stmts = [$node];
+            $node = $outer;
+        }
+        return [$node];
     }
 }
