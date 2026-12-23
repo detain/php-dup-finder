@@ -2,20 +2,34 @@
 
 **Status**: accepted
 **Date**: 2026-05
-**Amended**: 2026-11 (engine-S31c catalog close-out: tier-3 wiring truth,
-normalization policy absorbed from the deleted marker classes)
-**Amended**: 2026-11-21 (once-S32 advertised-surface parity: flag token
-retired from the prose, dated erratum appended)
-**Amended**: 2026-11-22 (once-S68 doc-truth wave: the tier-fallthrough
-story is rewritten to the cascade both engines run today, the
-size-delta pre-filter gets its unit-cost proviso (DA-14), and a
-cost-ceilings section documents the aggregate APTED budget
-(engine-S10) and the first-wins tier vocabulary (engine-S15).)
-**Amended**: 2026-12-05 (once-S162, owner ruling 2026-12-03 arm b: the
-planned type-4 tier ships as the `--scorer=behavioural` opt-in; the
-tier vocabulary grows the `behavioural` value; the erratum's "until a
-flag ships" path-forward is realized — under the scorer knob's value
-set, not its own long option.)
+**Amended**:
+
+- 2026-11 (engine-S31c catalog close-out: tier-3 wiring truth,
+  normalization policy absorbed from the deleted marker classes).
+- 2026-11-21 (once-S32 advertised-surface parity: flag token retired
+  from the prose, dated erratum appended).
+- 2026-11-22 (once-S68 doc-truth wave: the tier-fallthrough story is
+  rewritten to the cascade both engines run today, the size-delta
+  pre-filter gets its unit-cost proviso (DA-14), and a cost-ceilings
+  section documents the aggregate APTED budget (engine-S10) and the
+  first-wins tier vocabulary (engine-S15)).
+- 2026-12-04 (once-S163, owner ruling 2b: the opt-in `--lsh-tier`
+  candidate door ships as a second pair mint beside the n-gram
+  inverted index — the scoring tiers above are unchanged and
+  flag-off output is byte-identical; full text in the dated
+  Amendment section below).
+- 2026-12-05 (once-S162, owner ruling 2026-12-03 arm b: the planned
+  type-4 tier ships as the `--scorer=behavioural` opt-in; the tier
+  vocabulary grows the `behavioural` value; the erratum's "until a
+  flag ships" path-forward is realized — under the scorer knob's
+  value set, not its own long option.)
+- 2026-12-23 (E-67, once-113 + once-145: the pre-filter gating
+  sentence is split per-gate to the `AptedDistance` reality — the
+  size-delta screen runs unconditionally and is only arithmetically
+  inert at `threshold = 0`, while the shapelet screen alone carries
+  the explicit `threshold > 0.0` guard; and the amendment ledger
+  closes under one header, with the once-S163 row arriving here
+  after its own body section).
 
 ## Context
 
@@ -100,8 +114,18 @@ Before invoking APTED, two more cheap pre-filters trip:
    with overlap < threshold/2 can't possibly be that similar →
    reject in ~10 ALU ops.
 
-These are gated to `threshold > 0` so exact-match callers
-(`threshold = 0`) see no behavior change.
+The two gates arm differently per screen (verified against
+`AptedDistance.php:240` and `:250`, 2026-12-23): the size-delta test
+runs UNCONDITIONALLY — there is no threshold guard around it — but at
+`threshold = 0` its budget is `ceil(1.0 × max(size))`, which no pair
+of positive tree sizes can exceed (zero-size pairs are settled above
+the gate), so the screen is arithmetically inert for exact-match
+callers. The shapelet screen is the one gate with an explicit
+`if ($threshold > 0.0)` guard: it simply never runs for them. The
+old prose ("These are gated to `threshold > 0`") conflated the pair;
+the outcome it promised — exact-match callers (`threshold = 0`) see
+no behavior change — holds, but through per-gate mechanics (one
+inert by arithmetic, one skipped by guard), not one shared gate.
 
 ## Tier-2 weighted costs
 

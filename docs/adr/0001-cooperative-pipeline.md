@@ -2,15 +2,23 @@
 
 **Status**: accepted
 **Date**: 2026-04
-**Amended**: 2026-11-22 (once-S68 doc-truth wave: live per-stage
-`YIELD_EVERY` values replace the "16-64" band; cancellation-contract
-census added below — the Decision records what was decided, the note
-records what ships).
+**Amended**:
 
-**Amended**: 2026-12-04 (once-S121 doc-truth, once-017 + once-065:
-the `ClusterStage` yield unit is streamed rows/batches, not edges;
-the cancellation census fixed — a cancelled clustering run discards
-its partials, nothing is persisted).
+- 2026-11-22 (once-S68 doc-truth wave: live per-stage `YIELD_EVERY`
+  values replace the "16-64" band; cancellation-contract census added
+  below — the Decision records what was decided, the note records what
+  ships).
+- 2026-12-04 (once-S121 doc-truth, once-017 + once-065: the
+  `ClusterStage` yield unit is streamed rows/batches, not edges; the
+  cancellation census fixed — a cancelled clustering run discards its
+  partials, nothing is persisted).
+- 2026-12-23 (E-67, once-112 + once-145: the cancellation vocabulary
+  moves to the `isCancelled()` seam — the raw public `cancelled` bool
+  this document originally named retired into the once-S166
+  `CancellationSource` + `PipelineState::isCancelled()` pairing (UP-10,
+  ADR-0005); the Status note is re-censused and its ScanningStage row
+  refreshed (E-07 landed the mid-loop poll); the amendment ledger now
+  closes under a single header).
 
 ## Context
 
@@ -51,11 +59,13 @@ never did. The `Pipeline::iter()` generator forwards yields to its
 caller, who can:
 
 - repaint the TUI between yields
-- check `state->cancelled` and short-circuit to Reporting — the
+- check `state->isCancelled()` and short-circuit to Reporting — the
   hard guarantee is the PIPELINE boundary (`Pipeline::iter()` skips
-  every remaining stage except Reporting once the flag is set); a
-  cancel landing mid-stage only takes effect early in the stages
-  that themselves consult the flag (census below)
+  every remaining stage except Reporting once the flag is set; the
+  flag is the once-S166 `CancellationSource`, read through the
+  `isCancelled()` seam — the raw bool the original text named no
+  longer exists); a cancel landing mid-stage only takes effect early
+  in the stages that themselves consult the seam (census below)
 - inspect mid-run progress via `state->currentTask`,
   `state->stageProgress`, etc.
 
@@ -86,13 +96,16 @@ all three needs.
   yields use it directly.
 - Generator overhead is negligible vs the work each stage does.
 
-## Status note — cancellation, as shipped 2026-11
+## Status note — cancellation, as shipped 2026-12 (re-verified 2026-12-23, E-67)
 
-Verified census of `$state->cancelled` readers inside the stage loops:
+Verified census of `$state->isCancelled()` readers inside the stage
+loops (the raw bool this census first catalogued now rides the
+once-S166 `CancellationSource`; every read site below goes through
+the seam):
 
 - **PreprocessStage** consults it between yields in both its serial
   and streaming legs, and hands the worker pool a cancel predicate
-  (`$state->cancelled` polled between records, shell-S12 law).
+  (`$state->isCancelled()` polled between records, shell-S12 law).
 - **ClusterStage** consults it at four mid-loop sites (the windowed
   consume loop in `iter()`; the streamed-row and serial-batch
   scoring legs plus the window-refill guard in
@@ -109,15 +122,21 @@ Verified census of `$state->cancelled` readers inside the stage loops:
   partial persistence it re-opens as its own step.
 - **RefactorStage** consults it between yields in the serial and
   streaming legs, pool predicate included.
-- **ScanningStage** yields every 16 files but does NOT read the flag
-  mid-loop. A cancel raised during the file walk takes effect when
-  the walk completes and `Pipeline::iter()` skips the remaining
-  stages — precisely the stage whose duration the Context calls
-  unbounded. This is the ADR's known weak point, filed as
-  php-dup-finder-once-078 (DA-07); the fix leg rides with the later
-  lane holding the `ScanningStage` lock (once-S37), which also owns
-  the scan-signal/schema-1.8 window.
+- **ScanningStage** used to be the one stage that yielded without
+  ever reading the seam — the walk waited out every remaining root
+  (precisely the duration the Context calls unbounded) plus the
+  sort/dedupe tail before `Pipeline::iter()`'s between-stage
+  checkpoint noticed a cancel. That row closed: since E-07 (once-026,
+  `80c7461`) the walk polls `isCancelled()` at every `YIELD_EVERY`
+  boundary — worst-case lag one batch, the stop lands mid-root — and
+  re-checks before the tail, so an abandoned scan never pays for
+  sorting a list the pipeline will not consume. The former text
+  claimed the opposite (flag-blind walk, fix riding a later lane,
+  filed under a finding id since renumbered — the live id for this
+  defect is once-026); prose now chases code, and the weak point the
+  2026-11 census named is closed.
 
-Until that leg lands, read the Decision's "check state->cancelled
-and short-circuit to Reporting" as the boundary guarantee plus the
-three stages that beat it from the inside.
+With the E-07 leg landed, read the Decision's "check
+state->isCancelled() and short-circuit to Reporting" as the boundary
+guarantee plus all four long-running stages beating it from the
+inside.
