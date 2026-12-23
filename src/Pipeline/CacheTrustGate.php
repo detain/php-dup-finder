@@ -56,13 +56,22 @@ final class CacheTrustGate
      * with the cache off needs no gate, a trusted run opts out, and a
      * cache OUTSIDE every scan root is the operator's own store — trusted
      * by construction, exactly as analyze has always treated it.
+     *
+     * sh-18 (shell-018): the in-root clause fails CLOSED when the process
+     * cwd is undecidable — an unresolvable cwd is booked AS in-root rather
+     * than guessed "external", so the refusal fires and the run stays cold
+     * but honest. The opt-in folds AHEAD of the predicate, so the operator
+     * recovery door (--trust-in-root-cache) is untouched by the cure. The
+     * $cwdProvider seam exists for pins only (the E-34 $jobDeathProbe
+     * discipline: it overrides the getcwd() READ, nothing else); every
+     * production call site omits it and rides the live host.
      */
-    public static function refuseInRootCacheReads(Config $config, bool $useCache, bool $trusted): bool
+    public static function refuseInRootCacheReads(Config $config, bool $useCache, bool $trusted, ?callable $cwdProvider = null): bool
     {
         $refuse = $useCache
             && $config->cacheDir !== ''
             && !$trusted
-            && self::residesInScanRoot($config->cacheDir, $config->paths);
+            && self::residesInScanRoot($config->cacheDir, $config->paths, windowsSemantics: null, cwdProvider: $cwdProvider);
         AstCache::refuseInRootCacheReads($refuse);
 
         return $refuse;
@@ -99,12 +108,28 @@ final class CacheTrustGate
      *                    (every production call) asks the running host.
      *                    Tests pin both arms on Linux without a Windows
      *                    box (Rule-5 caveat: string-level proof only).
+     * @param (callable(): (string|false))|null $cwdProvider sh-18 test
+     *                    seam (E-34 $jobDeathProbe discipline): overrides
+     *                    the getcwd() READ ONLY, so pins can force the
+     *                    undecidable-cwd posture on any host. Production
+     *                    never installs it; geometry and the E-09 fold
+     *                    legs stay unseamed.
      */
-    public static function residesInScanRoot(string $cacheDir, array $paths, ?bool $windowsSemantics = null): bool
+    public static function residesInScanRoot(string $cacheDir, array $paths, ?bool $windowsSemantics = null, ?callable $cwdProvider = null): bool
     {
-        $cwd = getcwd();
+        $cwd = $cwdProvider !== null ? $cwdProvider() : getcwd();
         if ($cwd === false) {
-            return false; // cannot resolve the relative default; fail open (no refusal)
+            // sh-18 (shell-018, closes the shell-PHP-011/SHELL-SEC-004
+            // leg): the cwd is undecidable, so a relative cacheDir
+            // resolves nowhere — and the OLD `return false` booked that
+            // ignorance as "outside every scan root", letting a planted
+            // in-root decoy cache ride the ambient no-refusal. The
+            // contract now FAILS CLOSED: an undecidable decision is
+            // treated as in-root, the gate refuses the cache reads, the
+            // run re-parses real source (cold, correct), and the
+            // recovery door stays exactly where the fold puts it —
+            // --trust-in-root-cache admits without passing this gate.
+            return true;
         }
         $windows = $windowsSemantics ?? self::hostHasWindowsSemantics();
         $cacheKey = self::comparisonKey(self::toAbsolutePath($cacheDir, $cwd, $windows), $windows);

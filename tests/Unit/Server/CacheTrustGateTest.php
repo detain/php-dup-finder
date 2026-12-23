@@ -204,6 +204,132 @@ PHP;
     }
 
     /**
+     * sh-18 (shell-018, merged shell-PHP-011 + SHELL-SEC-004): an
+     * undecidable getcwd() used to answer FALSE from residesInScanRoot —
+     * "outside every root" as a GUESS — so the folded gate rode that
+     * ignorance into the ambient no-refusal and a planted in-root decoy
+     * served its blobs on a host whose cwd the kernel cannot name. The
+     * predicate now fails CLOSED: undecidable is booked AS in-root.
+     * Deterministic on every platform through the $cwdProvider seam (the
+     * E-34 $jobDeathProbe discipline: the seam overrides the getcwd() READ
+     * only; geometry and the E-09 fold legs stay unseamed, and production
+     * omits the seam entirely).
+     */
+    public function testUndecidableCwdFailsClosedAtTheVenueAndTheFold(): void
+    {
+        $dead = static fn (): string|false => false;
+
+        // The predicate leg: even an unmistakably EXTERNAL spelling answers
+        // in-root while the cwd cannot be resolved — the D3 posture flip,
+        // decided in-step as "return true" because the recovery door
+        // (--trust-in-root-cache) already folds AHEAD of this predicate,
+        // so booking the guess as in-root costs an operator one flag,
+        // never a silent poisoning.
+        self::assertTrue(CacheTrustGate::residesInScanRoot('/definitely/outside/cache', ['/root'], cwdProvider: $dead),
+            'an undecidable cwd must never be read as "outside the scan root"');
+
+        // Geometry otherwise untouched: the SAME external row with a live
+        // cwd stays outside (no refusal) — the cure moves only the false leg.
+        self::assertFalse(
+            CacheTrustGate::residesInScanRoot($this->scratch . '/outside/.phpdup-cache', [$this->scratch . '/root']),
+            'with a decidable cwd the honest out-of-root verdict is unchanged'
+        );
+
+        // Ordering with the E-09 arms: fail-closed PRECEDES the fold, so a
+        // cross-drive external spelling refuses on the Windows arm too —
+        // the getcwd-false shape is platform-independent; the arms compose,
+        // they do not compete.
+        self::assertTrue(
+            CacheTrustGate::residesInScanRoot('D:\\proj\\.phpdup-cache', ['C:\\proj'], windowsSemantics: true, cwdProvider: $dead),
+            'an undecidable cwd refuses before any fold leg is consulted'
+        );
+
+        // The fold venue: the refusal fires and rides the shared flag;
+        // the trusted opt-in admits; the cache-off clause keeps its teeth.
+        $outside = $this->configWithCacheDir($this->scratch . '/outside/.phpdup-cache');
+        self::assertTrue(CacheTrustGate::refuseInRootCacheReads($outside, useCache: true, trusted: false, cwdProvider: $dead));
+        self::assertTrue(AstCache::refusesInRootCacheReads(), 'the fail-closed decision must ride the shared flag');
+        self::assertFalse(
+            CacheTrustGate::refuseInRootCacheReads($outside, useCache: true, trusted: true, cwdProvider: $dead),
+            '--trust-in-root-cache still admits under an undecidable cwd'
+        );
+        self::assertFalse(AstCache::refusesInRootCacheReads());
+        self::assertFalse(
+            CacheTrustGate::refuseInRootCacheReads($outside, useCache: false, trusted: false, cwdProvider: $dead),
+            'a cache-off run has nothing to refuse, cwd or no cwd'
+        );
+        self::assertFalse(AstCache::refusesInRootCacheReads());
+    }
+
+    /**
+     * sh-18 integration leg, no seam: the REAL broken-cwd flow — chdir
+     * into a scratch directory and delete it from under the process (on
+     * Linux rmdir may eat its own cwd), so PHP's getcwd() genuinely
+     * returns false on the host, exactly how a daemon whose working
+     * directory was reaped keeps running. On hosts that refuse the
+     * deletion (Windows) the leg skips honestly; the seam pin above owns
+     * the cross-platform proof either way.
+     */
+    public function testRealDeletedWorkingDirectoryFailsClosedThroughTheFold(): void
+    {
+        $prior = getcwd();
+        self::assertIsString($prior, 'the suite must start from a resolvable cwd');
+
+        $gone = $this->scratch . '/cwd-gone';
+        mkdir($gone, 0o777, true);
+        chdir($gone);
+        if (!@rmdir($gone)) {
+            chdir($prior);
+            self::markTestSkipped('host refuses to delete its own working directory — no live broken-cwd shape here');
+        }
+        try {
+            if (getcwd() !== false) {
+                self::markTestSkipped('host keeps a resolvable cwd after deletion — nothing to pin at the live leg');
+            }
+
+            // The relative default on a host that cannot name its cwd:
+            // the poisoning posture, resolved nowhere — refused, and the
+            // flag rides (recoverable cold run, never a silent accept).
+            $inRoot = Config::defaults([$this->scratch . '/root']);
+            self::assertTrue(CacheTrustGate::refuseInRootCacheReads($inRoot, useCache: true, trusted: false));
+            self::assertTrue(AstCache::refusesInRootCacheReads());
+
+            // D3 posture flip, LIVE: the absolute out-of-root store that
+            // previously read "external cache, proceed" now refuses too —
+            // while the cwd is undecidable the gate cannot tell the two
+            // apart, so it books the safe answer.
+            $outside = $this->configWithCacheDir($this->scratch . '/outside/.phpdup-cache');
+            self::assertTrue(
+                CacheTrustGate::refuseInRootCacheReads($outside, useCache: true, trusted: false),
+                'an external-spelled cache refuses while the cwd is undecidable'
+            );
+
+            // The recovery door, live: --trust-in-root-cache still admits
+            // (pre-fix a broken-cwd run was ALREADY "not refusing", so
+            // this arm alone would not catch a regression — the two rows
+            // above carry the teeth).
+            self::assertFalse(CacheTrustGate::refuseInRootCacheReads($outside, useCache: true, trusted: true));
+            self::assertFalse(AstCache::refusesInRootCacheReads());
+        } finally {
+            chdir($prior);
+        }
+    }
+
+    /**
+     * sh-18 prose-retirement belt (the E-09 grep-pin idiom): the stale
+     * comment licensed the fail-open reading itself — "cannot resolve the
+     * relative default; fail open (no refusal)". The cure replaces that
+     * line with the fail-closed contract; pin the old prose OUT so a
+     * future re-format cannot quietly restore the leg it named.
+     */
+    public function testFailOpenProseIsRetiredFromTheGateSource(): void
+    {
+        $gate = (string) file_get_contents(dirname(__DIR__, 3) . '/src/Pipeline/CacheTrustGate.php');
+        self::assertStringNotContainsString('fail open', $gate,
+            'sh-18: the undecidable-cwd leg carries the fail-CLOSED contract — the retired prose must not creep back');
+    }
+
+    /**
      * Fork-ordering proof, structural: the ONLY pcntl_fork sites in the
      * pipeline live inside stage ITERATION, so writing the flag before
      * the pipeline is CONSTRUCTED is before every possible fork. Pin it
