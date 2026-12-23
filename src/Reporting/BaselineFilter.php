@@ -293,16 +293,24 @@ final class BaselineFilter
      * this run (the file list and member hashes recompute against the
      * current scan, so the appendix always shows what exists NOW).
      *
+     * The provenance dedupe screen (output-029) rides an isset-identity
+     * map — the store's own flip-and-isset idiom — instead of a linear
+     * in_array() over the accumulating list; first-sighting order of
+     * $files (and so the appendix row) is unchanged.
+     *
      * @return array<string, mixed>
      */
     private function row(Cluster $cluster): array
     {
         $files = [];
+        /** @var array<string, true> $seenFiles first-sighting screen, keyed by canonical path */
+        $seenFiles = [];
         $mtimes = [];
         $hashes = [];
         foreach ($cluster->members as $block) {
             $canonical = PathCanonical::underRoots($block->file, $this->scanRoots);
-            if (!in_array($canonical, $files, true)) {
+            if (!isset($seenFiles[$canonical])) {
+                $seenFiles[$canonical] = true;
                 $files[] = $canonical;
                 $mtime = $block->file !== '' ? @filemtime($block->file) : false;
                 if ($mtime !== false) {

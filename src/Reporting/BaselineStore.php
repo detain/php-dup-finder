@@ -447,6 +447,15 @@ final class BaselineStore
      * exactly as the doc demands — files + mtimes + git sha if the scan
      * root sits in a repo + the stable member hashes).
      *
+     * Provenance dedupe (output-029): the seen-file screen rides an
+     * isset-identity map — the same flip-and-isset idiom
+     * {@see self::isSubset()} uses — not a linear in_array() over the
+     * accumulating list, and the @filemtime stat is memoized per raw
+     * path for the whole call, so a file recurring across accepted
+     * clusters costs exactly one stat. The $files list keeps first-
+     * sighting order, so the emitted provenance (and the baseline JSON
+     * it rides into) is byte-identical to the old linear shape.
+     *
      * @param list<Cluster> $acceptedClusters
      * @return array<string, BaselineDisposition>
      */
@@ -455,16 +464,25 @@ final class BaselineStore
         $records = [];
         $gitSha = $this->recordGitSha();
 
+        /** @var array<string, int|false> $mtimeMemo stat answers per raw path, once per call */
+        $mtimeMemo = [];
+
         foreach ($acceptedClusters as $cluster) {
             $files = [];
+            /** @var array<string, true> $seenFiles first-sighting screen, keyed by canonical path */
+            $seenFiles = [];
             $mtimes = [];
             foreach ($cluster->members as $block) {
                 $canonical = PathCanonical::underRoots($block->file, $this->scanRoots);
-                if (in_array($canonical, $files, true)) {
+                if (isset($seenFiles[$canonical])) {
                     continue;
                 }
+                $seenFiles[$canonical] = true;
                 $files[] = $canonical;
-                $mtime = $block->file !== '' ? @filemtime($block->file) : false;
+                if ($block->file === '') {
+                    continue;
+                }
+                $mtime = $mtimeMemo[$block->file] ??= @filemtime($block->file);
                 if ($mtime !== false) {
                     $mtimes[$canonical] = $mtime;
                 }
