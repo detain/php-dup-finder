@@ -315,6 +315,50 @@ final class WritesReportFileTest extends TestCase
         }
     }
 
+    public function testVanishedWorkingDirectorySpeaksTheENOENTSentence(): void
+    {
+        // E-55 fix round 1 (review r1 Minor 1): the ENOENT arm is the
+        // finding's OWN namesake shape — once-182 quotes 'mkdir(): No such
+        // file or directory' — and was the only mapped branch without an
+        // in-repo pin. Deterministic craft: stand inside a scratch
+        // directory, delete that directory from under the process, then
+        // address a RELATIVE write. mkdir under an unlinked cwd answers
+        // ENOENT — the portable way to make the filesystem speak the
+        // quoted shape; the venue refuses loudly with the vanished-
+        // component sentence and the raw decoration never surfaces.
+        $sink       = new WritesReportFileSink();
+        $original   = getcwd();
+        $this->assertIsString($original, 'precondition: the suite runs from a resolvable directory');
+        $vanishDir  = $this->scratch('/e55-gone-cwd');
+        mkdir($vanishDir, 0o775, true);
+
+        try {
+            chdir($vanishDir);
+            rmdir($vanishDir); // the floor goes out from under the cwd
+
+            try {
+                $sink->store('sub/report.json', '{}');
+                $this->fail('a write under an unlinked working directory must throw');
+            } catch (ReportWriteException $failure) {
+                $message = $failure->getMessage();
+                $this->assertStringContainsString('creating directory sub failed', $message);
+                $this->assertStringContainsString(
+                    'a component of the path vanished while it was being created, '
+                    . 'or the working directory itself no longer exists',
+                    $message
+                );
+                $this->assertStringNotContainsString('mkdir():', $message, 'the namesake raw shape must speak as a sentence');
+            }
+        } finally {
+            chdir($original);
+        }
+
+        // Cwd-poisoning guard: a leaked unlinked cwd would break every
+        // later relative-path consumer in the suite process.
+        $this->assertSame($original, getcwd(), 'the craft restores the suite working directory');
+        $this->assertDirectoryDoesNotExist($vanishDir, 'the vanished floor stayed vanished (craft precondition held)');
+    }
+
     public function testEnsureDirectoryIsNoopForExistingPresentAndEmptyPaths(): void
     {
         $sink = new WritesReportFileSink();
