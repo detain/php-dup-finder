@@ -195,6 +195,24 @@ final class WorkerPool
      */
     private static ?\Closure $availabilityProbe = null;
 
+    /**
+     * Children this process ABANDONED — a bounded reap ladder spent its
+     * windows while the child still answered (php-dup-finder-once-180).
+     * Before the ledger, each abandonment left the zombie standing with no
+     * one ever revisiting it: the pool detached from the pid, and on a
+     * long-lived host (`serve`, watch mode) the entries accumulate one per
+     * occurrence. The list is process-global because the children are: they
+     * belong to the PID that forked them, not to whichever pool instance
+     * is running. {@see reapAbandonedChildren()} probes it (WNOHANG, via
+     * the same double-duty {@see BoundedShutdown::pidExited()} step the
+     * straggler ladder uses) at the next pool entry and at the end of the
+     * straggler finally, so an abandonment self-heals on the next touch
+     * instead of waiting for host teardown.
+     *
+     * @var list<int>
+     */
+    private static array $abandonedPids = [];
+
     public function __construct(
         public readonly int $workers = 0,
     ) {
@@ -545,6 +563,33 @@ final class WorkerPool
      *        keeps the pre-S12 behaviour byte-for-byte. The serial
      *        fallback is gated by the entry probe only — between-records
      *        granularity there is the task's and the consumer's own loop.
+     *        E-16 (php-dup-finder-once-072) closes the last race the head
+     *        check left: a Ctrl+C that lands WHILE a select batch is being
+     *        dispatched used to lose the race to the killed child's own
+     *        EOF — the EOF arm's collect-and-verdict step fired before
+     *        the next head poll and threw "killed by signal 2 mid-chunk"
+     *        over the consumer's exit-130 partial-report path. The arms
+     *        that verdict a death (EOF without sentinel, `__error` frame)
+     *        now consult the probe FIRST: a cancelled run breaks quiet
+     *        and the straggler finally owns the TERM + reap, exactly as
+     *        for a head-check cancel.
+     * @param (\Closure():(TResult|null))|null $heartbeat E-16
+     *        (php-dup-finder-once-094): pulse the drain loop takes when a
+     *        select wakes on FULL QUIET (the 1-second timeout arm — every
+     *        child silent, no bytes, no EOFs). Pre-fix that arm just
+     *        `continue`d: the generator never suspended, so a TUI pump
+     *        waiting on records saw zero repaint ticks while children
+     *        computed in silence. When installed, the timeout arm calls
+     *        the closure and YIELDS whatever it returns, suspending the
+     *        generator on a pulse the pre-fix loop spun through. A null
+     *        return is a SILENT pulse — the kernel-side parking already
+     *        happened, nothing joins the stream. The value arrives in the
+     *        consumer's record loop AS-IS: installers yield a marker and
+     *        MUST filter their own marker (documented contract), which is
+     *        how the pipeline pump distinguishes a paint tick from a
+     *        worker record. `null` (the default) keeps the historic arm
+     *        byte-for-byte — every existing consumer and golden is
+     *        unaffected.
      * @return \Generator<int, TResult>
      *
      * @note When the generator is abandoned (e.g., on TUI/pipeline cancel with ^C),
@@ -563,10 +608,22 @@ final class WorkerPool
      *         ends without error by contract — and neither does a child
      *         that completed its stream, sentined, then exited slowly: the
      *         sentinel settles the verdict before the escalation ever
-     *         fires (php-dup-finder-once-031).
+     *         fires (php-dup-finder-once-031). Since E-16
+     *         (php-dup-finder-once-072) neither is a signal death or an
+     *         __error frame the parent meets AFTER its own cancel probe
+     *         flipped inside the verdict arm: the same quiet-abort
+     *         contract covers the race between Ctrl+C and the death's EOF
+     *         landing in the same select batch.
      */
-    public function runStreaming(array $items, \Closure $task, ?\Closure $cancel = null): \Generator
+    public function runStreaming(array $items, \Closure $task, ?\Closure $cancel = null, ?\Closure $heartbeat = null): \Generator
     {
+        // once-180: children abandoned by an EARLIER run of this process
+        // get their reap revisit here — before the empty-items return, so
+        // even a no-work call acts as the hygiene tick a long-lived serve
+        // loop needs. Non-blocking (WNOHANG probes only); a foreign pid
+        // that already ceased to exist simply drops off the ledger.
+        self::reapAbandonedChildren();
+
         if (!$items) return;
 
         // shell-S12 (shell-041): a pre-armed cancel means the consumer has
@@ -728,10 +785,31 @@ final class WorkerPool
                     continue;
                 }
                 if ($ready === 0) {
+                    // once-094: full-quiet wake. Pre-fix this was a bare
+                    // continue — with silent children the loop spun its
+                    // one-second timeouts without EVER suspending the
+                    // generator, so a pump that paints on records saw no
+                    // ticks at all. The installed heartbeat turns each
+                    // quiet second into a suspension: its return value
+                    // joins the stream as-is (installers filter their own
+                    // marker), null stays silent. Uninstalled, the arm is
+                    // the historic spin byte-for-byte.
+                    if ($heartbeat !== null) {
+                        $pulse = $heartbeat();
+                        if ($pulse !== null) {
+                            yield $pulse;
+                        }
+                    }
                     continue;
                 }
 
                 foreach (array_keys($read) as $idx) {
+                    if ($cancelledRun) {
+                        // an earlier socket in THIS batch already found the
+                        // run cancelled — the rest of the batch verdicts
+                        // nothing (their deaths are our SIGTERMs landing).
+                        break;
+                    }
                     $sock = $pipes[$idx];
                     $chunk = @fread($sock, 65536);
                     if ($chunk === false || ($chunk === '' && @feof($sock))) {
@@ -751,6 +829,21 @@ final class WorkerPool
                         // at latest once it has exited, and it exits right after
                         // the socket can no longer carry more data).
                         if (!$sawDone[$idx]) {
+                            // once-072: consult the cancel BEFORE this
+                            // arm's verdict. A Ctrl+C racing its own
+                            // SIGTERM'd child's EOF into this same select
+                            // batch used to lose: waitpid found the
+                            // signal death, assertWorkerStatus threw
+                            // "killed by signal 2 mid-chunk" — and the
+                            // consumer's quiet exit-130 path never ran.
+                            // A cancelled run breaks quiet here; the pid
+                            // stays in $pids and the straggler finally
+                            // owns its reap (pidExited's WNOHANG step
+                            // collects the zombie on its own).
+                            if ($cancel !== null && $cancel()) {
+                                $cancelledRun = true;
+                                break;
+                            }
                             $status   = 0;
                             $deadPid  = $pids[$idx];
                             if (@pcntl_waitpid($deadPid, $status, WNOHANG) === $deadPid) {
@@ -818,6 +911,16 @@ final class WorkerPool
 
                         $record = self::decodeFrame($idx, $payload, $allowList);
                         if (is_array($record) && isset($record['__error'])) {
+                            // once-072, same race as the EOF arm one
+                            // screen up: an __error frame that arrives in
+                            // the same batch as the cancel must not throw
+                            // over the consumer's quiet abort path. The
+                            // frame loop breaks; the foreach-top guard ends
+                            // the batch; the finally owns the reap.
+                            if ($cancel !== null && $cancel()) {
+                                $cancelledRun = true;
+                                break;
+                            }
                             throw new \RuntimeException("Worker $idx failed: " . $record['__error']);
                         }
                         if (is_array($record) && isset($record['__done'])) {
@@ -856,6 +959,13 @@ final class WorkerPool
                         // is pure tail for the verification pass below.
                         self::collapseReadBuffer($buffers, $readPos, $idx);
                     }
+                }
+                if ($cancelledRun) {
+                    // a verdict arm inside the last batch took the cancel
+                    // (once-072) — end the drain now; the head check would
+                    // catch a sticky probe on the next turn, but the break
+                    // here makes the quiet path exact for one-shot probes.
+                    break;
                 }
                 // Help PHP's cyclic GC collect any objects created during
                 // deserialize/unserialize round-trips before the next select.
@@ -939,6 +1049,11 @@ final class WorkerPool
                 // agrees with the comment.
                 self::terminateStraggler($pid);
             }
+            // once-180: this run may just have enrolled stragglers of its
+            // own (or an earlier one's); take the same non-blocking sweep a
+            // fresh entry takes, so the final act of every teardown path —
+            // clean, thrown, or cancelled — leaves the ledger shorter.
+            self::reapAbandonedChildren();
         }
     }
 
@@ -955,26 +1070,79 @@ final class WorkerPool
      * The budgets are the same scaled verification windows the
      * post-drain pass uses: the grace is a wait bound, not a patience
      * timer. A child that somehow survives the literal 9 inside them is
-     * abandoned, never waited on forever — the vendor class reserves that
+     * abandoned ONTO THE LEDGER ({@see $abandonedPids}), never waited on forever — the vendor class reserves that
      * kernel-wait shape for caller-side judgement, and the hygiene arm of
-     * {@see collectVerificationChild()} already applies the same doctrine.
+     * {@see collectVerificationChild()} applies the same doctrine.
      */
     private static function terminateStraggler(int $pid): void
     {
-        if (BoundedShutdown::pidExited($pid)) {
+        // One probe identity for the pre-check and every rung of the
+        // ladder: WNOHANG waitpid, which doubles as the reap. The state of
+        // the child genuinely CHANGES between the seats (the ladder
+        // signals it, time lets it die), so each rung must re-ask.
+        $hasExited = static fn(): bool => BoundedShutdown::pidExited($pid);
+
+        if ($hasExited()) {
             return; // already gone (the probe's WNOHANG step was the reap)
         }
 
-        BoundedShutdown::escalate(
+        if (BoundedShutdown::escalate(
             static function (int $signal) use ($pid): void {
                 @posix_kill($pid, $signal);
             },
-            static function () use ($pid): bool {
-                return BoundedShutdown::pidExited($pid);
-            },
+            $hasExited,
             self::verifyGrace(self::VERIFY_TERM_GRACE_SECONDS),
             self::verifyGrace(self::VERIFY_KILL_GRACE_SECONDS),
-        );
+        )) {
+            return; // gone inside the budgets — the ladder's polls reaped it
+        }
+
+        // once-180: escalate() answered HONESTLY — the child still answers
+        // after both windows, the kernel-wait shape the vendor class
+        // reports rather than acts on ("caller-side judgement"). Pre-fix
+        // this seat was a silent forget: enrol it, and the next pool entry
+        // or straggler finally revisits it with a non-blocking probe; if it
+        // died in the meantime the sweep's WNOHANG step reaps it, if it
+        // vanished the sweep retires the pid. Never waited on forever.
+        self::abandonChild($pid);
+    }
+
+    /**
+     * Enrol a still-answering, already-detached child on the abandoned
+     * ledger ({@see $abandonedPids}). Deduped — the hygiene arm and the
+     * straggler ladder can hand in the same pid across runs, and the
+     * ledger exists to be swept, not to be counted.
+     */
+    private static function abandonChild(int $pid): void
+    {
+        if ($pid > 0 && !\in_array($pid, self::$abandonedPids, true)) {
+            self::$abandonedPids[] = $pid;
+        }
+    }
+
+    /**
+     * Non-blocking revisit of the abandoned ledger (php-dup-finder-once-180).
+     * Each entry gets the SAME double-duty step the straggler ladder uses:
+     * {@see BoundedShutdown::pidExited()} reaps a zombie and returns true,
+     * answers false for a child still running (it outgrew our reach — the
+     * kernel will reap it when it finally dies, nothing spins here), and
+     * drops vanished pids via the ESRCH path. The ledger therefore only
+     * ever holds what a sweep could not retire, costs one waitpid per
+     * abandoned pid per entry, and never blocks.
+     */
+    private static function reapAbandonedChildren(): void
+    {
+        if (self::$abandonedPids === []) {
+            return;
+        }
+
+        $stillHere = [];
+        foreach (self::$abandonedPids as $pid) {
+            if (!BoundedShutdown::pidExited($pid)) {
+                $stillHere[] = $pid;
+            }
+        }
+        self::$abandonedPids = $stillHere;
     }
 
     /**
@@ -1068,6 +1236,11 @@ final class WorkerPool
             return $terminal; // reaped pid, or -1 vanished
         }
         if ($sentinelSeen) {
+            // once-180: enrol the spent-budget child on the abandoned
+            // ledger instead of forgetting it — sentinel-vouched, so this
+            // is hygiene detach, never a diagnosis; the next pool entry
+            // or straggler finally revisits it non-blocking.
+            self::abandonChild($childPid);
             return 0; // hygiene budget spent; the stream already vouched
         }
         throw new \RuntimeException(sprintf(

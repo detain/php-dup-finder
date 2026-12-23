@@ -2294,6 +2294,441 @@ final class WorkerPoolTest extends TestCase
         $this->assertSame(1, substr_count($src, 'private static function closeInheritedParentEnds'),
             'one sweep home — no forked duplicate of the hygiene leg');
     }
+
+    // ── once-S98 (php-dup-finder-once-123, TEST-015): serial gate trio ──────
+    //
+    // E-16 ERRATUM: these methods were born AFTER the closing brace of
+    // WorkerPoolTest — inside the file-tail S13WindowSink harness class
+    // (a non-TestCase), where PHPUnit never collected them. Discovered
+    // while landing the E-16 legs in the same file; the block was moved
+    // into the real class and its two shape pins updated to the CURRENT
+    // source truth (`< self::MIN_PARALLEL_ITEMS` — the literal `8` was
+    // retired by a later refactor while the dead test kept asserting it).
+    // The canary method below now finally IS the loud host-check it was
+    // written to be.
+
+    public function testIsAvailableTruthfullyReportsThisHostsForkPrimitives(): void
+    {
+        // The CI fleet is Linux with pcntl+posix compiled; if this ever
+        // reads false, EVERY "pool" test below silently degrades into
+        // the serial path while still being named green. This pin is
+        // the canary that would surface that drift loudly.
+        $this->assertTrue(WorkerPool::isAvailable(), 'pcntl_fork/pcntl_waitpid/posix_kill must exist on this host for the pool paths to be real');
+    }
+
+    public function testSerialFallbackGateIsTheAdvertisedThreeWayDisjunction(): void
+    {
+        // Shape pin (repo idiom): the documented serial contract is
+        // workers=1, no-fork-primitives, OR too-few-items-to-beat-the-
+        // spawn-cost. Only the first and third arms can execute on the
+        // Linux fleet (the second needs a pcntl-less build), so a silent
+        // narrowing of this line would drop the no-pcntl fallback with
+        // zero red tests. Pin the trio AND its immediate serial body.
+        $src = (string)file_get_contents(
+            (new \ReflectionClass(WorkerPool::class))->getFileName()
+        );
+        $gate = $src;
+        $pos = strpos($src, "
+    public function runStreaming");
+        if ($pos !== false) {
+            $end = strpos($src, "
+    }", $pos);
+            $this->assertIsInt($end);
+            $gate = substr($src, $pos, $end - $pos);
+        }
+
+        $this->assertMatchesRegularExpression(
+            '/\$workers === 1 .*!self::isAvailable\(\).*count\(\$items\) < self::MIN_PARALLEL_ITEMS/',
+            $gate,
+            'the serial gate must keep all three arms: workers=1, !isAvailable(), <MIN_PARALLEL_ITEMS items'
+        );
+
+        $gatePos = strpos($gate, '$workers === 1');
+        $this->assertIsInt($gatePos);
+        $this->assertMatchesRegularExpression(
+            '/\$workers === 1 \|\| !self::isAvailable\(\) \|\| count\(\$items\) < self::MIN_PARALLEL_ITEMS\) \{\s*yield from \$task\(\$items\);/',
+            $gate,
+            'the gate body must remain the direct serial yield — no fork bookkeeping past it'
+        );
+    }
+
+
+    // ── E-16 (php-dup-finder-once-072 / once-094 / once-101 / once-180) ───
+    //
+    // Timing-bearing legs below follow the header doctrine's named
+    // exceptions: the heartbeat arms literally await the kernel's 1-second
+    // select parking, and the cancel-race legs ride an event ORDER the
+    // fork choreography guarantees (silent sleeper, immediate killer).
+    // Windows are generous (E-89 law) and every outcome is monotone.
+
+    /**
+     * Chunk choreography shared by the once-072 trio: bin0 (holds 1) is a
+     * silent sleeper that would only ever speak 4 seconds later; bin1
+     * (holds 2) dies or errors within microseconds of the fork. LPT over
+     * equal weights is deterministic, so which socket firsts the select
+     * batch is a FACT, not a race.
+     *
+     * @param  'kill'|'boom'  $bin1How
+     */
+    private static function e16RaceTask(string $bin1How): \Closure
+    {
+        return static function (array $batch) use ($bin1How): \Generator {
+            if (in_array(1, $batch, true)) {
+                usleep(4_000_000);
+                yield 'post-broadcast';
+
+                return;
+            }
+            if (in_array(2, $batch, true)) {
+                if ($bin1How === 'boom') {
+                    throw new \RuntimeException('cancel-race-boom');
+                }
+                posix_kill(getmypid(), SIGKILL);
+                yield 'never-reached';
+
+                return;
+            }
+            foreach ($batch as $x) {
+                yield 'ok-' . $x;
+            }
+        };
+    }
+
+    /**
+     * The exact poll count the drain loop burns before a verdict arm on
+     * the FIRST select event: entry probe (1) + drain head check (2). The
+     * race tests therefore arm on call THREE — inside the verdict arm —
+     * which the pre-fix loop never reaches because it throws first.
+     */
+    private static function e16ThirdCallCancels(): \Closure
+    {
+        $calls = 0;
+
+        return static function () use (&$calls): bool {
+            $calls++;
+
+            return $calls >= 3;
+        };
+    }
+
+    public function testCancelThatRacesKilledChildsEofEndsQuietInsteadOfThrowing(): void
+    {
+        // once-072: a Ctrl+C whose SIGTERM'd child's EOF lands in the SAME
+        // select batch used to lose the race to the EOF arm's
+        // collect-and-verdict: "Worker N was killed by signal 9 (SIGKILL)
+        // mid-chunk" escaped the parent before the next head poll, turning
+        // the consumer's exit-130 partial-report path into an uncaught
+        // trace. The arm now consults the cancel first — quiet abort,
+        // straggler finally owns the reap.
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        $this->withCpuEnv('2', function (): void {
+            $pool = new WorkerPool(workers: 2);
+            $seen = [];
+            foreach ($pool->runStreaming(
+                range(1, 16),
+                self::e16RaceTask('kill'),
+                self::e16ThirdCallCancels(),
+            ) as $record) {
+                $seen[] = $record;
+            }
+            $this->assertSame([], $seen, 'the killed child was never scheduled to deliver records before its death');
+            $this->assertPoolLeftNoStrayChildren();
+        });
+    }
+
+    public function testCancelThatRacesErrorFrameEndsQuietInsteadOfThrowing(): void
+    {
+        // once-072, __error arm: a worker-failure frame that arrives in
+        // the same batch as the cancel must not throw over the quiet
+        // abort path either — same contract, different arm.
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        $this->withCpuEnv('2', function (): void {
+            $pool = new WorkerPool(workers: 2);
+            $seen = [];
+            foreach ($pool->runStreaming(
+                range(1, 16),
+                self::e16RaceTask('boom'),
+                self::e16ThirdCallCancels(),
+            ) as $record) {
+                $seen[] = $record;
+            }
+            $this->assertSame([], $seen);
+            $this->assertPoolLeftNoStrayChildren();
+        });
+    }
+
+    public function testVerdictArmsStayLiveWhenNoCancelEverArms(): void
+    {
+        // Counter-belt for both E-16 arms: a run nobody cancels must STILL
+        // fail loud on signal death and on __error frames — the
+        // consult-cancel prelude may quiet real aborts, never accidents.
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        $this->withCpuEnv('2', function (): void {
+            foreach (['kill' => '/killed by signal 9 \(SIGKILL\) mid-chunk/', 'boom' => '/Worker \d+ failed: cancel-race-boom/'] as $how => $pattern) {
+                $pool   = new WorkerPool(workers: 2);
+                $caught = null;
+                try {
+                    foreach ($pool->runStreaming(
+                        range(1, 16),
+                        self::e16RaceTask($how),
+                        static fn(): bool => false,
+                    ) as $ignored) {
+                    }
+                } catch (\RuntimeException $e) {
+                    $caught = $e;
+                }
+                $this->assertNotNull($caught, "an un-cancelled '$how' child must still throw");
+                $this->assertMatchesRegularExpression($pattern, $caught->getMessage());
+                $this->assertPoolLeftNoStrayChildren();
+            }
+        });
+    }
+
+    public function testHeartbeatSuspendsStreamOnQuietTimeoutWithinOnePulse(): void
+    {
+        // once-094: with every child silent the timeout arm used to spin
+        // WITHOUT suspending the generator — a TUI pump painting on
+        // records saw zero ticks. The installed heartbeat converts each
+        // full-quiet second into one suspension carrying its marker; the
+        // consumer breaks on it, so the first pulse is a direct measure of
+        // the arm's bound (~1s kernel park; 3.5s is slack for loaded CI).
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        $this->withCpuEnv('2', function (): void {
+            $pool = new WorkerPool(workers: 2);
+            $beats = 0;
+            $heartbeat = static function () use (&$beats) {
+                $beats++;
+
+                return 'idle-pulse';
+            };
+            $seen    = [];
+            $start   = microtime(true);
+            $gen     = $pool->runStreaming(
+                range(1, 16),
+                static function (array $batch): \Generator {
+                    usleep(4_000_000);
+                    yield 'late-' . $batch[0];
+                },
+                null,
+                $heartbeat,
+            );
+            foreach ($gen as $record) {
+                $seen[] = $record;
+                if ($record === 'idle-pulse') {
+                    break;
+                }
+            }
+            $elapsed = microtime(true) - $start;
+            unset($gen);
+            gc_collect_cycles();
+            $this->assertSame(['idle-pulse'], $seen, 'the first quiet pulse must reach the consumer as-is');
+            $this->assertGreaterThanOrEqual(1, $beats);
+            $this->assertLessThanOrEqual(3.5, $elapsed, 'a full-quiet second must suspend the generator on the timeout arm, not spin past it');
+            $this->assertPoolLeftNoStrayChildren();
+        });
+    }
+
+    public function testSilentHeartbeatPulseInjectsNothingAndLeavesCancelLive(): void
+    {
+        // once-094, null-return arm: a heartbeat that answers with null
+        // takes the suspension WITHOUT joining the stream — records stay
+        // pure — and the head cancel poll keeps running between pulses,
+        // so the cooperative abort still lands within one pulse of the
+        // flag flipping.
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        $this->withCpuEnv('2', function (): void {
+            $pool  = new WorkerPool(workers: 2);
+            $ticks = 0;
+            $heartbeat = static function () use (&$ticks) {
+                $ticks++;
+
+                return null;
+            };
+            $cancel = static function () use (&$ticks): bool {
+                return $ticks >= 2;
+            };
+            $seen = [];
+            foreach ($pool->runStreaming(
+                range(1, 16),
+                static function (array $batch): \Generator {
+                    usleep(4_000_000);
+                    yield 'late-' . $batch[0];
+                },
+                $cancel,
+                $heartbeat,
+            ) as $record) {
+                $seen[] = $record;
+            }
+            $this->assertSame([], $seen, 'a null pulse never appears on the record stream');
+            $this->assertGreaterThanOrEqual(2, $ticks, 'the timeout arm kept beating while the children stayed silent');
+            $this->assertPoolLeftNoStrayChildren();
+        });
+    }
+
+    public function testHeartbeatIsAnOptionalTrailingParameterKeepingLegacyCallsByteIdentical(): void
+    {
+        // once-094 seam shape: every historical consumer calls with three
+        // arguments and the pool's own stage-site pin (state-cancelled-
+        // probe test) asserts exactly three args at call sites — the
+        // heartbeat must live at position 4, nullable, default null.
+        $params = (new \ReflectionMethod(WorkerPool::class, 'runStreaming'))->getParameters();
+        $this->assertCount(4, $params);
+        $this->assertSame('heartbeat', $params[3]->getName());
+        $this->assertTrue($params[3]->isOptional());
+        $this->assertNull($params[3]->getDefaultValue());
+        $this->assertSame('?Closure', (string) $params[3]->getType());
+    }
+
+    public function testAbandonedChildIsReapedByTheLedgerSweepAtNextPoolEntry(): void
+    {
+        // once-180, the core zombie probe: a child that outlived every
+        // reap window sits on the ledger as a corpse answering signal 0.
+        // The next pool entry revisits it WNOHANG-style and RETIRES it —
+        // pid fully gone, list drained. Pre-fix the abandon arm was the
+        // forgetting: the zombie stood until host teardown.
+        if (!WorkerPool::isAvailable() || !function_exists('pcntl_fork')) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        $ledger = new \ReflectionProperty(WorkerPool::class, 'abandonedPids');
+        $original = $ledger->getValue(null);
+        $pid = pcntl_fork();
+        if ($pid === 0) {
+            posix_kill(getmypid(), SIGKILL);
+            exit(129);
+        }
+        try {
+            usleep(60_000); // schedule the death; the corpse stays unreaped
+            // A zombie ANSWERS signal 0 and is still collectable — NO
+            // waitpid probe here: WNOHANG waitpid on our own zombie REAPS
+            // it (returns the pid), which would retire the corpse outside
+            // the ledger and destroy what the sweep is supposed to own.
+            $this->assertTrue(@posix_kill($pid, 0), 'the corpse must still answer before the sweep');
+            $ledger->setValue(null, array_merge($original, [$pid]));
+            foreach ((new WorkerPool(workers: 1))->runStreaming([], static fn(array $b): array => $b) as $ignored) {
+            }
+            $this->assertNotContains($pid, $ledger->getValue(null), 'the entry sweep retired it off the ledger');
+            $this->assertHostilePidGone($pid, 'the once-180 abandoned corpse');
+        } finally {
+            $ledger->setValue(null, $original);
+            @pcntl_waitpid($pid, $st, WNOHANG);
+        }
+    }
+
+    public function testVanishedForeignPidDropsOffTheAbandonedLedger(): void
+    {
+        // once-180, ECHILD arm: a pid that is no longer our child and no
+        // longer exists (reaped clean, number not yet reused) is dropped
+        // by the same sweep without any block or error.
+        if (!WorkerPool::isAvailable() || !function_exists('pcntl_fork')) {
+            $this->markTestSkipped('pcntl unavailable');
+        }
+        $ledger = new \ReflectionProperty(WorkerPool::class, 'abandonedPids');
+        $original = $ledger->getValue(null);
+        $pid = pcntl_fork();
+        if ($pid === 0) {
+            exit(0);
+        }
+        $status = 0;
+        pcntl_waitpid($pid, $status); // this test is the reaper: now it is merely GONE
+        try {
+            $ledger->setValue(null, array_merge($original, [$pid]));
+            foreach ((new WorkerPool(workers: 1))->runStreaming([], static fn(array $b): array => $b) as $ignored) {
+            }
+            $this->assertNotContains($pid, $ledger->getValue(null), 'a vanished pid must not linger on the ledger');
+        } finally {
+            $ledger->setValue(null, $original);
+        }
+    }
+
+    public function testAbandonmentAndPulseWiringArePinnedInTheSourceShape(): void
+    {
+        // Static shape pins (house doctrine — the serial-gate census above
+        // is the precedent): the E-16 arms are control-flow contracts a
+        // future refactor can silently delete while every behavioural
+        // test still passes on a lucky schedule.
+        $src = (string) file_get_contents((new \ReflectionClass(WorkerPool::class))->getFileName());
+
+        $rsPos = strpos($src, "
+    public function runStreaming");
+        $this->assertIsInt($rsPos, 'runStreaming must exist');
+        $rsEnd = strpos($src, "
+    }", $rsPos);
+        $this->assertIsInt($rsEnd);
+        $rs = substr($src, $rsPos, $rsEnd - $rsPos);
+
+        // (a) the entry sweep precedes the empty-items return: even a
+        //     no-work call is a hygiene tick on a long-lived host.
+        $entry = strpos($rs, 'self::reapAbandonedChildren();');
+        $empty = strpos($rs, 'if (!$items) return;');
+        $this->assertIsInt($entry);
+        $this->assertIsInt($empty);
+        $this->assertLessThan($empty, $entry, 'the abandoned sweep must run BEFORE the empty-items gate');
+
+        // (b) the straggler finally takes the same sweep last.
+        $this->assertSame(2, substr_count($rs, 'self::reapAbandonedChildren();'),
+            'runStreaming owns exactly two sweep seats: entry and finally');
+        $straggler = strpos($rs, 'self::terminateStraggler($pid);');
+        $last      = strrpos($rs, 'self::reapAbandonedChildren();');
+        $this->assertIsInt($straggler);
+        $this->assertGreaterThan($straggler, $last, 'the finally sweep must trail the straggler ladder');
+
+        // (c) the cancel is consulted at all three polling seats: the
+        //     drain head check (shell-S12) plus the two E-16 verdict
+        //     arms — each carries the identical consult-before-quiet
+        //     prelude (EOF and __error must diagnose only after
+        //     asking whether this run was cancelled).
+        $this->assertSame(3, preg_match_all('/if \(\$cancel !== null && \$cancel\(\)\) \{\s*\$cancelledRun = true;\s*break;\s*\}/', $rs),
+            'head check + EOF arm + __error arm must each carry the consult prelude (S12 head may never be deleted with the arms)');
+
+        // (d) the quiet timeout arm suspends on a non-null pulse.
+        $this->assertSame(1, preg_match('/if \(\$heartbeat !== null\) \{\s*\$pulse = \$heartbeat\(\);\s*if \(\$pulse !== null\) \{\s*yield \$pulse;/s', $rs),
+            'the heartbeat seam must yield only NON-null pulses and stay inert when uninstalled');
+
+        // (e) the hygiene abandon enrols; the straggler re-probe enrols.
+        $cvPos = strpos($src, "
+    private static function collectVerificationChild");
+        $this->assertIsInt($cvPos);
+        $cv = substr($src, $cvPos, strpos($src, "
+    }", $cvPos) - $cvPos);
+        $this->assertSame(1, preg_match('/self::abandonChild\(\$childPid\);\s*return 0;/', $cv),
+            'the spent-hygiene-budget arm must enrol before returning');
+        $tsPos = strpos($src, "
+    private static function terminateStraggler");
+        $this->assertIsInt($tsPos);
+        $ts = substr($src, $tsPos, strpos($src, "
+    }", $tsPos) - $tsPos);
+        $this->assertSame(1, substr_count($ts, 'BoundedShutdown::pidExited'),
+            'one probe identity for the whole ladder (a per-seat re-spelling would invite pure-call caching of a TIME-MUTATING answer)');
+        $this->assertSame(1, preg_match('/if \(BoundedShutdown::escalate\(.*?return;.*?self::abandonChild\(\$pid\);/s', $ts),
+            'the straggler ladder must enrol exactly on escalate\'s honest not-gone verdict');
+    }
+
+    public function testSerialFallbackNoticeNamesTheRealFlagAndNeverAnInventedOne(): void
+    {
+        // once-101 belt (in-lock half): the notice's requested-count arm
+        // echoes the transport's ACTUAL flag — the review-era '--pool-size'
+        // fiction (retired by once-S51) must never resurface, and the auto
+        // arm keeps its wording. The docs-pointer tail is pinned in lock
+        // step by the E-82 parity test and intentionally NOT re-pinned
+        // here — see the lane report for the routing erratum this leaves.
+        $notice = WorkerPool::serialFallbackNotice(5, '--workers');
+        $this->assertStringContainsString('--workers 5', $notice);
+        $this->assertStringNotContainsString('--pool-size', $notice);
+        $this->assertStringNotContainsString('--serve-workers', $notice);
+        $auto = WorkerPool::serialFallbackNotice(0, '--workers');
+        $this->assertStringContainsString('auto (CPU-count) worker selection', $auto);
+        $this->assertStringNotContainsString('--pool-size', $auto);
+    }
 }
 
 /**
@@ -2358,51 +2793,5 @@ class S13WindowSink
 
     public function stream_close()
     {
-    }
-    // ── once-S98 (php-dup-finder-once-123, TEST-015): serial gate trio ──────
-
-    public function testIsAvailableTruthfullyReportsThisHostsForkPrimitives(): void
-    {
-        // The CI fleet is Linux with pcntl+posix compiled; if this ever
-        // reads false, EVERY "pool" test below silently degrades into
-        // the serial path while still being named green. This pin is
-        // the canary that would surface that drift loudly.
-        $this->assertTrue(WorkerPool::isAvailable(), 'pcntl_fork/pcntl_waitpid/posix_kill must exist on this host for the pool paths to be real');
-    }
-
-    public function testSerialFallbackGateIsTheAdvertisedThreeWayDisjunction(): void
-    {
-        // Shape pin (repo idiom): the documented serial contract is
-        // workers=1, no-fork-primitives, OR too-few-items-to-beat-the-
-        // spawn-cost. Only the first and third arms can execute on the
-        // Linux fleet (the second needs a pcntl-less build), so a silent
-        // narrowing of this line would drop the no-pcntl fallback with
-        // zero red tests. Pin the trio AND its immediate serial body.
-        $src = (string)file_get_contents(
-            (new \ReflectionClass(WorkerPool::class))->getFileName()
-        );
-        $gate = $src;
-        $pos = strpos($src, "
-    public function runStreaming");
-        if ($pos !== false) {
-            $end = strpos($src, "
-    }", $pos);
-            $this->assertIsInt($end);
-            $gate = substr($src, $pos, $end - $pos);
-        }
-
-        $this->assertMatchesRegularExpression(
-            '/\$workers === 1 .*!self::isAvailable\(\).*count\(\$items\) < 8/',
-            $gate,
-            'the serial gate must keep all three arms: workers=1, !isAvailable(), <8 items'
-        );
-
-        $gatePos = strpos($gate, '$workers === 1');
-        $this->assertIsInt($gatePos);
-        $this->assertMatchesRegularExpression(
-            '/\$workers === 1 \|\| !self::isAvailable\(\) \|\| count\(\$items\) < 8\) \{\s*yield from \$task\(\$items\);/',
-            $gate,
-            'the gate body must remain the direct serial yield — no fork bookkeeping past it'
-        );
     }
 }
