@@ -26,9 +26,13 @@ latent divergence.
 Concretely: `tests/Fixtures/notify` holds three copies of one idea —
 `notifyHigh`, `notifyMid`, `notifyLow`, each mailing a different role
 string behind a different `$score` threshold — and one scan reports them
-as a single cluster. The output below is this build's real stdout (the
-scan-progress preamble and the machine-specific member-location table
-are elided as `…`):
+as a single cluster. The output below is this build's real stdout from
+a checkout of this repo. What was trimmed, by class: elided as `…` —
+the scan-progress preamble with its headline count box and the
+"showing top N" notice, and the machine-specific member-location table
+(absolute paths); cut at the closing fence — the run's advisory tail
+(`placement:`, `patterns:`, the `✓ confidence · safety` verdict) and
+the closing `✓ summary` / `ℹ files` footer rows:
 
 ```text
 $ bin/phpdup analyze tests/Fixtures/notify --plain
@@ -61,9 +65,9 @@ highlight the duplication.
 The GIF is one deliberately capped demo — `--limit=2` over
 `tests/Fixtures`, so it shows two clusters. A real run is bigger: a
 self-scan of phpdup's own tree, `bin/phpdup analyze src`, ends with
-`238 files · 7472 blocks · 96 clusters · 5875 duplicated lines ·
-4116 total impact`, its largest cluster an EXACT match on 56 members
-(impact 159), and the CLI prints the top 50 by impact (`--limit`).
+`260 files · 8410 blocks · 102 clusters · 5946 duplicated lines ·
+4051 total impact`, its largest cluster an EXACT match on 57 members
+(impact 162), and the CLI prints the top 50 by impact (`--limit`).
 
 ---
 
@@ -126,8 +130,27 @@ sudo install -m 755 phpdup.phar /usr/local/bin/phpdup   # one step: copy with mo
 phpdup --version                        # sanity check: "phpdup 1.0.0"
 ```
 
-Without root: `mv phpdup.phar ~/.local/bin/phpdup` — any directory on your
-`PATH` works the same.
+Without root: `mv phpdup.phar ~/.local/bin/phpdup && chmod +x ~/.local/bin/phpdup`
+— any directory on your `PATH` works the same. The `chmod` is mandatory, not
+cosmetic: the release asset lands mode 0644/0664 and `mv` preserves it, so
+without the bit the very next command dies with *Permission denied*.
+
+**Windows (PowerShell).** The POSIX recipe above leans on `curl`, `sha256sum`
+and `install(1)`, none of which is guaranteed on Windows; this route needs
+only stock PowerShell and a `php` on `PATH`:
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://github.com/detain/php-dup-finder/releases/latest/download/phpdup.phar -OutFile phpdup.phar
+Invoke-WebRequest -UseBasicParsing https://github.com/detain/php-dup-finder/releases/latest/download/phpdup.phar.sha256 -OutFile phpdup.phar.sha256
+if ((Get-FileHash phpdup.phar).Hash -ieq (Get-Content phpdup.phar.sha256).Split(' ')[0]) { 'sha256 OK' } else { throw 'phpdup.phar checksum mismatch' }
+php phpdup.phar --version      # sanity check: "phpdup 1.0.0"
+```
+
+`-ieq` because `Get-FileHash` prints uppercase hex while the sidecar is
+lowercase. NTFS has no executable bit to set, so the artifact runs through
+the interpreter (`php phpdup.phar …`); to get a bare `phpdup` verb, drop a
+`phpdup.cmd` shim (`@php "%~dp0phpdup.phar" %*`) in a directory on `PATH`
+next to the phar.
 
 Caches: a run writes its disk caches under `cache_dir`, which defaults to the
 relative `.phpdup-cache` materialized against the current working directory.
@@ -150,6 +173,22 @@ across builds. The published hash therefore pins the identity of *the
 attached build*; a rebuild from the same tree reproduces its contents, not
 its checksum.
 
+The artifact's bootstrap is a build-time pairing the launcher bytes freeze:
+`build-phar.php` embeds the real dispatch script as the in-archive file
+`phpdup-stub.php` and generates the kernel-visible stub to load exactly that
+name, and `phpdup-stub.php` in turn requires `phar://<the running
+archive>/vendor/autoload.php` — the autoloader must sit at the archive root
+under that exact name. A bare `php -r` repack (a fresh `Phar` object with
+the entries copied out) does not carry the custom launcher: the regenerated
+default stub looks for an `index.php` that phpdup does not ship, so the
+clone fails `phar error: "index.php" is not a file in phar` and the build
+metadata (version/dist-info stamps) rides along into the void. To change an
+artifact, rebuild it (`php -d phar.readonly=0 build-phar.php`) and check it
+against the tree with `composer verify:phar`. Do not confuse
+`phpdup-stub.php` with `_autoload.php` — the latter is the bootstrap
+`--apply` lands beside the extracted abstractions under `Refactored/` (see
+[docs/CLI.md](docs/CLI.md)), and nothing in a phar loads it.
+
 **Composer — not yet a one-line route (measured 2026-12-05).**
 `composer require detain/php-dup-finder` fails in a fresh stable project
 before anything installs: Packagist lists exactly one version, `v1.0.0`,
@@ -170,11 +209,20 @@ cd php-dup-finder && composer install
 
 Then run the CLI from the checkout via its launcher — e.g. a smoke-test
 self-scan, `bin/phpdup analyze src` (phpdup's own tree, from inside the
-checkout). The Analyze/View sections below all use the launcher, but
-point it at a path in **your** project instead.
+checkout). The Analyze/View sections below keep the installed spelling;
+substitute this launcher for `phpdup` there, and point it at a path in
+**your** project instead.
 To upgrade a source install: `git pull && composer install`.
 
 ### Analyze
+
+**Command spelling.** Everything below uses the installed spelling,
+`phpdup` — the phar dropped on your `PATH` (or the Windows `phpdup.cmd`
+shim above). Running from a source checkout, substitute the launcher
+`bin/phpdup` for `phpdup` on every line: artifact and checkout register
+the identical command surface (the launch-parity belt pins the stub and
+`bin/phpdup` against each other), so the spellings differ only in where
+the code lives.
 
 `app/` below is a placeholder — replace it with the directory (or file)
 in **your** project that you want scanned. A path that does not exist is
@@ -183,19 +231,19 @@ scanning nothing, so a pasted example cannot give a false-clean run.
 
 ```bash
 # Scan and see top clusters in CLI
-bin/phpdup analyze app/
+phpdup analyze app/
 
 # Multi-format output: JSON + HTML report (report names below are
 # examples — do not write the JSON report to `phpdup.json`; that is the
 # config file `phpdup init` owns)
-bin/phpdup analyze app/ --json dupes.json --html phpdup-report --min-impact 30
+phpdup analyze app/ --json dupes.json --html phpdup-report --min-impact 30
 
 # CI gate (exact clones only). --min-impact only filters the report — a
 # scan that finds clusters still exits 0 — so gate with --fail-on-impact
 # (exit 3 when the largest single cluster's impact >= N; same per-cluster
 # maximum formula as the shipped GitHub action) or --max-clusters
 # (exit 3 when the cluster count exceeds N).
-bin/phpdup analyze app/ --exact-only --fail-on-impact 50
+phpdup analyze app/ --exact-only --fail-on-impact 50
 ```
 
 **Zero clusters is a verdict, not a diagnosis.** A run that reports
@@ -219,15 +267,15 @@ path either. Without the flag, the file `init` wrote is inert — you get the
 built-in defaults, not your settings (`src/Cli/ConfigLoader.php`: the
 config layer runs only when `--config` names a file). So carry the flag on
 every command the config is meant to steer — the gate included. Run the
-flow from your project root (`init` writes to the current directory), with
-`bin/phpdup` standing for the launcher however you installed it — the
-checkout path or the phar on your `PATH`:
+flow from your project root (`init` writes to the current directory); in a
+source checkout substitute `bin/phpdup` per the command-spelling convention
+above:
 
 ```bash
-bin/phpdup init                                        # writes ./phpdup.json (current directory)
-bin/phpdup analyze -c phpdup.json --validate-config    # schema-check it: exit 2 names the offending key
-bin/phpdup analyze app/ -c phpdup.json                 # scan with your settings
-bin/phpdup analyze app/ -c phpdup.json --exact-only --fail-on-impact 50   # gate CI on them
+phpdup init                                        # writes ./phpdup.json (current directory)
+phpdup analyze -c phpdup.json --validate-config    # schema-check it: exit 2 names the offending key
+phpdup analyze app/ -c phpdup.json                 # scan with your settings
+phpdup analyze app/ -c phpdup.json --exact-only --fail-on-impact 50   # gate CI on them
 ```
 
 The one config phpdup *does* find on its own is a dot-prefixed
@@ -251,6 +299,16 @@ open phpdup-report/index.html       # macOS
 
 # Or query the JSON report written above
 jq '.clusters | length' dupes.json
+```
+
+Windows has both routes:
+
+```bat
+start phpdup-report\index.html                    REM Windows (cmd)
+```
+
+```powershell
+Invoke-Item phpdup-report\index.html              # Windows (PowerShell)
 ```
 
 ---

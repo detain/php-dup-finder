@@ -691,6 +691,14 @@ The third line is `ServeCommand::asyncJobsRefusedNotice()` — the
 startup twin of the `503` sentence, printed once at DEFAULT verbosity
 on every worker-less serve leg, phar included.
 
+One packaging note carries over from the CLI manual: the artifact boots
+through the in-archive `phpdup-stub.php` its kernel stub names (which
+requires the archive-root `vendor/autoload.php`), so a bare `php -r`
+entry-copy repack regenerates the launcher, breaks that pairing, and
+the clone cannot even reach this startup notice — rebuild with
+`build-phar.php` rather than repacking (`_autoload.php` is unrelated:
+the `--apply` bootstrap under `Refactored/`).
+
 From there every synchronous route answers with the same JSON as the
 checkout run — `POST /analyze` included. `POST /jobs` is the wire
 difference: the phar leg carries the same `refuseJobsWithoutWorker`

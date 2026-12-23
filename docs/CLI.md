@@ -729,6 +729,14 @@ all three paths, the manifest signature and the artifact hash are checked
 locally, exiting `0`/`1` with no network access and without running as a phar —
 the user-facing audit tools of [docs/RELEASE.md](RELEASE.md).
 
+Artifact boot is a build-time pairing: the kernel stub of a shipped phar
+resolves the in-archive bootstrap `phpdup-stub.php`, which requires the
+archive-root `vendor/autoload.php`, so a bare `php -r` entry-copy repack
+regenerates the launcher, drops that pairing, and the clone dies before
+dispatch (`_autoload.php` is a different file — the `--apply` bootstrap
+landed under `Refactored/`, never loaded by the phar; rebuild artifacts
+with `build-phar.php` instead of repacking them).
+
 ## `completion` — arguments
 
 | Argument | Description                                                              |
