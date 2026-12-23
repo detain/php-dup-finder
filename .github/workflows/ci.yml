@@ -82,6 +82,39 @@ jobs:
           fi
           echo "pcntl/posix preflight OK: pcntl_fork pcntl_waitpid pcntl_signal pcntl_async_signals posix_kill posix_geteuid loaded"
 
+      - name: git/inotify/gmp preflight (E-14 once-017 — fail loud, not silent skip)
+        # once-017: the once-S57 preflight above guards only pcntl/posix,
+        # yet the suite's remaining skip families gate on OTHER
+        # capabilities: the git BINARY (the gitAvailable()-gated
+        # markTestSkipped arms — 19 of them naming git across the
+        # Git*/integration fixture families at time of writing),
+        # ext-inotify (FileWatcherTest's seven function_exists
+        # ('inotify_init') arms — the fd-litter fence the Set up PHP
+        # comment above promises is "a standing CI fact"), and ext-gmp
+        # (ShapeletSketchTest :110/:122 skip arms — the hardware-popcount
+        # leg). Without an assertion, a runner image dropping any of them
+        # flips those families from real coverage to invisible no-ops —
+        # the exact silent-skip-laundering class once-S57 was built to
+        # catch, half-built. Assert all three LOUDLY before any suite leg
+        # runs. Mirrored deliberately on the once-S57 $want shape.
+        run: |
+          set -euo pipefail
+          if ! command -v git >/dev/null 2>&1 || ! git --version >/dev/null 2>&1; then
+            echo "::error::E-14 capability preflight: the git binary is missing or unrunnable — the gitAvailable()-gated skip arms would all pass vacuously by skipping. Failing the leg loudly (fail-not-pass)."
+            exit 1
+          fi
+          echo "git preflight OK: $(git --version)"
+          missing="$(php -r '
+            $want = ["inotify", "gmp"];
+            $gone = [];
+            foreach ($want as $e) { if (!extension_loaded($e)) { $gone[] = $e; } }
+            echo implode(" ", $gone);')"
+          if [ -n "$missing" ]; then
+            echo "::error::E-14 capability preflight: required extensions not loaded (missing: $missing) — the inotify fd-fence arms and the gmp popcount arms would pass vacuously by skipping. Failing the leg loudly (fail-not-pass)."
+            exit 1
+          fi
+          echo "extension preflight OK: inotify gmp loaded"
+
       - name: Validate composer.json
         # once-S11 (php-dup-finder-once-015) pins the 16 direct SugarCraft
         # deps to recorded commit SHAs (`dev-master#<sha>`) so a lock-free
@@ -160,10 +193,14 @@ jobs:
         # is also the shape of 'could not connect'). They run ONCE, loudly,
         # in the dedicated Network-group leg below, which preflights the
         # endpoints and fails-not-passes when unreachable.
+        # E-14 (once-191): the skip census prints on this leg via
+        # phpunit.xml's displayDetailsOnSkippedTests — the single venue,
+        # so the flag cannot be forgotten here (or on the coverage leg).
         run: vendor/bin/phpunit --display-deprecations --display-notices --display-warnings --exclude-group network
 
       - name: Run test suite with coverage
         if: ${{ matrix.primary }}
+        # E-14 (once-191): skip census via phpunit.xml displayDetailsOnSkippedTests.
         run: vendor/bin/phpunit --display-deprecations --display-notices --display-warnings --exclude-group network --coverage-clover coverage.xml --coverage-text
 
       - name: Golden suite floor (once-S93 — skips fail)

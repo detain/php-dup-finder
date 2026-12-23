@@ -7,8 +7,19 @@
      failOnWarning/failOnNotice are the once-S93 vacuity-sweep era
      posture and stay SACRED: this change only tightens. The network
      group's CI exclusion lives in the ci.yml legs' exclude-group
-     flags (once-S93 era), not in this file. -->
-<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd" bootstrap="vendor/autoload.php" colors="true" cacheDirectory=".phpunit.cache" failOnWarning="true" failOnNotice="true" failOnDeprecation="true">
+     flags (once-S93 era), not in this file.
+
+     E-14 (php-dup-finder-once-191): displayDetailsOnSkippedTests makes
+     the skip census print on EVERY run — the ci.yml main test legs
+     ("Run test suite" / "Run test suite with coverage") included, with
+     no per-leg flag to forget. The finding's class: 245+ markTestSkipped
+     sites executed invisibly, and the once-017 silent-skip gap hid for
+     months precisely because skips never surfaced in CI output. This is
+     the visibility leg of that cure; the capability preflight in
+     ci.yml (git/inotify/gmp) is its fail-loud sibling. Output only —
+     exit codes are untouched (no failOnSkipped here: Windows/mac legs
+     keep their documented skip-green posture). -->
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd" bootstrap="vendor/autoload.php" colors="true" cacheDirectory=".phpunit.cache" failOnWarning="true" failOnNotice="true" failOnDeprecation="true" displayDetailsOnSkippedTests="true">
   <php>
     <!-- Ini-hermeticity (owner steer 2026-11-21): pin the float serializer
          so JSON bytes written by golden regeneration and read by consumers
