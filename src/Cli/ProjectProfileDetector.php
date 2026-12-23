@@ -16,6 +16,13 @@ namespace Phpdup\Cli;
  * Returns 'generic' as the fallback so callers can always rely on a
  * non-null profile name.
  *
+ * E-45 (once-158): that precedence is no longer if-ladder folklore — it IS
+ * the order of the FILE_MARKERS and PACKAGE_MARKERS const tables (first
+ * match wins, list order preserved verbatim from the historic ladder).
+ * ProjectProfileDetectorTest pins both row orders, replays every
+ * (composer marker -> profile) pair, and pins the order-sensitive
+ * overlaps, so a silent reshuffle reddens the belt instead of the corpus.
+ *
  * The root composer.json is read and decoded AT MOST ONCE per detectIn()
  * call (shell-S41): every db-aware probe is a flip-lookup into that
  * prepared require-key set, never a re-read of the file.
@@ -62,6 +69,64 @@ final class ProjectProfileDetector
     ];
 
     /**
+     * Framework/CMS file markers checked BEFORE any composer.json read.
+     * First-match precedence is the list order itself; rows probe `files`
+     * with is_file() and `dirs` with is_dir(), an empty list never matching.
+     *
+     * @var list<array{profile: string, files: list<string>, dirs: list<string>}>
+     */
+    private const FILE_MARKERS = [
+        ['profile' => 'laravel', 'files' => ['artisan', 'app/Http/Kernel.php', 'config/app.php'], 'dirs' => []],
+        ['profile' => 'symfony', 'files' => ['bin/console', 'src/Kernel.php', 'config/services.yaml'], 'dirs' => []],
+        ['profile' => 'drupal', 'files' => ['core/lib/Drupal.php', 'web/core/lib/Drupal.php'], 'dirs' => []],
+        ['profile' => 'wordpress', 'files' => ['wp-config.php', 'wp-config-sample.php', 'wp-includes/version.php'], 'dirs' => []],
+        ['profile' => 'myadmin', 'files' => [], 'dirs' => ['include/Orm', 'vendor/detain/db_abstraction']],
+    ];
+
+    /**
+     * Composer-package markers — the db-aware roster. One row per profile;
+     * a row matches when ANY of its `packages` is a require/require-dev key,
+     * tested in listed order. First-match precedence is the table order,
+     * preserved verbatim from the historic 29-arm if-ladder (laravel/framework
+     * before illuminate/database, detain/myadmin before detain/db_abstraction,
+     * doctrine/orm before doctrine/couchdb-odm). The row order is pinned by
+     * ProjectProfileDetectorTest::testPackageMarkerPrecedenceOrderIsPinned.
+     *
+     * @var list<array{profile: string, packages: non-empty-list<string>}>
+     */
+    private const PACKAGE_MARKERS = [
+        ['profile' => 'db-aware-laravel', 'packages' => ['laravel/framework']],
+        ['profile' => 'db-aware-illuminate', 'packages' => ['illuminate/database']],
+        ['profile' => 'db-aware-aura', 'packages' => ['aura/sql']],
+        ['profile' => 'db-aware-atlas', 'packages' => ['atlasphp/atlas-pdo']],
+        ['profile' => 'db-aware-easydb', 'packages' => ['josh/aspantier-easy-db']],
+        ['profile' => 'db-aware-dibi', 'packages' => ['dibi/dibi']],
+        ['profile' => 'db-aware-pixie', 'packages' => ['usmanhalalit/pixie']],
+        ['profile' => 'db-aware-doctrine', 'packages' => ['doctrine/orm', 'doctrine/doctrine-bundle']],
+        ['profile' => 'db-aware-cycle', 'packages' => ['cycle/orm']],
+        ['profile' => 'db-aware-propel', 'packages' => ['propel/propel', 'propelorm/propel']],
+        ['profile' => 'db-aware-redbean', 'packages' => ['gabordemooij/redbean']],
+        ['profile' => 'db-aware-cake', 'packages' => ['cakephp/orm']],
+        ['profile' => 'db-aware-codeigniter', 'packages' => ['codeigniter4/framework']],
+        ['profile' => 'db-aware-laminas', 'packages' => ['laminas/laminas-db', 'zendframework/zend-db']],
+        ['profile' => 'db-aware-yii', 'packages' => ['yiisoft/yii2', 'yiisoft/db']],
+        ['profile' => 'db-aware-myadmin-orm', 'packages' => ['detain/myadmin']],
+        ['profile' => 'db-aware-myadmin', 'packages' => ['detain/db_abstraction']],
+        ['profile' => 'db-aware-medoo', 'packages' => ['catfan/medoo']],
+        ['profile' => 'db-aware-phpactiverecord', 'packages' => ['php-activerecord/php-activerecord']],
+        ['profile' => 'db-aware-thinkorm', 'packages' => ['topthink/think-orm']],
+        ['profile' => 'db-aware-redis', 'packages' => ['predis/predis', 'colinmollenhour/credis', 'phpredis/phpredis']],
+        ['profile' => 'db-aware-mongodb', 'packages' => ['mongodb/mongodb']],
+        ['profile' => 'db-aware-elasticsearch', 'packages' => ['elasticsearch/elasticsearch']],
+        ['profile' => 'db-aware-neo4j', 'packages' => ['laudis/neo4j-php-client']],
+        ['profile' => 'db-aware-influxdb', 'packages' => ['influxdata/influxdb-client-php']],
+        ['profile' => 'db-aware-couchdb', 'packages' => ['doctrine/couchdb-odm']],
+        ['profile' => 'db-aware-couchbase', 'packages' => ['couchbase/couchbase']],
+        ['profile' => 'db-aware-idiorm', 'packages' => ['j4mie/idiorm', 'paris/paris']],
+        ['profile' => 'db-aware-phalcon', 'packages' => ['phalcon/cphalcon']],
+    ];
+
+    /**
      * @param ComposerJsonReader $composerReader filesystem seam (shell-S41): injected in tests to
      *                                            count real composer.json reads; the default
      *                                            performs plain filesystem reads (zero behaviour change).
@@ -91,110 +156,20 @@ final class ProjectProfileDetector
 
     public function detectIn(string $root): ?string
     {
-        if ($this->any($root, ['artisan', 'app/Http/Kernel.php', 'config/app.php'])) {
-            return 'laravel';
-        }
-        if ($this->any($root, ['bin/console', 'src/Kernel.php', 'config/services.yaml'])) {
-            return 'symfony';
-        }
-        if ($this->any($root, ['core/lib/Drupal.php', 'web/core/lib/Drupal.php'])) {
-            return 'drupal';
-        }
-        if ($this->any($root, ['wp-config.php', 'wp-config-sample.php', 'wp-includes/version.php'])) {
-            return 'wordpress';
-        }
-        if ($this->dirExists($root, ['include/Orm', 'vendor/detain/db_abstraction'])) {
-            return 'myadmin';
+        foreach (self::FILE_MARKERS as $marker) {
+            if ($this->any($root, $marker['files']) || $this->dirExists($root, $marker['dirs'])) {
+                return $marker['profile'];
+            }
         }
         // shell-S41: read+decode the root's composer.json AT MOST ONCE per call;
         // every db-aware probe below is a flip-lookup into this prepared set.
         $composerKeys = self::requireKeys($this->composerReader->read($root));
-        if (self::hasPackage($composerKeys, 'laravel/framework')) {
-            return 'db-aware-laravel';
-        }
-        if (self::hasPackage($composerKeys, 'illuminate/database')) {
-            return 'db-aware-illuminate';
-        }
-        if (self::hasPackage($composerKeys, 'aura/sql')) {
-            return 'db-aware-aura';
-        }
-        if (self::hasPackage($composerKeys, 'atlasphp/atlas-pdo')) {
-            return 'db-aware-atlas';
-        }
-        if (self::hasPackage($composerKeys, 'josh/aspantier-easy-db')) {
-            return 'db-aware-easydb';
-        }
-        if (self::hasPackage($composerKeys, 'dibi/dibi')) {
-            return 'db-aware-dibi';
-        }
-        if (self::hasPackage($composerKeys, 'usmanhalalit/pixie')) {
-            return 'db-aware-pixie';
-        }
-        if (self::hasPackage($composerKeys, 'doctrine/orm') || self::hasPackage($composerKeys, 'doctrine/doctrine-bundle')) {
-            return 'db-aware-doctrine';
-        }
-        if (self::hasPackage($composerKeys, 'cycle/orm')) {
-            return 'db-aware-cycle';
-        }
-        if (self::hasPackage($composerKeys, 'propel/propel') || self::hasPackage($composerKeys, 'propelorm/propel')) {
-            return 'db-aware-propel';
-        }
-        if (self::hasPackage($composerKeys, 'gabordemooij/redbean')) {
-            return 'db-aware-redbean';
-        }
-        if (self::hasPackage($composerKeys, 'cakephp/orm')) {
-            return 'db-aware-cake';
-        }
-        if (self::hasPackage($composerKeys, 'codeigniter4/framework')) {
-            return 'db-aware-codeigniter';
-        }
-        if (self::hasPackage($composerKeys, 'laminas/laminas-db') || self::hasPackage($composerKeys, 'zendframework/zend-db')) {
-            return 'db-aware-laminas';
-        }
-        if (self::hasPackage($composerKeys, 'yiisoft/yii2') || self::hasPackage($composerKeys, 'yiisoft/db')) {
-            return 'db-aware-yii';
-        }
-        if (self::hasPackage($composerKeys, 'detain/myadmin')) {
-            return 'db-aware-myadmin-orm';
-        }
-        if (self::hasPackage($composerKeys, 'detain/db_abstraction')) {
-            return 'db-aware-myadmin';
-        }
-        if (self::hasPackage($composerKeys, 'catfan/medoo')) {
-            return 'db-aware-medoo';
-        }
-        if (self::hasPackage($composerKeys, 'php-activerecord/php-activerecord')) {
-            return 'db-aware-phpactiverecord';
-        }
-        if (self::hasPackage($composerKeys, 'topthink/think-orm')) {
-            return 'db-aware-thinkorm';
-        }
-        if (self::hasPackage($composerKeys, 'predis/predis') || self::hasPackage($composerKeys, 'colinmollenhour/credis') || self::hasPackage($composerKeys, 'phpredis/phpredis')) {
-            return 'db-aware-redis';
-        }
-        if (self::hasPackage($composerKeys, 'mongodb/mongodb')) {
-            return 'db-aware-mongodb';
-        }
-        if (self::hasPackage($composerKeys, 'elasticsearch/elasticsearch')) {
-            return 'db-aware-elasticsearch';
-        }
-        if (self::hasPackage($composerKeys, 'laudis/neo4j-php-client')) {
-            return 'db-aware-neo4j';
-        }
-        if (self::hasPackage($composerKeys, 'influxdata/influxdb-client-php')) {
-            return 'db-aware-influxdb';
-        }
-        if (self::hasPackage($composerKeys, 'doctrine/couchdb-odm')) {
-            return 'db-aware-couchdb';
-        }
-        if (self::hasPackage($composerKeys, 'couchbase/couchbase')) {
-            return 'db-aware-couchbase';
-        }
-        if (self::hasPackage($composerKeys, 'j4mie/idiorm') || self::hasPackage($composerKeys, 'paris/paris')) {
-            return 'db-aware-idiorm';
-        }
-        if (self::hasPackage($composerKeys, 'phalcon/cphalcon')) {
-            return 'db-aware-phalcon';
+        foreach (self::PACKAGE_MARKERS as $marker) {
+            foreach ($marker['packages'] as $package) {
+                if (self::hasPackage($composerKeys, $package)) {
+                    return $marker['profile'];
+                }
+            }
         }
         if ($this->any($root, ['composer.json'])) {
             return 'generic';

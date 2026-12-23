@@ -444,6 +444,147 @@ final class ProjectProfileDetectorTest extends TestCase
         $this->assertArrayNotHasKey('_description', $profile, 'profile loader strips the human description');
     }
 
+    /**
+     * E-45 (once-158): the composer-package precedence that used to live in a
+     * 29-arm if-ladder is now the PACKAGE_MARKERS table order — and this belt
+     * pins that order verbatim. A reshuffle reddens here instead of silently
+     * changing which db-aware profile a mixed-require corpus resolves to.
+     */
+    public function testPackageMarkerPrecedenceOrderIsPinned(): void
+    {
+        $markers = $this->packageMarkers();
+        $this->assertCount(29, $markers, 'PACKAGE_MARKERS carries one row per db-aware profile');
+
+        // Historic ladder order, preserved verbatim by E-45.
+        $expectedOrder = [
+            'db-aware-laravel',
+            'db-aware-illuminate',
+            'db-aware-aura',
+            'db-aware-atlas',
+            'db-aware-easydb',
+            'db-aware-dibi',
+            'db-aware-pixie',
+            'db-aware-doctrine',
+            'db-aware-cycle',
+            'db-aware-propel',
+            'db-aware-redbean',
+            'db-aware-cake',
+            'db-aware-codeigniter',
+            'db-aware-laminas',
+            'db-aware-yii',
+            'db-aware-myadmin-orm',
+            'db-aware-myadmin',
+            'db-aware-medoo',
+            'db-aware-phpactiverecord',
+            'db-aware-thinkorm',
+            'db-aware-redis',
+            'db-aware-mongodb',
+            'db-aware-elasticsearch',
+            'db-aware-neo4j',
+            'db-aware-influxdb',
+            'db-aware-couchdb',
+            'db-aware-couchbase',
+            'db-aware-idiorm',
+            'db-aware-phalcon',
+        ];
+        $this->assertSame(
+            $expectedOrder,
+            array_column($markers, 'profile'),
+            'PACKAGE_MARKERS row order is the detection precedence — change it only on purpose',
+        );
+
+        // The table roster must be exactly the db-aware half of KNOWN_PROFILES.
+        $knownDb = array_values(array_filter(
+            ProjectProfileDetector::knownProfiles(),
+            static fn (string $name): bool => str_starts_with($name, 'db-aware-'),
+        ));
+        $tableDb = $expectedOrder;
+        sort($tableDb);
+        sort($knownDb);
+        $this->assertSame(
+            $knownDb,
+            $tableDb,
+            'every db-aware profile in KNOWN_PROFILES must have a PACKAGE_MARKERS row (and no row may name a ghost)',
+        );
+
+        // 36 distinct package markers across the 29 rows.
+        $packages = [];
+        foreach ($markers as $marker) {
+            foreach ($marker['packages'] as $package) {
+                $this->assertArrayNotHasKey($package, $packages, "package {$package} may only be claimed by one row");
+                $packages[$package] = true;
+            }
+        }
+        $this->assertCount(36, $packages, 'composer-marker census');
+    }
+
+    /**
+     * E-45 acceptance: every (composer marker -> profile) pair resolves
+     * identically to the historic ladder — replayed through detectIn().
+     */
+    public function testEveryPackageMarkerResolvesToItsProfile(): void
+    {
+        foreach ($this->packageMarkers() as $marker) {
+            foreach ($marker['packages'] as $package) {
+                $root = $this->mkproject(['composer.json' => json_encode(['require' => [$package => '^1.0']])]);
+                $this->assertSame(
+                    $marker['profile'],
+                    (new ProjectProfileDetector())->detectIn($root),
+                    "marker {$package} resolves to {$marker['profile']}",
+                );
+            }
+        }
+    }
+
+    /**
+     * E-45: order-sensitive overlap pin for the same-vendor pair the old
+     * ladder decided by folklore — doctrine/orm (row 8) must beat
+     * doctrine/couchdb-odm (row 26) regardless of require-map order.
+     */
+    public function testDoctrineOrmBeatsCouchdbOdm(): void
+    {
+        $root = $this->mkproject(['composer.json' => json_encode([
+            'require' => ['doctrine/couchdb-odm' => '^1.0', 'doctrine/orm' => '^2.0'],
+        ])]);
+        $this->assertSame('db-aware-doctrine', (new ProjectProfileDetector())->detectIn($root));
+    }
+
+    /**
+     * E-45: the framework FILE_MARKERS table carries the same first-match
+     * discipline; artisan (row 1) beats bin/console (row 2), and a marker
+     * row still short-circuits every probe below it.
+     */
+    public function testFileMarkerPrecedenceOrderIsPinned(): void
+    {
+        $markers = (new \ReflectionClass(ProjectProfileDetector::class))->getConstant('FILE_MARKERS');
+        if (!is_array($markers)) {
+            $this->fail('FILE_MARKERS must be an array constant');
+        }
+        $this->assertSame(
+            ['laravel', 'symfony', 'drupal', 'wordpress', 'myadmin'],
+            array_column($markers, 'profile'),
+            'FILE_MARKERS row order is the detection precedence — change it only on purpose',
+        );
+
+        $root = $this->mkproject([
+            'artisan' => '#!/usr/bin/env php',
+            'bin/console' => '#!/usr/bin/env php',
+        ]);
+        $this->assertSame('laravel', (new ProjectProfileDetector())->detectIn($root));
+    }
+
+    /**
+     * @return list<array{profile: string, packages: list<string>}>
+     */
+    private function packageMarkers(): array
+    {
+        $markers = (new \ReflectionClass(ProjectProfileDetector::class))->getConstant('PACKAGE_MARKERS');
+        if (!is_array($markers)) {
+            $this->fail('PACKAGE_MARKERS must be an array constant');
+        }
+        return $markers;
+    }
+
     /** @param array<string,string> $files */
     private function mkproject(array $files): string
     {
