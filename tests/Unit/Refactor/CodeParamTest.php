@@ -177,7 +177,11 @@ final class CodeParamTest extends TestCase
     {
         $inputs = ['class-string', 'null', 'int|null', 'string|int|null', 'callable|string',
                    'int[]', 'array<int, string>', 'non-empty-array', 'numeric-string', 'true',
-                   'class-string|string', 'void', '?!@#$', 'Acme\\Thing', 'iterable<T>', ''];
+                   'class-string|string', 'void', '?!@#$', 'Acme\\Thing', 'iterable<T>', '',
+                   // O-11 (output-011): the class-context trio and its spellings
+                   // ride the belt too — whatever the provider vocabulary.
+                   'static', 'self', 'parent', '?self', 'self|null', 'static|int',
+                   'Acme\\self', 'self[]', 'VOID', '?void'];
         $tmp = sys_get_temp_dir() . '/phpdup-cp-parse-' . uniqid() . '.php';
         $failures = [];
         try {
@@ -194,5 +198,59 @@ final class CodeParamTest extends TestCase
             @unlink($tmp);
         }
         $this->assertSame([], $failures, 'projected types must parse in code position');
+    }
+
+    // ── O-11 (output-011): class-context words must never reach a code formal ──
+
+    public function testClassContextKeywordsWidenTheWholeTypeToMixed(): void
+    {
+        // Host truth (reproduced as a negative control below): php -l rejects
+        // each of static/self/parent in a parameter position ("Cannot use the
+        // static modifier on a parameter" / "Cannot use \"self\" when no class
+        // scope is active"), both words are reserved class names in EVERY
+        // namespace, and dropping one member from a union would render the
+        // NARROWER rest — an unsound narrowing (self|int → int rejects a
+        // caller that passes self today). So any type carrying one answers
+        // `mixed` whole-union.
+        $this->assertSame('mixed', CodeParam::typeText('static'));
+        $this->assertSame('mixed', CodeParam::typeText('self'));
+        $this->assertSame('mixed', CodeParam::typeText('parent'));
+        $this->assertSame('mixed', CodeParam::typeText('?self'), 'the nullable marker does not launder the keyword');
+        $this->assertSame('mixed', CodeParam::typeText('SELF'), 'keyword identity is case-insensitive like the parser');
+        $this->assertSame('mixed', CodeParam::typeText('Static'));
+        $this->assertSame('mixed', CodeParam::typeText('self|null'));
+        $this->assertSame('mixed', CodeParam::typeText('static|int'));
+        $this->assertSame('mixed', CodeParam::typeText('string|parent'));
+        $this->assertSame('mixed', CodeParam::typeText('Acme\\self'), 'a reserved class-context tail is refused by its final segment');
+        $this->assertSame('array', CodeParam::typeText('self[]'), 'the array-spelling leg keeps its sound base projection');
+    }
+
+    public function testWordsBearingAContextKeywordOnlyAsPrefixStayUntouched(): void
+    {
+        // The leaf match must be exact, not a substring screen: 'selfish' and
+        // 'Acme\StaticFactory' are ordinary (non-reserved) class names and
+        // must pass the projector untouched.
+        $this->assertSame('selfish', CodeParam::typeText('selfish'));
+        $this->assertSame('Acme\\StaticFactory', CodeParam::typeText('Acme\\StaticFactory'));
+    }
+
+    public function testRawClassContextKeywordsDoNotParseAsParameterTypes(): void
+    {
+        // The negative control for the refusal set: every spelling the O-11
+        // gate refuses is a legal PROVIDER vocabulary term but a FATAL
+        // parameter type on this host — exactly what typeText must never
+        // emit (the pre-O-11 skeleton could and did).
+        $tmp = sys_get_temp_dir() . '/phpdup-cp-refuse-' . uniqid('', true) . '.php';
+        try {
+            foreach (['static', 'self', 'parent', '?self', 'self|null', 'static|int'] as $word) {
+                $code = "<?php\nfunction refuse_pin({$word} \$v) { return \$v; }\n";
+                file_put_contents($tmp, $code);
+                $out = (string) shell_exec('php -l ' . escapeshellarg($tmp) . ' 2>&1');
+                $this->assertStringNotContainsString('No syntax errors', $out,
+                    "`{$word}` must stay a rejected parameter type on this host");
+            }
+        } finally {
+            @unlink($tmp);
+        }
     }
 }

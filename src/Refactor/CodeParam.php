@@ -30,6 +30,15 @@ namespace Phpdup\Refactor;
  * `*-string`→string, `true`/`false`→bool, dedupe, `X|null`→`?X`,
  * all-null or mixed-null→mixed).
  *
+ * The class-context words `static`/`self`/`parent` get a refusal of their
+ * own: php -l rejects each in the parameter position (host-measured:
+ * "Cannot use the static modifier on a parameter" / "Cannot use \"self\"
+ * when no class scope is active"), they are reserved so no namespaced
+ * class can carry them, and dropping one from a union would render the
+ * NARROWER rest (a `self|int` projection to `int` rejects honest
+ * callers). A type carrying any of the three therefore answers `mixed`
+ * whole-union — the widest honest binding (output-011).
+ *
  * Every member of this API is pure and deterministic: the same Hole fields
  * project to the same token in the declaration (SignatureBuilder), the
  * extracted body and the call-site rewrites (ApplyExtractor), and the test
@@ -37,6 +46,12 @@ namespace Phpdup\Refactor;
  */
 final class CodeParam
 {
+    /**
+     * Type words that exist only relative to a class scope — the position
+     * an extracted standalone function never has.
+     */
+    private const CLASS_CONTEXT_TYPES = ['static', 'self', 'parent'];
+
     private function __construct()
     {
     }
@@ -77,7 +92,10 @@ final class CodeParam
     /**
      * Code-domain type text. Empty in → empty out (the caller renders an
      * untyped parameter); never returns something php -l would reject for
-     * the vocabulary ParameterSynthesizer's inferType can emit.
+     * the vocabulary ParameterSynthesizer's inferType can emit — and,
+     * since output-011, whatever a TypeProvider may answer verbatim: the
+     * class-context words static/self/parent widen the whole type to
+     * `mixed` rather than reaching the parameter position.
      */
     public static function typeText(string $inferredType): string
     {
@@ -86,6 +104,20 @@ final class CodeParam
         }
 
         $parts = array_map('trim', explode('|', $inferredType));
+
+        // A class-context word (static/self/parent) rejects at php -l in the
+        // parameter position AND is reserved against any namespaced class, so
+        // it can never be a code type. It is refused whole-union, not merely
+        // dropped: `self|int` mapped member-by-member would render the
+        // narrower `int` and reject a caller that passes `self` today — an
+        // unsound narrowing. Answering `mixed` is the widest honest binding
+        // that keeps every current call compiling (output-011).
+        foreach ($parts as $part) {
+            if (in_array(self::typeLeaf($part), self::CLASS_CONTEXT_TYPES, true)) {
+                return 'mixed';
+            }
+        }
+
         $mapped = [];
         $hasNull = false;
         foreach ($parts as $part) {
@@ -144,15 +176,34 @@ final class CodeParam
             case 'true':
             case 'false':
                 return 'bool';
-            case 'void':
-            case 'never':
-                return null; // meaningless as a parameter type
+        }
+        if (in_array(self::typeLeaf($part), ['void', 'never'], true)) {
+            return null; // meaningless as a parameter type, in any spelling —
+            // host-measured, php -l rejects 'void', '?void' and 'VOID' alike,
+            // and both words are reserved class names, so leaf matching
+            // cannot drop a real binding (the static/self/parent trio is
+            // refused earlier, whole-union, in typeText itself)
         }
         // Simple keyword types and class-shaped names (incl. FQCN) pass through.
         if (preg_match('/^(\??)[a-zA-Z_\x80-\xff][a-zA-Z0-9_\x80-\xff]*(\\\\[a-zA-Z_\x80-\xff][a-zA-Z0-9_\x80-\xff]*)*$/', $part) === 1) {
             return ltrim($part, '?'); // leading ? on one member of a union would not parse; re-applied only at top
         }
         return null;
+    }
+
+    /**
+     * The keyword identity of a union member: PHP matches type spellings
+     * case-insensitively, the nullable marker is re-applied only at the
+     * top of typeText, and a reserved word is reserved in EVERY namespace
+     * position — host-measured, `Acme\self` fails php -l with "Cannot use
+     * 'Acme\self' as class name as it is reserved". So the final segment,
+     * lowercased, is the form the refuse set matches against.
+     */
+    private static function typeLeaf(string $part): string
+    {
+        $bare  = ltrim($part, '?');
+        $slash = strrpos($bare, '\\');
+        return strtolower($slash === false ? $bare : substr($bare, $slash + 1));
     }
 
     private static function namePart(string $suggestedName, string $placeholder): string

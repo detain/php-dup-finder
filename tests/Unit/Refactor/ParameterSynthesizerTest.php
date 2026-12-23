@@ -234,6 +234,57 @@ final class ParameterSynthesizerTest extends TestCase
         $this->assertSame('string|null', $cluster->holes[0]->inferredType);
     }
 
+    // ── O-11 (output-016): a subtree hole mixing a class-spelled fetch row
+    //    with literal rows can only answer mixed ───────────────────────────
+
+    public function testSubtreeHoleMixingClassSpelledFetchWithLiteralsAnswersMixed(): void
+    {
+        // The scenC reproduction, verbatim rows: a bareword sitting in an
+        // expression slot is a ConstFetch (its VALUE is unknown at scan
+        // time), yet it class-spells as a class name (all-caps passes the
+        // CLASS_NAME_REGEX). Pre-O-11 the vote answered the string|class-string
+        // union and CodeParam's class-string→string merge collapsed it into a
+        // lying `string` formal (beta12(string $expr)). Mixed is the honest
+        // answer for a literal + bareword mix in a subtree hole.
+        $cluster = $this->clusterWithHoles([new Hole('__P0', 'subtree', ["'literal string'", 'SOME_CONST'])]);
+        (new ParameterSynthesizer())->synthesize($cluster);
+
+        $this->assertSame('mixed', $cluster->holes[0]->inferredType);
+    }
+
+    public function testSubtreeHoleMixingClassSpelledFetchWithIntsAnswersMixed(): void
+    {
+        // Same arm, numeric neighbour: the mixing partner never matters —
+        // the fetch row's value is the unknown, so no union can be honest.
+        $cluster = $this->clusterWithHoles([new Hole('__P0', 'subtree', ['7', 'SOME_CONST'])]);
+        (new ParameterSynthesizer())->synthesize($cluster);
+
+        $this->assertSame('mixed', $cluster->holes[0]->inferredType);
+    }
+
+    public function testSubtreeHoleOfOnlyClassSpelledRowsKeepsClassStringArm(): void
+    {
+        // Belt against overreach: the new arm sits BELOW the homogeneous
+        // class-name leg, so a unanimous subtree hole still answers
+        // class-string exactly as the name-kind pin above does.
+        $cluster = $this->clusterWithHoles([new Hole('__P0', 'subtree', ['User', 'Order'])]);
+        (new ParameterSynthesizer())->synthesize($cluster);
+
+        $this->assertSame('class-string', $cluster->holes[0]->inferredType);
+    }
+
+    public function testLiteralHoleMixingClassSpelledRowsKeepsTheUnionContract(): void
+    {
+        // O-11 scopes the mixed arm to subtree holes (an expression slot with
+        // a ConstFetch). A LITERAL-kind hole mixing a quoted string with a
+        // class-spelled row keeps the union verdict it always produced —
+        // unchanged behaviour pinned at the arm boundary.
+        $cluster = $this->clusterWithHoles([new Hole('__P0', 'literal', ["'x'", 'Foo'])]);
+        (new ParameterSynthesizer())->synthesize($cluster);
+
+        $this->assertSame('string|class-string', $cluster->holes[0]->inferredType);
+    }
+
     /** @param list<Hole> $holes */
     private function clusterWithHoles(array $holes): Cluster
     {

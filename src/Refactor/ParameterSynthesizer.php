@@ -34,6 +34,8 @@ use Phpdup\Semantic\TypeProvider;
  *       all are bare identifiers/$vars        → 'mixed'
  *       all are class-like names              → 'class-string'
  *       hole kind is 'name' & looks callable  → 'callable'
+ *       'subtree' hole mixing a class-spelled fetch row
+ *         with literal rows                   → 'mixed'   (O-11)
  *       fallback                              → 'mixed'
  *
  *   - suggestedName
@@ -183,8 +185,9 @@ final class ParameterSynthesizer
      *   1. provider arm              → unanimous TypeProvider answer (once-S187)
      *   2. all rows in one arm       → that arm's type name
      *   3. 'name' hole, every row identifier-shaped → 'callable|string'
-     *   4. every row typeable        → union in UNION_TYPE_ORDER
-     *   5. anything untypeable       → 'mixed'
+     *   4. mixed 'subtree' hole with a class-spelled fetch row → 'mixed' (O-11)
+     *   5. every row typeable        → union in UNION_TYPE_ORDER
+     *   6. anything untypeable       → 'mixed'
      */
     private function inferType(Hole $hole, Cluster $cluster): string
     {
@@ -226,6 +229,22 @@ final class ParameterSynthesizer
         // which accepts 'true'/'false'/'null' and rejects the caps).
         if ($hole->kind === 'name' && $identifierShaped === count($values)) {
             return 'callable|string';
+        }
+
+        // O-11 (php-dup-finder-output-016, scenC): in a 'subtree' (expression)
+        // hole a class-SPELLED row is a CONSTANT FETCH, not a class-name
+        // string — `mark(SOME_CONST)` passes the constant's unknown VALUE,
+        // and repr() records only its name text. When the whole hole is
+        // class-spelled the name-shape reading above stands (the unanimous
+        // arm is the documented contract); but MIXED with a literal row,
+        // crediting the fetch with 'class-string' yields `string|class-string`,
+        // and the code projection merges class-string into string — the dry
+        // signature then promises `string $expr` for a hole whose argument
+        // can carry any constant value. Latent TypeError under the artifact's
+        // strict_types. The fetch row joins the bare-identifier vote: an
+        // expression slot with unprovable rows answers 'mixed'.
+        if ($hole->kind === 'subtree' && isset($counts[self::CATEGORY_CLASS_NAME])) {
+            return 'mixed';
         }
 
         // Mixed evidence: emit a union only when EVERY row classifies to a

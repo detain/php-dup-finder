@@ -11,6 +11,8 @@ use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Refactor\AntiUnifier;
 use Phpdup\Refactor\Hole;
+use Phpdup\Refactor\ParameterSynthesizer;
+use Phpdup\Refactor\SignatureBuilder;
 use Phpdup\Reporting\RefactorTestReporter;
 use Phpdup\Util\LineRange;
 
@@ -190,6 +192,42 @@ final class RefactorTestReporterHoleRowsTest extends TestCase
             $reporter->buildTest($unstamped),
             $reporter->buildTest($stamped),
         );
+    }
+
+    public function testScenCConstFetchLiteralMixTypesMixedAcrossTheWholeChain(): void
+    {
+        // O-11 (output-016) end-to-end: the scenC shape through the REAL
+        // AntiUnifier → ParameterSynthesizer → SignatureBuilder →
+        // RefactorTestReporter chain. Two bodies differ at exactly one
+        // argument slot, literal against bareword (a ConstFetch); the hole is
+        // kind 'subtree' and pre-O-11 the vote answered string|class-string,
+        // the projection collapsed it to a lying `string` formal, and the dry
+        // signature read beta12(string $expr). Post-O-11 the hole answers
+        // 'mixed' and every code surface carries a parseable mixed formal.
+        $cluster = $this->pipelineCluster([
+            'function scenC1() { m(SOME_CONST); m(1); }',
+            'function scenC2() { m(\'literal string\'); m(1); }',
+        ], ['SCENC1', 'SCENC2']);
+
+        (new AntiUnifier())->unify($cluster);
+        $this->assertCount(1, $cluster->holes, 'one differing argument slot');
+        $hole = $cluster->holes[0];
+        $this->assertSame('subtree', $hole->kind);
+        $this->assertContains('SOME_CONST', $hole->observedValues);
+        $this->assertContains("'literal string'", $hole->observedValues);
+
+        (new ParameterSynthesizer())->synthesize($cluster);
+        $this->assertSame('mixed', $hole->inferredType,
+            'the fetch+literal mix answers mixed — the vote, not the projection, owns the fix');
+
+        (new SignatureBuilder())->buildSignature($cluster);
+        $this->assertMatchesRegularExpression('/\bmixed\s+\$\w+/', (string) $cluster->signature,
+            'the dry signature carries the mixed formal');
+        $this->assertStringNotContainsString('string $', (string) $cluster->signature,
+            'the pre-O-11 lying string projection is gone');
+
+        $skeleton = (new RefactorTestReporter())->buildTest($cluster);
+        $this->assertLints($skeleton);
     }
 
     /** @param list<string> $functions @param list<string> $ids @return Cluster */

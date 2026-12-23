@@ -350,6 +350,34 @@ final class RefactorTestReporterTest extends TestCase
         $this->assertLintClean($skeleton);
     }
 
+    public function testClassContextProviderTypesWidenTheSkeletonFormalToMixed(): void
+    {
+        // O-11 (output-011): a provider answer of `static`/`self`/`parent` is
+        // legal Psalm vocabulary but a FATAL formal (php -l: "Cannot use the
+        // static modifier on a parameter" / "Cannot use \"self\" when no
+        // class scope is active"). Pre-O-11 this very line projected the raw
+        // word into the header; now the sink must render the widened mixed
+        // projection and no formal slot may carry the bare keyword.
+        foreach (['static', 'self', 'parent', '?self', 'self|null'] as $word) {
+            $cluster = $this->clusterWithThreeHoles();
+            $cluster->holes[0]->suggestedName = '$expr';
+            $cluster->holes[0]->inferredType  = $word;
+
+            $skeleton = (new RefactorTestReporter())->buildTest($cluster);
+
+            $this->assertStringContainsString('mixed $expr', $skeleton,
+                "the {$word} formal must widen to mixed");
+            foreach (['static', 'self', 'parent'] as $raw) {
+                $this->assertDoesNotMatchRegularExpression(
+                    '/[(,]\s*\??' . $raw . '\s+\$/i',
+                    $skeleton,
+                    "a {$raw}-spelled formal must not reach the skeleton header",
+                );
+            }
+            $this->assertLintClean($skeleton);
+        }
+    }
+
     // ── output-S35 (php-dup-finder-output-007, CRITICAL): quote-shaped text
     //    is not code — every provider row value is a literal ───────────────
 
