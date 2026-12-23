@@ -238,7 +238,10 @@ final class PreprocessWorkerIsolationTest extends TestCase
         $files  = [$blocks, $empty, $poison];
 
         $shape = static fn (array $rows): array => array_map(
-            static fn (array $r): array => [$r['type'], $r['file'], array_key_exists('block', $r)],
+            // E-05 re-pin: the terminal plugin_notes row carries no 'file'
+            // (it is batch-scoped, scalar-JSON) — the '' keeps every other
+            // row's proven byte-for-byte while the new arm reads honestly.
+            static fn (array $r): array => [$r['type'], $r['file'] ?? '', array_key_exists('block', $r)],
             $rows,
         );
 
@@ -246,7 +249,16 @@ final class PreprocessWorkerIsolationTest extends TestCase
         $streamRows = iterator_to_array((new PreprocessWorker($config))->processStream($files), false);
 
         $this->assertSame(
-            [['block', $blocks, true], ['skipped', $empty, false], ['block', $poison, true], ['block', $poison, true]],
+            [
+                ['block', $blocks, true],
+                ['skipped', $empty, false],
+                ['block', $poison, true],
+                ['block', $poison, true],
+                // E-05 (php-dup-finder-once-014): the poisoned run mints its
+                // batch-terminal plugin_notes row — this arm is the fix,
+                // pre-fix the documented contract swallowed the skip.
+                ['plugin_notes', '', false],
+            ],
             $shape($arrayRows),
             'row stream shape must match the documented per-file contract',
         );

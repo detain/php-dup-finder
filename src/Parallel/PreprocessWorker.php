@@ -20,6 +20,7 @@ use Phpdup\Normalization\PluginRegistry;
 use Phpdup\Normalization\ShapeFingerprint;
 use Phpdup\Parsing\AstCache;
 use Phpdup\Parsing\AstParser;
+use Phpdup\Util\Framing;
 use Phpdup\Util\LineRange;
 use Phpdup\Util\MemoryDebug;
 use Phpdup\Util\CanonicalNodePool;
@@ -68,11 +69,20 @@ use Symfony\Component\Console\Output\OutputInterface;
  * shape all stay byte-identical. Any other throw keeps the historic
  * file-level error-row behaviour.
  *
+ * E-05 (php-dup-finder-once-014) adds ONE batch-terminal row: the child's
+ * normalization-plugin skip notes ride out as a scalar-JSON `plugin_notes`
+ * payload ({@see \Phpdup\Util\Framing::ROW_PLUGIN_NOTES} owns the shape and
+ * the Socketpair law it obeys). The serial lane drains the very same rows
+ * in-process, so fork and serial runs agree on `summary.scan_notes` by
+ * construction — the silence this arm closes was the forked child keeping
+ * its memoised plugin throws to itself while the run exited 0.
+ *
  * @phpstan-type PreprocessedRow array{type: 'block', file: string, block: Block}
  *   |array{type: 'error', file: string, message: string}
  *   |array{type: 'skipped', file: string, blocks: 0}
  *   |array{type: 'oversized', file: string, dropped: int}
  *   |array{type: 'mined', file: string, flavor: string, payload: string}
+ *   |array{type: 'plugin_notes', payload: string}
  */
 final class PreprocessWorker
 {
@@ -170,6 +180,36 @@ final class PreprocessWorker
     }
 
     /**
+     * E-05 (php-dup-finder-once-014): gather the plugin skip notes minted
+     * across every Normalizer this worker's tooling cache built.
+     *
+     * The Normalizer memo is per instance, keyed by FQCN with the first
+     * reason kept; per-directory config layers mint several instances in
+     * one worker, so the same plugin can surface once per instance —
+     * identical texts collapse into one row entry here, genuinely
+     * different first-reasons stay disclosed (honest, not spammed), and
+     * the master-side ingest dedupe collapses across chunk rows.
+     *
+     * @param array<string, array<string, mixed>> $tooling
+     * @return list<string>
+     */
+    private static function pluginSkipNotesFromTooling(array $tooling): array
+    {
+        $seen = [];
+        foreach ($tooling as $entry) {
+            $normalizer = $entry['normalizer'] ?? null;
+            if (!$normalizer instanceof Normalizer) {
+                continue; // defensive: the tooling builder always sets it
+            }
+            foreach ($normalizer->pluginSkipNotes() as $note) {
+                $seen[$note] = true;
+            }
+        }
+
+        return array_keys($seen);
+    }
+
+    /**
      * Fold a flat token list into a `token → count` multiset.
      *
      * Used by the option-5 IR-tier preprocessing path to produce a
@@ -194,7 +234,7 @@ final class PreprocessWorker
      * the eager wrapper; the streaming behaviour lives in the twin.
      *
      * @param list<string> $files
-     * @return list<array{type: 'block'|'error'|'skipped'|'oversized', file: string, block?: Block, message?: string, blocks?: 0, dropped?: int}>
+     * @return list<array{type: 'block'|'error'|'skipped'|'oversized'|'mined'|'plugin_notes', file?: string, block?: Block, message?: string, blocks?: 0, dropped?: int, flavor?: string, payload?: string}>
      */
     public function process(array $files, ?OutputInterface $output = null): array
     {
@@ -225,7 +265,7 @@ final class PreprocessWorker
      * mid-file throw still never leaks partial rows for that file.
      *
      * @param list<string> $files
-     * @return \Generator<int, array{type: 'block'|'error'|'skipped'|'oversized'|'mined', file: string, block?: Block, message?: string, blocks?: 0, dropped?: int, flavor?: string, payload?: string}>
+     * @return \Generator<int, array{type: 'block'|'error'|'skipped'|'oversized'|'mined'|'plugin_notes', file?: string, block?: Block, message?: string, blocks?: 0, dropped?: int, flavor?: string, payload?: string}>
      */
     public function processStream(array $files, ?OutputInterface $output = null): \Generator
     {
@@ -687,6 +727,26 @@ final class PreprocessWorker
         }
         if ($debug) {
             $output->writeln(sprintf('worker: normalized %d blocks from %d files [%s]', $debugBlockRows, count($debugBlockFiles), MemoryDebug::getMemoryUsage()));
+        }
+
+        // E-05 (php-dup-finder-once-014): the terminal plugin_notes row —
+        // the ONLY wire leg that carries a child's normalization-plugin
+        // skip notes to the master (Framing::ROW_PLUGIN_NOTES documents
+        // the scalar-JSON shape and the Socketpair law it obeys). Before
+        // this arm the worker's Normalizer contained and memoised throws
+        // perfectly, the notes died with the child, and a forked run
+        // degraded to exit 0 in total silence. Terminal placement is
+        // the contract: it comes after every file of this batch, so a
+        // child killed mid-plugin emits no row and a contained failure
+        // stays contained (never a phantom note claim). A clean batch
+        // (no thrower, or a thrower that never fired) yields ZERO extra
+        // rows — default and golden postures are byte-identical.
+        $pluginNotes = self::pluginSkipNotesFromTooling($tooling);
+        if ($pluginNotes !== []) {
+            yield [
+                'type'    => Framing::ROW_PLUGIN_NOTES,
+                'payload' => json_encode($pluginNotes, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            ];
         }
     }
 }

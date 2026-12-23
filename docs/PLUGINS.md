@@ -35,14 +35,23 @@ behavior, pinned by `tests/Unit/Normalization/`):
 - **Mutations** to `$node` are picked up by the surrounding `NodeTraverser`.
 - **Registration order is execution order.** There is no priority API.
 - **Throwing is contained, never fatal** (php-dup-finder-once-140, exec-era
-  step once-S69, commit `ba1f7b8`): each `visit()` runs inside a per-plugin
+  step once-S69, commit `ba1f7b8`; surfaced from the worker leg by exec-era
+  step E-05/once-014): each `visit()` runs inside a per-plugin
   try/catch; a thrower is quarantined for the remainder of THAT
   `normalize()` call (every call re-arms it), surviving plugins keep their
   cadence, and one skip-note (FQCN + first reason) rides the run's
   `summary.scan_notes` carrier. A degraded run completes with exit 0 and
   its notes. The containment is identical on the worker mint leg and the
   lazy AST-reload leg (`src/Extraction/BlockAstLoader.php`), which is what
-  keeps structural hashes reproducible.
+  keeps structural hashes reproducible. Surfacing is identical too, on
+  every posture: the master-side legs drain their notes in-process, and a
+  forked worker ships its memoised notes to the parent as ONE terminal
+  scalar-JSON `plugin_notes` row on the worker wire
+  (`Phpdup\Util\Framing::ROW_PLUGIN_NOTES`, ingested into the same carrier
+  with per-string dedupe — a plugin that throws on many files is named
+  once, never spammed). A worker killed before its batch completes emits
+  no row: a contained failure stays contained. Fork and serial runs agree
+  on `summary.scan_notes` because they consume the same row stream.
 - **Instances are per leg** (php-dup-finder-once-178): both renormalising
   legs build their own `PluginRegistry` — a plugin is instantiated per leg
   and must not carry state across visits; stateful drift between the legs
@@ -94,6 +103,7 @@ named in a config: it now also runs under `strict`/`default`.
 | 1 (historical) | — | `visit()` sat behind the `strict`/`default` early-returns: plugins ran ONLY under `aggressive`; a throwing plugin killed the run (rc-255 on the reload leg). |
 | 2 | 2026-11-22, commit `ee25b84` | Plugin loop relocated to close EVERY mode branch: once per node, post-builtin, per mode, self-gating on `$mode`. With no plugins registered the traversal is byte-identical to Epoch 1 in all three modes. (First-run-era plan numbering; the docblock cites that era's finding id — see §5.) |
 | 2-containment | 2026-12-04, commit `ba1f7b8` (exec-era once-S69) | Per-call throw quarantine + skip-note carrier, deterministic on both renormalising legs. |
+| 2-surfaced | 2026-12-23, exec-era E-05 (once-014) | Worker-side skip notes reach `summary.scan_notes` over the terminal scalar-JSON `plugin_notes` wire row; before it a FORKED run degraded in silence (contained, memoised, never minted outward). No `visit()` semantics moved. |
 | 2-rostered | 2026-12-04, exec-era once-S99 | §4's wire roster: the inert-key family became refusal, not evaporation. No `visit()` semantics moved. |
 
 ## 3. What is NOT a plugin hook

@@ -88,6 +88,31 @@ final class Framing
     public const MAX_LINE_BYTES = Application::MAX_BODY_BYTES + 1024;
 
     /**
+     * E-05 (php-dup-finder-once-014): the terminal `plugin_notes` row
+     * flavor of the forked worker pool — the wire leg that carries
+     * normalization-plugin skip notes minted INSIDE a child out to the
+     * master, where PreprocessStage ingests them onto the run's
+     * `summary.scan_notes` carrier. Before this flavor existed the
+     * child's Normalizer memoised its throws perfectly and the notes
+     * died with the child: the run exited 0 and never named a skip.
+     *
+     * The record shape is SCALAR-JSON ONLY — the Socketpair law:
+     * `array{type: 'plugin_notes', payload: string}` where the payload
+     * is a JSON list of single-line note strings (the exact text
+     * Normalizer::pluginSkipNotes() renders on the in-process legs).
+     * No class, no object ever rides it, so the SerializedClassAllowList
+     * admission posture and the shell-S11/S12 class-header byte gate
+     * stay untouched by this flavor — a conforming frame carries zero
+     * class headers to screen.
+     *
+     * Terminal-by-contract: the row is yielded once, AFTER every file
+     * of the worker's batch completed. A child killed mid-plugin
+     * never emits it, so a contained failure stays contained — the
+     * master can only ever ingest notes a worker actually minted.
+     */
+    public const ROW_PLUGIN_NOTES = 'plugin_notes';
+
+    /**
      * Frame one pool record into the unchanged wire shape: the
      * four-byte big-endian payload length followed by the serialized
      * payload.

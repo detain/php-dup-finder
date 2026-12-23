@@ -24,6 +24,7 @@ use Phpdup\Text\TextRunHarvester;
 use Phpdup\Text\TextTokenizer;
 use Phpdup\Util\ControlText;
 use Phpdup\Util\CountPhrase;
+use Phpdup\Util\Framing;
 use Phpdup\Util\Markup;
 use Phpdup\Util\MemoryDebug;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -532,6 +533,16 @@ final class PreprocessStage implements CooperativeStageInterface
                         $literalDemand,
                         $helperDemand,
                     );
+                } elseif ($row['type'] === Framing::ROW_PLUGIN_NOTES) {
+                    // E-05 (php-dup-finder-once-014): a batch's terminal
+                    // plugin_notes row — the normalization-plugin skip notes
+                    // minted inside THIS worker (forked child or the serial
+                    // in-process lane: same generator, same arm, so the two
+                    // postures agree on summary.scan_notes by identity).
+                    // Ingested onto the run's scan-notes carrier with the
+                    // RefactorStage-style dedupe; the roster-S23 voice
+                    // contains corrupt payloads. See ingestPluginNotesRow().
+                    $this->ingestPluginNotesRow($state, $row);
                 }
                 $state->processedFiles = count($processedFilesSet);
                 $state->skippedFiles = count($skippedFilesSet);
@@ -1044,6 +1055,64 @@ final class PreprocessStage implements CooperativeStageInterface
                 ControlText::visible($file),
                 ControlText::visible($e->getMessage()),
             );
+        }
+    }
+
+    /**
+     * E-05 (php-dup-finder-once-014): ingest one terminal 'plugin_notes'
+     * row into the run's scan-notes carrier.
+     *
+     * The payload is a JSON list of single-line note strings — the exact
+     * text Normalizer::pluginSkipNotes() renders on the in-process legs
+     * ('normalization plugin <FQCN> skipped after throwing (run
+     * degraded): <reason>') — so a forked run names plugin skips with the
+     * same words a serial run has always named them, and the
+     * once-140/once-S69 contract in docs/PLUGINS.md holds on BOTH postures
+     * instead of only the in-process half.
+     *
+     * Two dedupe layers keep the carrier honest (the dedupe law): the
+     * worker collapses identical note strings across its tooling
+     * instances before minting the row, and this arm applies the
+     * RefactorStage-style per-string check — chunk lanes and workers each
+     * mint the same first-reason for the same plugin, so the run carries
+     * one note per distinct string, never a per-file (or per-chunk) spam.
+     * Genuinely different first-reasons for one plugin stay disclosed:
+     * they are different facts, not duplicates.
+     *
+     * Containment rides the roster-S23 precedent in voice: a corrupt
+     * payload is skipped with one named scan-note (ControlText::visible
+     * keeps payload bytes from forging lines into the channel — the
+     * roster-S01 venue). No run-level counter joins PipelineState here:
+     * unlike mined rows, a lost plugin_notes row loses nothing
+     * census-shaped, and the notes themselves stay disclosed by every
+     * other worker that minted them.
+     *
+     * @param array<string, mixed> $row
+     */
+    private function ingestPluginNotesRow(PipelineState $state, array $row): void
+    {
+        try {
+            $notes = json_decode((string) ($row['payload'] ?? ''), true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            $state->scanNotes[] = sprintf(
+                'plugin notes ingest: malformed plugin_notes payload — row skipped: %s',
+                ControlText::visible($e->getMessage()),
+            );
+
+            return;
+        }
+        if (!is_array($notes)) {
+            $state->scanNotes[] = 'plugin notes ingest: malformed plugin_notes payload (not a list) — row skipped';
+
+            return;
+        }
+        foreach ($notes as $note) {
+            if (!is_string($note) || $note === '') {
+                continue; // tolerate future payload shape (never counted, never fatal)
+            }
+            if (!in_array($note, $state->scanNotes, true)) {
+                $state->scanNotes[] = $note;
+            }
         }
     }
 
