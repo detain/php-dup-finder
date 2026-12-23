@@ -14,6 +14,12 @@ namespace Phpdup\Index;
  * dispositioned KEEP by the engine-S31a ledger, executed here in
  * engine-S31b); nothing in src/ or bin/ instantiates it today.
  *
+ * Review-by 2027-06-30 (once-151): a KEEP disposition without a review
+ * date cannot tell "intentional latent" from "forgotten". If no later
+ * audit re-affirms this disposition (or the class is wired into the
+ * streaming clustering it previews) by that date, the next census
+ * treats it as a delete-candidate, not as sanctioned latency.
+ *
  * I/O posture (engine-027, fixed by this step): every spilling and
  * merge failure throws \RuntimeException — a run that cannot be
  * re-opened for merging, or a line that cannot be written in full,

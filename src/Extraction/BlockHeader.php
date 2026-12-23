@@ -16,6 +16,12 @@ use Phpdup\Util\LineRange;
  * not on headers — the "streaming fingerprint pass" that would pair
  * them exists only as this latent value object.
  *
+ * Review-by 2027-06-30 (once-151): a KEEP disposition without a review
+ * date cannot tell "intentional latent" from "forgotten". If no later
+ * audit re-affirms this disposition (or the class is wired into the
+ * streaming pass it previews) by that date, the next census treats it
+ * as a delete-candidate, not as sanctioned latency.
+ *
  * The header is deliberately a value object — no setters, no
  * mutation methods. It would be safe to ship across worker
  * boundaries via serialize() because it is all primitives +

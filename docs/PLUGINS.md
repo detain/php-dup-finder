@@ -43,6 +43,11 @@ behavior, pinned by `tests/Unit/Normalization/`):
   its notes. The containment is identical on the worker mint leg and the
   lazy AST-reload leg (`src/Extraction/BlockAstLoader.php`), which is what
   keeps structural hashes reproducible.
+- **Instances are per leg** (php-dup-finder-once-178): both renormalising
+  legs build their own `PluginRegistry` — a plugin is instantiated per leg
+  and must not carry state across visits; stateful drift between the legs
+  surfaces as a reload-hash refusal (the member is excluded from the
+  refactor leg).
 
 ### Loading, admission, and the trust boundary
 

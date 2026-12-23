@@ -36,6 +36,13 @@ use PhpParser\Node;
  * scan_notes carrier. A run degraded this way completes with exit 0
  * and its notes; determinism is preserved because the containment is
  * identical on the worker mint leg and the lazy AST-reload leg.
+ *
+ * php-dup-finder-once-178: instances are per-leg. The worker mint leg
+ * and the lazy AST-reload leg each construct their own PluginRegistry,
+ * so a plugin is instantiated per leg and must not carry state across
+ * visits. A stateful plugin degrades different blocks on the two legs;
+ * that divergence surfaces as a reload-hash refusal (the member is
+ * excluded from the refactor leg), never as a plugin-specific note.
  */
 interface NormalizationPlugin
 {
