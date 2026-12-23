@@ -86,12 +86,19 @@ the side-effect path into a service / job class.
 The provided GitHub Action gates against new clusters:
 
 ```yaml
-- uses: detain/php-dup-finder/.github/actions/phpdup@master
+- uses: detain/php-dup-finder/.github/actions/phpdup@<full-commit-sha>   # tag once released — never a floating branch ref
   with:
     paths: app
     config: phpdup.json
+    version: <full-commit-sha>   # REQUIRED since once-S103 (no 'master' default; branch refs warn)
     fail-on-impact: 100
 ```
+
+The `uses:` ref and the `version:` input must name the same
+immutable ref: a released tag once the release workflow publishes one,
+or — the only runnable choice today — a full commit SHA at or after the
+once-S11 pin migration (the historical `v1.0.0` tag fatals at report
+time; see `docs/CI.md`, "Consumer composite action").
 
 `fail-on-impact: 100` is an illustrative starting point, not a
 measured threshold — no committed `bench/` artifact profiles Laravel

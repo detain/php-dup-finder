@@ -128,11 +128,17 @@ gate so a *new* high-impact cluster (introduced after the cleanup)
 fails the build:
 
 ```yaml
-- uses: detain/php-dup-finder/.github/actions/phpdup@master
+- uses: detain/php-dup-finder/.github/actions/phpdup@<full-commit-sha>   # tag once released — never a floating branch ref
   with:
     paths: src
+    version: <full-commit-sha>   # REQUIRED since once-S103 (no 'master' default; branch refs warn)
     fail-on-impact: 100
 ```
+
+Both `@<full-commit-sha>` placeholders must name the same
+immutable ref: a released tag once the release workflow publishes one,
+or — the only runnable choice today — a full commit SHA at or after the
+once-S11 pin migration (see `docs/CI.md`, "Consumer composite action").
 
 The team can keep shipping; phpdup catches re-introduced duplication
 before it lands.
