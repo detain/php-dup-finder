@@ -2944,13 +2944,22 @@ final class ApplyExtractor
      * loud cluster refusal. An empty body still prints `// (empty body)`:
      * that is legal output, not a failure class.
      *
+     * output-001 (O-01) return-contract law: EVERY statement-reading arm
+     * ships its lines with a tail `return null;`, so the generated
+     * `: mixed` artifact never falls off its own end. Under the shipped
+     * `declare(strict_types=1)` an implicit fall-through is a TypeError at
+     * EXEC ("none returned") of every rewritten call site — the region arm
+     * already carried the cure (output-S04/S46); the function/method arms
+     * did not, and member bodies are free to end without a return. For a
+     * body that returns on every path the tail is unreachable (legal, kept
+     * by every backstop); for a body that falls off, it is the landing.
+     *
      * @return list<string> indented PHP code lines
      * @throws \RuntimeException on a node shape that has no body reading
      */
     private function extractBodyLines(Node $node): array
     {
         // If it's a function or method, use its statements
-        $statementWrap = false;
         if ($node instanceof Node\Stmt\Function_) {
             $stmts = $node->stmts;
         } elseif ($node instanceof Node\Stmt\ClassMethod) {
@@ -2963,15 +2972,11 @@ final class ApplyExtractor
             // Wrap it as the sole statement in the function body
             $stmts = [$node];
             // output-S04 (php-dup-finder-output-004): the region artifact's
-            // body has no inherent terminal return, and under the shipped
-            // `declare(strict_types=1)` + `: mixed` contract PHP makes an
-            // implicit fall-through a TypeError at EXEC ("none returned") —
-            // the pre-S46 landmine the integration doc names. The floor
-            // refuses any region carrying a hoisted `return`, so this body
-            // provably never returns: the explicit `return null;` is the
+            // body has no inherent terminal return. The floor refuses any
+            // region carrying a hoisted `return`, so this body provably
+            // never returns: the shared tail `return null;` below is the
             // only exit, the contract becomes honest, and the member-site
             // call statement (which discards the value) is unaffected.
-            $statementWrap = true;
         } elseif ($node instanceof Node\Expr) {
             // It's an expression - wrap in return statement
             $exprCode = trim($this->printer->prettyPrintExpr($node));
@@ -2987,7 +2992,7 @@ final class ApplyExtractor
             $lines = $body === '' ? ['    // (empty body)'] : explode("\n", $body);
         }
 
-        return $statementWrap ? [...$lines, '    return null;'] : $lines;
+        return [...$lines, '    return null;'];
     }
 
     private function extractParameters(string $signature): string

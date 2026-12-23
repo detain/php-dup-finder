@@ -149,12 +149,78 @@ final class ApplyExtractorTest extends TestCase
         $this->assertStringContainsString('function notifyByThreshold(', $content);
         $this->assertStringContainsString('Auto-generated abstraction', $content);
         $this->assertStringContainsString('REVIEW BEFORE MERGE', $content);
+        // output-001 (O-01): these members fall off their end (no return in
+        // either body), so the artifact's contract is kept by the shipped
+        // tail — the generated body provably ends in `return null;`.
+        $this->assertMatchesRegularExpression('/\n    return null;\n\}\n$/', $content,
+            'the `: mixed` artifact never falls off its own end');
 
         $tmpFile = sys_get_temp_dir() . '/phpdup_test_fn_' . uniqid() . '.php';
         file_put_contents($tmpFile, $content);
         $output = shell_exec("php -l " . escapeshellarg($tmpFile) . " 2>&1");
         $this->assertStringContainsString('No syntax errors', $output);
         unlink($tmpFile);
+    }
+
+    /**
+     * output-001 (O-01) structural law: EVERY statement-reading arm of
+     * extractBodyLines ships its lines with the tail `return null;`, so a
+     * generated `: mixed` artifact whose member body fell off implicitly no
+     * longer fatals "none returned" at EXEC of every rewritten call site.
+     * (The execution proofs ride the integration suite: the function arm
+     * via ApplyExtractionTest's fall-off fixture, the method arm via its
+     * `: void` delegation leg, and the whole chain under ApplyEndToEndTest.)
+     */
+    public function testExtractBodyLinesTailsEveryStatementArmWithReturnNull(): void
+    {
+        $parser = new AstParser();
+        $ext = new ApplyExtractor();
+        $refl = new \ReflectionMethod($ext, 'extractBodyLines');
+
+        // Function_ arm, implicit fall-off body — the finding's shape.
+        $stmts = $parser->parseCode('<?php function fallOff($x) { echo "R\\n"; }');
+        $this->assertInstanceOf(Node\Stmt\Function_::class, $stmts[0]);
+        $lines = $refl->invoke($ext, $stmts[0]);
+        $this->assertSame('    return null;', end($lines),
+            'the function arm lands the tail: the : mixed contract never falls off its end');
+
+        // ClassMethod arm, implicit fall-off body — the same landmine half.
+        $stmts = $parser->parseCode('<?php class K { public function m($x) { echo "R\\n"; } }');
+        $this->assertInstanceOf(Node\Stmt\Class_::class, $stmts[0]);
+        $method = $stmts[0]->getMethod('m');
+        $this->assertInstanceOf(Node\Stmt\ClassMethod::class, $method);
+        $lines = $refl->invoke($ext, $method);
+        $this->assertSame('    return null;', end($lines),
+            'the method arm lands the tail too');
+
+        // Function_ arm whose body DOES return: the explicit return rides
+        // the body verbatim and the tail follows it — unreachable, legal,
+        // and it never duplicates or replaces the member's own exit.
+        $stmts = $parser->parseCode('<?php function keeps($x) { return $x + 1; }');
+        $lines = $refl->invoke($ext, $stmts[0]);
+        $this->assertContains('return $x + 1;', $lines, 'the member return survives verbatim (prettyPrint column)');
+        $this->assertSame('    return null;', end($lines), 'the tail rides after the real exits');
+
+        // Empty function body: the legal `// (empty body)` print keeps its
+        // tail (pre-O-01 this shape fell off too).
+        $stmts = $parser->parseCode('<?php function voided() { }');
+        $lines = $refl->invoke($ext, $stmts[0]);
+        $this->assertSame(['    // (empty body)', '    return null;'], $lines);
+
+        // Stmt-region arm: the output-S04/S46 cure is unchanged.
+        $stmts = $parser->parseCode('<?php if ($x > 0) { echo 1; }');
+        $lines = $refl->invoke($ext, $stmts[0]);
+        $this->assertSame('if ($x > 0) {', $lines[0]);
+        $this->assertSame('    return null;', end($lines),
+            'the region arm keeps its only-exit tail');
+
+        // Expr arm: it returns through the wrapped expression — exactly one
+        // line, never a second tail after a value-returning print.
+        $stmts = $parser->parseCode('<?php $x + 1;');
+        $this->assertInstanceOf(Node\Stmt\Expression::class, $stmts[0]);
+        $lines = $refl->invoke($ext, $stmts[0]->expr);
+        $this->assertSame(['    return $x + 1;'], $lines,
+            'the expression arm already lands a value — no doubled tail');
     }
 
     public function testBodyVariableProjectionIsTheDeclaredParameterNotAVariableVariable(): void
@@ -1249,7 +1315,11 @@ final class ApplyExtractorTest extends TestCase
             }
         }
         $this->assertInstanceOf(Node\Stmt\Function_::class, $artifactFn);
-        $this->assertCount(2, $artifactFn->stmts, 'send + gated cleanup — the body shape is the wrap');
+        // output-001 (O-01, disclosed era-flip): the statement census moved
+        // 2 -> 3. The third is the shipped tail `return null;` — the
+        // unreachable floor that keeps the `: mixed` artifact from falling
+        // off its end (the member body here ends without a return).
+        $this->assertCount(3, $artifactFn->stmts, 'send + gated cleanup + the tail return — the body shape is the wrap');
         $gate = $artifactFn->stmts[1];
         $this->assertInstanceOf(Node\Stmt\If_::class, $gate, 'the hole position holds a conditional statement');
         $this->assertInstanceOf(Node\Expr\Variable::class, $gate->cond);
@@ -1257,6 +1327,10 @@ final class ApplyExtractorTest extends TestCase
         $this->assertInstanceOf(Node\Stmt\Expression::class, $gate->stmts[0]);
         $this->assertInstanceOf(Node\Expr\FuncCall::class, $gate->stmts[0]->expr,
             'the ORIGINAL segment rides inside the gate — mutation-reading the wrap-revert');
+        $tail = $artifactFn->stmts[2];
+        $this->assertInstanceOf(Node\Stmt\Return_::class, $tail, 'the body lands the tail return null;');
+        $this->assertInstanceOf(Node\Expr\ConstFetch::class, $tail->expr);
+        $this->assertSame('null', strtolower((string) $tail->expr->name), 'the tail value is null');
 
         $lint = shell_exec('php -l ' . escapeshellarg($artifact) . ' 2>&1');
         $this->assertStringContainsString('No syntax errors', (string) $lint,

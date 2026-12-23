@@ -107,11 +107,13 @@ final class ApplyExtractionTest extends TestCase
         // pre-S46 the include-time top-level return meant that later
         // declaration was never declared at all. Both bodies end with
         // `return 1` so the generated artifact (which declares `: mixed`
-        // under its own strict_types) lands a value — an implicit-fall-off
-        // `: mixed` body fatals "none returned" at EXEC, a pre-S46 landmine
-        // of the generator disclosed in the impl report (the OLD delete-the-
-        // declaration rewrite fatals there identically; the return-shape
-        // owners output-S49/S54 inherit it).
+        // under its own strict_types) lands a value the explicit way. The
+        // implicit-fall-off twin of that shape is NO LONGER a landmine:
+        // output-001 (O-01) appended the unreachable tail `return null;`
+        // to the function/method arms of the generator, and the EXEC proof
+        // rides the asserting fixture below
+        // (testImplicitFallOffFunctionMembersExecuteWithNoTypeError) —
+        // pre-fix the same driver fatals "none returned" at the call.
         $dir = $this->makeScratchDir();
         $tree = $dir . '/audit';
         mkdir($tree, 0o775, true);
@@ -182,6 +184,76 @@ final class ApplyExtractionTest extends TestCase
             $this->runDriver($dir, $fileB, 'laterTwo'),
             'the short member delegates identically (its false knob skips the gate)',
         );
+    }
+
+    public function testImplicitFallOffFunctionMembersExecuteWithNoTypeError(): void
+    {
+        // THE asserting pin for output-001 (O-01): the finding's headline
+        // symptom was a generated `function f(): mixed` with NO return at
+        // all — implicit fall-through under the artifact's own strict_types
+        // fatals "none returned" at EXEC, poisoning every rewritten call
+        // site. Two file-scope helpers without any return (the bodies the
+        // old prose conceded as the landmine shape) go through the REAL
+        // pipeline, apply, and EXEC: the artifact must land the tail
+        // `return null;`, and each rewritten member — the seed (knob true,
+        // gated sealOne) and the short one (knob false) — runs to the
+        // declaration that follows it with zero fatal noise in the byte-
+        // exact combined stdout.
+        $dir = $this->makeScratchDir();
+        $tree = $dir . '/falloff';
+        mkdir($tree, 0o775, true);
+        $fileA = $tree . '/fallA.php';
+        $fileB = $tree . '/fallB.php';
+        file_put_contents($fileA, "<?php\n"
+            . "function performAudit() { logEntry(); stampRow(); sealOne(); noteRow(); }\n"
+            . "function laterOne() { echo \"LATER-ONE\\n\"; }\n");
+        file_put_contents($fileB, "<?php\n"
+            . "function performAudit() { logEntry(); stampRow(); noteRow(); }\n"
+            . "function laterTwo() { echo \"LATER-TWO\\n\"; }\n");
+
+        $cluster = $this->findClusterNamed($this->runPipeline($tree), 'performAudit', 'function');
+        $this->assertNotNull($cluster, 'the real pipeline must cluster the no-return performAudit pair');
+        $this->assertSame(2, $cluster->size());
+
+        $returned = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+        $this->assertEqualsCanonicalizing([$fileA, $fileB], $returned);
+
+        foreach ([$fileA, $fileB] as $memberFile) {
+            $this->assertPhpLints($memberFile);
+        }
+        $artifacts = array_values(array_filter((array) glob($dir . '/out/Refactored/*.php'),
+            static fn (string $p): bool => basename($p) !== ApplyExtractor::BOOTSTRAP_FILE));
+        $this->assertCount(1, $artifacts, 'fixture: exactly one abstraction artifact landed');
+        $this->assertPhpLints($artifacts[0]);
+        $this->assertMatchesRegularExpression('/\n    return null;\n\}\n$/',
+            (string) file_get_contents($artifacts[0]),
+            'the generated `: mixed` body ends with the tail return null; — it never falls off its end');
+
+        // EXEC both rewritten members, each in its own child: any warning,
+        // fatal or missing-declaration noise breaks the exact match.
+        $legs = [
+            $fileA => ['laterOne', "LOG\nSTAMP\nSEAL\nNOTE\nLATER-ONE\n"],
+            $fileB => ['laterTwo', "LOG\nSTAMP\nNOTE\nLATER-TWO\n"],
+        ];
+        static $leg = 0;
+        foreach ($legs as $memberFile => [$laterFn, $expected]) {
+            $driver = $dir . '/drv_falloff_' . (++$leg) . '.php';
+            file_put_contents($driver, "<?php\n"
+                . "error_reporting(E_ALL);\n"
+                . "require " . var_export($dir . '/out/Refactored/_autoload.php', true) . ";\n"
+                . "require " . var_export($memberFile, true) . ";\n"
+                . "function logEntry() { echo \"LOG\\n\"; }\n"
+                . "function stampRow() { echo \"STAMP\\n\"; }\n"
+                . "function sealOne() { echo \"SEAL\\n\"; }\n"
+                . "function noteRow() { echo \"NOTE\\n\"; }\n"
+                . "performAudit();\n"
+                . "if (!function_exists('" . $laterFn . "')) { echo \"NO-LATER-DECL\\n\"; return; }\n"
+                . $laterFn . "();\n");
+            $output = shell_exec('timeout 30 ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($driver) . ' 2>&1');
+            $this->assertIsString($output, 'fixture: the timed child php run produced output');
+            $this->assertSame($expected, $output,
+                'the no-return member executes through the artifact with zero TypeError at EXEC');
+        }
     }
 
     public function testApplyWrapsTheOptionalSegmentAndBothCallPathsReproducePreApplyBehavior(): void
@@ -579,6 +651,30 @@ final class ApplyExtractionTest extends TestCase
                 $this->assertNotNull($stmt->getMethod('helperB'));
             }
         }
+
+        // EXEC leg (output-001 / O-01): the artifact's body comes from
+        // these `: void` methods, whose member bodies carry no return at
+        // all — pre-fix the `: mixed` artifact fell off its end and the
+        // FIRST post() call fatals "none returned" at EXEC. With the
+        // shipped tail `return null;` both delegations run — the seed's
+        // knob keeps the gated sealOne(), the short row skips it — and the
+        // child answers with a clean byte-exact bar: any fatal, warning or
+        // unreachable-echo loss breaks the match.
+        $driver = $dir . '/drv_void.php';
+        file_put_contents($driver, "<?php\n"
+            . "error_reporting(E_ALL);\n"
+            . "require " . var_export($dir . '/out/Refactored/_autoload.php', true) . ";\n"
+            . "require " . var_export($fileA, true) . ";\n"
+            . "require " . var_export($fileB, true) . ";\n"
+            . "function logEntry() { echo \"LOG\\n\"; }\n"
+            . "function sealOne() { echo \"SEAL\\n\"; }\n"
+            . "(new LedgerA())->post('x');\n"
+            . "(new LedgerB())->post('y');\n"
+            . "echo \"BOTH-RAN\\n\";\n");
+        $output = shell_exec('timeout 30 ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($driver) . ' 2>&1');
+        $this->assertIsString($output, 'fixture: the timed child php run produced output');
+        $this->assertSame("LOG\nSEAL\nLOG\nBOTH-RAN\n", $output,
+            'both : void delegations execute through the tail-terminated artifact');
     }
 
     // ── output-S02: self-called mined names + fully-qualified printing, run e2e ──
