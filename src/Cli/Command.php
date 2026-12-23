@@ -318,7 +318,7 @@ class Command extends SymfonyCommand
             ->addOption('max-df', null, InputOption::VALUE_REQUIRED, 'Max document-frequency (0..1) for n-grams to be candidate-pair seeds (default: ' . number_format($defaults->maxDocumentFrequency, 2) . '). This default suits real codebases; bump to ~0.5 for small fixtures.')
             ->addOption('candidate-budget', null, InputOption::VALUE_REQUIRED, 'Safety cap on candidate pairs emitted during clustering. A pathological clone family
                 halts loudly instead of exhausting memory. Default ' . number_format($defaults->candidateBudget) . '; 0 = unlimited (opts out of the guard). To pass a negative value use the attached form, e.g. --candidate-budget=-1: a bare space-then-dash value is never joined and takes the requires-a-value hint door at exit 2, while the attached negative is refused by the candidate_budget domain check at exit 2.')
-            ->addOption('optional-blocks', null, InputOption::VALUE_REQUIRED, 'Type-3 / "optional segment" detection: on|off (default: ' . ($defaults->optionalBlocksEnabled ? 'on' : 'off') . '). When on, blocks whose statements differ in length but share a common skeleton cluster together with bool $include* params for the absent-from-some-members segments.')
+            ->addOption('optional-blocks', null, InputOption::VALUE_REQUIRED, 'Type-3 / "optional segment" detection: on|off (default: ' . ($defaults->optionalBlocksEnabled ? 'on' : 'off') . '). When on, blocks whose statements differ in length but share a common skeleton cluster together, and the segments missing from some members become parameters of the extracted helper.')
             ->addOption('optional-blocks-containment', null, InputOption::VALUE_REQUIRED, 'Containment threshold (0..1) for the type-3 fallback path (default: ' . number_format($defaults->optionalBlocksContainment, 2) . ').')
             ->addOption('min-impact', null, InputOption::VALUE_REQUIRED, 'Minimum cluster impact to report (default: ' . $defaults->minClusterImpact . ')')
             ->addOption('exact-only', null, InputOption::VALUE_NONE, 'Skip near-duplicate detection (faster)')
@@ -393,8 +393,8 @@ class Command extends SymfonyCommand
             ->addOption('ml-pair-url', null, InputOption::VALUE_REQUIRED, 'External pair-similarity ML sidecar URL. Empty = disabled. When set, a final tier runs
                 after the structural-hash, AST Jaccard + TED, containment, and IR tiers have
                 all rejected a pair. Posts a PairFeatures vector to
-                <URL>/score-pair and accepts pairs at or above --ml-pair-threshold. Returns null
-                on transport failure so unavailability never breaks the run. http(s) only.')
+                <URL>/score-pair and accepts pairs at or above --ml-pair-threshold. A transport
+                failure yields no verdict, so an unavailable sidecar never breaks the run. http(s) only.')
             ->addOption('ml-pair-allow-private', null, InputOption::VALUE_NONE, 'Admit an --ml-pair-url sidecar living in the PRIVATE address families (loopback, RFC 1918, CGNAT 100.64.0.0/10, link-local, ULA and their IPv6/embedded, incl. NAT64, spellings) — the documented local-sidecar topology. Off by default; reserved non-private spaces (0.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, multicast) stay refused either way. Spelling mirror of the root config key ml_pair_allow_private (subtree .phpdup.json files are refused that key); both merge into the one pair-admission door.')
             ->addOption('ml-pair-threshold', null, InputOption::VALUE_REQUIRED, 'Similarity threshold (0..1) for the ML pair tier. Pairs whose model-returned
                 similarity meets this value emit edges (default: ' . number_format($defaults->mlPairThreshold, 2) . ').')
@@ -422,7 +422,7 @@ class Command extends SymfonyCommand
             ->addOption('apply', null, InputOption::VALUE_NONE, 'Write a cumulative apply.diff containing all cluster refactor patches')
             ->addOption('apply-dir', null, InputOption::VALUE_REQUIRED, 'With an apply posture (--apply or config "apply": true): write the apply artifacts under DIR instead of ./refactored (apply.diff in the preview posture; Refactored/ + backup/ + _autoload.php + apply-summary.md under --dry-run=false). A relative DIR is absolutized against the directory the command is LAUNCHED from, once, before the pipeline is built; scan roots never re-anchor it. Every apply confinement door rides the named root: an existing SYMBOLIC-LINK DIR refuses in both postures (exit 3), a REAL apply into an existing NON-EMPTY DIR refuses before any analysis runs (exit 3; a root already holding an earlier real apply refuses too, via the cross-run collision gate), the PREVIEW posture is exempt on purpose because its apply.diff is an always-overwritten named artifact written atomically. An absolute DIR outside the project is honored — the confinement is root-parameterized, never optional. Inert without an apply posture. Config-file equivalent: root "apply_dir": "DIR" (the flag outranks the file).')
             ->addOption('dry-run', null, InputOption::VALUE_OPTIONAL, 'With --apply: preview the refactor patch instead of rewriting member files. Bare --dry-run or the default (true) keeps the preview posture (refactored/apply.diff, sources untouched); --dry-run=false runs the real apply path (member files rewritten, refactored/apply-summary.md lands instead). A value outside the boolean shapes true|false|1|0|yes|no|on|off is rejected with exit 2. Inert without an apply posture (--apply or config "apply": true).', true)
-            ->addOption('baseline', null, InputOption::VALUE_REQUIRED, 'CI baseline file. If file exists: compare and exit 4 if new clusters found. If file does not exist: write baseline and exit 0 (first-run auto-baseline).')
+            ->addOption('baseline', null, InputOption::VALUE_REQUIRED, 'CI baseline file. If the file exists, phpdup compares this run against it and exits 4 when new clusters are found. If the file does not exist, phpdup writes the baseline and exits 0 (first-run auto-baseline).')
             ->addOption('baseline-out', null, InputOption::VALUE_REQUIRED, 'Write current clusters as a baseline snapshot to FILE (overwrites existing).')
             ->addOption('limit', null, InputOption::VALUE_REQUIRED, 'Show at most N clusters in CLI output: 0 prints NO detail cards (unlike the --candidate-budget / --max-clusters family it is NOT the 0=unlimited sentinel — pass a large N to see every cluster), file sinks such as --json/--html always carry every cluster regardless of N, and a negative or non-numeric N is rejected with exit 2', 50)
             ->addOption('summary-only', null, InputOption::VALUE_NONE, 'Render only the top banner + final summary line (skip per-cluster details)')
@@ -747,7 +747,7 @@ HELP;
 
         $paths = $input->getArgument('paths');
         if (!$paths) {
-            self::stderrVenue($output)->writeln('<error>phpdup: at least one path is required</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: at least one path is required.</error>');
             self::stderrVenue($output)->writeln('Run <info>phpdup --help</info> for usage and a grouped option reference.');
             self::stderrVenue($output)->writeln('Example: <info>phpdup src/ --html=build/dup-report</info>');
             return ['code' => 2];
@@ -1143,12 +1143,11 @@ HELP;
                     self::stderrVenue($output)->writeln('  <error>' . Markup::escape($marker)
                         . ' — ' . Markup::escape($reason) . '</error>');
                 }
-                self::stderrVenue($output)->writeln('<comment>phpdup: generated function names are deduplicated in memory per run '
-                    . '(FunctionNameRegistry is constructed fresh for every report and never persisted), so this '
-                    . 'run cannot see the names the earlier apply minted under '
-                    . Markup::escape($applyRoot . '/Refactored') . '; those orphans are never swept and load '
-                    . 'beside this generation — the redeclare class the registry exists to prevent, reopened across '
-                    . 'runs.</comment>');
+                self::stderrVenue($output)->writeln('<comment>phpdup: generated function names are deduplicated in memory per run: '
+                    . 'FunctionNameRegistry is constructed fresh for every report and never persisted, so this run '
+                    . 'cannot see the names the earlier apply minted under '
+                    . Markup::escape($applyRoot . '/Refactored') . '. Those orphans are never swept and load beside '
+                    . 'this generation, reopening the redeclare class the registry exists to prevent.</comment>');
                 self::stderrVenue($output)->writeln('<comment>phpdup: move the earlier generation aside — its backup/ holds the '
                     . 'originals it replaced — or re-run from a tree whose ./refactored is free. '
                     . 'No analysis was run and no file was written.</comment>');
@@ -1247,7 +1246,7 @@ HELP;
                         // change' must agree with its noun.
                         . ' is a git work tree with '
                         . CountPhrase::phrase(count($entry['rows']), 'uncommitted tracked change')
-                        . '; the target tree is dirty</error>');
+                        . '</error>');
                     foreach (array_slice($entry['rows'], 0, 8) as $row) {
                         self::stderrVenue($output)->writeln('  <error>' . Markup::escape($row) . '</error>');
                     }
@@ -2824,7 +2823,7 @@ HELP;
                     $note = $excludedAccepted > 0
                         ? sprintf(' (%s not counted)', CountPhrase::phrase($excludedAccepted, 'accepted finding'))
                         : '';
-                    self::stderrVenue($output)->writeln("<error>phpdup</error> {$phrase} found since baseline{$note} — exit 4");
+                    self::stderrVenue($output)->writeln("<error>phpdup: {$phrase} found since baseline{$note} — exit 4</error>");
                     return ['exit' => 4, 'state' => $state];
                 }
                 if ($excludedAccepted > 0) {

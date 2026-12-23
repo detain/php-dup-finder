@@ -1298,7 +1298,7 @@ HELP
             'retryAfter' => Http::parseRetryAfter($headers),
             'refusal'    => sprintf(
                 'Could not fetch release info from GitHub: the reply exceeds the %s-byte metadata'
-                . ' ceiling (UpdateCommand::MAX_BODY_BYTES) — %s. An oversized metadata body is'
+                . ' ceiling — %s. An oversized metadata body is'
                 . ' refused whole; it is never fully read, truncated, or decoded.',
                 number_format($cap, 0, '.', ','),
                 $observed,
@@ -1632,7 +1632,7 @@ HELP
             ) {
                 fclose($handle);
                 $io->error(sprintf(
-                    'Download refused: the server answered %s (partial content); this client never requests ranges.',
+                    'Download refused: the server answered with %s (partial content); this client never requests ranges.',
                     $finalStatus === 206 ? 'HTTP 206' : 'a Content-Range header',
                 ));
                 return false;

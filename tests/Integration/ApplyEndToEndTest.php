@@ -1222,7 +1222,15 @@ final class ApplyEndToEndTest extends TestCase
             '--max-df=0.5', '--min-block-size=3', '--workers=1', '--min-impact=5'], $dir);
         $this->assertSame(3, $run['exit'], 'dirty work tree trips the gate, exit 3 — output: ' . $run['combined']);
         $this->assertStringContainsString('real apply refused', $run['combined']);
-        $this->assertStringContainsString('the target tree is dirty', $run['combined']);
+        // E-50 once-105: the error line is diagnosis-only — the CountPhrase
+        // tally IS the dirty fact; the redundant '; the target tree is
+        // dirty' echo is gone. Pins strengthened to the full diagnosis,
+        // the named-change row, and the separate remedy line.
+        $this->assertStringContainsString('is a git work tree with 1 uncommitted tracked change', $run['combined']);
+        $this->assertStringNotContainsString('the target tree is dirty', $run['combined'],
+            'the swept echo must never reappear on the error line');
+        $this->assertStringContainsString('commit or restore the changes above', $run['combined'],
+            'the remedy sentence rides its own comment line');
         $this->assertStringContainsString('NotifyHigh.php', $run['combined'], 'the changed file is named');
         $this->assertStringContainsString('No analysis was run and no file was written', $run['combined']);
         $this->assertStringNotContainsString('real apply armed', $run['combined'],

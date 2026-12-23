@@ -29,7 +29,9 @@ use Symfony\Component\Console\Output\BufferedOutput;
  *   - seam transports (file://) keep working within cap and are capped
  *     by the PRODUCTION constant, not just by the test seam (pins 5-6);
  *   - the refusal surfaces LOUDLY at the user interface with the cap in
- *     bytes and the constant named (pin 7 drives the real execute()).
+ *     bytes, and the internal constant is NOT named (E-50 once-098:
+ *     argv-facing copy never leaks internal identifiers — pin 7 drives
+ *     the real execute()).
  *
  * Mutation reasoning: pins 1, 2, 4, 6, 7 all FAIL on the pre-fix code
  * (no refusal key exists, the read is uncapped); pin 3 fails the naive
@@ -95,7 +97,8 @@ final class UpdateCommandFetchCapTest extends TestCase
         self::assertNull($result['json']);
         self::assertSame(200, $result['status'], 'the refusal is still honest about the status layer');
         self::assertStringContainsString('64-byte metadata ceiling', (string) $result['refusal']);
-        self::assertStringContainsString('MAX_BODY_BYTES', (string) $result['refusal']);
+        self::assertStringNotContainsString('MAX_BODY_BYTES', (string) $result['refusal'],
+            'E-50 once-098: the refusal is argv-facing copy — the human ceiling is named, the internal constant is not');
         // The drip runs ~3.5s in total; a client that refuses at the
         // header never waits past the first tick. (>= 8.4 arm refuses at
         // header time; the pre-8.4 arm stops at cap+1 bytes, so both are
@@ -223,7 +226,8 @@ final class UpdateCommandFetchCapTest extends TestCase
         self::assertNotNull($result['refusal'], 'the production default must cap even without the seam');
         self::assertNull($result['json']);
         self::assertStringContainsString('4,194,304-byte metadata ceiling', (string) $result['refusal']);
-        self::assertStringContainsString('MAX_BODY_BYTES', (string) $result['refusal']);
+        self::assertStringNotContainsString('MAX_BODY_BYTES', (string) $result['refusal'],
+            'E-50 once-098: the production-cap refusal names the bytes, not the constant');
     }
 
     // ------------------------------------------------------------------
@@ -251,7 +255,8 @@ final class UpdateCommandFetchCapTest extends TestCase
         self::assertSame(1, $exit);
         // Single-token assertions: the Symfony error block wraps, so the
         // pins name fragments that cannot be split by a line break.
-        self::assertStringContainsString('MAX_BODY_BYTES', $printed);
+        self::assertStringNotContainsString('MAX_BODY_BYTES', $printed,
+            'E-50 once-098: the user surface carries the human-formatted ceiling, never the internal constant');
         self::assertStringContainsString('4,194,304', $printed);
         self::assertStringContainsString('metadata', $printed);
     }
