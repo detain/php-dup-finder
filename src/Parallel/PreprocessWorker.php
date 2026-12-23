@@ -55,6 +55,19 @@ use Symfony\Component\Console\Output\OutputInterface;
  * leg (b)'s drop was declined by the same ruling, so one poison file fails
  * softly and never takes the forked run to exit 255.
  *
+ * eng-07 (php-dup-finder-engine-004) narrows that envelope's blast radius
+ * for ONE failure class: a >1000-condition match arm folds (in default AND
+ * aggressive mode) into a left-leaning OR chain whose CANONICAL tree fails
+ * the engine-017 depth pre-flight. That throw used to ride the per-file
+ * envelope and drop EVERY block of an otherwise clean file. The fingerprint
+ * legs (per block) and the stmtseq pass (per statement list) now contain
+ * exactly the depth refusal (grammar: {@see self::isDepthRefusal()}) and
+ * count the lost unit onto the existing 'oversized' row surface — the
+ * run's block-level skip-note venue, so the wire vocabulary, the
+ * SerializedClassAllowList admission posture, and JsonSchemaSpec's summary
+ * shape all stay byte-identical. Any other throw keeps the historic
+ * file-level error-row behaviour.
+ *
  * @phpstan-type PreprocessedRow array{type: 'block', file: string, block: Block}
  *   |array{type: 'error', file: string, message: string}
  *   |array{type: 'skipped', file: string, blocks: 0}
@@ -138,6 +151,22 @@ final class PreprocessWorker
             $out .= $k . '=' . $v . ',';
         }
         return $out;
+    }
+
+    /**
+     * eng-07 (php-dup-finder-engine-004): marker test for the two
+     * engine-017 depth refusals that can fire while a block or a whole
+     * statement list is fingerprinted — {@see \Phpdup\Util\AstSerializer::tokens()}
+     * (the canonical pre-flight behind every hash/fingerprint leg) and
+     * {@see \Phpdup\Normalization\Normalizer::deepClone()} (the input gate)
+     * both name CacheBlob::MAX_DEPTH in their refusal text. The per-block
+     * and per-list catches contain EXACTLY this grammar; every other
+     * RuntimeException keeps the historic per-file error envelope
+     * (Fail-Fast law: unrelated throws stay loud).
+     */
+    private static function isDepthRefusal(\RuntimeException $e): bool
+    {
+        return \str_contains($e->getMessage(), 'nesting deeper than CacheBlob::MAX_DEPTH');
     }
 
     /**
@@ -368,80 +397,96 @@ final class PreprocessWorker
             // file on every later incremental run.
             $fileRows   = [];
             $blockCount = 0;
+            // eng-07: this file's depth-contained units (blocks whose
+            // canonical fold or whole-list stmtseq pass failed the
+            // engine-017 depth pre-flight), counted onto the 'oversized'
+            // row below.
+            $depthDrops = 0;
             try {
                 $cfg   = $this->config->effectiveFor($path);
                 $tools = $toolFor($cfg);
                 foreach ($tools['extractor']->extract($path, $stmts) as $block) {
-                    ++$blockCount;
                     if ($debug) {
                         $output->writeln(sprintf('worker:   extracted block kind=%s size=%d from %s', $block->kind, $block->size, $path));
                     }
-                    $tools['normalizer']->normalize($block);
-                    // Item 2.3: a class block's whole-unit identity IS its
-                    // name-blanked SHAPE skeleton (the doc's same-shape-
-                    // different-name law, realized on the existing fold
-                    // chain per f08's groundwork note) — the regular
-                    // structuralHash/ngramBag are minted over the skeleton
-                    // instead of the named tree. Shape tokens ride the
-                    // sidecar fields ($shapeMembers: the doc's literal
-                    // member table; $shapeMethods: the skeleton-family
-                    // verdict fuel). Opt-in posture: the arm is inert for
-                    // every default run (the extractor never mints the
-                    // kind without an explicit roster).
-                    if ($block->kind === BlockExtractor::CLASS_KIND
-                        && $block->ast instanceof Stmt\ClassLike
-                    ) {
-                        $skeleton = ShapeFingerprint::skeleton($block->canonical);
-                        $block->structuralHash = $hasher->hash($skeleton);
-                        $block->ngramBag = $tools['fp']->fingerprint($skeleton);
-                        $block->shapeMembers = ShapeFingerprint::memberSignatures($block->ast);
-                        $block->shapeMethods = ShapeFingerprint::methodHashes(
-                            $block->ast,
-                            $tools['normalizer'],
-                            $hasher,
-                        );
-                    } else {
-                        $block->structuralHash = $hasher->hash($block->canonical);
-                        $block->ngramBag = $tools['fp']->fingerprint($block->canonical);
-                    }
-                    // Option-5 IR-tier preprocessing: lift the block's
-                    // *original* AST (pre-canonicalisation, so library
-                    // surface still informs the lifter's pattern matchers)
-                    // and store the printed-token multiset on the block.
-                    // A null lift result leaves $irBag null, which the
-                    // Clusterer treats as "skip the IR tier for this pair".
-                    if ($tools['irLifter'] !== null && $block->ast !== null) {
-                        $ir = $tools['irLifter']->lift($block->ast);
-                        if ($ir !== null) {
-                            $block->irBag = self::tokenMultiset($tools['irPrinter']->tokens($ir));
+                    try {
+                        $tools['normalizer']->normalize($block);
+                        // Item 2.3: a class block's whole-unit identity IS its
+                        // name-blanked SHAPE skeleton (the doc's same-shape-
+                        // different-name law, realized on the existing fold
+                        // chain per f08's groundwork note) — the regular
+                        // structuralHash/ngramBag are minted over the skeleton
+                        // instead of the named tree. Shape tokens ride the
+                        // sidecar fields ($shapeMembers: the doc's literal
+                        // member table; $shapeMethods: the skeleton-family
+                        // verdict fuel). Opt-in posture: the arm is inert for
+                        // every default run (the extractor never mints the
+                        // kind without an explicit roster).
+                        if ($block->kind === BlockExtractor::CLASS_KIND
+                            && $block->ast instanceof Stmt\ClassLike
+                        ) {
+                            $skeleton = ShapeFingerprint::skeleton($block->canonical);
+                            $block->structuralHash = $hasher->hash($skeleton);
+                            $block->ngramBag = $tools['fp']->fingerprint($skeleton);
+                            $block->shapeMembers = ShapeFingerprint::memberSignatures($block->ast);
+                            $block->shapeMethods = ShapeFingerprint::methodHashes(
+                                $block->ast,
+                                $tools['normalizer'],
+                                $hasher,
+                            );
+                        } else {
+                            $block->structuralHash = $hasher->hash($block->canonical);
+                            $block->ngramBag = $tools['fp']->fingerprint($block->canonical);
                         }
+                        // Option-5 IR-tier preprocessing: lift the block's
+                        // *original* AST (pre-canonicalisation, so library
+                        // surface still informs the lifter's pattern matchers)
+                        // and store the printed-token multiset on the block.
+                        // A null lift result leaves $irBag null, which the
+                        // Clusterer treats as "skip the IR tier for this pair".
+                        if ($tools['irLifter'] !== null && $block->ast !== null) {
+                            $ir = $tools['irLifter']->lift($block->ast);
+                            if ($ir !== null) {
+                                $block->irBag = self::tokenMultiset($tools['irPrinter']->tokens($ir));
+                            }
+                        }
+                        // Drop the original AST now that canonicalization + all
+                        // downstream consumers (hashing, fingerprinting, IR) are
+                        // done.  AntiUnifier reloads via BlockAstLoader on demand.
+                        // Only unload when lazyAst is enabled; otherwise keep the
+                        // AST in memory for RefactorStage (which has no loader when
+                        // lazyAst=false).
+                        // Fix-review M-1: 'script' folds are exempt — synthetic,
+                        // non-relocatable, and their AST is the only copy. This
+                        // site is the DEFAULT-run unload (workers always process);
+                        // ClusterStage::unloadAsts carries the matching guard for
+                        // replayed/serial-sourced blocks. Item 1.2: 'window' cuts
+                        // join the exemption on the identical argument — never
+                        // unload what can never be reloaded. Item 2.1:
+                        // 'fragment' runs join the exemption on the identical
+                        // argument — the loader REFUSES relocating them
+                        // (FragmentApplyRefusal), so an unloaded fragment AST
+                        // would be unrecoverable; their wrapper keeps live
+                        // statement refs anyway (cheap), and the kind is
+                        // opt-in cost by posture.
+                        if ($cfg->lazyAst
+                            && $block->kind !== 'script'
+                            && $block->kind !== BlockExtractor::WINDOW_KIND
+                            && $block->kind !== BlockExtractor::FRAGMENT_KIND
+                        ) {
+                            $block->unloadAst();
+                        }
+                    } catch (\RuntimeException $e) {
+                        if (!self::isDepthRefusal($e)) {
+                            throw $e;
+                        }
+                        ++$depthDrops;
+                        if ($debug) {
+                            $output->writeln(sprintf('worker:   depth-contained block kind=%s size=%d dropped from %s', $block->kind, $block->size, $path));
+                        }
+                        continue;
                     }
-                    // Drop the original AST now that canonicalization + all
-                    // downstream consumers (hashing, fingerprinting, IR) are
-                    // done.  AntiUnifier reloads via BlockAstLoader on demand.
-                    // Only unload when lazyAst is enabled; otherwise keep the
-                    // AST in memory for RefactorStage (which has no loader when
-                    // lazyAst=false).
-                    // Fix-review M-1: 'script' folds are exempt — synthetic,
-                    // non-relocatable, and their AST is the only copy. This
-                    // site is the DEFAULT-run unload (workers always process);
-                    // ClusterStage::unloadAsts carries the matching guard for
-                    // replayed/serial-sourced blocks. Item 1.2: 'window' cuts
-                    // join the exemption on the identical argument — never
-                    // unload what can never be reloaded. Item 2.1:
-                    // 'fragment' runs join the exemption on the identical
-                    // argument — the loader REFUSES relocating them
-                    // (FragmentApplyRefusal), so an unloaded fragment AST
-                    // would be unrecoverable; their wrapper keeps live
-                    // statement refs anyway (cheap), and the kind is
-                    // opt-in cost by posture.
-                    if ($cfg->lazyAst
-                        && $block->kind !== 'script'
-                        && $block->kind !== BlockExtractor::WINDOW_KIND
-                        && $block->kind !== BlockExtractor::FRAGMENT_KIND
-                    ) {
-                        $block->unloadAst();
-                    }
+                    ++$blockCount;
                     $fileRows[] = ['type' => 'block', 'file' => $path, 'block' => $block];
                 }
                 // Item 2.1 (§5c shared miner, the master-side half of the
@@ -471,50 +516,61 @@ final class PreprocessWorker
                     if ($first <= 0 || $last <= 0 || $last < $first) {
                         continue; // same line-guard every mint leg applies
                     }
-                    $wrapper   = new Stmt\Block(array_values($lstmts), ['startLine' => $first, 'endLine' => $last]);
-                    $listBlock = new Block(
-                        file: $path,
-                        range: new LineRange($first, $last),
-                        kind: 'stmtseq',
-                        namespace: $listEntry['namespace'],
-                        class: $listEntry['class'],
-                        name: null,
-                        ast: $wrapper,
-                    );
-                    $tools['normalizer']->normalize($listBlock);
-                    $canonical = $listBlock->canonical;
-                    if (!$canonical instanceof Stmt\Block) {
-                        continue; // defensive: the wrapper shape promise
-                    }
-                    $seq = [];
-                    foreach ($canonical->stmts as $cs) {
-                        $seq[] = StmtHash::hash($cs);
-                    }
-                    foreach ($listEntry['fragments'] as $frag) {
-                        $frag->fragmentKey  = implode('~', array_slice($seq, $frag->fragmentPos, $frag->fragmentSize));
-                        $frag->fragmentPrev = $frag->fragmentPos > 0 ? (string) $seq[$frag->fragmentPos - 1] : '';
-                        $nxt                = $frag->fragmentPos + $frag->fragmentSize;
-                        $frag->fragmentNext = isset($seq[$nxt]) ? (string) $seq[$nxt] : '';
-                    }
-                    $minedLists[] = [
-                        'hashes'    => $seq,
-                        'firstLine' => $first,
-                        'lastLine'  => $last,
-                        'ownerKind' => $listEntry['ownerKind'],
-                    ];
-                    if ($this->idiomMining) {
-                        // Same entry, same live AST, no second traversal:
-                        // the lists that survived the stmtseq line-guard
-                        // are exactly the ones fit to feed the census
-                        // (garbage-line lists are skipped for both
-                        // flavors — one guard, one truth).
-                        $idiomLists[] = $listEntry;
-                    }
-                    if ($this->callSequence) {
-                        // Item 3.5: same entry, same guard, same truth —
-                        // the ordered callee capture rides the lists the
-                        // stmtseq leg already validated.
-                        $callLists[] = $listEntry;
+                    try {
+                        $wrapper   = new Stmt\Block(array_values($lstmts), ['startLine' => $first, 'endLine' => $last]);
+                        $listBlock = new Block(
+                            file: $path,
+                            range: new LineRange($first, $last),
+                            kind: 'stmtseq',
+                            namespace: $listEntry['namespace'],
+                            class: $listEntry['class'],
+                            name: null,
+                            ast: $wrapper,
+                        );
+                        $tools['normalizer']->normalize($listBlock);
+                        $canonical = $listBlock->canonical;
+                        if (!$canonical instanceof Stmt\Block) {
+                            continue; // defensive: the wrapper shape promise
+                        }
+                        $seq = [];
+                        foreach ($canonical->stmts as $cs) {
+                            $seq[] = StmtHash::hash($cs);
+                        }
+                        foreach ($listEntry['fragments'] as $frag) {
+                            $frag->fragmentKey  = implode('~', array_slice($seq, $frag->fragmentPos, $frag->fragmentSize));
+                            $frag->fragmentPrev = $frag->fragmentPos > 0 ? (string) $seq[$frag->fragmentPos - 1] : '';
+                            $nxt                = $frag->fragmentPos + $frag->fragmentSize;
+                            $frag->fragmentNext = isset($seq[$nxt]) ? (string) $seq[$nxt] : '';
+                        }
+                        $minedLists[] = [
+                            'hashes'    => $seq,
+                            'firstLine' => $first,
+                            'lastLine'  => $last,
+                            'ownerKind' => $listEntry['ownerKind'],
+                        ];
+                        if ($this->idiomMining) {
+                            // Same entry, same live AST, no second traversal:
+                            // the lists that survived the stmtseq line-guard
+                            // are exactly the ones fit to feed the census
+                            // (garbage-line lists are skipped for both
+                            // flavors — one guard, one truth).
+                            $idiomLists[] = $listEntry;
+                        }
+                        if ($this->callSequence) {
+                            // Item 3.5: same entry, same guard, same truth —
+                            // the ordered callee capture rides the lists the
+                            // stmtseq leg already validated.
+                            $callLists[] = $listEntry;
+                        }
+                    } catch (\RuntimeException $e) {
+                        if (!self::isDepthRefusal($e)) {
+                            throw $e;
+                        }
+                        ++$depthDrops;
+                        if ($debug) {
+                            $output->writeln(sprintf('worker:   depth-contained statement list %d-%d dropped from %s', $first, $last, $path));
+                        }
+                        continue;
                     }
                 }
                 if ($minedLists !== []) {
@@ -563,7 +619,13 @@ final class PreprocessWorker
                         ];
                     }
                 }
-                $oversizedDrops = $tools['extractor']->oversizedDrops();
+                // eng-07 (php-dup-finder-engine-004): depth-contained units
+                // join the oversized count — the run's existing block-level
+                // skip-note surface (the 'oversized' row shape and its
+                // $state->oversizedBlocks consumer are untouched; no new
+                // row type, no new summary key, no schema event). See the
+                // per-block and per-list catches above for what feeds it.
+                $oversizedDrops = $tools['extractor']->oversizedDrops() + $depthDrops;
                 if ($debug) {
                     if ($blockCount === 0) {
                         $output->writeln(sprintf('worker:   no blocks extracted from %s (kind=%s, minBlockSize=%d)', $path, $cfg->allowedKinds === [] ? 'all' : implode(',', $cfg->allowedKinds), $cfg->minBlockSize));
@@ -590,6 +652,12 @@ final class PreprocessWorker
                     // (PreprocessWorker's extractor runs with the run's
                     // `window_oversized` posture; salvaged parents emit
                     // 'window' block rows instead and are NOT counted).
+                    // eng-07 adds one more counted species: blocks and
+                    // statement lists contained per unit after the
+                    // engine-017 depth pre-flight refused their canonical
+                    // fold (a >1000-condition match arm), so the file's
+                    // other blocks survive instead of the historic whole-
+                    // file error-row loss.
                     // Scalar-only payload, same SOCKETPAIR law and the same
                     // buffer-and-discard staging as the 'skipped' row above.
                     $fileRows[] = ['type' => 'oversized', 'file' => $path, 'dropped' => $oversizedDrops];
