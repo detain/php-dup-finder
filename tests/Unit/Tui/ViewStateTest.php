@@ -299,6 +299,161 @@ final class ViewStateTest extends TestCase
         $this->assertSame($once, ViewState::displaySafe($once));
     }
 
+    // ---- php-dup-finder-once-019: C1 band (U+0080-U+009F) in both spellings ----
+
+    /**
+     * Exact-output C1 vectors, shaped after sugar-flexbox's
+     * UntrustedSanitizerC1Test table: the C1 introducers ride raw bytes and
+     * their canonical UTF-8 pairs (`c29b` = U+009B, the byte the finding
+     * names). Unlike the upstream STRIP door, this display door keeps the
+     * payload VISIBLE (the caret-notation adjudication) — so each pin is
+     * the full sanitized output: introducer marked, payload intact, not one
+     * live control byte. A dead sweep satisfies none of these.
+     *
+     * @return array<string, array{0:string,1:string}> case label => [input, exact-expected-output]
+     */
+    private static function c1Vectors(): array
+    {
+        return [
+            '8-bit CSI cursor-move (raw)'   => ["A\x9bH\x9b2Jdone", 'A<U+009B>H<U+009B>2Jdone'],
+            '8-bit CSI truecolor (raw)'     => ["\x9b38;2;255;0;0mRED", '<U+009B>38;2;255;0;0mRED'],
+            '8-bit CSI truncated tail'      => ["A\x9b31", 'A<U+009B>31'],
+            '8-bit OSC title-set + BEL'     => ["A\x9d0;pwn\x07B", 'A<U+009D>0;pwn^GB'],
+            '8-bit DCS (tmux passthrough)'  => ["A\x90tmux;evil", 'A<U+0090>tmux;evil'],
+            '8-bit APC (kitty sixel)'       => ["A\x9fGkitty;evil", 'A<U+009F>Gkitty;evil'],
+            '8-bit SOS'                     => ["A\x98evilbody", 'A<U+0098>evilbody'],
+            '8-bit ST'                      => ["A\x9cB", 'A<U+009C>B'],
+            'band floor U+0080 (raw)'       => ["\x80", '<U+0080>'],
+            '8-bit CSI cursor-move (pair)'  => ["A\xc2\x9bH\xc2\x9b2Jdone", 'A<U+009B>H<U+009B>2Jdone'],
+            'finding byte c29b alone'       => ["\xc2\x9b", '<U+009B>'],
+            'band floor U+0080 (pair)'      => ["\xc2\x80", '<U+0080>'],
+            'band top U+009F (pair)'        => ["\xc2\x9f", '<U+009F>'],
+        ];
+    }
+
+    /**
+     * Every vector renders fully marked and leaks nothing executable:
+     * vector bodies are printable-ASCII-only inputs, so the sanitized
+     * output must be printable ASCII, end to end (the flexbox belt's
+     * shape — no ESC, no C0, no DEL, no surviving 8-bit band byte).
+     */
+    public function testDisplaySafeMarksEveryC1Vector(): void
+    {
+        foreach (self::c1Vectors() as $case => [$input, $expected]) {
+            $out = ViewState::displaySafe($input);
+            $this->assertSame($expected, $out, "displaySafe $case");
+            $this->assertMatchesRegularExpression(
+                '/^[\x20-\x7e]*$/D',
+                $out,
+                "displaySafe $case leaked a non-printable byte: " . bin2hex($out),
+            );
+        }
+    }
+
+    /**
+     * Whole-band census in both spellings: each byte 0x80-0x9F and each
+     * canonical pair C2 80-C2 9F must converge on the one `<U+00XX>`
+     * reading — the finding's "both spellings reach no stream raw" at the
+     * band's every door-state, not just the CSI sample.
+     */
+    public function testEveryC1ByteBothSpellingsRendersAsVisibleMarker(): void
+    {
+        for ($byte = 0x80; $byte <= 0x9F; $byte++) {
+            $marker = sprintf('<U+%04X>', $byte);
+            $raw    = chr($byte);
+            $pair   = "\xc2" . chr($byte);
+            $this->assertSame($marker, ViewState::displaySafe($raw),
+                sprintf('raw %02X does not mark', $byte));
+            $this->assertSame($marker, ViewState::displaySafe($pair),
+                sprintf('UTF-8 pair C2 %02X does not mark', $byte));
+            $this->assertMatchesRegularExpression('/^[\x20-\x7e]*$/D',
+                ViewState::displaySafe("name$raw.php"), "raw $byte survives inside a name");
+            $this->assertMatchesRegularExpression('/^[\x20-\x7e]*$/D',
+                ViewState::displaySafe("name$pair.php"), "pair C2 $byte survives inside a name");
+        }
+    }
+
+    /**
+     * Spelling-identity belt against the shared home (php-dup-finder-once-019
+     * 'mirror eng-18 IDENTICAL substituted-mark spelling'): the eng-14 door
+     * and this TUI door must answer every band byte, both spellings, with
+     * the SAME visible text. Hand-copied arms drift; this pin is what keeps
+     * the copy honest — it fails the moment either grammar moves.
+     */
+    public function testC1MarksAreSpellingIdenticalToTheSharedControlTextDoor(): void
+    {
+        for ($byte = 0x80; $byte <= 0x9F; $byte++) {
+            foreach ([chr($byte), "\xc2" . chr($byte)] as $spelling) {
+                $this->assertSame(
+                    ControlText::displayable($spelling),
+                    ViewState::displaySafe($spelling),
+                    sprintf('the two doors diverge on byte %02X', $byte),
+                );
+            }
+        }
+        // And the CSI byte the finding names, embedded in a hostile name.
+        $this->assertSame(
+            ControlText::displayable("src/\x9bH.php"),
+            ViewState::displaySafe("src/\x9bH.php"),
+        );
+        $this->assertSame(
+            ControlText::displayable("src/\xc2\x9bH.php"),
+            ViewState::displaySafe("src/\xc2\x9bH.php"),
+        );
+    }
+
+    /**
+     * No collateral: 0x80-0x9F are ordinary UTF-8 CONTINUATION bytes, so
+     * well-formed multibyte names must pass byte-identical (東京 rides 9D,
+     * € rides 82, Cyrillic rides D0/D1 leads) — while a legitimate U+00A2
+     * followed by a genuine stray keeps the ¢ and marks only the stray.
+     */
+    public function testWellFormedMultibyteIsNeverCollateralForTheC1Arm(): void
+    {
+        foreach (['app/Model/日本語.php', '€-prices.txt', 'файл.php', "a\xc2\xa0b"] as $clean) {
+            $this->assertSame($clean, ViewState::displaySafe($clean),
+                'legitimate multibyte must survive the sweep byte-identical');
+        }
+        $this->assertSame('¢<U+009B>', ViewState::displaySafe("\xc2\xa2\x9b"),
+            'the guard limb consumes the C2 A2 pair; the orphaned 9B behind it marks');
+    }
+
+    /**
+     * Composition: all three control-class arms and the Cf mark coexist in
+     * one hostile name without disturbing each other — caret, substitute,
+     * C1 marker, Cf marker in a single run.
+     */
+    public function testC1ArmComposesWithCaretSubstituteAndCfArms(): void
+    {
+        $this->assertSame('^G<U+009B>', ViewState::displaySafe("\x07\x9b"),
+            'BEL caretizes, CSI marks');
+        $this->assertSame(
+            ControlText::SUBSTITUTE . '[41m<U+009B>H',
+            ViewState::displaySafe("\x1b[41m\x9bH"),
+            'ESC takes the forge substitute, the raw CSI takes the marker — one name, both arms',
+        );
+        $this->assertSame('<U+009B><U+202E>', ViewState::displaySafe("\x9b\u{202E}"),
+            'C1 sweep runs before the Cf mark, both outputs visible, neither re-touches the other');
+    }
+
+    /**
+     * Idempotent like every other arm at this door: the marked form is
+     * pure ASCII, so a second paint-time pass reads identical.
+     */
+    public function testC1ScrubIsIdempotent(): void
+    {
+        foreach (["A\x9bB", "A\xc2\x9b\xc2\x9cB", "src/\x9bH.php"] as $hostile) {
+            $once = ViewState::displaySafe($hostile);
+            $this->assertSame($once, ViewState::displaySafe($once));
+        }
+    }
+
+    public function testPlainBenignNamesStillRoundTrip(): void
+    {
+        // No over-sweeping: ordinary printable text is untouched.
+        $this->assertSame('plain value 123', ViewState::displaySafe('plain value 123'));
+    }
+
     public function testPushToastSanitizesAndClipsOnEnqueue(): void
     {
         $vs = new ViewState();

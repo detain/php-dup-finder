@@ -154,6 +154,33 @@ final class ViewState
         "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\x0C\x0D\x0E\x0F" .
         "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F\x7F";
 
+    /**
+     * Single-pass C1-band screen — the TUI mirror of the shared home's arm
+     * (php-dup-finder-engine-014 / ControlText::C1_PATTERN, pinned to stay
+     * spelling-identical by ViewStateTest's cross-door belt), widened onto
+     * the terminal-cell door by php-dup-finder-once-019.
+     *
+     *  - `\xc2([\x80-\x9f])` — U+0080–U+009F in canonical UTF-8 (the
+     *    `c29b` the finding names reaching renderBody + status legs).
+     *  - the three well-formed multibyte limbs — consumed and returned
+     *    untouched, so 0x80–0x9F continuation bytes inside legitimate
+     *    names (CJK, Cyrillic, the euro sign) are never collateral.
+     *  - `([\x80-\x9f])` — a stray C1 byte no valid lead claimed: raw CSI
+     *    0x9B (ESC and `[` fused), OSC 0x9D, DCS 0x90, APC 0x9F.
+     *
+     * No `/u` modifier, fail-closed like both parent doors: malformed
+     * residue becomes a visible marker, well-formed text cannot. The
+     * marker grammar is the eng-18 arm's own — `sprintf('<U+%04X>')` —
+     * so the same hostile byte reads identically on the report surface
+     * and on screen.
+     */
+    private const C1_PATTERN =
+        '/\xc2([\x80-\x9f])'
+        . '|[\xc2-\xdf][\x80-\xbf]'
+        . '|[\xe0-\xef][\x80-\xbf]{2}'
+        . '|[\xf0-\xf4][\x80-\xbf]{3}'
+        . '|([\x80-\x9f])/';
+
     /** Ellipsis closing a clipped display run (one cell under {@see Width}). */
     private const ELLIPSIS = '…';
 
@@ -163,7 +190,7 @@ final class ViewState
     /**
      * Display scrub for an untrusted string entering a terminal cell.
      *
-     * Two byte-classes cross this door. The four stream-forging bytes go
+     * Three byte-classes cross this door. The four stream-forging bytes go
      * through the central {@see ControlText} substitute arm — the same
      * rendering output-S19's CLI boundary chose, so the same hostile byte
      * looks identical in the report and on screen. The remaining C0/DEL
@@ -171,6 +198,15 @@ final class ViewState
      * for line-oriented formats; they render as printable caret notation
      * (`^G` for BEL, `^I` for TAB) so an attack stays visible instead of
      * merely inert.
+     *
+     * The C1 band (U+0080–U+009F, in either byte-spelling — raw 0x9B or the
+     * UTF-8 pair `\xc2\x9b`) is a control class the C0 sweep and the Cf
+     * oracle both wave through, yet a raw 0x9B is CSI itself: a crafted
+     * Latin-1 file name could relocate the cursor or clear the screen
+     * without ever writing an ESC (php-dup-finder-once-019). It renders as
+     * visible `<U+00XX>` markers through the eng-14 mirror arm above — the
+     * substituted-mark spelling is byte-identical to the shared
+     * {@see ControlText} door, pinned by the cross-belt in ViewStateTest.
      *
      * And the Cf-class — bidi overrides/embeddings/isolates, zero-width
      * space/joiners, word joiner, BOM — is NOT a control byte, so no sweep
@@ -188,12 +224,16 @@ final class ViewState
     public static function displaySafe(string $text): string
     {
         $carriesC0 = strcspn($text, self::C0_DEL_BYTES) !== strlen($text);
-        if (!$carriesC0 && !ControlText::containsInvisibleFormatting($text)) {
+        $carriesC1 = self::carriesC1Band($text);
+        if (!$carriesC0 && !$carriesC1 && !ControlText::containsInvisibleFormatting($text)) {
             return $text;
         }
         $scrubbed = $carriesC0
             ? strtr(ControlText::substitute($text), self::caretMap())
             : $text;
+        if ($carriesC1) {
+            $scrubbed = self::sweepC1Band($scrubbed);
+        }
         return ControlText::markInvisibleFormatting($scrubbed);
     }
 
@@ -450,6 +490,49 @@ final class ViewState
         }
         $this->toastQueue = $survivors;
         return $texts;
+    }
+
+    /**
+     * Cheap byte-level gate for {@see self::sweepC1Band()}: could this text
+     * carry a C1-band byte (either spelling — a stray 0x80–0x9F always
+     * contains one)? Deliberately over-answers YES for well-formed
+     * multibyte whose continuation bytes ride the band (東京 is E6 9D B1):
+     * the sweep then runs over text its guard limbs return untouched, the
+     * same safe direction the {@see ControlText} doors document. A false
+     * negative for a real band byte is arithmetically excluded — both
+     * marking limbs match only band bytes.
+     */
+    private static function carriesC1Band(string $text): bool
+    {
+        return preg_match('/[\x80-\x9f]/', $text) === 1;
+    }
+
+    /**
+     * C1 sweep arm — the eng-14 {@see ControlText} mirror, mark grammar
+     * `sprintf('<U+%04X>')` copied verbatim so both spellings of U+009B
+     * converge on the one visible `<U+009B>` reading. The substitute and
+     * caret arms ahead of it touch no 0x80–0x9F byte (forge bytes become
+     * U+FFFD = EF BF BD, above the band; caret notation is pure ASCII),
+     * so running the sweep last in the control stage is order-neutral.
+     */
+    private static function sweepC1Band(string $text): string
+    {
+        $swept = preg_replace_callback(
+            self::C1_PATTERN,
+            static fn(array $m): string => match (true) {
+                ($m[1] ?? '') !== '' => sprintf('<U+%04X>', ord($m[1])),
+                ($m[2] ?? '') !== '' => sprintf('<U+%04X>', ord($m[2])),
+                default => $m[0],
+            },
+            $text,
+        );
+        if ($swept === null) {
+            // A sanitizer that answered with the UNSCRUBBED text on a PCRE
+            // internal error would launder the finding back in; fail loud
+            // like the shared home's arm instead.
+            throw new \RuntimeException('phpdup: ViewState C1 sweep failed: ' . preg_last_error_msg());
+        }
+        return $swept;
     }
 
     /**
