@@ -23,134 +23,31 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 final class ClusterStage implements CooperativeStageInterface
 {
-    /** Build the cluster-cache config-key from the fields that drive clustering output. */
+    /**
+     * E-20 — the cluster-cache config key: the single
+     * Config::cacheFingerprint() venue (which nests the extraction and
+     * clustering segments and carries the field-by-field law) composed
+     * with the store-local posture this stage adds — exact_only skips
+     * the whole near-dup lane, and the medoid-ball split constants
+     * reshape membership (item 1.4 §5b). Every result-changing knob is
+     * bound at the venue, not here; this seam keeps its name because
+     * it is the store's construction point and the tests' reflection
+     * target (shell-004/shell-019/once-026 law texts migrated to
+     * Config::cacheFingerprintClustering()). Key-namespace discipline
+     * unchanged: flips miss cleanly at the shell-S18 header gate and
+     * recompute, invalidating warm .cluster snapshots exactly once.
+     */
     private function cacheConfigKey(\Phpdup\Cli\Config $config): string
     {
         return sha1(serialize([
-            $config->similarityThreshold,
-            $config->treeThreshold,
-            $config->maxDocumentFrequency,
-            $config->optionalBlocksEnabled,
-            $config->optionalBlocksContainment,
-            $config->optionalBlocksMinOverlap,
-            $config->optionalBlocksMaxPerCluster,
-            $config->optionalBlocksMinSegmentLength,
+            $config->cacheFingerprint(),
             $this->exactOnly,
-            // lazy_ast affects whether Block::$ast is null when clusters are cached.
-            // A run with lazy_ast=false will have populated ASTs; reusing a
-            // lazy_ast=true cache entry (or vice-versa) causes RefactorStage to
-            // either load stale nulls or miss required ASTs depending on mode.
-            $config->lazyAst,
-            // ngram_size changes each block's fingerprint and thus candidate pairs
-            // and Jaccard scores — the cached clusters must be invalidated.
-            $config->ngramSize,
-            // Item 1.1 (§5a): same argument as ngram_size, one notch more
-            // load-bearing — the mode rewrites bag keys AND TED labels,
-            // so tier assignment (jaccard vs containment) and edge scores
-            // genuinely differ between modes. A numbered cluster set
-            // served to an un-numbered run would silently under-report
-            // the drifted pairs the mode exists to find.
-            $config->fingerprintIdMode,
-            // Item 1.2: the TED-size cap decides which jaccard-passing pairs
-            // get a real APTED verdict vs a 'jaccard-unverified' edge — edge
-            // sets (and thus cluster membership) genuinely differ between
-            // caps, so a cluster cache written under one cap must never be
-            // served to a run under another.
-            $config->maxTedSize,
-            // shell-004: the TED cost model rescales every APTED verdict in
-            // the jaccard lane — edge scores (and cluster similarity) move
-            // between 'default' and 'semantic', so the cluster cache must
-            // not serve across models. Same argument as maxTedSize, one
-            // notch earlier in the chain. Key-namespace change only: no
-            // PARSER_VERSION bump (fingerprintIdMode precedent).
-            $config->tedWeights,
-            // shell-019: the IR tier and the ML-pair oracle swap the very
-            // verdict engine that produced every edge score — buildClusterer
-            // and the pair scorer (scoreCandidateWindows since once-S33)
-            // consume all four
-            // knobs. A snapshot warmed under --scorer=ir (or a different
-            // ir/ml threshold, or a different ml endpoint whose answers
-            // shaped the edge set) must never replay into a run wired
-            // otherwise: same law as ngram_size above, and the pair-score
-            // worker's own batch key already binds all of them — the
-            // cluster cache had no business omitting them. Completes the
-            // five-knob binding (tedWeights rode in via shell-004).
-            // Key-namespace change only: no PARSER_VERSION bump
-            // (fingerprintIdMode precedent).
-            $config->scorer,
-            $config->irThreshold,
-            $config->mlPairUrl,
-            $config->mlPairThreshold,
-            // once-026 (HIGH, warm-cache replay): --low-memory rewrites the
-            // bag species every stored Block carries (CompactNgramBag's
-            // int-keyed 63-bit form vs the 64-bit-hex one) and folds the
-            // canonical AST through the shared node pool — buildClusterer
-            // and the pair scorer compute Jaccard/candidate tiers and
-            // containment verdicts over exactly those bags, so a snapshot
-            // warmed under one species must never replay into a run wired
-            // the other way. The IndexStore key already binds the flag
-            // (shell-027); omitting it HERE left the second half of the
-            // cache chain open — the same species-separation law as
-            // fingerprintIdMode above, one store over. Key-namespace change
-            // only: no PARSER_VERSION bump (fingerprintIdMode precedent).
-            // The consequence is a one-time invalidation of every existing
-            // .cluster snapshot: its header config_key was computed WITHOUT
-            // this field, so ClusterCache::load() misses cleanly at the
-            // gate (mirroring shell-S18's IndexStore header posture) and the
-            // run recomputes into a fresh save — nothing crashes, nothing
-            // serves mixed-species edges. Disclosed in the lane report.
-            $config->lowMemory,
-            // Item 1.4 (§5b): the medoid-ball split knobs reshape cluster
-            // membership, count and reported similarity. Bound to the very
-            // constants buildClusterer() hands the Clusterer, so flipping a
-            // knob invalidates every cached (pre-split) cluster set.
             Clusterer::DEFAULT_SPLIT_CLUSTERS,
             Clusterer::DEFAULT_MIN_SPLIT_SIZE,
-            // Fix-review M-1 (defense in depth, mirroring the IndexStore
-            // key): the kind set changes which blocks — hence which corpus
-            // tokens and cluster memberships — exist at all. corpus_hash
-            // already catches every real divergence (a kinds flip changes
-            // the block token list); binding the run's kind set makes the
-            // invariant local and explicit instead of an emergent property
-            // of the token hash, which matters now that script-kind clusters
-            // carry non-relocatable members. Key-namespace change only: no
-            // PARSER_VERSION bump (fingerprintIdMode precedent).
-            $config->allowedKinds,
-            // Item 1.2 (three-key law, cluster leg): the window posture
-            // decides whether oversized bodies contribute 'window' blocks
-            // to the pool at all, so cached cluster sets genuinely differ
-            // between postures — the same argument as allowedKinds above
-            // (which it pairs with: both shape the block population, not
-            // just the scoring). Key-namespace change only: no
-            // PARSER_VERSION bump (fingerprintIdMode precedent); the
-            // consequence is a one-time invalidation of every existing
-            // .cluster snapshot, disclosed in the lane report.
-            $config->windowOversized,
-            // Item 5.2 .gitignore leg (W2a): same three-key-law argument —
-            // honor_gitignore shapes the block population (files absent from
-            // the scan are absent from every cluster), so the pair store's
-            // key must move with it. Prophylactic binding, key-namespace
-            // change only: no PARSER_VERSION bump (fingerprintIdMode
-            // precedent); one-time invalidation of existing .cluster
-            // snapshots, disclosed in the lane report.
-            $config->honorGitignore,
-            // Item 3.4 (S4): --symbols changes WHICH pairs enter scoring,
-            // so armed runs mint different cluster sets — the key must move
-            // with it (prophylactic binding, key-namespace change only, no
-            // PARSER_VERSION bump; flipping invalidates warm .cluster
-            // stores once).
-            $config->symbolsForced,
-            // once-S163 (ruling 2b): --lsh-tier changes WHICH pairs enter
-            // scoring, so armed runs mint different cluster sets — the key
-            // must move with it (prophylactic binding, key-namespace change
-            // only, no PARSER_VERSION bump; flipping invalidates warm
-            // .cluster stores once — same voice as symbolsForced above).
-            // NOT bound into the pair-score batch key: per-pair verdicts
-            // are tier-invariant (the scorer sees the same live bags
-            // whichever door proposed the pair).
-            $config->lshTier,
         ]));
     }
+
+
 
     /** Yield to the runtime every N edges streamed from the pair-score workers. */
     private const YIELD_EVERY = 256;

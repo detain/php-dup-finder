@@ -1041,135 +1041,18 @@ final class PreprocessStage implements CooperativeStageInterface
     }
 
     /**
-     * Build the per-file IndexStore config-key from the fields that
-     * change what a cached Block snapshot would carry (shell-S16 /
-     * finding shell-027: extracted from iter() so the binding is a
-     * nameable, testable contract — ClusterStage::cacheConfigKey
-     * precedent, mirrored by tests/Unit/Persistence/IndexStoreTest.php
-     * through reflection).
+     * Build the per-file IndexStore config-key. E-20 consolidated the
+     * hand-rolled field roster this method carried into the single
+     * Config::cacheFingerprintExtraction() venue, which now owns the
+     * shell-S16 / shell-027 / once-026 field-by-field law (and closed
+     * the max_file_size / exclude / max_document_frequency bindings the
+     * old list missed). The method keeps its name as the stage's
+     * testable seam — iter()'s call site and the reflection mirrors in
+     * tests/Unit/Persistence/IndexStoreTest.php bind to it.
      */
     private function indexStoreConfigKey(\Phpdup\Cli\Config $config): string
     {
-        return sha1(serialize([
-            $config->minBlockSize, $config->maxBlockSize,
-            $config->normalizationMode, $config->ngramSize,
-            // Include dbAware + trinityCollapse + the custom DB
-            // symbol maps so caches are invalidated when the user
-            // toggles flags or changes the symbol-equivalence
-            // registry between runs (the canonical AST is
-            // structurally different in each case).
-            $config->dbAware,
-            $config->trinityCollapse,
-            $config->dbSymbolsMethods,
-            $config->dbSymbolsFunctions,
-            // Scorer mode controls whether IR token bags are
-            // pre-computed during preprocessing; flipping it must
-            // invalidate so the cached Block records carry (or omit)
-            // their irBag consistently with the live config.
-            $config->scorer,
-            // Item 1.1 (§5a): fingerprint_id_mode rewrites every stored
-            // n-gram bag key (normalized ASTs themselves are untouched —
-            // the strip happens at bagging time). A numbered cache
-            // served to an un-numbered run (or the reverse) would mix
-            // bag species inside one candidate index with no error —
-            // refuse cross-mode reuse at the key instead. No
-            // PARSER_VERSION bump: the mode value in this key already
-            // separates the two namespaces byte-exactly.
-            $config->fingerprintIdMode,
-            // Item 1.3: the extraction KIND SET changes which blocks a
-            // file yields at all — 'script' folds exist only for opt-in
-            // runs. A cache written without a kind replayed to a run that
-            // requested it (or vice-versa) would silently under- or
-            // over-report; bind the per-run kind set into the key the
-            // same way the mode knobs above are bound. No PARSER_VERSION
-            // bump: distinct key values namespace the stores byte-exactly.
-            $config->allowedKinds,
-            // Item 1.2 (three-key law, index leg): window_oversized decides
-            // whether an oversized body contributes 'window' blocks to the
-            // store at all — two postures mint different block species
-            // from byte-identical files, exactly the misfeed the
-            // allowedKinds binding above refuses for the 1.3 folds. The
-            // worker's tooling key carries the same value (PreprocessWorker
-            // $toolFor). Key-namespace change only: no PARSER_VERSION bump
-            // (fingerprintIdMode precedent); consequence is a one-time
-            // invalidation of every existing .idx tree, disclosed in the
-            // lane report.
-            $config->windowOversized,
-            // Item 5.2 .gitignore leg (W2a): honor_gitignore decides which
-            // files reach the store at all. The flag never alters a stored
-            // file's block CONTENT, so this binding is prophylactic — the
-            // allowedKinds/windowOversized doctrine applied to the whole
-            // file-membership question: a snapshot set minted under one
-            // posture must not masquerade as the other posture's output.
-            // Key-namespace change only: no PARSER_VERSION bump
-            // (fingerprintIdMode precedent); consequence is a one-time
-            // invalidation of every existing .idx tree (shell-S18 header
-            // gate: clean miss into a fresh save), disclosed in the lane
-            // report.
-            $config->honorGitignore,
-            // Item 3.1 ingestion (MINE-D): idiom_mining never alters stored
-            // block CONTENT (the mined rows live beside blocks, not inside
-            // them), but an armed run's WHOLE census depends on every file
-            // passing the worker — cache-reused files emit no mined rows
-            // (the warm asymmetry law). iter()'s store bypass for armed
-            // runs is the correctness belt for that; this binding is the
-            // prophylactic second one in the honorGitignore doctrine:
-            // armed and unarmed snapshots must never masquerade as each
-            // other's output, so flipping the demand invalidates warm
-            // caches once. Key-namespace change only, no PARSER_VERSION
-            // bump (fingerprintIdMode precedent).
-            $config->idiomMining,
-            // Items 3.5/3.3 (MINE-E): same doctrine as the idiom binding
-            // above, one row per new flavor. Both mint mined rows beside
-            // the stored blocks (never altering block CONTENT), both are
-            // store-bypassed in iter() when armed (call transitively via
-            // its idiom_mining Config invariant; literal by its own gate
-            // term), and both flips invalidate warm .idx trees exactly
-            // once. Key-namespace change only: no PARSER_VERSION bump
-            // (fingerprintIdMode precedent).
-            $config->callSequence,
-            $config->literalCensus,
-            // shell-027: --low-memory rewrites every stored n-gram bag
-            // into CompactNgramBag's int-keyed 63-bit form (and folds the
-            // canonical AST through the shared node pool). A low-memory
-            // cache replayed into a default run would feed compact bags
-            // next to freshly minted 64-bit-hex ones with no error — the
-            // exact misfeed the fingerprintIdMode binding above exists to
-            // refuse, one knob over. Key-namespace route only: no
-            // PARSER_VERSION bump (fingerprintIdMode precedent). The
-            // consequence is a one-time invalidation of every existing
-            // .idx tree — a pre-027 snapshot carries a key computed
-            // WITHOUT this field, so its config_key line simply mismatches
-            // and the store misses cleanly into a fresh save (shell-S18's
-            // header gate does the work; nothing crashes, nothing serves
-            // stale bags). Disclosed in the lane report.
-            $config->lowMemory,
-            // once-026 (HIGH) / ENGINE-CONV-04: the plugin class list is
-            // consumed at bagging time — PluginRegistry::fromClassNames
-            // feeds every visit() through the normalizer the worker runs
-            // before hashing (PreprocessWorker.php:170-171), and that
-            // worker's own tooling key already binds the list (:188). A
-            // snapshot normalized WITH a plugin replayed into a plugin-free
-            // run (or vice-versa) serves the wrong canonical ASTs with no
-            // error — the AGENTS.md normalization-plugin doctrine names
-            // BOTH cache keys as the threading sites; this completes the
-            // IndexStore leg. Key-namespace change only: no PARSER_VERSION
-            // bump (fingerprintIdMode precedent).
-            $config->normalizationPlugins,
-            // once-026: the per-directory map rewrites what effectiveFor()
-            // derives for whole subtrees (min_block_size, normalization_mode,
-            // ngram_size...), so two runs with identical top-level fields
-            // but different override maps mint different block species from
-            // byte-identical files — and file_hash cannot see that, because
-            // the file bytes ARE unchanged. The map is exactly the run
-            // context the config key exists to carry. Bound raw
-            // (dir => shapeOverrides): combined with the top-level fields
-            // already in this list it fully determines effectiveFor(), so
-            // any behavior-affecting change moves the key. Same one-time
-            // invalidation posture as every binding above (shell-S18
-            // header gate; clean miss, never a stale serve).
-            $config->perDirectoryOverrides,
-        ]));
+        return $config->cacheFingerprintExtraction();
     }
 
     /**

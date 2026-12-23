@@ -381,9 +381,10 @@ final class Config
         // on nodes the ceiling was about to reject. The bound is
         // unconditional on the extraction path: the three-key law
         // (the `$toolFor` key in `PreprocessWorker::processStream()` (src/Parallel/PreprocessWorker.php:233),
-        // PreprocessStage::indexStoreConfigKey,
-        // ClusterStage::cacheConfigKey) invalidates warm caches when the
-        // posture flips. What stays invisible feeds the 0.6 counter at the
+        // PreprocessStage::indexStoreConfigKey and ClusterStage::cacheConfigKey
+        // — the latter two delegating to the single
+        // Config::cacheFingerprint*() venue since E-20) invalidates warm
+        // caches when the posture flips. What stays invisible feeds the 0.6 counter at the
         // honest granularity: fully-dropped parents (unwindowable kinds,
         // windowing off, or zero surviving windows) count ONCE, statements
         // a SALVAGED parent's window packing silently gave up on (invalid
@@ -877,6 +878,163 @@ final class Config
         // Absolute values and the '' disabled sentinel pass through
         // byte-identical via UserPath, so non-phar semantics are preserved.
         $this->cacheDir = \Phpdup\Util\UserPath::toAbsolute($cacheDir);
+    }
+
+    /**
+     * E-20 — THE single cache-key venue. Every setting that can change
+     * analysis output is classified HERE, once: into the extraction
+     * segment (fields that shape what a cached per-file Block snapshot
+     * carries), the clustering segment (fields that shape which pairs
+     * are scored and how cluster sets are minted), or the excluded
+     * roster (report-side/posture/workflow knobs with a reason stated
+     * on tests/Unit/Cli/CacheKeyParityBeltTest.php). Before E-20 the
+     * two stores hand-rolled their own field lists inside the stages
+     * and drifted: `max_file_size` (consumed by ScanningStage as the
+     * FileScanner admission ceiling), `exclude` and
+     * `max_document_frequency` (consumed on the armed token-tier harvest
+     * leg via TextRunHarvester::effectiveDfCap) changed WHICH files and
+     * blocks reach the IndexStore without moving its key — a config
+     * change silently replayed stale cache. The parity belt enumerates
+     * every public Config property against these rosters, flips each one
+     * through the real constructors, and reddens on any new knob nobody
+     * classified or binding any excluded knob.
+     *
+     * Key-namespace discipline (fingerprintIdMode precedent, held since
+     * shell-S16/shell-027/once-026): binding a field here is a key-
+     * namespace change only — no PARSER_VERSION bump; a flip invalidates
+     * warm .idx trees and .cluster snapshots exactly once, the stores
+     * miss cleanly at the header gate (shell-S18 posture) and recompute.
+     * The three bindings E-20 adds (exclude, max_file_size,
+     * max_document_frequency-extraction) deliberately bust every
+     * existing warm cache once on upgrade — disclosed in the landing
+     * commit body per D3.
+     */
+    public function cacheFingerprintExtraction(): string
+    {
+        return sha1(serialize([
+            // Extraction shape: which blocks a file yields and what their
+            // canonical/fingerprint forms carry (mirrors the roster
+            // PreprocessStage::indexStoreConfigKey hand-rolled until E-20).
+            $this->minBlockSize,
+            $this->maxBlockSize,
+            $this->normalizationMode,
+            $this->ngramSize,
+            // db_aware / trinity_collapse / the custom DB symbol maps
+            // structurally rewrite the canonical AST before hashing.
+            $this->dbAware,
+            $this->trinityCollapse,
+            $this->dbSymbolsMethods,
+            $this->dbSymbolsFunctions,
+            // Scorer mode decides whether IR token bags are pre-computed;
+            // the id mode rewrites every stored bag key; the kind set
+            // changes which blocks exist at all; the window posture
+            // decides whether oversized bodies contribute 'window'
+            // species; honor_gitignore decides which files reach the
+            // store at all. Each bound per the item-1.x/5.2 law texts
+            // this venue inherits from the stage method.
+            $this->scorer,
+            $this->fingerprintIdMode,
+            $this->allowedKinds,
+            $this->windowOversized,
+            $this->honorGitignore,
+            // Census flavors mint mined rows beside stored blocks; the
+            // armed-run store-bypass is the correctness belt, these
+            // bindings the prophylactic second one (MINE-D/E doctrine).
+            $this->idiomMining,
+            $this->callSequence,
+            $this->literalCensus,
+            // --low-memory rewrites the n-gram bag species (CompactNgramBag
+            // vs 64-bit-hex) carried by every stored Block.
+            $this->lowMemory,
+            // The plugin list feeds every visit() before hashing; the
+            // per-directory map rewrites what effectiveFor() derives for
+            // whole subtrees — the exact misfeed file_hash cannot see
+            // (once-026 / ENGINE-CONV-04).
+            $this->normalizationPlugins,
+            $this->perDirectoryOverrides,
+            // E-20 (the named defect): the exclude list decides which
+            // files the walk admits — membership, not content — so it
+            // rides the honorGitignore doctrine prophylactically.
+            $this->exclude,
+            // E-20 (THE fix): max_file_size is consumed by ScanningStage
+            // as the FileScanner admission ceiling. A ceiling change
+            // adds or removes whole files from the store; unbound, a
+            // raised ceiling replayed the OLD snapshot set (the shrunken
+            // walk) with no error — the silence this venue exists to end.
+            $this->maxFileSize,
+            // E-20: max_document_frequency rewrites the token tier's
+            // seeding screen (PreprocessStage roster-S56 ->
+            // TextRunHarvester::effectiveDfCap), so an armed text-kind
+            // run harvests different blocks per df cap. The pair-
+            // generation leg already moved the cluster key through this
+            // venue's nesting; the extraction leg was the open half.
+            $this->maxDocumentFrequency,
+        ]));
+    }
+
+    /**
+     * E-20 — the clustering segment of the single cache-key venue:
+     * fields that shape which pairs enter scoring, which verdicts they
+     * get, and how the set is split. Store-local additions (the
+     * exact-only posture and the medoid-ball split constants) ride
+     * ClusterStage::cacheConfigKey, which consumes cacheFingerprint().
+     */
+    public function cacheFingerprintClustering(): string
+    {
+        return sha1(serialize([
+            $this->similarityThreshold,
+            $this->treeThreshold,
+            $this->optionalBlocksEnabled,
+            $this->optionalBlocksContainment,
+            $this->optionalBlocksMinOverlap,
+            $this->optionalBlocksMaxPerCluster,
+            $this->optionalBlocksMinSegmentLength,
+            // lazy_ast decides whether Block::$ast is null when clusters
+            // are cached (RefactorStage load/misfeed law).
+            $this->lazyAst,
+            // The TED cap gates which jaccard-passing pairs get a real
+            // APTED verdict, and the cost model rescales every verdict;
+            // the IR tier and ML-pair oracle swap the verdict engine
+            // itself (item-1.2 / shell-004 / shell-019 law texts).
+            $this->maxTedSize,
+            $this->tedWeights,
+            $this->irThreshold,
+            $this->mlPairUrl,
+            $this->mlPairThreshold,
+            // --symbols and --lsh-tier change WHICH pairs enter scoring
+            // (prophylactic key-namespace bindings, once-026/S163).
+            $this->symbolsForced,
+            $this->lshTier,
+            // E-20 closes three one-sided bindings:
+            // ml_pair_allow_private selects the oracle's reachable
+            // address space — the endpoint that shaped every cached
+            // edge verdict genuinely differs across it;
+            // paths are baked into cached Cluster payloads through
+            // FindingId::forMembers scan roots (the v4 PARSER_VERSION
+            // lesson — ids embedded in a snapshot are root-relative);
+            // candidate_budget is the operator's pair-generation guard:
+            // replaying a snapshot computed across a different budget
+            // hides the halt the operator asked for, so a budget change
+            // re-computes (churn disclosed; the guard binds live work).
+            $this->mlPairAllowPrivate,
+            $this->paths,
+            $this->candidateBudget,
+        ]));
+    }
+
+    /**
+     * E-20 — the composed cache fingerprint: extraction and clustering
+     * segments in one opaque digest, the identity a warm analysis result
+     * must match before any cached verdict replays. ClusterStage nests
+     * this with its store-local posture; consumers that key on the whole
+     * pipeline result use it directly.
+     */
+    public function cacheFingerprint(): string
+    {
+        return sha1(serialize([
+            $this->cacheFingerprintExtraction(),
+            $this->cacheFingerprintClustering(),
+        ]));
     }
 
     /**
