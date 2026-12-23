@@ -567,4 +567,90 @@ final class DeclaredTwinAnalyzerTest extends TestCase
         $this->assertStringEndsWith('/beta.php', (string) $row['target_file']);
         $this->assertSame('drifted', $row['verdict']);
     }
+
+    /**
+     * output-033 (O-29): the store-less direct read is memoized per file.
+     * Two claims in one source mint exactly ONE read; the second run
+     * warms the stamp memo (the content-hash check still demands the
+     * bytes once); a third run over unchanged bytes adds zero reads and
+     * zero lexes with byte-identical rows; and a vanished source is
+     * caught by the stat gate BEFORE any read attempt — the memo never
+     * resurfaces claims for a file that is gone, and the surviving
+     * claimant's rows ride the memo untouched.
+     */
+    public function testStoreLessClaimSourcesReplayFromTheStampMemo(): void
+    {
+        $dir = sys_get_temp_dir() . '/phpdup-decltwin-stampmemo-' . uniqid();
+        mkdir($dir, 0o775, true);
+        try {
+            $body = static fn (string $claims, string $name): string =>
+                "<?php\n/**\n * $claims\n */\nfunction $name(array \$rows): float\n{\n    \$sum = 0.0;\n    foreach (\$rows as \$row) {\n        \$sum += \$row['amount'] * \$row['rate'];\n    }\n    return round(\$sum, 2);\n}\n";
+
+            // two.php carries TWO claims in one docblock (lines 3 and 4);
+            // beta.php claims back at it — both sources are claim-bearing.
+            file_put_contents($dir . '/two.php', $body("Mirror of beta.php - first claim.\n * Twin of beta.php - second claim.", 'report_two'));
+            file_put_contents($dir . '/beta.php', $body('Mirror of two.php - the twin answers back.', 'report_beta'));
+
+            $index = new BlockIndex();
+            foreach ([['two.php', 'report_two', self::NEAR_A], ['beta.php', 'report_beta', self::NEAR_B]] as [$f, $n, $g]) {
+                $b = new Block(
+                    file: $dir . '/' . $f,
+                    range: new LineRange(1, 8),
+                    kind: 'function',
+                    namespace: null,
+                    class: null,
+                    name: $n,
+                    ast: new Nop(),
+                );
+                $b->id = $f . '.b1';
+                $b->ngramBag = array_fill_keys($g, 1);
+                $index->add($b);
+            }
+
+            $reads0 = DeclaredTwinAnalyzer::directReads();
+            $lex0   = DeclaredTwinAnalyzer::lexPasses();
+
+            $rows1 = (new DeclaredTwinAnalyzer($index))->analyze([]);
+            $this->assertCount(3, $rows1, 'both claims in two.php plus beta.php\'s claim back');
+            $twoRows = array_values(array_filter(
+                $rows1,
+                static fn (array $r): bool => basename((string) $r['file']) === 'two.php',
+            ));
+            $this->assertCount(2, $twoRows);
+            $this->assertSame([3, 4], array_column($twoRows, 'line'));
+
+            $reads1 = DeclaredTwinAnalyzer::directReads();
+            $this->assertSame(2, $reads1 - $reads0,
+                'run 1: one direct read per claim SOURCE — two claims in one file mint one read (acceptance)');
+            $this->assertSame(2, DeclaredTwinAnalyzer::lexPasses() - $lex0,
+                'run 1 lexes each claim source once');
+
+            $rows2 = (new DeclaredTwinAnalyzer($index))->analyze([]);
+            $reads2 = DeclaredTwinAnalyzer::directReads();
+            $this->assertSame($rows1, $rows2, 'identical rows through the hash memo');
+            $this->assertSame(2, $reads2 - $reads1,
+                'run 2 warms the stamp memo: the hash check needs the bytes once more, then the stamp rides along');
+            $this->assertSame(0, DeclaredTwinAnalyzer::lexPasses() - $lex0 - 2,
+                'run 2 re-lexes nothing (content-hash memo)');
+
+            $rows3 = (new DeclaredTwinAnalyzer($index))->analyze([]);
+            $this->assertSame($rows1, $rows3, 'identical rows through the stamp memo — output unchanged');
+            $this->assertSame(0, DeclaredTwinAnalyzer::directReads() - $reads2,
+                'run 3 over unchanged bytes: zero reads, one stat per source (output-033)');
+            $this->assertSame(0, DeclaredTwinAnalyzer::lexPasses() - $lex0 - 2,
+                'run 3 re-lexes nothing either');
+
+            @unlink($dir . '/two.php');
+            clearstatcache();
+            $rows4 = (new DeclaredTwinAnalyzer($index))->analyze([]);
+            $this->assertSame(0, DeclaredTwinAnalyzer::directReads() - $reads2,
+                'the vanished source is caught by the stat gate BEFORE any read attempt — the memo never serves it');
+            $this->assertCount(1, $rows4, 'two.php\'s claims are gone with its bytes; beta.php answers from the memo');
+            $this->assertSame('beta.php', basename((string) $rows4[0]['file']));
+        } finally {
+            @unlink($dir . '/two.php');
+            @unlink($dir . '/beta.php');
+            @rmdir($dir);
+        }
+    }
 }

@@ -51,11 +51,15 @@ use Phpdup\Util\Num;
  * see {@see self::mightCarryVocabulary()}). The read rides the per-run SourceTextStore
  * when the stage wires one — single-read law shared with every other
  * report surface, confinement and skip-note posture included — while
- * library callers without a store keep the legacy direct read. Claims
+ * library callers without a store keep the legacy direct read, itself
+ * stamp-memoized per claim source since output-033 (a re-run over
+ * unchanged bytes costs one stat, never a re-read). Claims
  * harvested from a file are memoized across runs keyed by the content
  * hash of the exact text lexed, so a watch/serve re-run over unchanged
  * files adds zero reads and zero lexes; the hash is self-validating (a
- * byte change re-hashes and re-lexes), so no run-boundary reset is needed.
+ * byte change re-hashes and re-lexes), so no run-boundary reset is needed
+ * (store-less posture: the stamp gate precedes the hash check with the
+ * same mtime/size revalidation law {@see SourceTextStore} runs on).
  *
  * Measurement rides the RETAINED ngram bags (no per-pair reload):
  * the claimant file's blocks against the referenced file's blocks,
@@ -138,6 +142,36 @@ final class DeclaredTwinAnalyzer
     public static function lexPasses(): int
     {
         return self::$lexPasses;
+    }
+
+    /**
+     * Store-less claim-source memo (output-033): path => the whole text
+     * of the last claim-bearing direct read plus the stat stamp taken
+     * BEFORE that read. Written only for files the claims memo already
+     * carries — a stamped text accompanies a claim roster, never the
+     * corpus — so retention rides the (rare) claim-bearing set and the
+     * word-free majority keeps the historic read. A re-run whose stat
+     * still matches serves the memo: one stat, zero reads, zero lexes.
+     * Revalidation mirrors {@see SourceTextStore}'s law exactly (stamp
+     * taken before the read, so a post-read change forces a re-read on
+     * the next lookup; a vanished file fails the stat and can never be
+     * served stale bytes).
+     *
+     * @var array<string, array{stamp: array{mtime: int, size: int}, text: string}>
+     */
+    private static array $textMemo = [];
+
+    /**
+     * Test seam (output-033): total store-less direct reads performed by
+     * any analyzer in this process. The memo pins assert two claims in
+     * one source still mint exactly one read per run warm-up, and that a
+     * re-run over unchanged bytes adds nothing to it.
+     */
+    private static int $directReads = 0;
+
+    public static function directReads(): int
+    {
+        return self::$directReads;
     }
 
     public function __construct(
@@ -274,7 +308,8 @@ final class DeclaredTwinAnalyzer
      *
      * output-S11 wraps that pass in three cheap doors: the text arrives
      * through {@see self::sourceText()} (the run's shared store when one
-     * is wired), the {@see self::mightCarryVocabulary()} pre-gate skips
+     * is wired, stamp-memoized legacy read otherwise — output-033), the
+     * {@see self::mightCarryVocabulary()} pre-gate skips
      * the lex entirely for word-free files, and the content-hash memo
      * replays a re-run's claims without re-reading or re-lexing.
      *
@@ -338,7 +373,10 @@ final class DeclaredTwinAnalyzer
      * surfaces, mtime/size revalidation and root confinement included;
      * the store's null (vanished, unreadable, refused) is the same honest
      * claim-free answer the legacy guard gave. Without one (library
-     * callers) the historic direct read stands. (output-S11)
+     * callers) the historic direct read stands — memoized per file since
+     * output-033: a claim source the process already carries replays from
+     * the stamp memo while its stat is unchanged, so watch/serve re-runs
+     * cost one stat, never a re-read of the same bytes.
      */
     private function sourceText(string $file): ?string
     {
@@ -346,11 +384,49 @@ final class DeclaredTwinAnalyzer
             $lines = $this->store->lines($file);
             return $lines === null ? null : implode("\n", $lines);
         }
+
+        // The stamp is taken before any decision, and only for files the
+        // claims memo already carries (bounded retention, see $textMemo).
+        $stamp = isset(self::$claimMemo[$file]) ? self::stampOf($file) : null;
+        $held = $stamp === null ? null : (self::$textMemo[$file] ?? null);
+        if ($held !== null && $held['stamp'] === $stamp) {
+            return $held['text'];
+        }
+
         if (!is_file($file) || !is_readable($file)) {
+            unset(self::$textMemo[$file]);
             return null; // vanished/raced file — the pipeline already reports it
         }
+        self::$directReads++;
         $code = @file_get_contents($file);
-        return $code === false ? null : $code;
+        if ($code === false) {
+            unset(self::$textMemo[$file]);
+            return null;
+        }
+        if ($stamp !== null) {
+            self::$textMemo[$file] = ['stamp' => $stamp, 'text' => $code];
+        }
+        return $code;
+    }
+
+    /**
+     * The revalidation stamp (mtime + size) of $file, or null when the
+     * stat itself fails (vanished, unresolvable).
+     *
+     * @return ?array{mtime: int, size: int}
+     */
+    private static function stampOf(string $file): ?array
+    {
+        // The stat cache would happily serve the stamp the previous lookup
+        // recorded — which is exactly the staleness this revalidate exists
+        // to catch. Clear before each decision (the SourceTextStore law).
+        clearstatcache(true, $file);
+        $mtime = @filemtime($file);
+        $size  = @filesize($file);
+        if ($mtime === false || $size === false) {
+            return null;
+        }
+        return ['mtime' => $mtime, 'size' => $size];
     }
 
     /**
