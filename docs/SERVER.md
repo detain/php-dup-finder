@@ -924,8 +924,8 @@ Directives carry only grounded semantics:
   503 posture, see [Serving from the phar build](#serving-from-the-phar-build)).
 - **No `WatchdogSec`.** The daemon does not speak the systemd watchdog
   protocol (there is no `WATCHDOG=1` notification anywhere in the
-  binary), so a watchdog timer would SIGTERM a perfectly healthy
-  serve. The watchdog channel is `/healthz` itself: `200 ok` means
+  binary), so a watchdog timer would fail the unit and kill a perfectly
+  healthy serve. The watchdog channel is `/healthz` itself: `200 ok` means
   the daemon admits jobs, `503` means it is honestly saying it cannot
   (dead worker, or a worker-less refusal deployment) — the exact
   transition a monitor alerts on. A plain probe leg for a
