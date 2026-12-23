@@ -1320,6 +1320,202 @@ final class ConfigLoaderTest extends TestCase
         $this->assertStringNotContainsString('Stack trace', $display);
     }
 
+    // ---- E-28 (once-172 / once-181): optional_blocks trio coercion + JSON array root refusal ----
+
+    public function testOverrideDictRefusesEveryGarbageShapeForTheOptionalBlocksTrio(): void
+    {
+        // once-172: the blind (float)/(int) casts at the Config seat
+        // laundered dict strings — 'hot' became 0.0 (in range, silently
+        // disarming the overlap dimension), 'x' became 0 (flipping the
+        // unlimited posture), and only min_segment_length's >= 1 ctor gate
+        // caught garbage. Each arm now answers at the shared coercers with
+        // the key named — the same voice the NUMERIC_KEYS table uses, which
+        // the CLI layer renders as the conventional friendly exit 2.
+        $cases = [
+            ['optional_blocks_min_overlap', 'hot', "optional_blocks_min_overlap must be a number, got 'hot'"],
+            ['optional_blocks_min_overlap', '1.5', 'optional_blocks_min_overlap must be in [0, 1]'],
+            ['optional_blocks_min_overlap', -0.5, 'optional_blocks_min_overlap must be in [0, 1]'],
+            ['optional_blocks_min_overlap', true, "optional_blocks_min_overlap must be a number, got bool"],
+            ['optional_blocks_max_per_cluster', 'x', "optional_blocks_max_per_cluster must be an integer, got 'x'"],
+            ['optional_blocks_max_per_cluster', -1, 'optional_blocks_max_per_cluster must be >= 0'],
+            ['optional_blocks_max_per_cluster', 2.5, 'optional_blocks_max_per_cluster must be an integer, got float'],
+            ['optional_blocks_min_segment_length', 'x', "optional_blocks_min_segment_length must be an integer, got 'x'"],
+            ['optional_blocks_min_segment_length', 0, 'optional_blocks_min_segment_length must be >= 1'],
+        ];
+        foreach ($cases as [$key, $value, $message]) {
+            try {
+                (new ConfigLoader())->load(paths: ['src'], configFile: null, overrides: [$key => $value]);
+                $this->fail("the $key dict leg must refuse " . var_export($value, true));
+            } catch (\InvalidArgumentException $e) {
+                $this->assertSame($message, $e->getMessage());
+            }
+        }
+    }
+
+    public function testOverrideDictCoercesNumericStringsForTheOptionalBlocksTrio(): void
+    {
+        // The strict numeric-string rule stays as permissive as the
+        // containment precedent: Symfony hands every flag value to us as a
+        // string, so '0.9' / '5' / '12' parse — and arrive TYPED at Config.
+        $config = (new ConfigLoader())->load(paths: ['src'], configFile: null, overrides: [
+            'optional_blocks_min_overlap'        => '0.9',
+            'optional_blocks_max_per_cluster'    => '5',
+            'optional_blocks_min_segment_length' => '12',
+        ]);
+        $this->assertSame(0.9, $config->optionalBlocksMinOverlap);
+        $this->assertSame(5, $config->optionalBlocksMaxPerCluster);
+        $this->assertSame(12, $config->optionalBlocksMinSegmentLength);
+    }
+
+    public function testOptionalBlocksTrioDefaultsPassTheCoercersUnharmed(): void
+    {
+        $config = (new ConfigLoader())->load(paths: ['src'], configFile: null);
+        $this->assertSame(0.6, $config->optionalBlocksMinOverlap);
+        $this->assertSame(3, $config->optionalBlocksMaxPerCluster);
+        $this->assertSame(1, $config->optionalBlocksMinSegmentLength);
+    }
+
+    public function testConfigFileNestedOptionalBlocksTrioStillReachesConfig(): void
+    {
+        // Regression guard for the precedence chain: the native JSON values
+        // from the nested section pass the coercers untouched (the
+        // CLI-dict-over-file-over-defaults order is unchanged).
+        $tmp = sys_get_temp_dir() . '/phpdup-' . uniqid() . '.json';
+        file_put_contents($tmp, json_encode([
+            'optional_blocks' => ['min_overlap' => 0.7, 'max_per_cluster' => 4, 'min_segment_length' => 9],
+        ]));
+        try {
+            $config = (new ConfigLoader())->load(paths: ['src'], configFile: $tmp);
+            $this->assertSame(0.7, $config->optionalBlocksMinOverlap);
+            $this->assertSame(4, $config->optionalBlocksMaxPerCluster);
+            $this->assertSame(9, $config->optionalBlocksMinSegmentLength);
+        } finally {
+            @unlink($tmp);
+        }
+    }
+
+    public function testRootConfigJsonArrayRootIsRefusedAtTheRootShapeDoor(): void
+    {
+        // once-181: PHP decodes a JSON list into a PHP array, so the old
+        // !is_array arm waved it through — `[]` rode on as a silently-empty
+        // config and `['foo']` blamed the phantom "Unknown config key '0'"
+        // (or, per-directory, threw out of the discovery walk entirely).
+        // Both arms now answer at the shared decode seam, before validate().
+        foreach (['[]', '["foo"]', '[1,2,3]', " \t\n[\"foo\"]"] as $bytes) {
+            $tmp = sys_get_temp_dir() . '/phpdup-' . uniqid() . '.json';
+            file_put_contents($tmp, $bytes);
+            try {
+                (new ConfigLoader(warnOnSkip: false))->load(paths: ['src'], configFile: $tmp);
+                $this->fail('a JSON array root must be refused: ' . $bytes);
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('config root must be a JSON object', $e->getMessage());
+                $this->assertStringContainsString($tmp, $e->getMessage(), 'the refusal names the file');
+                $this->assertStringNotContainsString("Unknown config key '0'", $e->getMessage(),
+                    'the phantom-key confusion is gone, not merely re-routed');
+            } finally {
+                @unlink($tmp);
+            }
+        }
+    }
+
+    public function testRootConfigEmptyObjectStillAdmits(): void
+    {
+        // The shape gate decides on the opening BYTE precisely because
+        // array_is_list() cannot tell `{}` from `[]` (both decode to the
+        // empty PHP array): the empty-object all-defaults document must
+        // survive where a naive list check would refuse it.
+        $tmp = sys_get_temp_dir() . '/phpdup-' . uniqid() . '.json';
+        file_put_contents($tmp, '{}');
+        try {
+            $config = (new ConfigLoader(warnOnSkip: false))->load(paths: ['src'], configFile: $tmp);
+            $this->assertSame(0.6, $config->optionalBlocksMinOverlap, 'an empty object is an all-defaults config');
+        } finally {
+            @unlink($tmp);
+        }
+    }
+
+    public function testDecodeConfigFileSeamReturnsTheRootShapeReason(): void
+    {
+        // Seam-level pin (shared by every consumer): the reason string is
+        // path-free, exactly like the sibling arms, so the callers compose
+        // their own voice.
+        $tmp = sys_get_temp_dir() . '/phpdup-' . uniqid() . '.json';
+        file_put_contents($tmp, '["foo"]');
+        try {
+            $reason = ConfigLoader::decodeConfigFile($tmp);
+            $this->assertSame('has a JSON array root (config root must be a JSON object)', $reason);
+        } finally {
+            @unlink($tmp);
+        }
+    }
+
+    public function testValidateConfigExitsTwoOnJsonArrayRoots(): void
+    {
+        // Acceptance: `--validate-config` on `[]` and `['foo']` BOTH refuse
+        // — the probe used to stamp "config OK" (exit 0) on the empty array
+        // and blame key '0' on the populated one.
+        $dir = $this->scratchDir();
+        foreach (['[]', '["foo"]'] as $arm => $bytes) {
+            $bad = $dir . '/phpdup-e28-arrayroot-' . $arm . '.json';
+            file_put_contents($bad, $bytes);
+            [$exit, $display] = $this->analyzeCorpus(
+                $dir . '/never-scanned',
+                $bad,
+                $dir . '/out-e28-' . $arm . '.json',
+                ['--validate-config' => true],
+            );
+            $this->assertSame(2, $exit, "--validate-config must refuse a JSON array root ($bytes)");
+            $this->assertStringContainsString('config root must be a JSON object', $display);
+            $this->assertStringNotContainsString('config OK', $display);
+        }
+    }
+
+    public function testValidateConfigStillPassesEmptyObjectRoot(): void
+    {
+        $dir = $this->scratchDir();
+        $good = $dir . '/phpdup-e28-emptyobject.json';
+        file_put_contents($good, '{}');
+        [$exit, $display] = $this->analyzeCorpus(
+            $dir . '/never-scanned',
+            $good,
+            $dir . '/out-e28-object.json',
+            ['--validate-config' => true],
+        );
+        $this->assertSame(0, $exit, 'the {} document stays a valid all-defaults config');
+        $this->assertStringContainsString('config OK', $display);
+    }
+
+    public function testPerDirectoryJsonArrayRootSkipsWithNoteInsteadOfCrash(): void
+    {
+        // The once-181 downstream crash class on the discovery leg: a
+        // populated list used to escape validate() as a propagating
+        // RuntimeException and abort the ENTIRE scan; the empty one was
+        // admitted as a silently-empty subtree config. Both now ride the
+        // skip-note channel with the honest reason.
+        $root = sys_get_temp_dir() . '/phpdup-e28-perdir-' . uniqid('', true);
+        mkdir($root . '/sub', 0o777, true);
+        $loader = new ConfigLoader(warnOnSkip: false);
+        try {
+            file_put_contents($root . '/sub/.phpdup.json', '[1]');
+            $config = $loader->load(paths: [$root], configFile: null);
+            $notes = $loader->skipNotes();
+            $this->assertNotEmpty($notes, 'the list-root subtree config must be recorded as skipped');
+            $this->assertStringContainsString('has a JSON array root (config root must be a JSON object)', $notes[0]);
+            $this->assertStringContainsString($root . '/sub/.phpdup.json', $notes[0]);
+            $this->assertSame([], $config->perDirectoryOverrides, 'the refused subtree carries no overrides');
+
+            @unlink($root . '/sub/.phpdup.json');
+            file_put_contents($root . '/sub/.phpdup.json', '[]');
+            $fresh = new ConfigLoader(warnOnSkip: false);
+            $fresh->load(paths: [$root], configFile: null);
+            $emptyNotes = $fresh->skipNotes();
+            $this->assertNotEmpty($emptyNotes, 'the empty-array root skips with a note too — never silently-empty admission');
+            $this->assertStringContainsString('config root must be a JSON object', $emptyNotes[0]);
+        } finally {
+            self::deleteTree($root);
+        }
+    }
+
     private static function deleteTree(string $dir): void
     {
         if (!is_dir($dir)) {

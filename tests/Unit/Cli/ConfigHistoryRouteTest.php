@@ -44,7 +44,13 @@ final class ConfigHistoryRouteTest extends TestCase
     private function loadWith(array $payload, array $overrides = []): Config
     {
         $cfgPath = $this->tmp . '/phpdup.json';
-        file_put_contents($cfgPath, (string) json_encode($payload));
+        // E-28 (once-181) collateral, disclosed in the step's commit body:
+        // an EMPTY PHP array serializes to the bytes `[]` — a JSON ARRAY
+        // root, which the shared decode seam now (by the plan's own
+        // acceptance) refuses. The intent here was always the empty OBJECT
+        // document, so the fixture serializes as one. String-keyed payloads
+        // render identically either way; only the empty case changes shape.
+        file_put_contents($cfgPath, (string) json_encode($payload === [] ? (object) $payload : $payload));
         return (new ConfigLoader(warnOnSkip: false))
             ->load([$this->tmp . '/proj'], $cfgPath, $overrides);
     }

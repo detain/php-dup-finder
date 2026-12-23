@@ -491,9 +491,26 @@ final class ConfigLoader
             allowedKinds: $allowedKinds,
             optionalBlocksEnabled:        (bool)($overrides['optional_blocks_enabled'] ?? $optBlock['enabled'] ?? $base->optionalBlocksEnabled),
             optionalBlocksContainment:    $flat['optional_blocks_containment'],
-            optionalBlocksMinOverlap:     (float)($overrides['optional_blocks_min_overlap'] ?? $optBlock['min_overlap'] ?? $base->optionalBlocksMinOverlap),
-            optionalBlocksMaxPerCluster:  (int)($overrides['optional_blocks_max_per_cluster'] ?? $optBlock['max_per_cluster'] ?? $base->optionalBlocksMaxPerCluster),
-            optionalBlocksMinSegmentLength: (int)($overrides['optional_blocks_min_segment_length'] ?? $optBlock['min_segment_length'] ?? $base->optionalBlocksMinSegmentLength),
+            // E-28 (php-dup-finder-once-172): the three sibling sub-knobs
+            // used to blind-cast the dict — 'hot' laundered to 0.0 (in
+            // range, silently disarming the overlap dimension) and 'x' to 0
+            // — while containment had ridden the strict coercers since
+            // shell-S24. They now pass through the exact private coercers
+            // the NUMERIC_KEYS loop uses (same trim policy, same strict
+            // numeric-string rule, same key-named InvalidArgumentException
+            // the CLI renders as the conventional friendly exit 2), with
+            // the domains validate()'s nested optional_blocks door already
+            // pins: min_overlap [0,1], max_per_cluster >= 0,
+            // min_segment_length >= 1. The precedence chain is untouched.
+            // NUMERIC_KEYS alias rows are the finding's other suggestion,
+            // but the belt equation (PerDirOverrideBeltTest) reads that
+            // table as the ADMISSION_DOORS mirror and carves out the
+            // containment alias BY NAME — extra rows would redden a belt
+            // outside this step's locks; the cast-seat coercers deliver the
+            // identical refusal grammar with both tables one equation.
+            optionalBlocksMinOverlap:     self::coerceFloat('optional_blocks_min_overlap', $overrides['optional_blocks_min_overlap'] ?? $optBlock['min_overlap'] ?? $base->optionalBlocksMinOverlap, 0.0, 1.0),
+            optionalBlocksMaxPerCluster:  self::coerceInt('optional_blocks_max_per_cluster', $overrides['optional_blocks_max_per_cluster'] ?? $optBlock['max_per_cluster'] ?? $base->optionalBlocksMaxPerCluster, 0, null),
+            optionalBlocksMinSegmentLength: self::coerceInt('optional_blocks_min_segment_length', $overrides['optional_blocks_min_segment_length'] ?? $optBlock['min_segment_length'] ?? $base->optionalBlocksMinSegmentLength, 1, null),
             sort:                          $flat['sort'],
             tedWeights:                    $flat['ted_weights'],
             normalizationPlugins: $this->extractNormalizationPlugins($data),
@@ -1390,7 +1407,12 @@ final class ConfigLoader
      * unbounded json_decode, so cap, depth bound, and the cannot-read /
      * not-valid-JSON distinction (a stream failure now names the OS reason
      * rather than laundering into "not valid JSON") are shared by every
-     * config-file consumer. The seam never opens a non-regular file —
+     * config-file consumer. E-28 (once-181) adds the ROOT-SHAPE arm to the
+     * same seam: a JSON array root is refused here, so the root config, the
+     * validate probe, per-directory discovery and the profile packs all
+     * answer 'config root must be a JSON object' instead of admitting `[]`
+     * silently or blaming a phantom key '0'. The seam never opens a
+     * non-regular file —
      * callers gate with is_file() first, and a FIFO open would block.
      *
      * @return array<array-key,mixed>|string the decoded payload on success,
@@ -1419,6 +1441,22 @@ final class ConfigLoader
         }
         if (!is_array($decoded)) {
             return sprintf('is not a JSON object (got %s)', get_debug_type($decoded));
+        }
+        // E-28 (php-dup-finder-once-181): a JSON ARRAY root survives the arm
+        // above — PHP decodes a list into a PHP array too, so `[]` used to
+        // ride on as a silently-empty config and `['foo']` crashed
+        // downstream: the root leg blamed the phantom "Unknown config key
+        // '0'", and a per-directory list threw out of the discovery walk
+        // (whose inner try catches only UnexpectedValueException) and
+        // aborted the whole scan. The root shape is decided by its OPENING
+        // BYTE, not by the decoded value — array_is_list() cannot tell `{}`
+        // from `[]` (both decode to the empty array) and would refuse the
+        // legitimate all-defaults `{}` document. A schema-valid root can
+        // only be `{...}` (object) or `[...]` (list), and a scalar root
+        // never reaches here (the arm above owns it), so the sniff is the
+        // complete gate. Whitespace-legal by JSON's own leading-ws rule.
+        if (str_starts_with(ltrim($bytes, " \t\n\r"), '[')) {
+            return 'has a JSON array root (config root must be a JSON object)';
         }
         return $decoded;
     }
