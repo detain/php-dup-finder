@@ -21,8 +21,12 @@ use RuntimeException;
  *    repositories — as "25 sugarcraft/* VCS deps").
  *  - `docs/RELEASE.md` had already gone count-free at E-96 ("counts
  *    re-stale, the mechanism does not") and points at README as its venue.
- * The truth, derived from the manifest: 17 direct pins, 25 registered
- * repositories, 24 sugarcraft/* packages resolved by the tracked lock.
+ * The truth, derived from the manifest: at plan time 17 direct pins, 25 registered
+ * repositories, 24 sugarcraft/* packages resolved by the tracked lock. E-86 dropped the
+ * two zero-consumer pins (sugar-log, candy-ansi-inspect), so the live roster math is 15
+ * direct pins / 25 repositories / 22 resolved; the dropped packages' repository
+ * registrations stay registered as transitive-only lanes (like sugar-spring et al.), and
+ * composer.json's extra.phpdup rationale strings are byte-pinned history (see below).
  *
  * Posture (E-96 F1 lesson: replacing a wrong number with a right one leaves
  * a stale-able number — so prose states the MECHANISM and this belt pins the
@@ -71,7 +75,6 @@ final class PinCensusBeltTest extends TestCase
      * @var list<string>
      */
     private const DIRECT_PIN_ROSTER = [
-        'sugarcraft/candy-ansi-inspect',
         'sugarcraft/sugar-async',
         'sugarcraft/sugar-charts',
         'sugarcraft/sugar-cli',
@@ -79,7 +82,6 @@ final class PinCensusBeltTest extends TestCase
         'sugarcraft/sugar-core',
         'sugarcraft/sugar-flexbox',
         'sugarcraft/sugar-forms',
-        'sugarcraft/sugar-log',
         'sugarcraft/sugar-mouse',
         'sugarcraft/sugar-navstack',
         'sugarcraft/sugar-overlay',
@@ -130,17 +132,19 @@ final class PinCensusBeltTest extends TestCase
      * composer.lock resolves (direct pins + the transitive-only legs the
      * registered repos feed). Refreshed together with the lock, one commit.
      */
-    private const RESOLVED_SUGARCRAFT_COUNT = 24;
+    private const RESOLVED_SUGARCRAFT_COUNT = 22;
 
     /**
      * composer.json's dependency-pinning rationale, byte-pinned as the
-     * disclosed compromise (content-hash law, docblock above): of these
-     * three frozen figures two are CURRENTLY TRUE as stated (25 registered
-     * repositories; 17 direct pins in `refresh`) and one is the once-189
-     * contradiction (`minimum-stability`'s "all 16" where the direct pins
-     * are 17). None is lane-editable without a sanctioned lock refresh, so
-     * the belt pins the whole shape verbatim; the moment any one string is
-     * reworded on its own, the compromise check fails loud.
+     * disclosed compromise (content-hash law, docblock above): after E-86's drop of the
+     * two zero-consumer pins, one of these three frozen figures stays true as stated (25
+     * registered repositories); both direct-pin figures now read as history (`refresh`
+     * says 17 where 15 remain; `minimum-stability` carries the once-189 "all 16"
+     * contradiction against them). E-86's sanctioned lock refresh removed requires, it did
+     * not rewrite this rationale, so the belt still pins the whole shape verbatim; the
+     * moment any one string is reworded on its own, the compromise check fails loud. The
+     * live numbers live in this file's rosters; the count-free end state stays open
+     * (compromise branch below).
      *
      * @var list<string>
      */

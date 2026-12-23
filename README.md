@@ -194,7 +194,7 @@ against the tree with `composer verify:phar`. Do not confuse
 before anything installs: Packagist lists exactly one version, `v1.0.0`,
 whose metadata requires the `sugarcraft/*` libraries at plain `dev-master`,
 and a `minimum-stability: stable` root refuses them. At the repo tip those
-dependencies are 17 `dev-master#<sha>` pins — pinned dev versions are no
+dependencies are 15 `dev-master#<sha>` pins — pinned dev versions are no
 more transitive than floating ones. Re-syncing Packagist cannot help while
 the only tag's tree is the pre-once-S11 May code, which additionally fatals
 at report time on the renamed `SugarCraft\*` classes (once-S14) — even a
