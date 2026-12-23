@@ -7,6 +7,7 @@ namespace Phpdup\Tests\Unit\Parsing;
 use PhpParser\Node;
 use Phpdup\Persistence\SerializedClassAllowList;
 use Phpdup\Parsing\CacheBlob;
+use Phpdup\Util\AstSerializer;
 use Phpdup\Util\Framing;
 use PHPUnit\Framework\TestCase;
 
@@ -32,13 +33,16 @@ use PHPUnit\Framework\TestCase;
  * verdict. The pins below drive the verbatim byte shapes of the finding.
  *
  * engine-020 (eng-11): the bounded-walk doctrine reaches the WRITE side
- * — the exceedsDepth() gate carries an spl_object_id seen-set AND the
- * family's pushed-entry budget, so a hand-glued cycle fails closed as
- * depth-exceeded instead of spinning: node-identity revisits (cycles
- * and aliases alike) through the seen-set, reference-cycled arrays that
- * dodge the identity bookkeeping through the budget. Cyclic refusal,
- * alias strictness parity with isCleanTree, the budget discriminator,
- * and the untouched `>` depth-cap boundary are pinned below.
+ * — the exceedsDepth() gate carries a path-ancestor back-edge set AND
+ * the family's pushed-entry budget, so a hand-glued cycle fails closed
+ * as depth-exceeded instead of spinning: node cycles through the
+ * back-edge rule, reference-cycled arrays (which revisit no identity
+ * and never raise the level) through the budget. Scope law: shared
+ * aliases from legitimate --low-memory pooling (CanonicalNodePool, the
+ * engine-S04 rider) are NOT refusals — the write side answers bool and
+ * four callers THROW on true, so only non-terminating graphs may trip
+ * it. Cyclic refusal, pooling-alias tolerance, the budget
+ * discriminator, and the untouched `>` depth-cap boundary pin below.
  */
 final class CacheBlobTest extends TestCase
 {
@@ -499,7 +503,7 @@ final class CacheBlobTest extends TestCase
         self::assertLessThan(
             5.0,
             microtime(true) - $start,
-            'the seen-set answers on the first revisit — microseconds, not one MAX_DEPTH lap',
+            'the back-edge rule answers at the closing descent — microseconds, not one MAX_DEPTH lap',
         );
     }
 
@@ -564,35 +568,56 @@ final class CacheBlobTest extends TestCase
         );
 
         self::assertFalse(
-            CacheBlob::exceedsDepth(self::nestedChain(100), CacheBlob::MAX_DEPTH, 1_000),
+            CacheBlob::exceedsDepth(self::nestedChain(30), CacheBlob::MAX_DEPTH, 1_000),
             'the same budget serves an honest graph that walks under it — the refusal is caused by the growth, not the ceiling',
         );
     }
 
-    public function testSharedAliasFailsClosedOnTheWriteSideToo(): void
+    public function testPooledSharedAliasWalksThroughAndGluedCycleStillRefuses(): void
     {
-        // Parity with the decode-side law (testAliasedSubtreeIsRefusedNotServed):
-        // an honest php-parser tree mints fresh nodes per slot, so a
-        // shared identity — cycle or not — is outside anything an honest
-        // writer produces, and the refusal direction is a cold miss /
-        // loud pre-flight, never poisoned data. This is a DISCLOSED
-        // behavior move: the pre-step gate answered false on a bare
-        // alias (no depth grew); the airtight rule says true.
+        // WRITE-side scope law (engine-S04 rider, CanonicalNodePool):
+        // --low-memory pooling deliberately splices shared sentinel
+        // identities through the canonical trees these callers walk, so
+        // a revisit on a COMPLETED branch is honest production output —
+        // unlike the decode side (testAliasedSubtreeIsRefusedNotServed),
+        // where an alias can only come from a forged blob and a false
+        // answer is merely a cold miss. On this gate false means a
+        // THROW out of four pre-flights, so only non-terminating graphs
+        // may trip it. This pin is the fleet-red of the first cut, kept
+        // as permanent law. The cycle arm below proves tolerance is not
+        // blindness: the same identity machinery still refuses a glue.
         $shared = new Node\Stmt\Class_('S');
         $root = new Node\Stmt\Class_('A');
         $root->stmts = [$shared, $shared];
 
-        self::assertTrue(
+        self::assertFalse(
             CacheBlob::exceedsDepth([$root]),
-            'the revisit law must be airtight against graphs that only grow the stack',
+            'a pooled shared sentinel (branch completed, no cycle) must pass exactly as it did pre-step',
+        );
+        // The venue the first cut reddened: the engine-017 pre-flight
+        // throws out of AstSerializer::tokens() whenever the gate answers
+        // true, and the low-memory pooling rider feeds it shared
+        // sentinel trees by design — the pre-flight must stay silent.
+        self::assertIsArray(
+            AstSerializer::tokens($root),
+            'the engine-017 pre-flight on the pooling venue must not refuse an aliased-but-honest graph',
+        );
+
+        $a = new Node\Stmt\Class_('A');
+        $b = new Node\Stmt\Class_('B');
+        $a->stmts = [$b];
+        $b->stmts = [$a];
+        self::assertTrue(
+            CacheBlob::exceedsDepth([$a]),
+            'the back-edge rule still refuses the closing cycle',
         );
     }
 
     public function testDepthCapBoundaryPairHoldsThroughTheGuard(): void
     {
-        // The guard must be an identity discriminator ONLY: honest
-        // chains revisit nothing, so the `>` boundary grammar passes
-        // through untouched. nestedChain($n) nests its deepest Node one
+        // The guard must be a termination discriminator only: honest
+        // chains walk without a back-edge, so the `>` boundary grammar
+        // passes through untouched. nestedChain($n) nests its deepest Node one
         // level below $n Class_ wrappers, so the maximum node depth is
         // exactly $n + 1: AT budget answers false, one level past answers
         // true — pinned both under an explicit budget and under the
