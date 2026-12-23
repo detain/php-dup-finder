@@ -555,20 +555,81 @@ final class ToolServerTest extends TestCase
     }
 
     /**
-     * shell-S37 pin: an id that no encoder can emit (INF — json_decode
-     * maps 1e999 to float INF, so this is door-reachable over HTTP with a
-     * fully valid JSON body) degrades to a structured -32603 with a null
-     * id instead of throwing out of send() into ServeCommand's
-     * crash-protection 500.
+     * shell-S37 pin MOVED by sh-32 (php-dup-finder-shell-034): an id no
+     * encoder can emit (INF — json_decode maps 1e999 to float INF, so this
+     * is door-reachable over HTTP with a fully valid JSON body) no longer
+     * rides the encode-throw degrade to -32603 — the -32600 shape gate
+     * refuses it with a null id first, so the refusal keeps its own
+     * identity. The -32603 lane itself stays alive for result payloads
+     * (see the residual-payload pin below).
      */
-    public function testUnencodableIdDegradesToStructuredInternalError(): void
+    public function testUnencodableIdRefusedByShapeGateWithNullId(): void
     {
         $response = $this->rpc(['jsonrpc' => '2.0', 'id' => INF, 'method' => 'ping']);
 
         $envelope = json_decode($response['body'], true, 512, JSON_THROW_ON_ERROR);
-        $this->assertSame(-32603, $envelope['error']['code']);
+        $this->assertSame(400, $response['status']);
+        $this->assertSame(-32600, $envelope['error']['code']);
+        $this->assertSame('request id must be an integer or string', $envelope['error']['message']);
         $this->assertNull($envelope['id']);
-        $this->assertStringStartsWith('internal error: ', $envelope['error']['message']);
+    }
+
+    /**
+     * sh-32 acceptance: a JSON int that overflowed to float on decode
+     * (99999999999999999999999 is 24 nines, so it lands on the nearest
+     * double 1.0E+23) is an out-of-shape id — the refusal answers
+     * `"id":null` with the same -32600 text instead of stringifying the
+     * float onto the wire and breaking echo fidelity.
+     */
+    public function testOversizedJsonIdRefusedWithNullIdNotFloatEcho(): void
+    {
+        $rpc = json_decode('{"jsonrpc":"2.0","id":99999999999999999999999,"method":"ping"}', true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(1.0e23, $rpc['id'], 'the decoded id is a float — the very class this gate refuses');
+
+        $response = $this->rpc($rpc);
+        $this->assertSame(400, $response['status']);
+        $envelope = json_decode($response['body'], true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(-32600, $envelope['error']['code']);
+        $this->assertSame('request id must be an integer or string', $envelope['error']['message']);
+        $this->assertNull($envelope['id']);
+        $this->assertStringContainsString('"id":null', $response['body']);
+        foreach (['1.0e+22', '1.0E+22', '1.0e+23', '1.0E+23'] as $spelling) {
+            $this->assertStringNotContainsString($spelling, $response['body']);
+        }
+    }
+
+    /**
+     * sh-32: every non-int/non-string id shape (float, bool, list, map)
+     * answers the same null-id refusal — a raw out-of-shape value never
+     * reaches the echo lane.
+     */
+    public function testEveryOutOfShapeIdEchoesNull(): void
+    {
+        foreach ([1.5, true, ['a'], (object) ['a' => 1]] as $shape) {
+            $response = $this->rpc(['jsonrpc' => '2.0', 'id' => $shape, 'method' => 'ping']);
+            $this->assertSame(400, $response['status']);
+            $envelope = json_decode($response['body'], true, 512, JSON_THROW_ON_ERROR);
+            $this->assertSame(-32600, $envelope['error']['code']);
+            $this->assertNull($envelope['id']);
+        }
+    }
+
+    /**
+     * sh-32 acceptance twin: in-shape ids still echo verbatim — ints at the
+     * platform extremes on the ok lane, strings on the error lane.
+     */
+    public function testInShapeIdsStillEchoVerbatim(): void
+    {
+        foreach ([0, 7, -42, PHP_INT_MAX, PHP_INT_MIN] as $id) {
+            $envelope = json_decode($this->rpc(['jsonrpc' => '2.0', 'id' => $id, 'method' => 'ping'])['body'], true, 512, JSON_THROW_ON_ERROR);
+            $this->assertSame($id, $envelope['id']);
+        }
+
+        foreach (['x', 'call-7', '99999999999999999999999'] as $id) {
+            $envelope = json_decode($this->rpc(['jsonrpc' => '2.0', 'id' => $id, 'method' => 'resources/list'])['body'], true, 512, JSON_THROW_ON_ERROR);
+            $this->assertSame(-32601, $envelope['error']['code']);
+            $this->assertSame($id, $envelope['id'], 'a numeric LOOKING string id is trustworthy echo territory');
+        }
     }
 
     /**

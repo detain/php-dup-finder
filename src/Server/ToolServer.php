@@ -118,7 +118,14 @@ final class ToolServer
 
         $typedId = is_int($id) || is_string($id) ? $id : null;
         if ($typedId === null) {
-            return self::errorResponse(400, -32600, 'request id must be an integer or string', $id);
+            // shell-034 (sh-32): an out-of-shape id is NEVER echoed. A JSON
+            // int that overflowed to float (e.g. 99999999999999999999999
+            // decodes to 1.0E+22) would stringify through the encoder as
+            // `1.0e+22` — a float-bearing "id" that violates JSON-RPC echo
+            // fidelity — and an INF/NaN id (door-reachable via 1e999) would
+            // push the encode itself into the -32603 degrade path. The
+            // refusal keeps its own -32600 identity and answers id null.
+            return self::errorResponse(400, -32600, 'request id must be an integer or string', null);
         }
 
         $params = $rpc['params'] ?? [];
@@ -841,9 +848,13 @@ final class ToolServer
     }
 
     /**
+     * Every caller passes an id already parsed by the shape gate above:
+     * int|string echoes verbatim, null answers id-less. The old `mixed`
+     * voice was what let the raw float id reach the wire (sh-32).
+     *
      * @return array{status: int, body: string}
      */
-    private static function errorResponse(int $status, int $code, string $message, mixed $id): array
+    private static function errorResponse(int $status, int $code, string $message, int|string|null $id): array
     {
         return self::send($status, [
             'jsonrpc' => '2.0',
@@ -865,12 +876,14 @@ final class ToolServer
             // carried (JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE on
             // top of JSON_UNESCAPED_SLASHES — clean envelopes stay
             // byte-identical). When the envelope itself cannot be
-            // encoded for a non-substitutable reason (an INF/NaN id echoed
-            // by the -32600 gate, a result nested past the depth cap), the
-            // offending value is dropped for null and the response degrades
-            // to a flat, always-encodable -32603 — escaping this method
-            // would reach ServeCommand's crash-protection as a bare
-            // transport 500, breaking the documented contract.
+            // encoded for a non-substitutable reason (a result nested past
+            // the depth cap, an INF/NaN value surfaced from a tool payload),
+            // the offending value is dropped for null and the response
+            // degrades to a flat, always-encodable -32603 — escaping this
+            // method would reach ServeCommand's crash-protection as a bare
+            // transport 500, breaking the documented contract. sh-32
+            // removed the id from that failure class: the -32600 shape gate
+            // now answers out-of-shape ids with null, never an echo.
             $body = Json::encode($envelope, JSON_UNESCAPED_SLASHES);
         } catch (\JsonException $e) {
             $body = Json::encode([
