@@ -745,7 +745,21 @@ final class PreprocessWorker
         if ($pluginNotes !== []) {
             yield [
                 'type'    => Framing::ROW_PLUGIN_NOTES,
-                'payload' => json_encode($pluginNotes, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+                'payload' => json_encode(
+                    // E-05 fix round 1 (reviewer r1 §1): SUBSTITUTE, never throw,
+                    // on invalid UTF-8 in a plugin's message bytes — the mining
+                    // leg's encoder is the ONE asymmetric point that must not
+                    // turn the contained plugin into a run-level death (once-S69's
+                    // eliminated class; docs/PLUGINS.md §1 "never fatal… exit 0
+                    // with its notes", fork==serial agreement alike). The note
+                    // lands with U+FFFD replacements; the master-side ingest
+                    // (PreprocessStage::ingestPluginNotesRow) still contains any
+                    // further trouble through its roster-S23 arm. Mined-row
+                    // encoders stay byte-faithful (census payloads are UTF-8-
+                    // screened upstream, own containment grammar).
+                    $pluginNotes,
+                    JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE,
+                ),
             ];
         }
     }

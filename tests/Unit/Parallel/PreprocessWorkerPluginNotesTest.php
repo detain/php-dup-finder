@@ -46,10 +46,11 @@ final class PreprocessWorkerPluginNotesTest extends TestCase
     {
         $this->tmpDir = sys_get_temp_dir() . '/phpdup_e05_' . uniqid('w', true);
         mkdir($this->tmpDir . '/cache', 0o775, true);
-        // The fixture must be a loaded class BEFORE any fork: the child
+        // The fixtures must be loaded classes BEFORE any fork: the child
         // inherits the parent's class table, and plugin admission is a
         // class_exists gate (docs/PLUGINS.md §1).
         $this->assertTrue(class_exists(E05ThrowingPlugin::class));
+        $this->assertTrue(class_exists(E05BadUtf8Plugin::class));
     }
 
     protected function tearDown(): void
@@ -180,6 +181,61 @@ final class PreprocessWorkerPluginNotesTest extends TestCase
         $this->assertSame($serial->scanNotes, $fork->scanNotes, 'fork-vs-serial agreement: same rows, same arm, same dedupe');
     }
 
+    /**
+     * Fix round 1 (reviewer r1 §1, MAJOR): a plugin whose throw message
+     * carries invalid-UTF-8 bytes (the common poison: quoted path/content
+     * bytes) must NOT turn the contained plugin into a run-level death.
+     * Pre-fix-flag the terminal json_encode raised JsonException inside
+     * the mint leg — rc=1 on the fork lane (worker death), rc=5 on the
+     * serial lane (raw escape through the drain) — re-introducing the
+     * once-S69 (ba1f7b8) eliminated class and diverging fork from serial.
+     * With JSON_INVALID_UTF8_SUBSTITUTE the encode can never fail: the
+     * note lands with U+FFFD replacements, the run completes (the
+     * no-throw assertion is the unit face of rc=0), and both lanes agree
+     * byte-identically. Without the flag BOTH legs below redden (cp -a
+     * scratch proof in reviews/exec/E-05.impl.md 'Fix round 1').
+     */
+    public function testInvalidUtf8ThrowReasonEncodesWithSubstitutionNotFatally(): void
+    {
+        $files = [$this->writePhp('bad1.php', 1), $this->writePhp('bad2.php', 2)];
+
+        // Pre-fix the process() drain itself exploded (JsonException from
+        // the terminal encode); completing at all is the contained-half.
+        $rows = (new PreprocessWorker($this->config([E05BadUtf8Plugin::class]), astDiskCache: false))->process($files);
+
+        $noteRows = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === Framing::ROW_PLUGIN_NOTES));
+        $this->assertCount(1, $noteRows, 'the hostile-bytes batch still mints its terminal row');
+
+        $payload = (string) $noteRows[0]['payload'];
+        $this->assertTrue(mb_check_encoding($payload, 'UTF-8'), 'the substituted payload is valid UTF-8 end to end');
+        $decoded = json_decode($payload, true, 512, JSON_THROW_ON_ERROR); // the master-side decode, replayed
+        $this->assertCount(1, $decoded);
+        // \xFF\xFE each fold to one U+FFFD: the reason leg survives shaped, the
+        // byte class the encoder refused is exactly the byte class now replaced.
+        $this->assertStringContainsString('bad ' . "\u{FFFD}\u{FFFD}" . ' bytes poison', $decoded[0]);
+        $this->assertStringContainsString(E05BadUtf8Plugin::class, $decoded[0]);
+    }
+
+    public function testInvalidUtf8ForkAndSerialLanesBothCompleteAndAgree(): void
+    {
+        if (!WorkerPool::isAvailable()) {
+            $this->markTestSkipped('pcntl fork transport unavailable on this host');
+        }
+
+        $corpus = $this->makeCorpusDir(10);
+
+        // Both lanes drain to completion (no exception escapes the stage —
+        // the unit face of the reviewer's fork rc=1 / serial rc=5 crafts
+        // both returning 0) and land the SAME substituted note.
+        $fork   = $this->runStage($corpus, workers: 4, plugin: E05BadUtf8Plugin::class);
+        $serial = $this->runStage($corpus, workers: 1, plugin: E05BadUtf8Plugin::class);
+
+        $expected = 'normalization plugin ' . E05BadUtf8Plugin::class
+            . ' skipped after throwing (run degraded): bad ' . "\u{FFFD}\u{FFFD}" . ' bytes poison';
+        $this->assertSame([$expected], $fork->scanNotes, 'fork lane names the substituted skip');
+        $this->assertSame($serial->scanNotes, $fork->scanNotes, 'invalid-UTF-8 class keeps fork==serial byte identity');
+    }
+
     public function testDuplicateNotesAcrossRowsCollapseAndDistinctReasonsSurvive(): void
     {
         $state = new PipelineState($this->config([E05ThrowingPlugin::class]));
@@ -228,7 +284,7 @@ final class PreprocessWorkerPluginNotesTest extends TestCase
         }
     }
 
-    private function runStage(string $corpus, int $workers): PipelineState
+    private function runStage(string $corpus, int $workers, string $plugin = E05ThrowingPlugin::class): PipelineState
     {
         $config = new Config(
             paths: [$corpus],
@@ -237,7 +293,7 @@ final class PreprocessWorkerPluginNotesTest extends TestCase
             incremental: false,
             workers: $workers,
             cacheDir: $this->tmpDir . '/cache',
-            normalizationPlugins: [E05ThrowingPlugin::class],
+            normalizationPlugins: [$plugin],
         );
         $state = new PipelineState($config);
         (new ScanningStage())->run($state, new NullOutput());
@@ -317,6 +373,19 @@ final class E05ThrowingPlugin implements NormalizationPlugin
     public function visit(Node $node, string $mode): void
     {
         throw new \RuntimeException('poison: refuses every node (E-05)');
+    }
+}
+
+/**
+ * @internal test fixture — thrower whose message carries INVALID-UTF-8
+ * bytes (\xFF\xFE, the reviewer r1 §1 craft): the hostile class the
+ * terminal encoder must substitute through instead of exploding the run.
+ */
+final class E05BadUtf8Plugin implements NormalizationPlugin
+{
+    public function visit(Node $node, string $mode): void
+    {
+        throw new \RuntimeException("bad \xFF\xFE bytes poison");
     }
 }
 
