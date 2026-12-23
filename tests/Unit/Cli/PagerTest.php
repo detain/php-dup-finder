@@ -5,6 +5,7 @@ namespace Phpdup\Tests\Unit\Cli;
 
 use PHPUnit\Framework\TestCase;
 use Phpdup\Cli\Pager;
+use Phpdup\Util\ControlText;
 use Symfony\Component\Console\Output\BufferedOutput;
 
 final class PagerTest extends TestCase
@@ -243,6 +244,117 @@ final class PagerTest extends TestCase
             Pager::send("ABCDEF\n", $out, true);
             $this->assertSame(
                 "phpdup: cannot launch pager \"/no/such/pager-xyz/less\" — wrote the report unpaged.\nABCDEF\n",
+                $out->fetch(),
+            );
+        });
+    }
+
+    // ==== sh-33 (php-dup-finder-shell-035) disclosure-scrub pins ====
+
+    public function testCannotLaunchRefusalScrubbsControlBytesFromPagerName(): void
+    {
+        // The defect shape: disclose() writes OUTPUT_RAW (no formatter runs at
+        // this sink), so an ESC/BEL/CR payload inside $PAGER used to reach the
+        // terminal verbatim from the refusal line — the one exception to the
+        // repo's escape-at-the-sink law. The cure quotes the ControlText::
+        // displayable verdict instead of the raw env value.
+        $poisoned = "/no/such/dir/\x1b]0;hijack\x07pager\rname";
+        $this->withPager($poisoned, function () use ($poisoned): void {
+            $out = new BufferedOutput();
+            Pager::send("ABCDEF\n", $out, true);
+            $this->assertSame(
+                'phpdup: cannot launch pager "' . ControlText::displayable($poisoned) . '"'
+                    . " — wrote the report unpaged.\nABCDEF\n",
+                $out->fetch(),
+                'the refusal quotes the scrubbed verdict byte-for-byte',
+            );
+        });
+    }
+
+    public function testCannotLaunchRefusalCarriesNoRawTerminalDrive(): void
+    {
+        // Negative arm of the same pin: the emitted bytes must contain NO raw
+        // forge/drive byte from the poisoned name (ESC and CR substitute to
+        // U+FFFD, BEL renders as the visible \a octal-arm spelling).
+        $poisoned = "/no/such/dir/\x1b]0;hijack\x07pager\rname";
+        $this->withPager($poisoned, function () use ($poisoned): void {
+            $out = new BufferedOutput();
+            Pager::send("ABCDEF\n", $out, true);
+            $text = $out->fetch();
+            $this->assertStringNotContainsString("\x1b", $text, 'no raw ESC may reach the sink');
+            $this->assertStringNotContainsString("\x07", $text, 'no raw BEL may reach the sink');
+            $this->assertStringNotContainsString("\r", $text, 'no raw CR may reach the sink');
+        });
+    }
+
+    public function testExitedStatusLaunchDisclosureScrubbsControlBytesFromPagerName(): void
+    {
+        // The same raw-embedding class on the post-launch disclosures: the
+        // child spawns fine (the poisoned token is an inert extra script
+        // argument), consumes the report and exits 7 — the line quoting the
+        // pager back must carry the scrubbed form.
+        $poisoned = PHP_BINARY . " -r 'stream_get_contents(STDIN); exit(7);' \x1b[31m\x07";
+        $this->withPager($poisoned, function () use ($poisoned): void {
+            $out = new BufferedOutput();
+            Pager::send("ALL-BYTES-IN\n", $out, true);
+            $this->assertSame(
+                'phpdup: pager "' . ControlText::displayable($poisoned) . '"'
+                    . " exited with status 7 after receiving the full report.\n",
+                $out->fetch(),
+            );
+        });
+    }
+
+    public function testStoppedAfterLaunchDisclosureScrubbsControlBytesFromPagerName(): void
+    {
+        // Third disclosure arm: an early-exiting pager over a >64 KiB report
+        // (the truncation shape the once-092 leg exists for) — the framing
+        // prefix up to ' stopped after ' is asserted against the scrubbed
+        // verdict; the byte counts themselves stay timing-dependent, so the
+        // delivery pin follows the existing truncation-test pattern: the
+        // UNDELIVERED TAIL (everything after the disclosure line) completes
+        // the report, disclosed rather than silently lost.
+        $poisoned = PHP_BINARY . " -r 'exit(0);' \x1b]7; osc \x07";
+        $payload = str_repeat('y', 204800);
+        $this->withPager($poisoned, function () use ($poisoned, $payload): void {
+            $out = new BufferedOutput();
+            Pager::send($payload, $out, true);
+            $text = $out->fetch();
+            $nl = strpos($text, "\n");
+            $this->assertIsInt($nl, 'a truncation disclosure line must exist');
+            $this->assertStringStartsWith(
+                'phpdup: pager "' . ControlText::displayable($poisoned) . '" stopped after ',
+                substr($text, 0, $nl),
+            );
+            $this->assertStringNotContainsString("\x1b", substr($text, 0, $nl), 'no raw ESC may reach the sink');
+            $this->assertStringNotContainsString("\x07", substr($text, 0, $nl), 'no raw BEL may reach the sink');
+            $this->assertSame(1, preg_match(
+                '/ stopped after (\d+) of (\d+) bytes /',
+                substr($text, 0, $nl),
+                $m,
+            ), 'the disclosure carries its byte accounting');
+            $written = (int)$m[1];
+            $this->assertLessThan(strlen($payload), $written, 'the pager genuinely cut the stream (premise)');
+            $this->assertSame(
+                substr($payload, $written),
+                substr($text, $nl + 1),
+                'the remaining bytes still reach the consumer — truncation is disclosed, never silent',
+            );
+        });
+    }
+
+    public function testCleanPagerNameRendersUnchangedThroughTheScrub(): void
+    {
+        // Acceptance's other half: identity on clean names — the DEFAULT_COMMAND
+        // shape that cannot launch on this host must quote back byte-identically
+        // (what the pre-sh-33 code did; the scrub adds nothing visible).
+        $command = '/no/such/dir/less --status-column';
+        $this->withPager($command, function () use ($command): void {
+            $this->assertSame($command, ControlText::displayable($command), 'the scrub is identity here');
+            $out = new BufferedOutput();
+            Pager::send("X\n", $out, true);
+            $this->assertSame(
+                'phpdup: cannot launch pager "' . $command . '" — wrote the report unpaged.' . "\nX\n",
                 $out->fetch(),
             );
         });

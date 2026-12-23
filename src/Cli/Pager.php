@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Phpdup\Cli;
 
+use Phpdup\Util\ControlText;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -42,7 +43,14 @@ use Symfony\Component\Console\Output\OutputInterface;
  *      could not restore them), and the `-R` pass-through flag is
  *      detected per argv token with word boundaries against the real
  *      pager binary (`less`) only — `vim -R` is a read-only vim, not
- *      a less that already has raw mode.
+ *      a less that already has raw mode. The command text quoted back
+ *      in any disclosure line is first scrubbed through
+ *      ControlText::displayable() (shell-035): disclose() writes with
+ *      OUTPUT_RAW, which runs no formatter, so the escape-at-the-sink
+ *      law rides the scrub arm at this door instead of Markup::escape
+ *      (whose backslashes would render literally). Clean names are
+ *      identity-preserved; the argv-exec leg keeps the raw value —
+ *      that IS the user-chosen-pager contract.
  *
  * Layering note (once-S06 seam): the TUI dispatch pins pagerMode to
  * MODE_NEVER Command-side and ReportStage only reaches send() through
@@ -121,7 +129,7 @@ final class Pager
 
         $argv = self::resolvePagerCommand($command);
         if ($argv === []) {
-            self::disclose($output, 'phpdup: $PAGER command "' . $command . '" carries no executable — wrote the report unpaged.');
+            self::disclose($output, 'phpdup: $PAGER command "' . ControlText::displayable($command) . '" carries no executable — wrote the report unpaged.');
             $output->write($payload);
             return;
         }
@@ -138,7 +146,7 @@ final class Pager
             $pipes,
         );
         if (!is_resource($proc)) {
-            self::disclose($output, 'phpdup: cannot launch pager "' . $command . '" — wrote the report unpaged.');
+            self::disclose($output, 'phpdup: cannot launch pager "' . ControlText::displayable($command) . '" — wrote the report unpaged.');
             $output->write($payload);
             return;
         }
@@ -164,7 +172,7 @@ final class Pager
         if ($written < $length) {
             self::disclose($output, sprintf(
                 'phpdup: pager "%s" stopped after %d of %d bytes (exit %d) — wrote the remaining %d bytes unpaged.',
-                $command,
+                ControlText::displayable($command),
                 $written,
                 $length,
                 $status,
@@ -178,7 +186,7 @@ final class Pager
         if ($status !== 0) {
             self::disclose($output, sprintf(
                 'phpdup: pager "%s" exited with status %d after receiving the full report.',
-                $command,
+                ControlText::displayable($command),
                 $status,
             ));
         }
