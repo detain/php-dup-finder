@@ -546,6 +546,86 @@ final class RefactorPatchReporterTest extends TestCase
         $this->assertSame((new RefactorPatchReporter())->buildPatch($a), $files['a_c.patch']);
     }
 
+    // ── output-021 (O-19): the F1a dry leg disambiguates before concatenating ──
+
+    public function testApplyDryRunCollidedSlugsMintOnePathPerHunk(): void
+    {
+        // The self-contradictory scaffold: `a_c` and `a.c` project onto ONE
+        // slug, and the pre-O-19 dry leg fed both raw projections into one
+        // apply.diff — two "new file" hunks declaring the SAME
+        // `Refactored/a_c.php` path, which no git-apply could ever honor.
+        // The plain surface already disambiguates in build(); the dry leg
+        // must obey the same law before concatenating.
+        $first = $this->namedCluster('a_c');
+        $first->signature = 'function f(int $x): mixed';
+        $second = $this->namedCluster('a.c');
+        $second->signature = 'function f(int $x): mixed';
+        $report = new Report(
+            files: 4, blocks: 4, parseErrors: 0, clusters: [$first, $second], config: Config::defaults([]),
+        );
+        $dir = sys_get_temp_dir() . '/phpdup-patch-dyclash-' . uniqid('', true);
+        try {
+            (new RefactorPatchReporter())->writeTo($report, $dir, apply: true, dryRun: true);
+            $diff = (string) file_get_contents($dir . '/' . RefactorPatchReporter::APPLY_DIFF_FILE);
+
+            // One path per hunk: each Refactored name is claimed exactly
+            // once, on both the git header and the +++ target line.
+            $this->assertSame(1, substr_count($diff, '+++ b/Refactored/a_c.php'),
+                'the leader keeps the plain abstraction path');
+            $this->assertSame(1, substr_count($diff, '+++ b/Refactored/a_c-2.php'),
+                'the collided follower moves to the suffixed path');
+            $this->assertSame(1, substr_count($diff, 'diff --git a/Refactored/a_c.php b/Refactored/a_c.php'));
+            $this->assertSame(1, substr_count($diff, 'diff --git a/Refactored/a_c-2.php b/Refactored/a_c-2.php'));
+            $this->assertSame(2, substr_count($diff, 'new file mode 100644'),
+                'both clusters still contribute their hunk — nothing is dropped');
+
+            // Insertion order and identity honesty survive the suffix: the
+            // leader's patch lands first and each still names its OWN raw id.
+            $leaderAt = strpos($diff, '# phpdup refactor patch — cluster a_c');
+            $followerAt = strpos($diff, '# phpdup refactor patch — cluster a.c');
+            $this->assertIsInt($leaderAt);
+            $this->assertIsInt($followerAt);
+            $this->assertLessThan($followerAt, $leaderAt);
+            $this->assertLessThan(
+                strpos($diff, '+++ b/Refactored/a_c-2.php'),
+                $followerAt,
+                'the suffixed path belongs to the second cluster',
+            );
+        } finally {
+            $this->rrmdir($dir);
+        }
+    }
+
+    public function testApplyDryRunWithoutCollisionPassesSlugsThroughByteIdentically(): void
+    {
+        // The suffix is evidence of a collision, never routine decoration:
+        // a clash-free dry run concatenates exactly the direct buildPatch
+        // renders (null safeId => Slug::safe projection), byte-for-byte —
+        // the posture every pre-O-19 pin (and the single-cluster diff name
+        // test) keeps holding.
+        $a = $this->namedCluster('a_c');
+        $a->signature = 'function f(int $x): mixed';
+        $b = $this->namedCluster('a-c');
+        $b->signature = 'function f(int $x): mixed';
+        $report = new Report(
+            files: 4, blocks: 4, parseErrors: 0, clusters: [$a, $b], config: Config::defaults([]),
+        );
+        $dir = sys_get_temp_dir() . '/phpdup-patch-dynoclash-' . uniqid('', true);
+        try {
+            (new RefactorPatchReporter())->writeTo($report, $dir, apply: true, dryRun: true);
+            $diff = (string) file_get_contents($dir . '/' . RefactorPatchReporter::APPLY_DIFF_FILE);
+            $probe = new RefactorPatchReporter();
+            $this->assertSame(
+                implode("\n", [$probe->buildPatch($a), $probe->buildPatch($b)]),
+                $diff,
+                'no clash means no decoration — the dry bytes equal the direct renders',
+            );
+            $this->assertStringNotContainsString('a_c-2', $diff);
+        } finally {
+            $this->rrmdir($dir);
+        }
+    }
+
     /**
      * Parse the emitted `@@ -0,0 +1,N @@` header and count the actual
      * hunk `+` rows beneath it; the two must agree (output-022).

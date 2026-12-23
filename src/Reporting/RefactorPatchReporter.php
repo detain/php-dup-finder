@@ -136,6 +136,15 @@ use Phpdup\Util\ControlText;
  * runs over the same same-span candidates in the same visit order. Pinned by
  * the {@see parseComputations()} counter: parses == content versions, never
  * member count.
+ *
+ * output-021 (O-19): the F1a dry leg disambiguates artifact slugs BEFORE
+ * concatenating, the same law build() applies to its map. Slug::safe is
+ * many-to-one — under the raw projection clusters `a_c` and `a.c` each minted
+ * a "new file" hunk for `Refactored/a_c.php` inside one apply.diff, a
+ * self-contradictory git-apply scaffold. With the shared
+ * {@see disambiguateSlugs()} pass the collided follower moves to `-2` before
+ * the stream extension, so one path per hunk holds on every patch-emitting
+ * surface; a collision-free run passes through byte-identically.
  */
 final class RefactorPatchReporter
 {
@@ -353,14 +362,32 @@ final class RefactorPatchReporter
             // plain surface's reads belong to build() now.
             $store = $this->sourceText ?? new SourceTextStore($report->config->paths);
             if ($dryRun) {
-                // F1a / preview mode: write apply.diff containing scaffold patches
-                $parts = [];
+                // F1a / preview mode: write apply.diff containing scaffold
+                // patches. O-19 (php-dup-finder-output-021): the slug law
+                // build() applies to its map governs this concatenation too —
+                // Slug::safe is many-to-one, so the raw projection let two
+                // clusters (`a_c`/`a.c`) each mint a "new file" hunk for
+                // `Refactored/a_c.php` inside ONE apply.diff: a
+                // self-contradictory git-apply scaffold. Collect the emitting
+                // clusters first, adjudicate their slugs on the artifact path
+                // each patch mints inside the stream ('.php'), then thread
+                // each final slug into its patch — one path per hunk, the
+                // follower of a collided group carries `-2` (…-3, …) exactly
+                // as on the plain surface, insertion order kept.
+                $emitted = [];
                 foreach ($report->clusters as $cluster) {
                     if (count($cluster->members) < 2) {
                         continue;
                     }
-                    $safeId = Slug::safe($cluster->id);
-                    $parts[] = $this->buildPatch($cluster, $safeId, $store);
+                    $emitted[] = $cluster;
+                }
+                $slugs = self::disambiguateSlugs(
+                    array_map(static fn (Cluster $cluster): string => Slug::safe($cluster->id), $emitted),
+                    '.php',
+                );
+                $parts = [];
+                foreach ($emitted as $i => $cluster) {
+                    $parts[] = $this->buildPatch($cluster, $slugs[$i], $store);
                 }
                 $this->writeFileAtomic($dir . DIRECTORY_SEPARATOR . self::APPLY_DIFF_FILE, implode("\n", $parts));
             } else {
