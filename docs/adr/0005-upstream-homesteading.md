@@ -117,31 +117,90 @@ conversation item; had it existed, this step would have moved Pager
 onto it, and the retained class is already shaped for that move (the
 scout rated it the family's reference implementation).
 
-### UP-05 · `src/Watch/FileWatcher.php` — no upstream watcher exists; retain; the census re-fork rides once-S106
+### UP-05 · `src/Watch/FileWatcher.php` — premise refresh: the upstream watcher venue now exists; retain; the row is the proposal inventory
 
-Re-derived: no vendor library ships a file watcher (the vendor tree's
-only inotify user is phpdup's own code; sugar-async ships the
-*primitive* — `Debounced`/`AsyncOps::debounce`, pin above — not the
-hint→debounce→diff loop). The watcher cannot adopt a venue that does
-not exist; deleting it would break `phpdup watch` outright, so the
-file is **retained** under the adopt fate, and `Debounced` is recorded
-here as the engine for its coalescing leg whenever a family watcher
-venue lands (a future step's job, ride-not-invent).
+Refreshed 2026-12-23 (once-081), re-derived from disk at lane start
+per this document's own law. The row used to open by claiming no
+vendor library ships a file watcher. Upstream sugar-async landed a
+file-watch primitive on 2026-12-09 (`409365d6af`): the `Watcher`
+interface (`on(string $path, callable $onChange)`, `watch()`,
+`stop()`; a manual `tick()` for the polling family) and the
+stat-based `PollingWatcher`. The claim survives only in the narrow,
+adoption-governing sense: phpdup's pinned copy does not carry those
+classes — `composer.lock` holds sugar-async at
+`dev-master#7e15ddcd77577d519facffa36b330b67aa04aa60` (3d5b6c0's
+vendor-drift refresh moved the pin past the S166-era number in the
+table above), and the installed src greps zero for
+`interface Watcher`, `class PollingWatcher` or `class
+InotifyWatcher`. The watcher cannot adopt a venue that is not on
+disk, and deleting the file would break `phpdup watch` outright, so
+the file stays **retained** under the adopt fate.
 
-The **reapDirectChildren census leg** — the no-orphan /proc walk
-private to `SignalHandler` — has a genuine upstream home for the
-ladder doctrine (`sugar-core` `Util/Proc/BoundedShutdown`, pin above:
-`terminateBounded`/`terminateAndAwaitExit`/`escalate`/`waitBounded`/
-`hasExited`/`reapIfExited`), but no `killAllDirectChildren`-style
-census arm exists there yet, so the migration cannot complete inside
-this step. It is **routed to once-S106**, the scheduled
-BoundedShutdown-adoption step that already locks
-`WorkerPool`/`ServeCommand`/`SignalHandler` for exactly this family;
-`SignalHandler::reapDirectChildren()`'s docblock carries the
-forward-reference annotation (this step's only SignalHandler change
-beyond the UP-10 sink line). **Observable behavior: none** for this
-item today — the census runs exactly as before; the S106 migration
-will disclose its own delta when it lands.
+What the refresh changes is the contribution target. The real gap
+inventory between the fleet and phpdup's 985-line
+`src/Watch/FileWatcher.php` is five gaps — each a documented row,
+each a propose-upstream, none funded by this step:
+
+1. **Subtree semantics on the `Watcher` contract.** Upstream `on()`
+   is per-path; the contract carries no subtree coverage. phpdup's
+   law — the kernel watch set covers the scan root and every
+   existing watchable subdirectory, follows directory creation
+   under watched parents, and adopts whole-moved directories by
+   walking an `IN_MOVED_TO` arrival to the start-time depth (the
+   `FileWatcher` class docblock) — is the design offered upstream.
+2. **The inotify tier.** Upstream ships the polling leg alone;
+   `Watcher.php`'s own docblock records that "no inotify binding
+   exists anywhere in this repo today" and reserves the
+   push-driven `InotifyWatcher` seat whose observable semantics
+   must preserve the three `PollingWatcher` laws (a burst
+   coalesces to one callback per changed path per generation; the
+   baseline is state-never-event; creation and deletion both
+   signal with the post-change state). phpdup already runs
+   recursive inotify behind a named backend seam
+   (`FileWatcher::BACKEND_INOTIFY`) — one offer funds this tier
+   and the gap-1 recursion law together.
+3. **`killAllDirectChildren` on sugar-core `Util/Proc/
+   BoundedShutdown`.** The pinned class carries
+   `terminateBounded`/`terminateAndAwaitExit`/`escalate`/
+   `waitBounded`/`hasExited`/`reapIfExited` — and no
+   direct-children census arm (vendor grep: zero). The
+   no-orphan /proc-PPID walk private to `SignalHandler`
+   duplicates that arithmetic (once-200); the arm proposal is
+   upstream's, and the fold waits for its landing. The migration
+   venue is already booked: `SignalHandler::reapDirectChildren()`'s
+   docblock carries the forward-reference to **once-S106**, the
+   scheduled BoundedShutdown-adoption step that locks
+   `WorkerPool`/`ServeCommand`/`SignalHandler` for exactly this
+   family. This row books the proposal and funds nothing; the
+   census runs exactly as before.
+4. **`Style::sgrParams` on sugar-style `Style`.** No such member
+   exists upstream — the identifier appears in the vendor tree
+   only as local variables inside `sugar-cellbuffer`'s private
+   CSI scanner. phpdup hand-parses the SGR fold at its
+   trusted-span seam (`ViewState::trustedStyle()` — probe
+   render, CSI-run fold, fail-safe to `''`), and candy-code and
+   candy-top hand-roll the same parser (once-201). The venue
+   proposal is upstream's; the local half of once-201 — the
+   `countNoun` → `CountPhrase` fold with its obsolete defensive
+   comment — is funded in its own program step, not here.
+5. **`Util/Cpu::count` on sugar-core.** The venue does not exist
+   at the pin (UP-06's honest zero), and the arithmetic lives in
+   three repositories — phpdup's `WorkerPool::detectCpuCount()`,
+   candy-code's `Workflows/CpuCount`, candy-top's `HostInfo`.
+   Propose one `Cpu::count` home upstream; the three folds ride
+   future pin refreshes, funded nowhere in this program.
+
+`Debounced`/`AsyncOps::debounce` (pin above) remain recorded as the
+engine for the coalescing leg — the hint→debounce→diff loop — the
+moment phpdup rides a family watcher venue instead of its own loop
+(ride-not-invent, unchanged from the original row).
+
+**Observable behavior: none.** Documentation-only refresh — no
+vendor or composer change, no edit to `FileWatcher`, `SignalHandler`
+or `ViewState`. Every fold named above rides upstream acceptance
+and a scheduled step: once-S106 for the census arm, the pin refresh
+for the watcher and `Cpu` legs, and once-201's own local fold for
+the countNoun half.
 
 ### UP-06 · `detectCpuCount` third copy — honest zero (recorded, no fold)
 
@@ -167,7 +226,11 @@ demands. **Observable behavior: none.**
   without editing this ADR's claim first.
 - The retain dispositions (UP-04/UP-05) are decisions, not
   deferrals-by-accident: each names the exact upstream venue it would
-  adopt the moment that venue exists, and once-S106 owns the one leg
+  adopt the moment that venue is on disk and adequate. The refresh
+  moved UP-05 off the no-venue axis — there the venue is real but
+  its pinned copy absent and its contract short of the subtree
+  semantics and the inotify tier, so the row now reads as the
+  five-gap proposal inventory. once-S106 still owns the one leg
   whose venue is real-but-incomplete.
 - Follow-up implementations ride their own steps (S106 for the
   census/BoundedShutdown family; once-010's remediation family builds
