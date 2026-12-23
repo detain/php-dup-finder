@@ -153,9 +153,12 @@ final class PreprocessStageTest extends TestCase
     }
 
     /**
-     * 0.6 + cache interplay: zero-block and errored files are never
-     * cache-saved (nothing safe to persist), so a warm run still recomputes
-     * them and the balance law holds bucket-for-bucket on reuse.
+     * 0.6 + cache interplay: sh-02 (php-dup-finder-shell-002) flips the
+     * zero-block file from forever-miss to positive hit — a clean parse
+     * that yielded nothing is now cache-saved (empty list behind the
+     * zero_blocks witness) and replays as reused. Errored files are still
+     * never cache-saved (nothing safe to persist) and recompute every run.
+     * The balance law holds bucket-for-bucket on reuse.
      */
     public function testWarmRunKeepsBalanceWithSkippedAndErroredFiles(): void
     {
@@ -173,13 +176,15 @@ final class PreprocessStageTest extends TestCase
             (new ScanningStage())->run($state, new NullOutput());
             (new PreprocessStage(useCache: true))->run($state, new NullOutput());
 
+            $this->assertSame(1, $state->skippedFiles, 'the cold run extracts the zero-block file and counts it without-blocks');
+
             $state2 = new PipelineState($config);
             (new ScanningStage())->run($state2, new NullOutput());
             (new PreprocessStage(useCache: true))->run($state2, new NullOutput());
 
-            $this->assertSame(2, $state2->reusedFiles, 'block files come from cache on the warm run');
+            $this->assertSame(3, $state2->reusedFiles, 'block files AND the zero-block snapshot come from cache on the warm run');
             $this->assertSame(0, $state2->processedFiles);
-            $this->assertSame(1, $state2->skippedFiles, 'the never-cached zero-block file is recomputed and re-counted');
+            $this->assertSame(0, $state2->skippedFiles, 'sh-02: the zero-block file stops re-extracting — it replays as a hit');
             $this->assertSame(1, $state2->parseErrors);
             $this->assertSame(
                 count($state2->files),

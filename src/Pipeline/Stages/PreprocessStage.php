@@ -423,7 +423,21 @@ final class PreprocessStage implements CooperativeStageInterface
                 $cancel = static function () use ($state): bool {
                     return $state->isCancelled();
                 };
-                $coldGen = $pool->runStreaming($toProcess, $task, $cancel);
+                // sh-02 (php-dup-finder-shell-002, fix 3): straggler sets
+                // below the pool's fork floor (or serial hosts / workers=1
+                // — one predicate: WorkerPool::runsSerially) drive the SAME
+                // task in-process and never ENTER the pool. runStreaming()
+                // would have taken its internal `yield from $task($items)`
+                // fallback arm for exactly these counts, so the row stream
+                // is byte-identical either way and the fork==serial parity
+                // law holds by identity; the skip keeps the stage's decision
+                // explicit at the call site (the finding's absent check) and
+                // pins 1-7 file sets away from pool machinery entirely —
+                // the socketpair/fork seam stays at zero there, proven by
+                // tests/Unit/Pipeline/Stages/PreprocessStageStragglerSerialTest.
+                $coldGen = WorkerPool::runsSerially($workerCount, count($toProcess))
+                    ? $task($toProcess)
+                    : $pool->runStreaming($toProcess, $task, $cancel);
             }
 
             // once-S51 (php-dup-finder-once-119): this line used to print
@@ -535,12 +549,29 @@ final class PreprocessStage implements CooperativeStageInterface
                     yield Stage::Preprocessing;
                 }
             }
-            unset($processedFilesSet, $skippedFilesSet);
-
             if ($store !== null) {
+                // sh-02 (php-dup-finder-shell-002, fixes 1 + 2): the save
+                // pass used to rebuild $byFile from ALL of $blocks — which
+                // on a warm run includes every cache-replayed block — so
+                // every .idx in the corpus was re-persisted on every run,
+                // while zero-block files contributed no blocks at all and
+                // were never saved, making them permanent misses that
+                // re-extracted forever. Now the block lists ride ONLY this
+                // run's processed set (worker-proven files; replayed
+                // entries keep their existing snapshot, inode untouched)
+                // and each clean zero-block file earns a positive empty
+                // snapshot — save() stamps the zero_blocks header witness
+                // that IndexStore::load() requires before serving an empty
+                // list (anti-DATA-005 posture: unfinished/forged empties
+                // stay misses).
                 $byFile = [];
                 foreach ($blocks as $b) {
-                    $byFile[$b->file][] = $b;
+                    if (isset($processedFilesSet[$b->file])) {
+                        $byFile[$b->file][] = $b;
+                    }
+                }
+                foreach ($skippedFilesSet as $skippedFile => $_) {
+                    $byFile[(string) $skippedFile] = [];
                 }
                 // Belt for buffer-and-discard (Hazard-1): PreprocessWorker
                 // now flushes a file's rows only when the whole file
@@ -559,6 +590,7 @@ final class PreprocessStage implements CooperativeStageInterface
                 }
                 $state->debug($output, sprintf('preprocess: cache save complete [%s]', MemoryDebug::getMemoryUsage()));
             }
+            unset($processedFilesSet, $skippedFilesSet);
             $this->listener->onFilePreprocessed(
                 $state->processedFiles, $state->reusedFiles, $state->parseErrors,
             );

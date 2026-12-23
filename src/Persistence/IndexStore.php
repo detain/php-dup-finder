@@ -21,6 +21,7 @@ use Phpdup\Util\AtomicFileWriter;
  *     parser_version:<PARSER_VERSION>
  *     config_key:<sha1(serialize(relevant_config_fields))>
  *     source_path_b64:<base64(absolute source path)>   (once-S36)
+ *     zero_blocks:1                                    (sh-02, empty snapshots only)
  *     <blank line>
  *     <byte-length>:<serialize(['blocks' => Block[]])>
  *
@@ -103,6 +104,18 @@ use Phpdup\Util\AtomicFileWriter;
  * overwrite) is honest, while the defect it descends from — an empty
  * payload surviving as a permanent HIT that hid the file forever — is
  * exactly what a miss can never do.
+ *
+ * sh-02 (php-dup-finder-shell-002) makes the LEGITIMATE empty snapshot a
+ * positive hit without weakening that posture: a file that parses clean
+ * and extracts zero blocks is saved as `['blocks' => []]` under an
+ * explicit `zero_blocks:1` header witness, and load() serves it only
+ * when EVERY fingerprint gate passed AND the witness AND the named
+ * section are present. The two DATA-005 shapes stay permanent misses:
+ * the bare content-free payload (no section at all — the once-S64 arm
+ * above is untouched and ignores the witness), and a sectioned empty
+ * list WITHOUT the witness (an unfinished or forged entry recomputes
+ * like before). No PARSER_VERSION bump: pre-sh-02 warm entries all
+ * carry non-empty lists whose verdicts cannot change, so nothing busts.
  *
  * **The directory itself is part of the trust surface (shell-S39,
  * php-dup-finder-shell-052(b)):** a group- or world-writable cache dir
@@ -345,6 +358,21 @@ final class IndexStore
             throw self::corrupt(sprintf('the "blocks" section is %s, not a list', get_debug_type($blocks)), $cacheFile);
         }
 
+        // sh-02 (php-dup-finder-shell-002): the zero-block witness arm.
+        // A legitimately-empty snapshot (a file that parsed clean and
+        // extracted nothing) is a POSITIVE hit — save() stamped the
+        // header witness below — and ends the forever-miss loop the
+        // finding named. An empty list WITHOUT the witness is the
+        // unfinished/forged shape and stays a miss (recompute, re-save,
+        // self-heal); this is the arm's anti-DATA-005 half, the bare
+        // content-free payload above being the other. Serving the hit
+        // still ran every gate load() has always run: trust guard,
+        // parser_version/config_key/file_hash fingerprints, framing,
+        // size ceiling, allow-list decode and shape walk.
+        if ($blocks === [] && ($meta['zero_blocks'] ?? '') !== '1') {
+            return null;
+        }
+
         // shell-S19's graph screen, now reached only for payloads the
         // S12 header gate could not clear (see the gate note above the
         // decode): every header it saw is allow-listed AND resolvable,
@@ -507,7 +535,7 @@ final class IndexStore
             return;   // unserializable shape → cache nothing, re-process next run
         }
 
-        $bytes = self::buildHeader([
+        $header = [
             'file_hash'       => $sha,
             'parser_version'  => self::PARSER_VERSION,
             'config_key'      => $this->configKey,
@@ -522,7 +550,19 @@ final class IndexStore
             // not a semantics change (entries it cannot name still
             // miss-and-resave into the claim, once).
             'source_path_b64' => base64_encode($filePath),
-        ]) . CacheBlob::frame($blob);
+        ];
+        if ($blocks === []) {
+            // sh-02 (php-dup-finder-shell-002): the witness stamp for a
+            // positive zero-block snapshot. load() serves the empty
+            // section ONLY behind this line, so the flag is what tells a
+            // file that legitimately has no blocks apart from an
+            // unfinished or forged empty entry (which stays a miss).
+            // Additive key: pre-sh-02 readers skip it as unknown, and
+            // they never met an empty list from this writer — no epoch
+            // bust (the shell-S18 no-re-bump rule again).
+            $header['zero_blocks'] = '1';
+        }
+        $bytes = self::buildHeader($header) . CacheBlob::frame($blob);
 
         // once-S108 (php-dup-finder-once-230): the publish leg rides
         // the family's one tmp+rename+chmod home. The old direct
