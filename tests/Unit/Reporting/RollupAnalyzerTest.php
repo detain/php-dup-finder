@@ -459,6 +459,87 @@ final class RollupAnalyzerTest extends TestCase
         );
     }
 
+    public function testSeedGroupBuildStopsAtCapNoTransient(): void
+    {
+        // output-009 acceptance: a 200-member single seed group with cap 50
+        // evaluates (and therefore BUILDS) exactly 50 seed pairs, never the
+        // C(200,2)=19900 cross product. The dropped counter still reports
+        // the full loss, and nothing throws at the cap frontier.
+        $dir = $this->tmpDir('seedstop');
+        $files = [];
+        for ($i = 0; $i < 200; $i++) {
+            $files[] = $this->writePhp($dir . '/' . sprintf('root%03d', $i), 'Dup.php', 1, 4);
+        }
+        $rollups = (new RollupAnalyzer(relRoots: [$dir], seedPairCap: 50))->analyze([], [], $files);
+        $this->assertSame(19850, $rollups['totals']['seed_candidates_dropped']);
+        $this->assertSame(50, $rollups['totals']['declared_only_pairs']);
+
+        // The kept 50 are the lexicographically-first tokens of the group's
+        // ascending pair stream — hand-derived head: (m0,m1)..(m0,m10).
+        $rows = $rollups['declared_only_pairs'];
+        $this->assertCount(10, $rows); // TOP_DECLARED payload slice
+        for ($j = 1; $j <= 10; $j++) {
+            $this->assertSame('root000/Dup.php', $rows[$j - 1]['a_path']);
+            $this->assertSame(sprintf('root%03d/Dup.php', $j), $rows[$j - 1]['b_path']);
+            $this->assertSame('name', $rows[$j - 1]['shared']);
+        }
+
+        // Cap-prefix agreement: the default-cap run on the same corpus keeps
+        // the lexicographically-first 4000 of the same stream, so its visible
+        // rows must start with the very same head as the cap-50 run —
+        // truncation changes the frontier, never the order (exactness).
+        $wide = (new RollupAnalyzer(relRoots: [$dir]))->analyze([], [], $files);
+        $this->assertSame(15900, $wide['totals']['seed_candidates_dropped']);
+        $this->assertSame(4000, $wide['totals']['declared_only_pairs']);
+        $this->assertSame(
+            array_slice($wide['declared_only_pairs'], 0, 10),
+            $rows,
+        );
+
+        // Determinism under permuted input at the cap frontier.
+        $shuffled = $files;
+        shuffle($shuffled);
+        $again = (new RollupAnalyzer(relRoots: [$dir], seedPairCap: 50))->analyze([], [], $shuffled);
+        $this->assertSame($rollups['declared_only_pairs'], $again['declared_only_pairs']);
+        $this->assertSame($rollups['totals'], $again['totals']);
+    }
+
+    public function testPairsOfEmitsAscendingStreamAndStopsAtCap(): void
+    {
+        // White-box pin of the property the cap-truncation rests on: the
+        // nested walk over a sorted group emits pairs in ascending "x\0y"
+        // token order (so the first $cap emitted ARE the $cap smallest),
+        // including when one member is a prefix of another.
+        $analyzer = new RollupAnalyzer();
+        $method = new \ReflectionMethod(RollupAnalyzer::class, 'pairsOf');
+        $method->setAccessible(true);
+
+        $full = $method->invoke($analyzer, ['a', 'b', 'c', 'd'], 100);
+        $sorted = $full;
+        usort($sorted, static fn (array $p, array $q): int =>
+            strcmp($p[0] . "\0" . $p[1], $q[0] . "\0" . $q[1]));
+        $this->assertSame($sorted, $full);
+
+        $this->assertSame(
+            [['a', 'b'], ['a', 'c'], ['a', 'd']],
+            $method->invoke($analyzer, ['a', 'b', 'c', 'd'], 3),
+        );
+
+        // Prefix members: 'a' is a prefix of 'ab'; NUL sorts below 'b', so
+        // the token order is a\0ab, a\0b, ab\0b and a cap of 2 keeps the
+        // first two — never the (ab, b) tail pair.
+        $this->assertSame(
+            [['a', 'ab'], ['a', 'b']],
+            $method->invoke($analyzer, ['a', 'ab', 'b'], 2),
+        );
+    }
+
+    public function testSeedPairCapBelowOneIsRefused(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new RollupAnalyzer(seedPairCap: 0);
+    }
+
     public function testSqlTallyInterpolatedDegradesHonestly(): void
     {
         $dir = $this->tmpDir('sql');

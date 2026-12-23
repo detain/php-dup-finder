@@ -94,6 +94,13 @@ final class RollupAnalyzer
      * lexicographically-last candidates are dropped and
      * totals.seed_candidates_dropped counts the loss — candidates are
      * sorted before truncation, so it is deterministic, never a coin flip.
+     * The seed lanes also stop BUILDING at this cap per group (output-009):
+     * a group's pair stream is emitted in ascending token order, so the
+     * cap-first pairs of a group are exactly the ones that could ever
+     * survive the merged-roster slice, and a k≈10⁴ mirror group costs
+     * O(cap) rows instead of a k(k−1)/2 transient. Those never-built
+     * pairs are summed into the same dropped total (per-lane frontier
+     * count), so the cap stays loud rather than silently cutting.
      */
     public const SEED_PAIR_CAP = 4000;
 
@@ -123,12 +130,23 @@ final class RollupAnalyzer
      *                               roots keep their separator-folded
      *                               literal (the PathCanonical honest
      *                               fallback).
+     * @param int $seedPairCap candidate-evaluation bound; defaults to
+     *                         {@see self::SEED_PAIR_CAP}. Both the merged
+     *                         roster slice and the per-group seed build
+     *                         honour it (output-009), so the knob is the
+     *                         one cap the run respects.
      */
     public function __construct(
         public readonly float $twinFileThreshold = self::DEFAULT_TWIN_FILE_THRESHOLD,
         public readonly int $minFilesPerDirPair = self::DEFAULT_MIN_FILES_PER_DIR_PAIR,
         private readonly array $relRoots = [],
+        public readonly int $seedPairCap = self::SEED_PAIR_CAP,
     ) {
+        if ($seedPairCap < 1) {
+            throw new \InvalidArgumentException(
+                'RollupAnalyzer seedPairCap must be >= 1, got ' . $seedPairCap,
+            );
+        }
         $this->parser = new AstParser();
         $this->finder = new NodeFinder();
         $this->jaccard = new JaccardSimilarity();
@@ -217,14 +235,26 @@ final class RollupAnalyzer
         // (renamed copies). Path pairs claim their token first — the
         // shared-reason recorded for a doubly-seeded pair is the stronger
         // statement ('path' implies mirrored layout, 'name' alone does not).
+        // output-009: each group stream STOPS at the cap (its emission is
+        // ascending in the token order, so the kept head is exactly what
+        // could ever survive the roster slice), and the never-emitted tail
+        // is disclosed arithmetically through $seedBuildLoss rather than
+        // silently dropped. A pair truncated in BOTH lanes is counted once
+        // per lane here — the disclosure is the per-lane frontier cost, and
+        // the one-big-group shape (the k≈10⁴ case this bounds) is exact.
         $seedReason = [];
+        $seedBuildLoss = 0;
         foreach ($this->seedGroups($display, 'path') as $group) {
-            foreach ($this->pairsOf($group) as [$x, $y]) {
+            $pairs = $this->pairsOf($group, $this->seedPairCap);
+            $seedBuildLoss += intdiv(count($group) * (count($group) - 1), 2) - count($pairs);
+            foreach ($pairs as [$x, $y]) {
                 $seedReason[$x . "\0" . $y] = 'path';
             }
         }
         foreach ($this->seedGroups($display, 'name') as $group) {
-            foreach ($this->pairsOf($group) as [$x, $y]) {
+            $pairs = $this->pairsOf($group, $this->seedPairCap);
+            $seedBuildLoss += intdiv(count($group) * (count($group) - 1), 2) - count($pairs);
+            foreach ($pairs as [$x, $y]) {
                 $token = $x . "\0" . $y;
                 if (!isset($seedReason[$token])) {
                     $seedReason[$token] = 'name';
@@ -235,10 +265,11 @@ final class RollupAnalyzer
         $candidateKeys = array_values(array_unique(array_merge(array_keys($linked), array_keys($seedReason))));
         sort($candidateKeys);
         $candidatesDropped = 0;
-        if (count($candidateKeys) > self::SEED_PAIR_CAP) {
-            $candidatesDropped = count($candidateKeys) - self::SEED_PAIR_CAP;
-            $candidateKeys = array_slice($candidateKeys, 0, self::SEED_PAIR_CAP);
+        if (count($candidateKeys) > $this->seedPairCap) {
+            $candidatesDropped = count($candidateKeys) - $this->seedPairCap;
+            $candidateKeys = array_slice($candidateKeys, 0, $this->seedPairCap);
         }
+        $candidatesDropped += $seedBuildLoss;
 
         // ---- 7. evaluate each candidate -----------------------------------
         $twinRows = [];
@@ -671,15 +702,29 @@ final class RollupAnalyzer
     }
 
     /**
-     * @param list<string> $group
+     * The seed group's candidate-pair stream, stopped after $cap pairs.
+     *
+     * The nested walk over a SORTED group emits pairs in ascending
+     * "x\0y" token order: the members are distinct strings and the NUL
+     * joiner is below every byte a path can hold, so an earlier left
+     * member always sorts ahead of a later one regardless of the right
+     * member. The first $cap emitted pairs are therefore exactly the $cap
+     * lexicographically-smallest — and a pair past position $cap in one
+     * group's stream can never enter the merged roster: the $cap kept
+     * pairs all sort ahead of it. Truncating here (instead of materialising
+     * the full k(k−1)/2 cross product for the array_slice at the roster)
+     * turns a k≈10⁴ mirror group from a 5×10⁷-row transient into at most
+     * $cap rows, with the evaluated output EXACTLY unchanged (output-009).
+     *
+     * @param list<string> $group ascending member list (seedGroups sorts it)
      * @return list<array{0:string,1:string}>
      */
-    private function pairsOf(array $group): array
+    private function pairsOf(array $group, int $cap): array
     {
         $pairs = [];
         $n = count($group);
-        for ($i = 0; $i < $n; $i++) {
-            for ($j = $i + 1; $j < $n; $j++) {
+        for ($i = 0; $i < $n - 1 && count($pairs) < $cap; $i++) {
+            for ($j = $i + 1; $j < $n && count($pairs) < $cap; $j++) {
                 $pairs[] = [$group[$i], $group[$j]];
             }
         }
