@@ -29,7 +29,9 @@ use Phpdup\Extraction\Block;
  *   - a simple variable (`$name` form, never `$$expr`, never `$this`),
  *   - name-equal across all members (exact — user-visible spelling),
  *   - type-equal up to normalization (case-insensitive builtins,
- *     `\PDO` ≡ `PDO`, union/intersection parts compared as sets;
+ *     `\PDO` ≡ `PDO`, namespace separators compared SEGMENT-SAFE so
+ *     `A\B` never equals `AB`, union/intersection parts compared as
+ *     sets under their own grammar prefix so `A|B` never equals `A&B`;
  *     `self`/`static`/`parent` are refused outright — they only mean
  *     something in class context and the extracted artifact is a plain
  *     function),
@@ -70,27 +72,30 @@ use Phpdup\Extraction\Block;
  * of an agreeing type is what renders), so serial and forked refactor
  * passes derive byte-identical sets by construction.
  *
- * Residual disclosed (output-S49b fix1, review r1 M-2): the refusal law
- * above is sound FOR THE PROMOTION SET but not for the whole cluster.
- * When this law correctly REFUSES a shared formal — by-reference,
- * variadic, defaulted, attribute-carrying, flag-divergent, or
- * name-divergent at that position — yet the shared template body still
- * REFERENCES that formal, the apply door lands the rewrite anyway and
- * the abstraction reads the variable FREE: a behavior-changing applied
- * artifact. Observed in the r1 probes: the BYREF pair `bA/bB(int $x,
- * int &$acc)` promotes `int $x` and refuses `&$acc` per this law, then
- * generates `bump($x, $__P0, $acc)` with `$acc` unbound (the original
- * mutated the caller's reference; the artifact passes null); the
- * VARIADIC real-CLI case lands `total($count, $threshold, ...$rest)`
- * with `$rest` unbound and the call sites silently dropping the tail.
- * Scope correction: the S49a note that "the finding's most pathological
- * shape cannot reach apply" holds ONLY for ZERO-HOLE clusters (the
- * entry guard refuses those); any cluster carrying at least one hole
- * can transport a refused-but-referenced formal into the artifact as a
- * free variable. The full cure — a door-level template free-variable
- * soundness scan refusing clusters whose template reads a member formal
- * bound by neither promotion nor holes — is BANKED as a rider for the
- * next door-owner lane (CLOSEOUT-BANK), not this lane's scope.
+ * Residual CLOSED (the output-S49b fix1 disclosure, shipped as
+ * output-S03): the refusal law above is sound FOR THE PROMOTION SET but
+ * not for the whole cluster. When this law correctly REFUSES a shared
+ * formal — by-reference, variadic, defaulted, attribute-carrying,
+ * flag-divergent, or name-divergent at that position — yet the shared
+ * template body still REFERENCES that formal, the abstraction would read
+ * the variable FREE: a behavior-changing applied artifact. Observed in
+ * the r1 probes: the BYREF pair `bA/bB(int $x, int &$acc)` promotes
+ * `int $x` and refuses `&$acc` per this law, then generates
+ * `bump($x, $__P0, $acc)` with `$acc` unbound (the original mutated the
+ * caller's reference; the artifact passes null); the VARIADIC real-CLI
+ * case lands `total($count, $threshold, ...$rest)` with `$rest` unbound
+ * and the call sites silently dropping the tail. Scope correction: the
+ * S49a note that "the finding's most pathological shape cannot reach
+ * apply" holds ONLY for ZERO-HOLE clusters (the entry guard refuses
+ * those); any cluster carrying at least one hole can transport a
+ * refused-but-referenced formal into the artifact as a free variable.
+ * The cure — a door-level template free-variable soundness scan — is no
+ * longer banked: {@see ApplyExtractor}'s output-S03 door refuses every
+ * cluster whose hoisted body reads a name bound by neither a promoted
+ * formal, a hole projection, an emitted-signature parameter, an
+ * in-region declaration, a superglobal nor a tolerated context binding,
+ * throwing the named {@see FreeVariableApplyRefusal} with zero files
+ * written.
  */
 final class ParamIntersection
 {
@@ -212,10 +217,13 @@ final class ParamIntersection
     }
 
     /**
-     * Normalized comparison key of a type node: lower-cased leaves, no
-     * leading backslash, union/intersection parts compared as sets.
-     * '' means untyped; {@see self::REFUSED} means no comparison is
-     * honest (unrecognized node shape or class-context type).
+     * Normalized comparison key of a type node: lower-cased leaves with
+     * the internal namespace separators intact (segment-safe — `A\B` and
+     * `AB` are different class names, output-004), a leading backslash
+     * ignored (`\PDO` ≡ `PDO`), and union/intersection parts compared as
+     * sets under distinct grammar prefixes so `A|B` never keys equal to
+     * `A&B`. '' means untyped; {@see self::REFUSED} means no comparison
+     * is honest (unrecognized node shape or class-context type).
      */
     private static function typeKey(?Node $type): string
     {
@@ -227,15 +235,19 @@ final class ParamIntersection
             return self::REFUSED;
         }
         $normalized = array_map(
-            static fn(string $part): string => strtolower(str_replace('\\', '', $part)),
+            static fn(string $part): string => strtolower(ltrim($part, '\\')),
             $parts,
         );
         if (array_intersect(array_map(static fn(string $p): string => ltrim($p, '?'), $normalized), ['self', 'static', 'parent']) !== []) {
             return self::REFUSED;
         }
-        if ($type instanceof Node\UnionType || $type instanceof Node\IntersectionType) {
+        if ($type instanceof Node\UnionType) {
             sort($normalized);
-            return implode('|', $normalized);
+            return 'u:' . implode('|', $normalized);
+        }
+        if ($type instanceof Node\IntersectionType) {
+            sort($normalized);
+            return 'i:' . implode('&', $normalized);
         }
         return $normalized[0];
     }

@@ -72,6 +72,63 @@ final class ParamIntersectionTest extends TestCase
         $this->assertSame([['a', 'int|string']], $this->shapes($promoted));
     }
 
+    public function testIntersectionPartsCompareAsSet(): void
+    {
+        // output-004: the set law must not depend on the grammar prefix —
+        // reordered intersection parts still agree and promote.
+        $promoted = ParamIntersection::promote($this->members([
+            'function f(Countable&Traversable $a) { return 1; }',
+            'function f(Traversable&Countable $a) { return 2; }',
+        ]));
+
+        $this->assertSame([['a', 'Countable&Traversable']], $this->shapes($promoted));
+    }
+
+    public function testUnionAndIntersectionAreGrammarDistinctTypes(): void
+    {
+        // output-004: `A|B` (either contract) and `A&B` (both contract)
+        // share no key — the old folded sort made them equal and the
+        // promotion minted a wrong-contract formal from the first
+        // member's spelling.
+        $this->assertSame([], $this->shapes(ParamIntersection::promote($this->members([
+            'function f(A|B $a) { return 1; }',
+            'function f(A&B $a) { return 2; }',
+        ]))));
+
+        // Same parts, same grammar: they still agree.
+        $this->assertSame([['a', 'A|B']], $this->shapes(ParamIntersection::promote($this->members([
+            'function f(A|B $a) { return 1; }',
+            'function f(B|A $a) { return 2; }',
+        ]))));
+    }
+
+    public function testNamespaceSeparatorsAreComparedSegmentSafe(): void
+    {
+        // output-004: the old key stripped EVERY backslash, so the
+        // qualified name `A\B` keyed equal to the unrelated class `AB`.
+        $this->assertSame([], $this->shapes(ParamIntersection::promote($this->members([
+            'function f(A\B $a) { return 1; }',
+            'function f(AB $a) { return 2; }',
+        ]))));
+
+        // Segment-safe does not mean spelling-sensitive: the same
+        // qualified path with/without the leading `\` is one type.
+        $this->assertSame([['a', 'A\B']], $this->shapes(ParamIntersection::promote($this->members([
+            'function f(A\B $a) { return 1; }',
+            'function f(\A\B $a) { return 2; }',
+        ]))));
+    }
+
+    public function testLeadingBackslashSpellingIsTheSameType(): void
+    {
+        // The disclosed leading-`\` leg survives the grammar-prefix fix:
+        // `\PDO` ≡ `PDO`, display keeps the first member's spelling.
+        $this->assertSame([['a', '\PDO']], $this->shapes(ParamIntersection::promote($this->members([
+            'function f(\PDO $a) { return 1; }',
+            'function f(PDO $a) { return 2; }',
+        ]))));
+    }
+
     public function testClosureAndArrowFormalsPromote(): void
     {
         $closurePair = ParamIntersection::promote($this->members([
