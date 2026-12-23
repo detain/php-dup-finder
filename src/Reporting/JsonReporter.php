@@ -349,38 +349,63 @@ final class JsonReporter
     }
 
     /**
+     * E-44 (once-157): the shared bounded-row census venue. All three
+     * census blocks — idiom (3.1), call-protocol (3.5), literal (3.3) —
+     * project their census's deterministic row stream into a capped
+     * payload list; the emitters each hand-rolled that loop, so the
+     * locations/sample shaping existed three ways and drifted-prone.
+     * It lives here once now: CENSUS_TOP_ROWS truncates presentation,
+     * never counting (the counters in each block's wrapper stay
+     * corpus-complete), and the $project closure owns each block's
+     * exact row key order — the venue never re-orders or re-names an
+     * emitted field.
+     *
+     * @template T
+     * @param iterable<T> $rows the census's deterministic row stream
+     * @param \Closure(T): array<string, mixed> $project one row to its payload shape
+     * @return list<array<string, mixed>>
+     */
+    private static function censusSection(iterable $rows, \Closure $project): array
+    {
+        $shaped = [];
+        foreach ($rows as $row) {
+            if (count($shaped) >= self::CENSUS_TOP_ROWS) {
+                break;
+            }
+            $shaped[] = $project($row);
+        }
+        return $shaped;
+    }
+
+    /**
      * The armed census's report block (item 3.1's "ranked census"
      * surface): corpus totals plus the top-ranked maximal idiom rows in
      * the census's own deterministic order (sites desc, files desc,
      * hash asc). Locations follow the substrate's two-pass memory policy
      * — hashes seen at a single site carry none by design — and the row
-     * list is capped (CENSUS_TOP_ROWS) so an armed run on a huge corpus
-     * still emits a bounded block; the cap truncates presentation, never
-     * counting.
+     * list is capped (CENSUS_TOP_ROWS via {@see censusSection()}) so an
+     * armed run on a huge corpus still emits a bounded block; the cap
+     * truncates presentation, never counting.
      *
      * @return array<string, mixed>
      */
     private static function censusPayload(\Phpdup\Census\SubtreeCensus $census): array
     {
-        $rows = [];
-        foreach ($census->maximalRows() as $row) {
-            if (count($rows) >= self::CENSUS_TOP_ROWS) {
-                break;
-            }
-            $rows[] = [
-                'hash'       => $row->exactHash,
-                'abstract'   => $row->abstractHash,
-                'nodes'      => $row->nodes,
-                'root'       => $row->rootType,
-                'sites'      => $row->sites,
-                'files'      => $row->files,
-                'locations'  => $row->locations,
-            ];
-        }
         return [
             'hashes' => $census->hashCount(),
             'sites'  => $census->sitesTotal(),
-            'rows'   => $rows,
+            'rows'   => self::censusSection(
+                $census->maximalRows(),
+                static fn (\Phpdup\Census\IdiomRow $row): array => [
+                    'hash'       => $row->exactHash,
+                    'abstract'   => $row->abstractHash,
+                    'nodes'      => $row->nodes,
+                    'root'       => $row->rootType,
+                    'sites'      => $row->sites,
+                    'files'      => $row->files,
+                    'locations'  => $row->locations,
+                ],
+            ),
         ];
     }
 
@@ -407,7 +432,8 @@ final class JsonReporter
     /**
      * The armed call-protocol census block (item 3.5): same bounded-row
      * posture as the idiom block — corpus totals plus top maximal
-     * protocols in the census's deterministic order. Each row carries
+     * protocols in the census's deterministic order (rows shaped through
+     * {@see censusSection()}). Each row carries
      * the ordered callee names and, per the item letter, the table of
      * constant arguments that DIFFER per slot ({slot, call, values of
      * {token, sites}, none} — holes count in `none`; the tables are
@@ -418,31 +444,28 @@ final class JsonReporter
      */
     private static function callSequencePayload(\Phpdup\Census\CallSequenceCensus $census): array
     {
-        $rows = [];
-        foreach ($census->maximalRows() as $row) {
-            if (count($rows) >= self::CENSUS_TOP_ROWS) {
-                break;
-            }
-            $rows[] = [
-                'names'     => $row->names,
-                'length'    => $row->length,
-                'sites'     => $row->sites,
-                'files'     => $row->files,
-                'locations' => $row->locations,
-                'arg_diff'  => $row->argDiff,
-            ];
-        }
         return [
             'windows' => $census->windowCount(),
             'sites'   => $census->sitesTotal(),
-            'rows'    => $rows,
+            'rows'    => self::censusSection(
+                $census->maximalRows(),
+                static fn (\Phpdup\Census\CallProtocolRow $row): array => [
+                    'names'     => $row->names,
+                    'length'    => $row->length,
+                    'sites'     => $row->sites,
+                    'files'     => $row->files,
+                    'locations' => $row->locations,
+                    'arg_diff'  => $row->argDiff,
+                ],
+            ),
         ];
     }
 
     /**
      * The armed literal-census block (item 3.3): per-bucket totals
      * (every bucket line of the item letter has its own kind), the
-     * repeated entries in the census's deterministic order, and the
+     * repeated entries in the census's deterministic order (rows shaped
+     * through {@see censusSection()}), and the
      * edit-distance family view over string entries —
      * `families_computed` states honestly when the quadratic family
      * pass was skipped by its distinct-entry cap.
@@ -451,25 +474,21 @@ final class JsonReporter
      */
     private static function literalPayload(\Phpdup\Census\LiteralCensus $census): array
     {
-        $rows = [];
-        foreach ($census->rows() as $row) {
-            if (count($rows) >= self::CENSUS_TOP_ROWS) {
-                break;
-            }
-            $rows[] = [
-                'kind'      => $row->kind,
-                'hash'      => $row->hash,
-                'sample'    => $row->sample,
-                'roles'     => $row->roles,
-                'sites'     => $row->sites,
-                'files'     => $row->files,
-                'locations' => $row->locations,
-            ];
-        }
         return [
             'kinds'              => $census->bucketTotals(),
             'sites'              => $census->sitesTotal(),
-            'rows'               => $rows,
+            'rows'               => self::censusSection(
+                $census->rows(),
+                static fn (\Phpdup\Census\LiteralEntryRow $row): array => [
+                    'kind'      => $row->kind,
+                    'hash'      => $row->hash,
+                    'sample'    => $row->sample,
+                    'roles'     => $row->roles,
+                    'sites'     => $row->sites,
+                    'files'     => $row->files,
+                    'locations' => $row->locations,
+                ],
+            ),
             'families'           => $census->families(),
             'families_computed'  => $census->familiesComputed(),
         ];
