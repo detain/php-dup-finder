@@ -103,6 +103,107 @@ final class CacheTrustGateTest extends TestCase
     }
 
     /**
+     * E-09 (once-023): the fold-compare pins for Windows spellings, both
+     * arms injected — the Rule-5 caveat demands string-level proof on the
+     * Linux runner, so `$windowsSemantics` is the platform seam the step
+     * names. Windows arm: spelling drift may never ADMIT a planted cache
+     * (every drift of one true location returns the same in-root verdict).
+     * POSIX arm: case and backslash are ordinary bytes — two case-distinct
+     * spellings are two distinct dirs and must NOT fuse (the once-S40
+     * matching law; the fold never refuses an honest POSIX cache).
+     */
+    public function testWindowsSpellingsFoldOnlyUnderWindowsTruth(): void
+    {
+        $drift = [
+            'C:\\proj\\.phpdup-cache',
+            'c:\\PROJ\\.PHPDUP-CACHE',
+            'C:\\PROJ\\.PhpDup-Cache',
+        ];
+        foreach ($drift as $spelling) {
+            self::assertTrue(CacheTrustGate::residesInScanRoot($spelling, ['C:\\proj'], windowsSemantics: true),
+                "{$spelling} is the same directory as C:\\proj under Windows semantics — refusal must fire");
+        }
+        self::assertTrue(
+            CacheTrustGate::residesInScanRoot('C:\\proj\\.phpdup-cache', ['c:\PROJ'], windowsSemantics: true),
+            'a root spelled in the other case folds to the same prefix too'
+        );
+        self::assertTrue(CacheTrustGate::residesInScanRoot('C:\\proj', ['C:\\PROJ'], windowsSemantics: true),
+            'dir-equal geometry survives the fold');
+        self::assertFalse(
+            CacheTrustGate::residesInScanRoot('C:\\projx\\.phpdup-cache', ['C:\\proj'], windowsSemantics: true),
+            'the sibling-prefix trap keeps its teeth under the fold'
+        );
+        self::assertFalse(
+            CacheTrustGate::residesInScanRoot('D:\\proj\\.phpdup-cache', ['C:\\proj'], windowsSemantics: true),
+            'a different volume never fuses across the fold'
+        );
+
+        // POSIX arm: the gate's verdicts stay byte-exact — the fold must
+        // not refuse honest case-distinct caches, and Windows spellings
+        // are ordinary relative filenames here.
+        self::assertFalse(CacheTrustGate::residesInScanRoot('/PROJ/.phpdup-cache', ['/proj'], windowsSemantics: false));
+        self::assertFalse(CacheTrustGate::residesInScanRoot('c:\\PROJ\\.PHPDUP-CACHE', ['C:\\proj'], windowsSemantics: false));
+        // The seam's default is the running host's truth — host-agnostic
+        // pin (a verdict-level pin here would flip on a Windows runner):
+        $seam = new \ReflectionMethod(CacheTrustGate::class, 'hostHasWindowsSemantics');
+        self::assertSame(DIRECTORY_SEPARATOR === '\\', $seam->invoke(null),
+            'the omitted seam follows the platform, never ambient state');
+    }
+
+    /**
+     * E-09 drive-letter/UNC leg: a COLD Windows root (nothing on the
+     * runner's disk — realpath misses, the lexical walk owns the answer)
+     * must resolve as absolute, not join onto the cwd, or the gate can
+     * never prefix-match it. UNC keeps its doubled authority prefix so a
+     * relative `srv/share/...` spelling cannot collapse onto the identity.
+     */
+    public function testLexicalJoinWindowsArm(): void
+    {
+        self::assertSame('C:/proj/new', CacheTrustGate::lexicalJoin('C:\\proj\\new', 'D:\\work', windowsSemantics: true),
+            'a cold drive root is absolute — no cwd join');
+        self::assertSame('D:/work/rel/cache', CacheTrustGate::lexicalJoin('rel\\cache', 'D:\\work', windowsSemantics: true),
+            'a relative spelling still joins the (folded) cwd');
+        self::assertSame('C:/proj/up', CacheTrustGate::lexicalJoin('C:\\proj\\x\\..\\up', 'C:\\', windowsSemantics: true),
+            'segment walking rides the drive arm too');
+        self::assertSame('C:/', CacheTrustGate::lexicalJoin('C:\\', 'D:\\work', windowsSemantics: true),
+            'the volume root itself keeps a trailing-slash form that prefix-matches');
+        self::assertSame('//srv/share/cache', CacheTrustGate::lexicalJoin('\\\\srv\\share\\cache', 'D:\\work', windowsSemantics: true),
+            'UNC keeps its doubled authority prefix');
+        self::assertTrue(CacheTrustGate::residesInScanRoot('\\\\srv\\share\\.phpdup-cache', ['\\\\srv\\share'], windowsSemantics: true));
+        self::assertFalse(CacheTrustGate::residesInScanRoot('srv\\share\\.phpdup-cache', ['\\\\srv\\share'], windowsSemantics: true),
+            'the relative srv/share join under D:\\ must not collapse onto the UNC identity');
+        self::assertTrue(CacheTrustGate::residesInScanRoot('C:\\proj\\.phpdup-cache', ['C:\\'], windowsSemantics: true),
+            'a cache anywhere under the volume root is in-root');
+
+        // POSIX arm: the historical join — byte-for-byte.
+        self::assertSame('/cwd/rel', CacheTrustGate::lexicalJoin('rel', '/cwd', windowsSemantics: false));
+        self::assertSame('/abs/x', CacheTrustGate::lexicalJoin('/abs/x', '/cwd', windowsSemantics: false));
+        self::assertSame('/C: \\weird name', CacheTrustGate::lexicalJoin('C: \\weird name', '/', windowsSemantics: false),
+            'a Windows-looking spelling is one ordinary relative filename on POSIX');
+    }
+
+    /**
+     * E-09 "via UserPath's recogniser" law: the drive clause the gate
+     * admits is the SAME literal that lives in UserPath::isAbsolute (the
+     * eng-17-era scheme law). UserPath is outside this step's lock and its
+     * recogniser is private (and cwd-bound by contract), so the grammar
+     * rides as a copied literal — pinned against drift here at the string
+     * level, which is all Rule-5's no-Windows-host caveat can demand.
+     */
+    public function testDriveGrammarStaysInStepWithTheUserPathRecogniser(): void
+    {
+        $needle = <<<'PHP'
+'#^[A-Za-z]:[/\\\\]#'
+PHP;
+        $gate = (string) file_get_contents(dirname(__DIR__, 3) . '/src/Pipeline/CacheTrustGate.php');
+        $recogniser = (string) file_get_contents(dirname(__DIR__, 3) . '/src/Util/UserPath.php');
+        self::assertStringContainsString($needle, $gate,
+            'the trust gate must speak the recogniser grammar verbatim');
+        self::assertStringContainsString($needle, $recogniser,
+            'if UserPath changed the drive clause, this pin demands CacheTrustGate re-derive in step');
+    }
+
+    /**
      * Fork-ordering proof, structural: the ONLY pcntl_fork sites in the
      * pipeline live inside stage ITERATION, so writing the flag before
      * the pipeline is CONSTRUCTED is before every possible fork. Pin it

@@ -41,6 +41,18 @@ namespace Phpdup\Persistence;
  * behaves exactly as it does with --no-cache, it simply never replays
  * (or places) bytes a stranger could have planted.
  *
+ * Platform law (E-09, once-088): the mode half of this guard speaks
+ * POSIX. On Windows there are no mode bits to enforce — fileperms()
+ * mirrors the owner bits onto group/other and chmod() only flips the
+ * read-only attribute yet reports success, so every witness below is a
+ * fiction and no verification could tell. The honest posture is the
+ * trait's own doctrine applied to the platform itself: doubt switches
+ * the store OFF, so {@see self::modeBitsArePlatformTruth()} decides
+ * before any filesystem touch — on a mode-blind platform the guard
+ * mints nothing, chmods nothing, pretends nothing, and leaves
+ * privateDirOk false. The symlink leg still runs first there: PHP
+ * does observe link-ness on Windows, and refusing is never widening.
+ *
  * Consumers declare their own `private readonly string $cacheDir`,
  * use this trait, and call {@see self::enforcePrivateCacheDir()} from
  * the constructor when the dir is non-empty. The posture is pinned
@@ -79,6 +91,17 @@ trait EnforcesPrivateCacheDir
             return;
         }
 
+        if (!self::modeBitsArePlatformTruth()) {
+            // E-09 honest Windows posture (once-088): the platform does
+            // not store POSIX bits, so nothing below could observe (or
+            // establish) privacy here — and an @chmod that "succeeds"
+            // while only touching the read-only attribute is exactly the
+            // faked pass the law forbids. Fail closed WITHOUT touching
+            // the tree: no mint, no mode play, cache off, run on.
+            $this->privateDirOk = false;
+            return;
+        }
+
         if (!is_dir($dir)) {
             $created = @mkdir($dir, 0o700, true);
             if (!$created || !is_dir($dir)) {
@@ -106,5 +129,19 @@ trait EnforcesPrivateCacheDir
         clearstatcache(true, $dir);
         $after = @fileperms($dir);
         $this->privateDirOk = is_int($after) && ($after & 0o022) === 0;
+    }
+
+    /**
+     * E-09 platform seam: do POSIX mode bits exist as a forgeability
+     * witness on the running host? PHP on Windows always reports
+     * DIRECTORY_SEPARATOR '\\'; every other family keeps its bytes.
+     * {@see tests/Unit/Persistence/CacheDirTrustTest.php} pins the
+     * mode-blind arm through a trait-composed double that overrides
+     * this method — the Windows verdict is provable on Linux without
+     * faking chmod, and the production stores keep the host truth.
+     */
+    private static function modeBitsArePlatformTruth(): bool
+    {
+        return DIRECTORY_SEPARATOR === '/';
     }
 }

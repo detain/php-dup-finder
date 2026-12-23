@@ -273,6 +273,54 @@ final class CacheDirTrustTest extends TestCase
     }
 
     // ------------------------------------------------------------------
+    // leg 6: the E-09 Windows guard arm (once-088) — fail closed, fake nothing
+    // ------------------------------------------------------------------
+
+    /**
+     * On Windows the mode law has no witnesses: fileperms mirrors owner
+     * onto group/other and chmod only flips the read-only attribute yet
+     * reports success. The honest posture is the trait's own doubt-rules-
+     * cache-off doctrine applied to the platform: switch off BEFORE any
+     * filesystem touch — no mint, no chmod theatre, no faked pass. The
+     * arm is injected through {@see WindowsCacheDirDouble}, a trait-
+     * composed class whose own method definition replaces the trait's
+     * seam at composition time, so this is provable on a Linux runner
+     * (Rule-5 caveat: string-level + double only, no Windows host).
+     *
+     * The pre-existing 0755 root is the load-bearing row: the POSIX legs
+     * adopt that exact mode, so a store answering false here proves it
+     * was the platform seam that refused, not a broken harness.
+     */
+    public function testWindowsGuardArmFailsClosedWithoutFakingChmodSuccess(): void
+    {
+        $adopted = $this->sub('windows-adopt');
+        self::mkdirMode($adopted, 0o755);
+        $double = new WindowsCacheDirDouble($adopted);
+        self::assertFalse($double->isEnabled(),
+            'a mode-blind platform cannot witness privacy — the mirror 0755 is not a trust anchor');
+        clearstatcache(true, $adopted);
+        self::assertSame('0755', substr(sprintf('%o', (int) fileperms($adopted)), -4),
+            'the Windows arm never touches a mode it cannot verify');
+
+        $control = new AstCache($adopted);
+        self::assertTrue($control->isEnabled(),
+            'control: the same witness on the host arm adopts — the switch-off above is the seam, not the double');
+
+        $hostile = $this->sub('windows-hostile');
+        self::mkdirMode($hostile, 0o777);
+        self::assertFalse((new WindowsCacheDirDouble($hostile))->isEnabled());
+
+        $cold = $this->tmp . '/windows-cold';
+        self::assertFalse((new WindowsCacheDirDouble($cold))->isEnabled());
+        self::assertDirectoryDoesNotExist($cold,
+            'the Windows arm mints nothing it cannot protect');
+
+        $seam = new \ReflectionMethod(AstCache::class, 'modeBitsArePlatformTruth');
+        self::assertSame(DIRECTORY_SEPARATOR === '/', $seam->invoke(null),
+            'the production stores answer the seam with the running host, never ambient state');
+    }
+
+    // ------------------------------------------------------------------
     // fixtures + scratch helpers
     // ------------------------------------------------------------------
 
@@ -364,5 +412,33 @@ final class CacheDirTrustTest extends TestCase
             }
         }
         @rmdir($dir);
+    }
+}
+
+/**
+ * E-09 Windows guard double: the same trait, the other platform seam.
+ *
+ * A using class's own method definition replaces the trait's at
+ * composition time, so redeclaring the private static seam here (no
+ * body change beyond the returned truth) lets this file prove the
+ * mode-blind posture on a Linux runner. This is exactly the shape the
+ * four production stores take — declare `cacheDir`, compose, enforce —
+ * which doubles as a live belt that the trait's consumer contract holds.
+ */
+final class WindowsCacheDirDouble
+{
+    use EnforcesPrivateCacheDir;
+
+    private readonly string $cacheDir;
+
+    public function __construct(string $cacheDir)
+    {
+        $this->cacheDir = $cacheDir;
+        $this->enforcePrivateCacheDir();
+    }
+
+    private static function modeBitsArePlatformTruth(): bool
+    {
+        return false; // the injected Windows truth
     }
 }

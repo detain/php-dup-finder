@@ -322,6 +322,14 @@ final class HistoryCache
      * degradation. Fresh levels are minted at mkdir's 0700 request, which
      * any umask can only narrow — never widen — and the verify belt below
      * proves no group/other bit snuck in through exotic fs semantics.
+     *
+     * Windows posture (E-09 note, no behavior change here): the root
+     * guard this twin mirrors refuses everything mode-blind through the
+     * trait's platform seam before any level is minted, so on a host
+     * without POSIX bits this walk never runs past enforceRoot's switch-
+     * off. Were it ever reached there, its fileperms witnesses would be
+     * mirror fiction — and the belt's verdict is the same fail-closed
+     * refusal, by the same law.
      */
     private function ensurePrivateDir(string $path): bool
     {

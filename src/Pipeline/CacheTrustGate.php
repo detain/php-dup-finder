@@ -5,6 +5,7 @@ namespace Phpdup\Pipeline;
 
 use Phpdup\Cli\Config;
 use Phpdup\Parsing\AstCache;
+use Phpdup\Util\PathCanonical;
 
 /**
  * engine-006 read-path trust gate — the ONE decision venue (shell-S47).
@@ -74,22 +75,46 @@ final class CacheTrustGate
      * segment walk when it does not (a cold cache dir is created later, by
      * the AstCache constructor inside the workers) — before the prefix test.
      *
+     * E-09 (once-023): the prefix test compares through a PLATFORM-GATED
+     * key, not raw bytes. The old byte-compare was right on POSIX and
+     * wrong on Windows, where one directory admits many spellings
+     * (`C:\proj\.phpdup-cache` vs the scan-root's `c:\PROJ` prefix form):
+     * spelling drift there flips the gate AWAY from its refusal — a cache
+     * planted inside the scanned tree poses as external and its decoy
+     * blobs are served. The cure is {@see \Phpdup\Util\PathCanonical::fold}
+     * (separator + ASCII-case folding) on the Windows arm ONLY, because
+     * on POSIX case and backslash are ordinary bytes: `/PROJ` and `/proj`
+     * are two distinct directories, and folding there would refuse an
+     * honest out-of-root cache over a spelling that means difference —
+     * the other half of the drift bug, and barred by the once-S40
+     * case-sensitivity matching law. Monotonicity note for reviewers:
+     * every equality the old byte-compare struck still holds on the
+     * folded arm (folding is a function applied to both sides), so the
+     * fold NEVER admits a dir the old gate refused; on POSIX the arm is
+     * not even applied — verdicts are byte-identical by construction.
+     *
      * @param list<string> $paths
+     * @param bool|null    $windowsSemantics E-09 platform seam: true folds
+     *                    Windows spellings, false keeps POSIX bytes, null
+     *                    (every production call) asks the running host.
+     *                    Tests pin both arms on Linux without a Windows
+     *                    box (Rule-5 caveat: string-level proof only).
      */
-    public static function residesInScanRoot(string $cacheDir, array $paths): bool
+    public static function residesInScanRoot(string $cacheDir, array $paths, ?bool $windowsSemantics = null): bool
     {
         $cwd = getcwd();
         if ($cwd === false) {
             return false; // cannot resolve the relative default; fail open (no refusal)
         }
-        $cacheAbs = self::toAbsolutePath($cacheDir, $cwd);
+        $windows = $windowsSemantics ?? self::hostHasWindowsSemantics();
+        $cacheKey = self::comparisonKey(self::toAbsolutePath($cacheDir, $cwd, $windows), $windows);
         foreach ($paths as $root) {
             if ($root === '') {
                 continue;
             }
-            $rootAbs = self::toAbsolutePath($root, $cwd);
-            $prefix = $rootAbs === '/' ? '/' : $rootAbs . '/';
-            if ($cacheAbs === $rootAbs || str_starts_with($cacheAbs, $prefix)) {
+            $rootKey = self::comparisonKey(self::toAbsolutePath($root, $cwd, $windows), $windows);
+            $prefix = rtrim($rootKey, '/') . '/';
+            if ($cacheKey === $rootKey || str_starts_with($cacheKey, $prefix)) {
                 return true;
             }
         }
@@ -97,29 +122,94 @@ final class CacheTrustGate
     }
 
     /**
+     * The running host's path-semantics truth (E-09 seam). Windows always
+     * reports DIRECTORY_SEPARATOR '\\'; every other family keeps POSIX
+     * bytes here — macOS case-insensitive volumes fall to the explicit
+     * opt-in the step names, not to a silent fold that would rewrite
+     * POSIX verdicts (the once-S40 law governs until a ruling widens it).
+     */
+    private static function hostHasWindowsSemantics(): bool
+    {
+        return DIRECTORY_SEPARATOR === '\\';
+    }
+
+    /**
+     * Comparison key of the E-09 fold: Windows spellings reduce through
+     * PathCanonical::fold (backslash→slash + ASCII case, the class-wide
+     * once-044 boundary law); POSIX sides are compared as the bytes they
+     * resolved to, so a literal backslash in a Linux filename stays one
+     * segment and a case difference stays a different directory.
+     */
+    private static function comparisonKey(string $absolute, bool $windows): string
+    {
+        return $windows ? PathCanonical::fold($absolute) : $absolute;
+    }
+
+    /**
      * Resolve $path against $cwd to a trailing-slash-free absolute path,
      * preferring realpath (existing paths, symlinks collapsed) and falling
      * back to a pure lexical walk that only strips `.` / `..` / empty
      * segments — never touching the filesystem for a not-yet-created dir.
+     *
+     * @param bool|null $windowsSemantics E-09 seam, see lexicalJoin().
      */
-    public static function toAbsolutePath(string $path, string $cwd): string
+    public static function toAbsolutePath(string $path, string $cwd, ?bool $windowsSemantics = null): string
     {
         $real = @realpath($path);
         if ($real !== false) {
             return $real;
         }
-        return self::lexicalJoin($path, $cwd);
+        return self::lexicalJoin($path, $cwd, $windowsSemantics);
     }
 
     /**
      * Lexical half of {@see self::toAbsolutePath()}: join $path on $cwd and
      * strip `.` / `..` / empty segments without touching the filesystem.
+     *
+     * E-09 (once-023, drive-letter leg): the old arm recognised only a
+     * leading '/' as absolute, so a cold Windows root — `C:\proj\new` or
+     * `\\server\share\cache` — was joined ONTO the cwd and could never
+     * prefix-match its own root. The Windows arm now recognises volume and
+     * UNC roots with the grammar of {@see \Phpdup\Util\UserPath}'s
+     * recogniser (the eng-17-era isAbsolute scheme law): leading slash or
+     * backslash, or the drive pattern copied byte-for-byte and pinned
+     * against drift by CacheTrustGateTest. The scheme clause of that
+     * grammar is deliberately NOT imported here — a wrapper URI is feed-I/O
+     * territory (UserPath's own contract), and Command re-anchors phar
+     * answers before this walk ever sees them. The POSIX arm keeps the
+     * historical check untouched: a leading backslash is an ordinary byte
+     * there, and the verdicts must stay byte-identical.
+     *
+     * Normalised output shape (Windows arm): drive roots return
+     * `C:/body`, UNC roots keep their doubled authority prefix
+     * `//server/share/body` so a relative `server/share/...` spelling
+     * joined under the cwd can never collapse onto the UNC identity.
      */
-    public static function lexicalJoin(string $path, string $cwd): string
+    public static function lexicalJoin(string $path, string $cwd, ?bool $windowsSemantics = null): string
     {
+        $windows = $windowsSemantics ?? self::hostHasWindowsSemantics();
+
         $absolute = $path !== '' && $path[0] === '/' ? $path : $cwd . '/' . $path;
+        $drive = '';
+        if ($windows) {
+            $candidate = PathCanonical::separators($path);
+            // UserPath::isAbsolute's drive clause — grammar stays in step
+            // with the recogniser (the belt test greps both literals).
+            $driveLed = preg_match('#^[A-Za-z]:[/\\\\]#', $candidate) === 1;
+            $absolute = $candidate !== '' && ($candidate[0] === '/' || $driveLed)
+                ? $candidate
+                : PathCanonical::separators($cwd) . '/' . $candidate;
+        }
+
+        $unc = $windows && str_starts_with($absolute, '//');
+        $rest = $absolute;
+        if ($windows && preg_match('#^([A-Za-z]:)(.*)$#s', $absolute, $volume) === 1) {
+            $drive = $volume[1];
+            $rest = $volume[2];
+        }
+
         $segments = [];
-        foreach (explode('/', $absolute) as $segment) {
+        foreach (explode('/', $rest) as $segment) {
             if ($segment === '' || $segment === '.') {
                 continue;
             }
@@ -129,6 +219,10 @@ final class CacheTrustGate
             }
             $segments[] = $segment;
         }
-        return '/' . implode('/', $segments);
+
+        if ($drive !== '') {
+            return $drive . '/' . implode('/', $segments);
+        }
+        return $unc ? '//' . implode('/', $segments) : '/' . implode('/', $segments);
     }
 }
