@@ -8,6 +8,8 @@ use PHPUnit\Framework\TestCase;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
+use Phpdup\Parsing\AstParser;
+use Phpdup\Refactor\ApplyExtractor;
 use Phpdup\Refactor\ApplyRefusal;
 use Phpdup\Refactor\ClassKindApplyRefusal;
 use Phpdup\Refactor\FreeVariableApplyRefusal;
@@ -221,6 +223,48 @@ final class ApplyRefusalFamilyBeltTest extends TestCase
             . 'no files were written.',
             $typed->getMessage(),
         );
+    }
+
+    public function testTheTypedSlotDoorSpeaksThroughTheRealPlacementLane(): void
+    {
+        // O-07 fix-r1 (review Issue 1): the mint pin above proves the
+        // sentence; THIS leg proves the WIRING — the extractor's real
+        // placement lane (replaceHolesWithParams, the very lane apply()
+        // runs) converts a legacy hole path ending inside the typed
+        // ConstFetch::$name slot into the eleventh door. Deleting the
+        // catch arm reddens this leg with the raw 'Cannot assign Variable
+        // to property ConstFetch::$name' leak the finding was born from
+        // — the reviewer's MUT-2b witness counterfactual, made permanent.
+        // Reflection onto the private lane follows the family precedent
+        // the r1 verdict cites (the FreeVariable/OptionalBlock legs run
+        // the extractor; this door's lane is the placement itself).
+        $stmts = (new AstParser())->parseCode("<?php\nfunction o07_b(\$x) { mark(SOME); }\n");
+        $this->assertNotNull($stmts);
+        $function = $stmts[0];
+        $this->assertInstanceOf(Node\Stmt\Function_::class, $function);
+
+        $cluster = new Cluster(self::CLUSTER_ID, [$this->block('function', 'o07_b')], 0.9, false);
+        $cluster->generalizedAst = $function;
+        $cluster->holes          = [new Hole('__P0', 'name')];
+        $cluster->holePaths      = ['__P0' => ['stmts', 0, 'expr', 'args', 0, 'value', 'name']];
+
+        $extractor = new ApplyExtractor();
+        $lane      = new \ReflectionMethod($extractor, 'replaceHolesWithParams');
+
+        try {
+            $lane->invoke($extractor, $cluster);
+            $this->fail('a hole path ending inside the typed ConstFetch::$name slot must refuse through the door, never place');
+        } catch (TypedSlotApplyRefusal $refusal) {
+            $this->assertInstanceOf(ApplyRefusal::class, $refusal, 'the placement lane speaks the family root');
+            $this->assertInstanceOf(\RuntimeException::class, $refusal, 'the generic catch surface stays valid');
+            $this->assertStringStartsWith(
+                'ApplyExtractor: refusing cluster C-b1 — hole __P0 addresses stmts/0/expr/args/0/value/name, a typed '
+                . 'property of the generalized AST',
+                $refusal->getMessage(),
+                'the prefix rides the byte-pinned door grammar above',
+            );
+            $this->assertStringContainsString('no files were written.', $refusal->getMessage());
+        }
     }
 
     public function testSharedSkeletonIsTheTransactionalShape(): void
