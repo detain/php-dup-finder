@@ -493,6 +493,67 @@ final class ViewState
     }
 
     /**
+     * The min-TTL redraw schedule (php-dup-finder-once-196): seconds until
+     * the EARLIEST queued toast leaves its display window — the one paint
+     * the queue still owes. {@see self::drainToasts()} evicts only inside a
+     * paint, and once-S72 ended the repaint chain at completion/halt, so
+     * the final breadcrumb (typically the halt toast itself) aged only in
+     * memory while the screen kept it up as live state. A host that
+     * schedules one repaint at this boundary makes the eviction visible;
+     * already-aged entries clamp the answer to 0.0 (the repaint is owed
+     * NOW). Null only while the queue is empty — nothing pending, nothing
+     * scheduled. ViewState does the arithmetic; the caller owns the clock
+     * and the Cmd channel, exactly the split {@see self::pushToast()} uses.
+     */
+    public function toastRedrawDelay(float $now): ?float
+    {
+        if ($this->toastQueue === []) {
+            return null;
+        }
+        $soonest = PHP_FLOAT_MAX;
+        foreach ($this->toastQueue as $toast) {
+            $soonest = min($soonest, $toast['at'] + self::TOAST_TTL_SECONDS - $now);
+        }
+        return max(0.0, $soonest);
+    }
+
+    /**
+     * Cell budget of each item in an all-ratio-1 flex row — the faithful
+     * mirror of the {@see \SugarCraft\Flexbox\Flex\FlexBox} sum contract
+     * (effective gap, floor share, leftover cells dealt one each to the
+     * leading items) that the four-pane dashboard lays out with. The model
+     * needs each pane's REAL allocation to clip its tab label at OUR door:
+     * FlexBox's own overflow cut is an ellipsis-free hard truncate
+     * (php-dup-finder-once-203). ViewStateTest pins this mirror against the
+     * live vendor arithmetic, so vendor drift fails loud here rather than
+     * silently mis-budgeting the clip.
+     *
+     * @return list<int> one width per item, left to right
+     */
+    public static function rowAllocations(int $totalWidth, int $count, int $gap): array
+    {
+        if ($count <= 0) {
+            return [];
+        }
+        $effective = $count < 2
+            ? 0
+            : min($gap, max(0, intdiv($totalWidth - $count, $count - 1)));
+        $usable = $totalWidth - $effective * ($count - 1);
+        if ($usable <= 0) {
+            // The pool cannot pay — the vendor keeps every flex item at one
+            // cell and lets the renderer's final clamp contain the overflow.
+            return array_fill(0, $count, 1);
+        }
+        $base     = intdiv($usable, $count);
+        $leftover = $usable - $base * $count;
+        $widths   = [];
+        for ($i = 0; $i < $count; $i++) {
+            $widths[] = $base + ($i < $leftover ? 1 : 0);
+        }
+        return $widths;
+    }
+
+    /**
      * Cheap byte-level gate for {@see self::sweepC1Band()}: could this text
      * carry a C1-band byte (either spelling — a stray 0x80–0x9F always
      * contains one)? Deliberately over-answers YES for well-formed

@@ -17,6 +17,8 @@ use Phpdup\Util\ControlText;
 use SugarCraft\Core\Msg\WindowSizeMsg;
 use SugarCraft\Core\Util\Sanitize;
 use SugarCraft\Core\Util\Width;
+use SugarCraft\Flexbox\Flex\FlexBox;
+use SugarCraft\Flexbox\Flex\FlexItem;
 
 final class ViewStateTest extends TestCase
 {
@@ -858,6 +860,102 @@ final class ViewStateTest extends TestCase
         $body = $model->view()->body;
         $this->assertStringContainsString('✗ phpdup: TED', $body, 'head word visible at 20 cols');
         $this->assertBodyLinesFit($body, 20);
+    }
+
+    // ── E-39 (once-196 / once-203): toast redraw schedule + tab-clip budgets ─
+
+    public function testToastRedrawDelayIsNullForAnEmptyQueue(): void
+    {
+        $vs = new ViewState();
+        $this->assertNull(
+            $vs->toastRedrawDelay(100.0),
+            'once-196: nothing queued — no paint is owed, no timer should arm',
+        );
+    }
+
+    public function testToastRedrawDelayIsTheFullWindowForAFreshEntry(): void
+    {
+        $vs = new ViewState();
+        $vs->pushToast('Pipeline error: halted', 100.0);
+        $this->assertSame(
+            ViewState::TOAST_TTL_SECONDS,
+            $vs->toastRedrawDelay(100.0),
+            'a just-stamped entry owes exactly one paint at the TTL boundary',
+        );
+    }
+
+    public function testToastRedrawDelayIsTheMinimumAcrossAgedEntries(): void
+    {
+        $vs = new ViewState();
+        $vs->pushToast('older crumb', 100.0);
+        $vs->pushToast('newer crumb', 102.0);
+        $this->assertSame(
+            2.0,
+            $vs->toastRedrawDelay(103.0),
+            'once-196: min-TTL — the earliest window closing sets the schedule, not the newest',
+        );
+    }
+
+    public function testToastRedrawDelayFloorsAtZeroForAlreadyAgedEntries(): void
+    {
+        $vs = new ViewState();
+        $vs->pushToast('aged crumb', 100.0);
+        $this->assertSame(
+            0.0,
+            $vs->toastRedrawDelay(110.0),
+            'the window already closed — the eviction paint is owed NOW, never on a negative timer',
+        );
+    }
+
+    /**
+     * once-203 (E-39): the tab clip must be budgeted at each pane's REAL
+     * cell share, so the model mirrors the FlexBox sum contract (effective
+     * gap, floor share, leftover dealt to the leading items). The 60-col
+     * case is the one the finding names: usable 60-3=57 over four panes →
+     * 15/14/14/14, which is why "Preprocessing" overflowed its 14 cells.
+     */
+    public function testRowAllocationsMirrorTheFlexSumContract(): void
+    {
+        $this->assertSame([15, 14, 14, 14], ViewState::rowAllocations(60, 4, 1));
+        $this->assertSame([20, 19, 19, 19], ViewState::rowAllocations(80, 4, 1));
+        $this->assertSame([30, 29, 29, 29], ViewState::rowAllocations(120, 4, 1));
+        $this->assertSame([10, 10, 10, 10], ViewState::rowAllocations(43, 4, 1), 'usable 40 divides evenly');
+        $this->assertSame(
+            [1, 1, 1, 1],
+            ViewState::rowAllocations(0, 4, 1),
+            'a pool the container cannot pay keeps the vendor\'s one-cell-per-item fallback',
+        );
+        $this->assertSame([], ViewState::rowAllocations(80, 0, 1), 'zero items is an honest empty row');
+    }
+
+    /**
+     * The mirror is vendor-grounded, not asserted: four 60-cell content
+     * items (every share overflows → no pad, no justify slack) rendered
+     * through the LIVE FlexBox at the dashboard's widths lay out in runs
+     * exactly as long as rowAllocations promises. Vendor drift reddens
+     * this belt before it silently mis-clips a tab.
+     */
+    public function testRowAllocationsMatchTheLiveFlexBoxArithmetic(): void
+    {
+        foreach ([60, 80, 100, 120] as $cols) {
+            $body = FlexBox::row(
+                FlexItem::new(str_repeat('A', 60))->withRatio(1),
+                FlexItem::new(str_repeat('B', 60))->withRatio(1),
+                FlexItem::new(str_repeat('C', 60))->withRatio(1),
+                FlexItem::new(str_repeat('D', 60))->withRatio(1),
+            )->withGap(1)->render($cols, 1);
+
+            $lines = explode("\n", $body);
+            $this->assertCount(1, $lines, "single unwrapped row at {$cols} cols");
+            preg_match_all('/A+|B+|C+|D+/', $lines[0], $runs);
+            $widths = array_map('strlen', $runs[0]);
+            $this->assertSame(
+                ViewState::rowAllocations($cols, 4, 1),
+                $widths,
+                "rowAllocations({$cols}) must equal the widths the live FlexBox actually paid",
+            );
+            $this->assertSame($cols, array_sum($widths) + 3, 'sum contract: allocations + gaps fill the viewport');
+        }
     }
 
     private function assertBodyLinesFit(string $body, int $cols, string $message = 'every rendered line fits the viewport'): void

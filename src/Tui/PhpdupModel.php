@@ -495,18 +495,50 @@ final class PhpdupModel implements Model, ProgressListener
                 $this->iterator = null;
                 $this->viewState->analysisComplete = true;
                 $this->freezeElapsed(); // once-S96: a halt ends the run — the clock stops with it
-                return [$this, null];
+                // once-196 (E-39): the halt also ends the repaint chain, and
+                // toasts age only at paint time — the breadcrumb this arm
+                // queues was a row no future frame would ever drain under a
+                // static screen. Returning a bare null Cmd made the halt
+                // toast immortal; instead the arm now hands back the ONE
+                // redraw ViewState's min-TTL schedule promises. The chain
+                // still ends: the wake rides the pump channel, finds a dead
+                // iterator (a no-op), repaints once, and reschedules nothing.
+                return [$this, $this->scheduleToastExpiryRepaint()];
             }
 
             if (!$this->iterator->valid()) {
                 $this->iterator = null;
                 $this->viewState->analysisComplete = true;
                 $this->freezeElapsed(); // once-S96: completion freezes the elapsed ticker (once-120 U-07)
-                return [$this, null];
+                // once-196 (E-39): the same repaint-owed duty as the halt
+                // arm. A clean drain usually queues nothing and this returns
+                // a null Cmd — byte-identical to the old arm; only a queue
+                // that still holds live rows (watch-mode crumbs surviving
+                // into a fast second run) earns the scheduled repaint.
+                return [$this, $this->scheduleToastExpiryRepaint()];
             }
         }
 
         return [$this, $this->scheduleNextPump()];
+    }
+
+    /**
+     * once-196 (E-39): the one repaint a toast queue still owes. The drain
+     * runs only inside a paint and once-S72 ended the repaint chain at
+     * completion/halt, so without this bound the final breadcrumb aged only
+     * in memory while a static screen kept displaying it. The produced
+     * {@see StagePumpedMsg} lands on a dead iterator — {@see self::pumpPipeline()}
+     * early-exits — and the runtime's dispatch-repaint carries the eviction
+     * visibly off the frame. One-shot by construction: this arm never
+     * re-arms, so no second pump/spinner chain is born from an expiry wake.
+     */
+    private function scheduleToastExpiryRepaint(): ?\Closure
+    {
+        $delay = $this->viewState->toastRedrawDelay(($this->nowSeconds)());
+        if ($delay === null) {
+            return null;
+        }
+        return Cmd::tick($delay, static fn(): StagePumpedMsg => new StagePumpedMsg());
     }
 
     /**
@@ -555,6 +587,17 @@ final class PhpdupModel implements Model, ProgressListener
         $this->pipelineError      = null;
         $this->pipelineErrorClass = null;
         $this->errorPanelExpanded = false; // once-080: the halt posture dies with the halt
+        // once-197 (E-39): the detail pane is run-scoped too. A fresh run
+        // re-mints cluster ids, and every field of the old selection
+        // survived the reset cascade — the pane then pointed at a dead id
+        // and the fresh-run frame showed "(cluster not found)" until the
+        // user Esc-walked away. Selection, fold posture, page cursor and
+        // last-paint geometry all die with the run (their only other resets
+        // lived in unrelated key handlers).
+        $this->viewState->detailClusterId = null;
+        $this->detailExpanded = false;
+        $this->detailPage     = 0;
+        $this->detailWindow   = null;
         $this->iterator        = $gen;
         $this->iteratorStarted = false;
         $this->state           = $state;
@@ -874,11 +917,21 @@ final class PhpdupModel implements Model, ProgressListener
         // data inside a pane is scrubbed at OUR display door (once-024)
         // before the box sees it, so the strip keeps guarding a string we
         // already vouch for; colours and control-scrub coexist by design.
+        // once-203 (E-39): the pane TAB ROW is the frame's most visible
+        // row, and it used to reach FlexBox wider than the pane's cell
+        // budget — the box's own overflow cut is an ellipsis-free hard
+        // truncate, so "Preprocessing" arrived as "Preprocessin" at 60
+        // cols: the UI's own truncation law broken on its headline. Each
+        // tab is clipped HERE, in cells, through the same clipToCells
+        // door every other region obeys (so a squeezed label ends in '…').
+        // The budgets mirror the vendor's ratio-1 sum contract; the row is
+        // built with withGap(1), four items, so gap=1 count=4.
+        [$tab0, $tab1, $tab2, $tab3] = ViewState::rowAllocations($cols, 4, 1);
         $panes = FlexBox::row(
-            FlexItem::new($this->paneFor(Stage::Scanning))->withRatio(1)->withStyle($this->paneStyleFor(Stage::Scanning)),
-            FlexItem::new($this->paneFor(Stage::Preprocessing))->withRatio(1)->withStyle($this->paneStyleFor(Stage::Preprocessing)),
-            FlexItem::new($this->paneFor(Stage::Clustering))->withRatio(1)->withStyle($this->paneStyleFor(Stage::Clustering)),
-            FlexItem::new($this->paneFor(Stage::Refactoring))->withRatio(1)->withStyle($this->paneStyleFor(Stage::Refactoring)),
+            FlexItem::new($this->paneFor(Stage::Scanning, $tab0))->withRatio(1)->withStyle($this->paneStyleFor(Stage::Scanning)),
+            FlexItem::new($this->paneFor(Stage::Preprocessing, $tab1))->withRatio(1)->withStyle($this->paneStyleFor(Stage::Preprocessing)),
+            FlexItem::new($this->paneFor(Stage::Clustering, $tab2))->withRatio(1)->withStyle($this->paneStyleFor(Stage::Clustering)),
+            FlexItem::new($this->paneFor(Stage::Refactoring, $tab3))->withRatio(1)->withStyle($this->paneStyleFor(Stage::Refactoring)),
         )->withGap(1);
 
         // Panes shrink instead of overflowing: 8 chrome rows (banner + blank
@@ -1064,7 +1117,7 @@ final class PhpdupModel implements Model, ProgressListener
     private function helpLine(int $cols): string
     {
         return "\n" . $this->theme->muted->render(ViewState::clipToCells('  ' .
-            'Keys: ↑/↓ cycle focused pane · ←/→ navigate detail · Enter expand · PgUp/PgDn page detail · Home/End first/last detail page · Esc dismiss · t cycle sort (impact/members/block-size/lines/similarity/confidence/name) · T flip asc/desc · h toggle help · Ctrl+C / q quit · Ctrl+Z suspend the dashboard to the background (SIGTSTP semantics; the shell\'s fg resumes it)',
+            'Keys: ↑/↓ cycle focused pane · ←/→ navigate detail · Enter expand · PgUp/PgDn page detail · Home/End first/last detail page · Esc collapse · t cycle sort (impact/members/block-size/lines/similarity/confidence/name) · T flip asc/desc · h toggle help · Ctrl+C / q quit · Ctrl+Z suspend the dashboard to the background (SIGTSTP semantics; the shell\'s fg resumes it)',
             $cols,
         ));
     }
@@ -1199,15 +1252,22 @@ final class PhpdupModel implements Model, ProgressListener
      * rides the trusted withStyle channel instead ({@see self::paneStyleFor()},
      * php-dup-finder-once-072): an inline `->render()` here used to be
      * stripped by the box's own sanitizer and arrive monochrome.
+     *
+     * once-203 (E-39): $tabCells is the pane's real cell budget in the
+     * four-pane row ({@see ViewState::rowAllocations()} computes it). The
+     * tab line — focus marker included, the pad-inside-clip law every
+     * clipped row follows — goes through {@see ViewState::clipToCells()}
+     * so a squeezed label ends in the frame's shared '…' instead of the
+     * box's silent mid-word hard truncate.
      */
-    private function paneFor(Stage $stage): string
+    private function paneFor(Stage $stage, int $tabCells): string
     {
         $focused = $this->viewState->focusedStage() === $stage;
         // The focus marker is a glyph, not a colour: the ▸/blank distinction
         // is what the pane actually showed even before the seam (the accent
         // SGR around it never survived the box strip).
         $marker  = $focused ? '▸ ' : '  ';
-        $label   = $stage->label();
+        $label   = ViewState::clipToCells($marker . $stage->label(), $tabCells);
 
         // allowedKinds are config-file strings — semi-untrusted data. The
         // box strip used to be their only scrub; they now cross our display
@@ -1275,7 +1335,7 @@ final class PhpdupModel implements Model, ProgressListener
             }
         }
 
-        return $marker . $label . "\n" . $body . $debugSection;
+        return $label . "\n" . $body . $debugSection;
     }
 
     /**

@@ -402,7 +402,25 @@ final class PhpdupModelTest extends TestCase
         $model->update(new StagePumpedMsg()); // advance → second yield
         [$_, $cmd] = $model->update(new StagePumpedMsg()); // advance → throw
 
-        $this->assertNull($cmd, 'a halt stops the pump chain');
+        // once-196 (E-39): this arm used to hand back null — the honest
+        // "pump chain stops" pin, which also sealed the toast in an
+        // un-drained queue (expiry is a paint-time duty and no paint ever
+        // came). The arm now hands back exactly ONE expiry repaint; the
+        // pump itself stays dead — the wake lands on a null iterator and
+        // reschedules nothing (pinned end-to-end by the expiry-eviction
+        // leg below).
+        $this->assertInstanceOf(\Closure::class, $cmd, 'the halt arms exactly one toast-expiry repaint (once-196)');
+        $expiry = $cmd();
+        $this->assertInstanceOf(TickRequest::class, $expiry);
+        $this->assertEqualsWithDelta(
+            ViewState::TOAST_TTL_SECONDS,
+            $expiry->seconds,
+            1.0,
+            'the fresh breadcrumb\'s window closes ~TTL seconds after the halt '
+            . '(this harness runs the real wall clock; the fake-clock legs next '
+            . 'door pin the arithmetic exactly — budget kept load-tolerant per E-89)',
+        );
+        $this->assertInstanceOf(StagePumpedMsg::class, ($expiry->produce)(), 'the wake rides the pump channel onto the dead iterator');
         $this->assertSame('TED budget blown', $model->pipelineError);
         $this->assertSame(\RuntimeException::class, $model->pipelineErrorClass);
         $this->assertTrue($model->viewState->analysisComplete);
@@ -623,6 +641,116 @@ final class PhpdupModelTest extends TestCase
             ViewState::TOAST_QUEUE_CEILING,
             $model->viewState->toastQueue,
             'after 60 failures the queue sits AT the ceiling, not at 60',
+        );
+    }
+
+    // ── E-39: TUI hygiene (once-196, once-197, once-203) ────────────────────
+
+    /**
+     * once-196 (E-39), full arc: the drain runs only inside a paint and
+     * once-S72 ended the repaint chain at the halt, so the surviving
+     * breadcrumb masqueraded as live state under a static screen. The halt
+     * now schedules the one min-TTL redraw; when it lands, the pump arm
+     * finds a dead iterator (the chain stays dead — no pump resume, no
+     * re-arm), and the paint the dispatch causes evicts the toast row from
+     * screen AND queue. Every time figure here is the fake clock; the run
+     * measures no wall time.
+     */
+    public function testScheduledExpiryRepaintEvictsTheHaltToast(): void
+    {
+        $now = 500.0;
+        $clock = static function () use (&$now): float { return $now; };
+        $model = new PhpdupModel(
+            new PipelineState(Config::defaults([__DIR__])),
+            new ViewState(),
+            TuiRunner::resolveTheme('plain'),
+            static fn(): array => [
+                (static function (): \Generator {
+                    yield Stage::Scanning;
+                    throw new \RuntimeException('immortal no more');
+                })(),
+                new PipelineState(Config::defaults([__DIR__])),
+            ],
+            $clock,
+        );
+        $model->init();
+        $model->update(new StagePumpedMsg());               // rewind → first yield
+        [$_, $cmd] = $model->update(new StagePumpedMsg()); // throw → halt
+        $expiry = $cmd();
+        $this->assertInstanceOf(TickRequest::class, $expiry);
+        $wake = ($expiry->produce)();
+
+        $this->assertStringContainsString(
+            'Pipeline error: immortal no more',
+            $model->view()->body,
+            'inside the window the breadcrumb paints',
+        );
+
+        $now += $expiry->seconds;                            // the TTL boundary, fake clock
+        [$_, $after] = $model->update($wake);                // the one owed redraw
+        $this->assertNull($after, 'the expiry wake pumps nothing and re-arms nothing — the halt chain stays dead');
+
+        $body = $model->view()->body;
+        $this->assertStringNotContainsString('Pipeline error:', $body, 'the toast leaves the static screen at its window end');
+        $this->assertStringContainsString('✗ phpdup: immortal no more', $body, 'the halt panel keeps its permanent voice');
+        $this->assertSame([], $model->viewState->toastQueue, '…and the paint drained it from memory');
+    }
+
+    /**
+     * once-197 (E-39): beginRun zeroed every run fact except the detail
+     * pane — selection, fold posture, page cursor and window geometry all
+     * survived into the new run, whose cluster ids are freshly minted; the
+     * fresh-run frame therefore lied with "(cluster not found)" until the
+     * user Esc-walked. The detail state now dies with the run, and the
+     * fresh first frame lands on the default tip row.
+     */
+    public function testFreshRunFrameCarriesNoStaleDetailPane(): void
+    {
+        $model = new PhpdupModel(
+            new PipelineState(Config::defaults([__DIR__])),
+            new ViewState(),
+            TuiRunner::resolveTheme('plain'),
+            static fn(): array => [self::twoStepGenerator(), new PipelineState(Config::defaults([__DIR__]))],
+        );
+        $model->init();
+        $model->viewState->detailClusterId = 'C-from-the-old-run';
+        $this->assertStringContainsString(
+            '(cluster not found)',
+            $model->view()->body,
+            'the finding shape first: a stale selection does point the pane at a dead id',
+        );
+
+        $model->update(new RestartPipelineMsg(reload: 1));
+
+        $this->assertNull($model->viewState->detailClusterId, 'the restart cascade kills the previous run\'s selection');
+        $body = $model->view()->body;
+        $this->assertStringNotContainsString('(cluster not found)', $body, 'a fresh-run frame never points at a dead id');
+        $this->assertStringContainsString('Tip:', $body, '…and repaints the default tip row instead');
+    }
+
+    /**
+     * once-203 (E-39): the tab row rode into FlexBox over-long and came
+     * back with the box's ellipsis-free hard cut — "Preprocessin" at 60
+     * cols read as a typo, not a width. Tabs now clip at the model's door
+     * in each pane's real cell budget (15/14/14/14 at 60), so a squeezed
+     * label ends in the frame's shared '…' while a pane with room still
+     * draws the whole word.
+     */
+    public function testTabLabelsClipWithEllipsisAtNarrowWidths(): void
+    {
+        $model = $this->buildCompletedModel(0);
+        $model->update(new WindowSizeMsg(60, 24));
+        $body = $model->view()->body;
+
+        $this->assertStringContainsString('Preprocessi…', $body, 'the squeezed tab ends in the shared ellipsis, not mid-word');
+        $this->assertStringNotContainsString('Preprocessing', $body, 'a 15-cell label never renders in full inside a 14-cell pane');
+
+        $wide = $this->buildCompletedModel(0);
+        $wide->update(new WindowSizeMsg(200, 24));
+        $this->assertStringContainsString(
+            'Preprocessing',
+            $wide->view()->body,
+            'a pane with room draws the label whole — the clip is width-driven, not default posture',
         );
     }
 

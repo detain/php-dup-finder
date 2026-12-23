@@ -152,6 +152,58 @@ final class TuiKeymapDocsBeltTest extends TestCase
         }
     }
 
+    /**
+     * once-107 (E-39): the same binding answered to two names on screens a
+     * user sees side by side — the `h` overlay legend said "Esc dismiss"
+     * while the expanded detail footer said "Esc collapse", so muscle
+     * memory learned neither and help-vs-reality doubt was the predictable
+     * report. Both legends now speak one verb ("collapse", the step-down
+     * reading the footer already used and the docs table's lead action);
+     * this arm pins the parity MECHANICALLY: exactly one "Esc <verb>"
+     * appears in each rendering region, and the two verbs must agree. A
+     * lost legend reddens here too — extraction anchors, not vibes.
+     */
+    public function testEscCarriesOneVerbAcrossLegends(): void
+    {
+        $overlay = self::escVerbInRegion(
+            '/private function helpLine\(int \$cols\): string\s*\{(.*?)\n    \}/s',
+            'helpLine()',
+        );
+        $footer = self::escVerbInRegion(
+            '/private function composeDetail\([^)]*\): string\s*\{(.*?)\n    \}/s',
+            'composeDetail()',
+        );
+
+        $this->assertSame(
+            $overlay,
+            $footer,
+            "the Esc affordance is labeled '{$overlay}' in the help overlay but '{$footer}' in the detail footer — "
+            . 'one binding, one verb (once-107).',
+        );
+    }
+
+    /** The single "Esc <verb>" legend token inside one rendering region. */
+    private static function escVerbInRegion(string $regionPattern, string $name): string
+    {
+        $src = self::readFile(self::MODEL_FILE);
+        if (preg_match($regionPattern, $src, $body) !== 1) {
+            throw new RuntimeException(
+                "{$name} body not found in src/Tui/PhpdupModel.php — the legend surface moved or renamed; "
+                . 're-derive this belt against the new shape.',
+            );
+        }
+        preg_match_all('/Esc (\w+)/', $body[1], $verbs);
+        if (count($verbs[1]) !== 1) {
+            throw new RuntimeException(sprintf(
+                'Expected exactly one "Esc <verb>" legend in %s, found %d — the label either vanished '
+                . 'or duplicated; this belt must be re-derived, not silently passed.',
+                $name,
+                count($verbs[1]),
+            ));
+        }
+        return $verbs[1][0];
+    }
+
     /** @return list<string> documented tokens, one per table row */
     private static function documentedKeys(): array
     {
