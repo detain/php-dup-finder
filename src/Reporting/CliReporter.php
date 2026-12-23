@@ -24,6 +24,7 @@ use SugarCraft\Style\Border;
 use SugarCraft\Style\Style;
 use SugarCraft\Style\Table\Table;
 use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\Terminal;
 
 /**
  * Renders the report to a terminal using the SugarCraft TUI stack
@@ -68,11 +69,12 @@ final class CliReporter
     /**
      * Test seam for the width boot (once-S65): when installed,
      * {@see self::resolveWidth()} asks this closure instead of the real
-     * sugar-cli probe, so a test can COUNT the reads (memoization becomes
-     * directly observable: N boots, one call) and drive the unresolvable
-     * leg without scrubbing the environment. A null return from the seam
-     * means "the environment advertises nothing" and falls to the same
-     * WidthProbe::FALLBACK as the real arm. Production never installs it;
+     * two-tier probe (operator override + terminal read), so a test can
+     * COUNT the reads (memoization becomes directly observable: N boots,
+     * one call) and drive the unresolvable leg without scrubbing the
+     * environment. A null return from the seam means "the environment
+     * advertises nothing" and falls to the same WidthProbe::FALLBACK as
+     * the real arm. Production never installs it;
      * tests MUST restore null in a finally — same discipline as
      * {@see \Phpdup\Parallel\WorkerPool::setAvailabilityProbe()}.
      *
@@ -810,16 +812,22 @@ final class CliReporter
      * environment changes mid-run.
      *
      * The retired arm shell_exec'd `tput cols` on EVERY call (once-228: a
-     * subprocess per report), discarded truthful <20 readings in favour of a
-     * hard 100, and was Windows-hostile (no tput there — once-134). The
-     * sugar-cli WidthProbe answers from the exported COLUMNS (getenv, then
-     * $_ENV, then $_SERVER) without ever touching a device or a child
-     * process, and it is the same source Section/HelpText already resolve
-     * their AutoWidth through — one width policy, one home. Any reading it
-     * resolves is HONORED, including a narrow one (10 cells is the truth,
-     * not a floor violation); only an absent/blank/non-numeric/below-one
-     * COLUMNS falls to WidthProbe::FALLBACK (80), the kit-wide last resort,
-     * replacing the old hard 100.
+     * subprocess per report), discarded truthful <20 readings in favour of
+     * a hard 100, and was Windows-hostile (no tput there — once-134).
+     *
+     * E-85 (once-198): the successor read was env-only — the sugar-cli
+     * WidthProbe answers from an exported COLUMNS and nothing else — but
+     * bash keeps COLUMNS private and never re-exports it after a resize,
+     * so most real pty runs silently clipped at 80 regardless of the
+     * window. The read is now two-tier (see {@see self::resolveWidth()}):
+     * an explicitly exported COLUMNS stays the operator override and wins
+     * without touching a device, a silent environment falls to Symfony
+     * Console's own Terminal probe, and only then the kit-wide
+     * WidthProbe::FALLBACK (80) — never the old hard 100. Any credible
+     * reading is HONORED, including a narrow one (10 cells is the truth,
+     * not a floor violation — once-134), and the memo keeps the probe's
+     * stty child at one process per run: once-228's per-report subprocess
+     * stays dead.
      */
     public static function bootTerminalWidth(): int
     {
@@ -842,9 +850,25 @@ final class CliReporter
     }
 
     /**
-     * One WidthProbe read (or, under test, one seam call). The probe itself
-     * never shells out and never opens a device, so this is pure environment
-     * reading — which is exactly why memoizing it is free.
+     * The real width read (or, under test, one seam call), two tiers in
+     * precedence order — this is the E-85 cure (once-198):
+     *
+     * 1. operator override: an explicitly exported COLUMNS, resolved and
+     *    clamped by the sugar-cli WidthProbe (absent/blank/non-numeric/
+     *    below-one/above-credible all read as "no override"), returning
+     *    before the probe tier exists;
+     * 2. terminal probe: Symfony Console's {@see Terminal::getWidth()} —
+     *    the stty-driven dimension read behind every Symfony AutoWidth
+     *    helper — answering where the old env-only arm went silent. Its
+     *    reading is held to the same credibility bound as tier 1, so a
+     *    degenerate (zero/negative/absurd) answer is refused exactly like
+     *    junk env: honesty first, never a crash, never a runaway fill;
+     * 3. neither tier answered: WidthProbe::FALLBACK (80), the kit-wide
+     *    last resort.
+     *
+     * Memoized by the boot, so tier 2's child process costs at most one
+     * fork per run — the retired per-render `tput` shell_exec (once-228)
+     * stays dead at the process-boundary budget it was retired for.
      */
     private static function resolveWidth(): int
     {
@@ -853,6 +877,13 @@ final class CliReporter
             return $seam() ?? WidthProbe::FALLBACK;
         }
 
-        return WidthProbe::columns() ?? WidthProbe::FALLBACK;
+        $override = WidthProbe::columns();
+        if ($override !== null) {
+            return $override;
+        }
+
+        $probed = (new Terminal())->getWidth();
+
+        return ($probed >= 1 && $probed <= WidthProbe::MAX_CREDIBLE) ? $probed : WidthProbe::FALLBACK;
     }
 }

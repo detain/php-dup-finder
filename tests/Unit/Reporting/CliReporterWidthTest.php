@@ -14,12 +14,19 @@ use PHPUnit\Framework\TestCase;
 use SugarCraft\Cli\Internal\WidthProbe;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\Terminal;
 
 /**
  * once-S65 (php-dup-finder-once-134 + once-228): terminal width is ONE
- * memoized sugar-cli WidthProbe read at the process boundary — the old
- * arm shell_exec'd `tput cols` per render, discarded truthful <20
- * readings into a hard 100, and was Windows-hostile.
+ * memoized read at the process boundary — the old arm shell_exec'd
+ * `tput cols` per render, discarded truthful <20 readings into a hard
+ * 100, and was Windows-hostile.
+ *
+ * E-85 (once-198): the read is now two-tier — an explicitly exported
+ * COLUMNS stays the operator override; a silent environment consults
+ * Symfony Console's Terminal probe (stty-backed dimensions, the cure for
+ * unexported-pty runs that clipped at 80); degenerate or absurd answers
+ * from either tier land on the kit fallback, never a crash.
  *
  * Pins, in order:
  *  1. memoization is directly observable: the seam counts reads, N boots
@@ -27,12 +34,18 @@ use Symfony\Component\Console\Output\OutputInterface;
  *  2. truthful narrow readings are HONORED on both arms (seam and real
  *     env), on the production leg COLUMNS=10 yields 10 (once-134's
  *     floor-20 rejection dies);
- *  3. the unresolvable leg falls to the kit default 80, not the old 100
- *     (WidthProbe::FALLBACK — one width policy with Section/HelpText);
+ *  3. the unresolvable leg (junk env, null seam) falls to the kit default
+ *     80, not the old hard 100 (WidthProbe::FALLBACK);
  *  4. shape guard: no shell_exec / tput survives anywhere in the class
- *     source (the acceptance's "shell_exec arm removed" as a test);
+ *     CODE — CliReporter itself never forks; the E-85 probe rides
+ *     Symfony's door, memoized to one child per process at most;
  *  5. render level: headers paint at the booted width, and the memo
- *     survives an environment change between boot and render.
+ *     survives an environment change between boot and render;
+ *  6. E-85 override law: COLUMNS=100 wins over the terminal probe, and
+ *     the override tier short-circuits the probe tier in code order;
+ *  7. E-85 probe legs: a silent environment boots at the live probe
+ *     value, and degenerate readings (0 / negative / above credible)
+ *     land on the fallback.
  */
 final class CliReporterWidthTest extends TestCase
 {
@@ -81,7 +94,8 @@ final class CliReporterWidthTest extends TestCase
      * Acceptance 2 (the observable half): one read, ever. Two boots AND a
      * full render after the first must not call the probe again — this is
      * once-228's "tput invocation count == 0 post-first-read" restated for
-     * the env-only probe (the shell arm is gone entirely; see the ban pin).
+     * the memoized probe (at most one Terminal child per process; the
+     * per-report shell arm is gone entirely — see the ban pin).
      */
     public function testBootIsMemoizedAcrossRepeatsAndRenders(): void
     {
@@ -123,29 +137,99 @@ final class CliReporterWidthTest extends TestCase
     }
 
     /**
-     * Acceptance 1 (fallback leg): an unresolvable environment answers the
-     * kit-wide WidthProbe::FALLBACK of 80 — never the old hard 100, and
-     * never a subprocess. Pinned on both arms (real env cleared, and a
+     * Acceptance 1 (fallback leg): a blank or non-numeric COLUMNS is junk,
+     * not truth — both legs fall to the kit-wide WidthProbe::FALLBACK of
+     * 80 — never the old hard 100. These are deterministic regardless of
+     * any pty: Symfony's own probe short-circuits on the environment
+     * before touching a device, so junk env clamps away at tier 2 exactly
+     * as it did at tier 1. Pinned on both arms (real env cleared, and a
      * null-returning seam) so the two legs cannot drift.
      */
     public function testUnresolvableEnvironmentFallsBackToKitDefault(): void
     {
-        $this->putColumns(null);
-
-        $this->assertSame(WidthProbe::FALLBACK, CliReporter::bootTerminalWidth());
-        $this->assertSame(80, WidthProbe::FALLBACK, 'the fallback is the sugar-cli kit default, not the old 100');
-
-        // Blank and non-numeric are equally unresolvable for the probe.
         $this->putColumns('');
-        CliReporter::setWidthProbe(null);
         $this->assertSame(80, CliReporter::bootTerminalWidth());
 
         $this->putColumns('hot');
         CliReporter::setWidthProbe(null);
         $this->assertSame(80, CliReporter::bootTerminalWidth());
 
+        $this->assertSame(WidthProbe::FALLBACK, 80, 'the fallback is the sugar-cli kit default, not the old 100');
+
         CliReporter::setWidthProbe(static fn(): ?int => null);
         $this->assertSame(80, CliReporter::bootTerminalWidth());
+    }
+
+    /**
+     * E-85 acceptance (b): an explicitly exported COLUMNS=100 is the
+     * operator override and wins over the terminal probe. The live-pty
+     * half of this law (100 exported on a 120-column window answers 100)
+     * is proven by the /tmp pty harness in the step report; this pin
+     * holds the deterministic value and the short-circuit shape below.
+     */
+    public function testExplicitColumnsWinsOverTheTerminalProbe(): void
+    {
+        $this->putColumns('100');
+
+        $this->assertSame(100, CliReporter::bootTerminalWidth());
+    }
+
+    /**
+     * E-85 acceptance (b), code-order half: the override tier RETURNS
+     * before the probe tier is even constructed, so an explicit COLUMNS
+     * never spawns the stty child. Belt over the resolveWidth token order
+     * (comment-stripped code, same grammar as the ban pin).
+     */
+    public function testOverrideTierShortCircuitsBeforeTheProbeTier(): void
+    {
+        $src = $this->codeOnly((string)file_get_contents((new \ReflectionClass(CliReporter::class))->getFileName()));
+
+        $override = strpos($src, 'WidthProbe::columns()');
+        $probe    = strpos($src, 'new Terminal()');
+
+        $this->assertNotFalse($override, 'the operator-override tier still reads WidthProbe::columns()');
+        $this->assertNotFalse($probe, "the E-85 cure still consults Symfony Console's Terminal probe");
+        $this->assertLessThan($probe, $override, 'an explicit COLUMNS must return before the probe tier runs');
+    }
+
+    /**
+     * E-85 acceptance (a), hermetic half: with the environment silent the
+     * boot answers the SAME credible reading Symfony Console's probe gives
+     * — under a pty that is the real window width (the live proof rides
+     * the /tmp harness in the step report); under the standard gate
+     * posture (no tty on the child's stdin) both legs land on 80.
+     */
+    public function testSilentEnvironmentBootsAtTheLiveProbeValue(): void
+    {
+        $this->putColumns(null);
+
+        $probed   = (new Terminal())->getWidth();
+        $expected = ($probed >= 1 && $probed <= WidthProbe::MAX_CREDIBLE)
+            ? $probed
+            : WidthProbe::FALLBACK;
+
+        $this->assertSame($expected, CliReporter::bootTerminalWidth());
+    }
+
+    /**
+     * E-85 honesty law: degenerate readings never crash and never paint —
+     * zero, negative, and above-MAX_CREDIBLE widths all land on the kit
+     * fallback. Deterministic on every host: Symfony's probe reads the
+     * environment before any device, so these advertised values drive its
+     * answer verbatim, and the tier-2 clamp refuses exactly what the old
+     * env-only arm refused.
+     */
+    public function testDegenerateWidthReadingsLandOnTheFallbackNotACrash(): void
+    {
+        foreach (['0', '-5', '20000', (string)(WidthProbe::MAX_CREDIBLE + 1)] as $junk) {
+            $this->putColumns($junk);
+            CliReporter::setWidthProbe(null); // swap invalidates the memo: re-resolve
+            $this->assertSame(
+                WidthProbe::FALLBACK,
+                CliReporter::bootTerminalWidth(),
+                "COLUMNS={$junk} is junk, not truth",
+            );
+        }
     }
 
     /**
@@ -153,7 +237,10 @@ final class CliReporterWidthTest extends TestCase
      * no shell_exec token and no tput word survives in the class CODE. The
      * census runs on comment-stripped tokens (once-S51's grep-ban grammar)
      * because the retired probe is named in the history docblocks, and
-     * "output" would shadow a naive substring scan.
+     * "output" would shadow a naive substring scan. Since E-85 the Symfony
+     * probe may shell out behind its own door, but CliReporter itself
+     * still forks nothing: the ban guards THIS file's code, and the boot
+     * memo keeps even Symfony's child at one per process at most.
      */
     public function testShellExecWidthProbeIsGoneFromSource(): void
     {
