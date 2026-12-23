@@ -3158,6 +3158,14 @@ final class ApplyExtractor
      * body that returns on every path the tail is unreachable (legal, kept
      * by every backstop); for a body that falls off, it is the landing.
      *
+     * E-33 (php-dup-finder-once-074) is the explicit twin of that implicit
+     * fall-through and rides the SAME site, one step earlier: every bare
+     * `return;` the carried body holds at artifact scope is reconciled to
+     * `return null;` before the print, so the `: mixed` contract never
+     * carries a statement the engine refuses to even COMPILE. The two
+     * arms cannot drift because they are one venue: the sweep reconciles
+     * the explicit exits, the tail reconciles the implicit one.
+     *
      * @return list<string> indented PHP code lines
      * @throws \RuntimeException on a node shape that has no body reading
      */
@@ -3192,11 +3200,86 @@ final class ApplyExtractor
         if ($stmts === []) {
             $lines = ['    // (empty body)'];
         } else {
+            // E-33 (php-dup-finder-once-074): reconcile the EXPLICIT bare
+            // exits before the print — the O-01 tail below is this site's
+            // other arm (the implicit one). Both land the artifact on the
+            // value `: mixed` can carry; neither may cross a declaration
+            // boundary into a nested scope's business.
+            self::reconcileBareReturns($stmts);
             $body = trim($this->printer->prettyPrint($stmts));
             $lines = $body === '' ? ['    // (empty body)'] : explode("\n", $body);
         }
 
         return [...$lines, '    return null;'];
+    }
+
+    /**
+     * E-33 (php-dup-finder-once-074) bare-return reconciliation — the
+     * synthesis arm of the finding's two suggested legs.
+     *
+     * The generated artifact ALWAYS declares `: mixed` (buildFunctionFile
+     * is the one signature mint), and PHP refuses a bare `return;` inside
+     * any function with a declared return type at COMPILE time — "A
+     * function with return type must return a value (did you mean
+     * \"return null;\" instead of \"return;\")?" The carried consequence
+     * was the finding's silent-skip: the post-write `php -l` gate refused
+     * every cluster whose medoid body held a guard-leg `return;` (family
+     * Fecf84f913deeb785: the drift e2e shapes), the whole transactional
+     * window rolled back — containment excellent — and the run still
+     * exited 0, leaving guard-return families PERMANENTLY un-appliable
+     * with the story only in apply-summary.md.
+     *
+     * The reconcile is value-preserving by the engine's own arithmetic: a
+     * bare return computes null, `: mixed` carries null, and the member
+     * sites are untouched by this leg — a `: void` member keeps its
+     * discarding delegation (output-002/S46), every other member returns
+     * the artifact's value exactly as the original body did.
+     *
+     * Scope law (the same boundary {@see regionHoistHazard}'s 'return' arm
+     * draws): crossing a declaration boundary ends the artifact's reach.
+     * A bare return inside a nested function/method/closure/arrow body
+     * answers THAT scope and rides the hoist untouched — it is the member
+     * author's own spelling, legal there whenever the original file
+     * compiled, and rewriting it would edit code this cluster never
+     * generalized.
+     *
+     * The caller hands in statements of the PRIVATE deep clone from
+     * {@see replaceHolesWithParams()} (same no-desync law as
+     * qualifyUnqualifiedCalls), so in-place minting is safe by contract.
+     *
+     * @param array<array-key, Node> $stmts
+     */
+    private static function reconcileBareReturns(array $stmts): void
+    {
+        foreach ($stmts as $stmt) {
+            if ($stmt instanceof Node) {
+                self::reconcileBareReturnNode($stmt, true);
+            }
+        }
+    }
+
+    private static function reconcileBareReturnNode(Node $node, bool $artifactScope): void
+    {
+        if ($artifactScope && $node instanceof Node\Stmt\Return_ && $node->expr === null) {
+            $node->expr = new Node\Expr\ConstFetch(new Node\Name('null'));
+        }
+        $childScope = $artifactScope
+            && !($node instanceof Node\Stmt\Function_ || $node instanceof Node\Stmt\ClassMethod
+                || $node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction);
+        foreach ($node->getSubNodeNames() as $name) {
+            $sub = $node->{$name};
+            if ($sub instanceof Node) {
+                self::reconcileBareReturnNode($sub, $childScope);
+                continue;
+            }
+            if (is_array($sub)) {
+                foreach ($sub as $item) {
+                    if ($item instanceof Node) {
+                        self::reconcileBareReturnNode($item, $childScope);
+                    }
+                }
+            }
+        }
     }
 
     private function extractParameters(string $signature): string

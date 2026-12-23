@@ -467,6 +467,135 @@ final class ApplyExtractorTest extends TestCase
             'the expression arm already lands a value — no doubled tail');
     }
 
+    /**
+     * E-33 (php-dup-finder-once-074) synthesis arm: the artifact is ALWAYS
+     * declared `: mixed`, and PHP refuses a bare `return;` under any
+     * declared return type at COMPILE time ("A function with return type
+     * must return a value") — pre-fix the carried guard legs failed the
+     * post-write `php -l` gate, rolled the whole window back, and left the
+     * family permanently un-appliable at rc=0. extractBodyLines now
+     * reconciles every artifact-scope bare return to `return null;` (the
+     * value the engine's own message names) before the print.
+     */
+    public function testExtractBodyLinesReconcilesArtifactScopeBareReturns(): void
+    {
+        $parser = new AstParser();
+        $ext = new ApplyExtractor();
+        $refl = new \ReflectionMethod($ext, 'extractBodyLines');
+
+        // The finding's shape: guard-leg bare return inside control flow
+        // PLUS a trailing bare return — both sit at artifact scope.
+        $stmts = $parser->parseCode(
+            '<?php function guard($id) { ticket_log($id); if ($id < 0) { refund($id); return; } settle($id); return; }'
+        );
+        $this->assertInstanceOf(Node\Stmt\Function_::class, $stmts[0]);
+        $lines = $refl->invoke($ext, $stmts[0]);
+
+        foreach ($lines as $line) {
+            $this->assertNotSame('return;', trim($line),
+                'no bare return may ride into the `: mixed` artifact at any column: ' . implode(' | ', $lines));
+        }
+        $this->assertSame(3, count(array_filter($lines, static fn (string $l): bool => trim($l) === 'return null;')),
+            'two reconciled guard exits + the O-01 tail — one venue, both arms');
+        $this->assertSame('    return null;', end($lines),
+            'the O-01 tail law is untouched by the sweep');
+        $this->assertContains('settle($id);', $lines, 'value-free statements ride unchanged');
+
+        // The ClassMethod arm shares the venue.
+        $stmts = $parser->parseCode('<?php class K { public function m($x) { if ($x) { return; } work($x); } }');
+        $lines = $refl->invoke($ext, $stmts[0]->getMethod('m'));
+        foreach ($lines as $line) {
+            $this->assertNotSame('return;', trim($line));
+        }
+        $this->assertSame('    return null;', end($lines));
+
+        // A body whose returns all carry values is untouched by the sweep —
+        // reconciliation fires on `expr === null` and nothing else.
+        $stmts = $parser->parseCode('<?php function valued($x) { if ($x) { return 1; } return 0; }');
+        $lines = $refl->invoke($ext, $stmts[0]);
+        $this->assertStringContainsString('return 1;', implode("\n", $lines), 'value returns ride verbatim');
+        $this->assertStringNotContainsString('return null;', implode("\n", array_slice($lines, 0, -1)),
+            'the sweep mints nothing where no bare return stood (the final line is the O-01 tail)');
+    }
+
+    /**
+     * E-33 scope law (mirrors regionHoistHazard's 'return' arm): crossing a
+     * declaration boundary ends the artifact's reach. A bare return inside
+     * a nested closure/function/method body answers THAT scope — legal
+     * there whenever the original file compiled — and rides the hoist
+     * byte-faithful. Rewriting it would edit code the cluster never
+     * generalized.
+     */
+    public function testBareReturnReconcileNeverCrossesADeclarationBoundary(): void
+    {
+        $parser = new AstParser();
+        $ext = new ApplyExtractor();
+        $refl = new \ReflectionMethod($ext, 'extractBodyLines');
+
+        $stmts = $parser->parseCode(
+            '<?php function outer($x) {'
+            . ' $f = function () { return; };'
+            . ' $g = fn(): void => print("g");'
+            . ' nested();'
+            . ' if ($x) { return; }'
+            . ' call_user_func($f);'
+            . ' }'
+        );
+        $lines = $refl->invoke($ext, $stmts[0]);
+        $body = implode("\n", $lines);
+
+        $this->assertStringContainsString('return;', $body,
+            'the nested closure keeps the author\'s own bare return verbatim');
+        $this->assertSame(1, substr_count($body, 'return;'),
+            'exactly the nested one — every artifact-scope exit was reconciled');
+        $this->assertStringContainsString('    return null;', $body,
+            'the artifact-scope guard exit rode the reconcile');
+    }
+
+    /**
+     * E-33 decisive pin: the WHOLE artifact minted for a bare-return family
+     * passes the real interpreter's lint. Pre-fix this exact php -l call
+     * fataled "A function with return type must return a value" — the
+     * compile-time class that made the family permanently un-appliable.
+     */
+    public function testBuildFunctionFileOfBareReturnFamilyLintsGreen(): void
+    {
+        $parser = new AstParser();
+        $extractor = new BlockExtractor(minSize: 1);
+        $blocks = [];
+        foreach ([
+            '<?php function guardAlpha($id) { ticket_log($id); if ($id < 0) { refund_order($id, "alpha"); return; } settle_order($id, "alpha"); return; }',
+            '<?php function guardBeta($id) { ticket_log($id); if ($id < 0) { refund_order($id, "beta"); return; } settle_order($id, "beta"); return; }',
+        ] as $i => $code) {
+            $stmts = $parser->parseCode($code);
+            $extracted = $extractor->extract("guard{$i}.php", $stmts);
+            $this->assertNotEmpty($extracted, "guard{$i} must yield a block");
+            $blocks[] = $extracted[0];
+        }
+
+        $cluster = new Cluster('E33', $blocks, 0.9, false);
+        (new AntiUnifier())->unify($cluster);
+        $this->assertNotNull($cluster->generalizedAst);
+
+        $ext = new ApplyExtractor();
+        $refl = new \ReflectionMethod($ext, 'buildFunctionFile');
+        $content = $refl->invoke($ext, 'guard', Normalizer::deepClone($cluster->generalizedAst), $cluster);
+
+        $this->assertStringNotContainsString('return;', $content,
+            'the `: mixed` artifact carries no bare return at artifact scope');
+        $this->assertStringContainsString('return null;', $content,
+            'the reconciled exits and the O-01 tail all speak null explicitly');
+        $this->assertMatchesRegularExpression('/\n    return null;\n\}\n$/', $content,
+            'the shipped tail still terminates the body');
+
+        $tmpFile = sys_get_temp_dir() . '/phpdup_e33_art_' . uniqid() . '.php';
+        file_put_contents($tmpFile, $content);
+        $lint = (string) shell_exec('php -l ' . escapeshellarg($tmpFile) . ' 2>&1');
+        unlink($tmpFile);
+        $this->assertStringContainsString('No syntax errors', $lint,
+            'pre-fix this family fataled "A function with return type must return a value": ' . $lint);
+    }
+
     public function testBodyVariableProjectionIsTheDeclaredParameterNotAVariableVariable(): void
     {
         // r2 N-1 family: suggestedName carries the display sigil

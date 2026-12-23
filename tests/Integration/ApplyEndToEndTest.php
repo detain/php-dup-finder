@@ -413,6 +413,108 @@ final class ApplyEndToEndTest extends TestCase
             'S52: a rewritten member keeps the mode it arrived with');
     }
 
+    public function testBareReturnGuardFamilyAppliesLintsGreenAndTheReconciledMembersRun(): void
+    {
+        // E-33 (php-dup-finder-once-074): the finding's live shape — a
+        // two-member declaration family whose bodies carry guard-leg and
+        // trailing bare `return;` under the always-`: mixed` synthesized
+        // signature. Pre-fix the family could NEVER apply: the post-write
+        // `php -l` gate fataled "A function with return type must return a
+        // value", the transactional window rolled back (containment was
+        // excellent), and the run exited 0 with the story only in
+        // apply-summary.md — the finding's permanent-unappliability +
+        // rc=0-silent-skip complaint. The synthesis arm reconciles every
+        // artifact-scope bare return to `return null;` (the very value a
+        // bare return computes), so the family LANDS, lints green under
+        // the shipped strict_types header, and the rewritten members still
+        // run with the members' own null semantics on the guard path.
+        $dir = $this->makeScratchDir();
+        $tree = $dir . '/tree';
+        @mkdir($tree . '/src', 0o775, true);
+        $fileAlpha = $tree . '/src/GuardAlpha.php';
+        $fileBeta = $tree . '/src/GuardBeta.php';
+        $corpus = static function (string $name, string $tag): string {
+            return "<?php\nfunction {$name}(int \$id, string \$tag)\n{\n"
+                . "    ticket_log(\$tag, '{$tag}');\n"
+                . "    if (\$id < 0) {\n        refund_order(\$id, '{$tag}');\n        return;\n    }\n"
+                . "    settle_order(\$id, '{$tag}');\n    return;\n}\n";
+        };
+        $this->assertNotFalse(file_put_contents($fileAlpha, $corpus('guard_alpha', 'alpha')));
+        $this->assertNotFalse(file_put_contents($fileBeta, $corpus('guard_beta', 'beta')));
+
+        $cluster = $this->findClusterWithMembers(
+            $this->runPipeline($tree),
+            ['guard_alpha', 'guard_beta'],
+        );
+        $this->assertNotNull($cluster, 'the real pipeline must cluster the guard pair');
+        $this->assertNotNull($cluster->signature);
+        $this->assertStringEndsWith(': mixed', $cluster->signature,
+            'the synthesized artifact type is non-void — the finding\'s precondition');
+
+        $returned = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+        $this->assertSame([$fileAlpha, $fileBeta], $returned,
+            'the reconciled family lands both members — pre-fix this threw the lint-gate refusal');
+
+        $artifactPath = null;
+        foreach ((array) glob($dir . '/out/Refactored/*.php') as $candidate) {
+            if (basename((string) $candidate) !== ApplyExtractor::BOOTSTRAP_FILE) {
+                $artifactPath = (string) $candidate;
+            }
+        }
+        $this->assertNotNull($artifactPath, 'the artifact landed beside the stub');
+        $this->assertPhpLints($artifactPath, 'the reconciled artifact passes the real interpreter');
+        $this->assertPhpLints($dir . '/out/Refactored/' . ApplyExtractor::BOOTSTRAP_FILE);
+        $this->assertPhpLints($fileAlpha);
+        $this->assertPhpLints($fileBeta);
+
+        $artifact = (string) file_get_contents($artifactPath);
+        $this->assertStringNotContainsString('return;', $artifact,
+            'no bare return survives at artifact scope under the : mixed contract');
+        $this->assertStringContainsString('return null;', $artifact,
+            'the reconciled exits speak null explicitly');
+        $this->assertStringNotContainsString('return;', (string) file_get_contents($fileAlpha),
+            'the rewritten member delegates — its body is the single return-call');
+        $this->assertStringContainsString('\\Refactored\\', (string) file_get_contents($fileAlpha));
+
+        // Execution proof (the finding demands it): the guard path exits
+        // NULL and the happy path still stamps — the reconciled artifact
+        // is not merely lintable, it computes what the members computed.
+        $driver = $this->writeDriver($dir, 'e33', "<?php\n"
+            . 'function ticket_log(...$a) { echo "LOG ", json_encode($a), "\n"; }' . "\n"
+            . 'function refund_order(...$a) { echo "REFUND ", json_encode($a), "\n"; }' . "\n"
+            . 'function settle_order(...$a) { echo "SETTLE ", json_encode($a), "\n"; }' . "\n"
+            . 'require ' . var_export($dir . '/out/Refactored/' . ApplyExtractor::BOOTSTRAP_FILE, true) . ";\n"
+            . 'require ' . var_export($fileAlpha, true) . ";\n"
+            . 'require ' . var_export($fileBeta, true) . ";\n"
+            . "var_dump(guard_alpha(-5, 'x'));\n"
+            . "var_dump(guard_alpha(7, 'x'));\n"
+            . "var_dump(guard_beta(0, 'y'));\n");
+        $ran = $this->runChildPhp($driver);
+        $this->assertStringNotContainsString('Fatal error', $ran, 'child run: ' . $ran);
+        $this->assertStringContainsString('REFUND [-5,"alpha"]', $ran, 'guard path fires: ' . $ran);
+        $this->assertStringContainsString('NULL', $ran, 'the reconciled exit computes null: ' . $ran);
+        $this->assertStringContainsString('SETTLE [7,"alpha"]', $ran, 'happy path survives: ' . $ran);
+        $this->assertStringContainsString('SETTLE [0,"beta"]', $ran, 'second member survives too: ' . $ran);
+
+        // The user-visible surface at bin level (the finding's rc=0 venue):
+        // the summary must count the family APPLIED, not skipped.
+        $dirB = $this->makeScratchDir();
+        $treeB = $dirB . '/tree';
+        @mkdir($treeB . '/src', 0o775, true);
+        $this->assertNotFalse(file_put_contents($treeB . '/src/GuardAlpha.php', $corpus('guard_alpha', 'alpha')));
+        $this->assertNotFalse(file_put_contents($treeB . '/src/GuardBeta.php', $corpus('guard_beta', 'beta')));
+        $run = $this->cli(['analyze', $treeB, '--apply', '--dry-run=false',
+            '--max-df=0.5', '--min-block-size=3', '--min-impact=1', '--workers=1'], $dirB);
+        $this->assertSame(0, $run['exit'], 'CLI apply of the reconciled family exits 0: ' . $run['combined']);
+        $summaryPath = $dirB . '/refactored/' . RefactorPatchReporter::APPLY_SUMMARY_FILE;
+        $this->assertFileExists($summaryPath);
+        $summary = (string) file_get_contents($summaryPath);
+        $this->assertStringContainsString('# Applied: 1 clusters', $summary,
+            'the guard family is APPLIED at the CLI surface — ' . $summary);
+        $this->assertStringNotContainsString('must return a value', $summary,
+            'the compile-fatal rollback is gone from the user-facing summary');
+    }
+
     // ====================================================== refusal taxonomy
 
     public function testReadOnlyMemberMidWindowFailureRollsBackTheWholeWindowByteExact(): void
