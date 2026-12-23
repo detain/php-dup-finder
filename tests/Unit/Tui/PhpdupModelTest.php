@@ -1295,6 +1295,7 @@ final class PhpdupModelTest extends TestCase
         $clustOne->state->candidatePairs = 1;
         $this->assertStringContainsString('1 cluster', $clustOne->view()->body);
         $this->assertStringContainsString('0 / 1 pair', $clustOne->view()->body, 'pairs denominator singularizes at one');
+        $this->assertStringNotContainsString('1 pairs', $clustOne->view()->body, 'once-002: the pairs denominator singularizes at one');
 
         $clustMany = $this->buildModel();
         $clustMany->state->clusters      = [$this->fakeCluster('C1'), $this->fakeCluster('C2')];

@@ -1475,6 +1475,10 @@ final class PhpdupModel implements Model, ProgressListener
             // cursor is not even consulted): first rows + a fold disclosure.
             $shown   = $bodyRows > 0 ? array_slice($sigLines, 0, $bodyRows) : [];
             $hidden  = $total - count($shown);
+            // N1 (E-40 r1): the overflow gate above guarantees hidden >= 2 on
+            // this leg, so the singular 'row' spelling is geometry-unreachable
+            // today — CountPhrase keeps it (and is correct per-venue) for any
+            // future geometry that could surface +1 here.
             $fold    = '  … +' . $hidden . ' ' . CountPhrase::noun($hidden, 'row') . ($bodyRows > 0 ? ' · Enter expand' : ' hidden');
             $this->detailWindow = null;
             $this->detailPage   = 0;
