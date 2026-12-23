@@ -167,9 +167,18 @@ use Phpdup\Util\PathCanonical;
  * dies). RefactorPatchReporter's UNSAFE gate refuses the same shapes at
  * the CLI surface (`return` joins the roster; the byref leg now covers
  * AssignRef and ArrayItem->$byRef — gaps live for the whole function/
- * method family since the AST gate shipped); this floor backs the
- * extractor itself so a direct apply() caller cannot land the dishonest
- * tree the gate would have skipped.
+ * method family since the AST gate shipped). Read the backing
+ * narrowly: this floor protects a direct apply() caller against
+ * exactly the two dishonest trees it names — a region whose hoisted
+ * body returns to the enclosing scope, and a region binding a
+ * reference across its edge — and only on the statement kinds the
+ * door screens (REGION_STATEMENT_KINDS). It backs nothing wider: the
+ * writeback and $this refusals ride their own door legs (O-03, O-05),
+ * and the gate's remaining roster legs (class-bound, yield, static
+ * locals, global, escape, and the byref face of whole declarations)
+ * are refused at the CLI surface alone — widening this floor was
+ * reviewed and rejected as O-01/O-05 scope, so a caller that bypasses
+ * the gate bypasses those screens with it.
  *
  * output-S49b (php-dup-finder-output-006, joint landing with S49a): the
  * promoted shared formals reach the code. The planning walk became TWO
@@ -3303,11 +3312,19 @@ final class ApplyExtractor
         // becomes the delegation. `: void` members get a bare
         // Stmt\Expression — returning the abstraction's value through a
         // void contract is a runtime TypeError class. S44a's atomicity
-        // law survives: NodeAbstract's deep clone shares NO object with
-        // the live tree, the discarded original body never rides into
-        // the replacement, and any target the pass cannot reach is
-        // still caught by replaceNodesInStmts' count-verify (the S44N
-        // nested class refuses exactly as before).
+        // law survives — but not by deep-copying: php-parser v5 defines
+        // no __clone, so `clone $targetNode` is PHP's shallow default
+        // and the new node KEEPS SHARING its sub-objects (name, params,
+        // return type, the original body's statements) with the live
+        // tree. Independence is minted by the whole-stmts replacement
+        // in the branch below: $delegating->stmts is reassigned to a
+        // freshly built list wrapping a freshly built call node, so the
+        // discarded original body never rides into the replacement, and
+        // the still-shared signature nodes are safe precisely because
+        // the apply path never mutates a member's name, params or
+        // return type after the swap. Any target the pass cannot reach
+        // is still caught by replaceNodesInStmts' count-verify (the
+        // S44N nested class refuses exactly as before).
         if ($targetNode instanceof Node\Stmt\Function_ || $targetNode instanceof Node\Stmt\ClassMethod) {
             $delegating = clone $targetNode;
             $delegating->stmts = self::returnsVoid($targetNode->returnType)
