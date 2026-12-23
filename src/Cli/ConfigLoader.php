@@ -21,6 +21,21 @@ final class ConfigLoader
      */
     public const MAX_CONFIG_FILE_BYTES = 1_048_576;
 
+    /**
+     * sh-06 fix round 1 (M1): the ONE opt-out announcement, single-sourced.
+     * ConfigLoader mints it verbatim when the CLI-only --no-per-dir-configs
+     * disarms discovery on a live load, and the E-12 all-skipped door in
+     * Command matches it by exact identity: the sentence IS the join key
+     * between minter and door, so the two halves can never drift. The
+     * opt-out says what the operator SWITCHED OFF; it never claims a path
+     * was skipped, so a lone announcement must not read as skip-evidence —
+     * the false exit-2 refusal on clean empty/excluded scans (flag + zero
+     * layers + nothing skipped) this round cures.
+     */
+    public const PER_DIR_DISCOVERY_DISABLED_NOTE =
+        'per-directory config discovery disabled by --no-per-dir-configs — '
+        . 'any .phpdup.json layers in the scanned tree are inert this run';
+
     /** @var list<string> skip notes recorded during the most recent load() */
     private array $skipNotes = [];
 
@@ -259,10 +274,7 @@ final class ConfigLoader
         // double-speak.
         $noPerDirConfigs = (bool)($overrides['no_per_dir_configs'] ?? false);
         if ($noPerDirConfigs && $discoverPerDirectory) {
-            $this->addPerDirectoryConfigNote(
-                'per-directory config discovery disabled by --no-per-dir-configs — '
-                . 'any .phpdup.json layers in the scanned tree are inert this run'
-            );
+            $this->addPerDirectoryConfigNote(self::PER_DIR_DISCOVERY_DISABLED_NOTE);
         }
         $discoverPerDirectory = $discoverPerDirectory && !$noPerDirConfigs;
         // once-S138 (fixes once-076 / DD-03): the `_description` metadata

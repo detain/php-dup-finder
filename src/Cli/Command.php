@@ -2621,7 +2621,30 @@ HELP;
         // stays narrow: zero files with an EMPTY note channel (an empty
         // directory, an exclude-everything posture) is the operator
         // asking to scan nothing — clean scan, exit 0 stands.
-        if ($state->files === [] && $state->scanNotes !== []) {
+        // sh-06 fix round 1 (M1): the channel carries TWO kinds of note and
+        // only one of them is skip-EVIDENCE. Scanner skips, inert-exclude
+        // lines and accepted-layer announcements ('per-directory config
+        // active: …' — the planted-silencer flip, disclosed doctrine) all
+        // name something the walk actually declined or what a file inside
+        // the tree actually decided. The --no-per-dir-configs opt-out line
+        // is an OPERATOR ANNOUNCEMENT of what was switched off — it names
+        // no skipped path, and it mints on EVERY flagged live load, zero
+        // layers included. Admitting it as evidence turned the sanitizer
+        // posture into a false refusal: `analyze <empty> --no-per-dir-configs`
+        // exited 2 claiming 'the warnings above name each skipped path'
+        // while the only warning was the opt-out itself — contradicting the
+        // empty-channel clause above and CLI.md's root-vs-planted line.
+        // The door therefore adjudicates on the channel MINUS that one
+        // byte-identical announcement (ConfigLoader::PER_DIR_DISCOVERY_
+        // DISABLED_NOTE is the sentence's single home, so minter and door
+        // cannot drift): flag + zero files + zero skip-notes stays exit 0,
+        // and the note still surfaces on the STDERR echo and in
+        // summary.scan_notes[] exactly as shipped.
+        $refusalEvidence = array_filter(
+            $state->scanNotes,
+            static fn(string $note): bool => $note !== ConfigLoader::PER_DIR_DISCOVERY_DISABLED_NOTE,
+        );
+        if ($state->files === [] && $refusalEvidence !== []) {
             self::stderrVenue($output)->writeln(
                 '<error>phpdup: scan skipped every file — 0 files analyzed; '
                 . 'the warnings above name each skipped path, and the '

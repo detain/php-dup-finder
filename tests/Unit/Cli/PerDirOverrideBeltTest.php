@@ -549,16 +549,6 @@ final class PerDirOverrideBeltTest extends TestCase
     }
 
     /**
-     * Non-vacuity proof: a planted key that shapeOverrides-like admission
-     * emits but withOverrides ignores MUST classify as an unconsumed,
-     * unbanked orphan — i.e. the belt mechanism actually bites.
-     *
-     * once-S67 adapt (disclosed): the second assertion pinned 'sort' as
-     * the natural real orphan; sort is REFUSED now, so the arm pins the
-     * mirror — the planted orphan still bites and an honored key must
-     * not misfire.
-     */
-    /**
      * sh-06 (php-dup-finder-shell-006): the discovery channel is LOUD.
      * The finding's exact shape — a planted `.phpdup.json` deep in the
      * tree carrying exclude_reset + exclude:["**"] — zeroes the scan;
@@ -709,6 +699,120 @@ final class PerDirOverrideBeltTest extends TestCase
         );
     }
 
+    /**
+     * sh-06 fix round 1 (M1): the E-12 all-skipped door now reads the
+     * channel with EVIDENCE semantics — the opt-out announcement is not
+     * skip-evidence. These legs drive the REAL analyze pipeline through
+     * the Application harness (KindsEmptyRosterAdmissionTest idiom) so
+     * the door itself, not a mock, is pinned.
+     */
+    public function testOptOutAnnouncementNeverTripsTheAllSkippedDoor(): void
+    {
+        [$root] = $this->makeTree(); // root holds only an empty sub dir: zero scannable files
+        $json = $root . '/report.json';
+        [$exit, $out] = $this->runDoor($root, ['--no-per-dir-configs', '--json', $json]);
+
+        self::assertSame(0, $exit, 'flag + empty scan + zero skips is an honest empty scan, not a refusal (M1)');
+        self::assertStringNotContainsString('scan skipped every file', $out,
+            'the false refusal was the defect — the announcement names no skipped path');
+        $payload = json_decode((string)file_get_contents($json), true);
+        self::assertIsArray($payload);
+        self::assertSame(
+            [ConfigLoader::PER_DIR_DISCOVERY_DISABLED_NOTE],
+            $payload['summary']['scan_notes'],
+            'the announcement still rides the demanded sink — surfacing survives the door fix',
+        );
+    }
+
+    /**
+     * sh-06 fix round 1 (M1, reviewer craft 2): a ROOT exclude-everything
+     * posture plus the flag. Without the flag this shape is the pinned
+     * clean-scan exit 0 (empty channel — tests/Integration/
+     * EmptyScanHonestyTest.php keeps that control); with the flag the
+     * channel's ONLY member is the announcement, and the door must still
+     * stay shut.
+     */
+    public function testRootExcludeEverythingPlusFlagStillExitsClean(): void
+    {
+        [$root, $sub] = $this->makeTree();
+        file_put_contents($sub . '/a.php', "<?php\nfunction a(int \$x): int { if (\$x > 0) { echo 'a'; return 1; } return 0; }\n");
+        $cfg = $root . '/cfg.json';
+        file_put_contents($cfg, json_encode(['exclude' => ['**']]) ?: '{}');
+
+        [$exit, $out] = $this->runDoor($root, ['--no-per-dir-configs', '-c', $cfg]);
+
+        self::assertSame(0, $exit, 'a root-config exclude posture is the operator asking to scan nothing — exit 0 stands with the flag set');
+        self::assertStringNotContainsString('scan skipped every file', $out);
+    }
+
+    /**
+     * sh-06 rule (a) survives the fix, pinned end-to-end — with the
+     * disclosed interpretation reading: the fix-round brief's phrase
+     * 'planted layer + flag -> rc=2' cannot hold (the flag switches the
+     * layer OFF, files scan normally, no zero-file shape exists to
+     * refuse); the doctrine the verdict demands be kept is the flag-OFF
+     * planted flip. Both halves are pinned: silencer WITHOUT the flag
+     * earns the exit-2 named refusal (announcement-vs-evidence: an
+     * accepted layer IS skip-evidence — it names what a file inside the
+     * tree decided), and WITH the flag the layer is inert (its
+     * announcement never exists, exit 0, files scanned).
+     */
+    public function testPlantedSilencerRefusesWithoutFlagAndIsInertWithIt(): void
+    {
+        [$root, $sub] = $this->makeTree();
+        file_put_contents($sub . '/a.php', "<?php\nfunction a(int \$x): int { if (\$x > 0) { echo 'a'; return 1; } return 0; }\n");
+        file_put_contents($sub . '/b.php', "<?php\nfunction b(int \$y): int { if (\$y > 0) { echo 'b'; return 1; } return 0; }\n");
+        file_put_contents($sub . '/.phpdup.json', '{"exclude_reset":true,"exclude":["**"]}' . "\n");
+
+        [$exit, $out] = $this->runDoor($root, []);
+        self::assertSame(2, $exit, 'the planted silencer flip is disclosed doctrine — it stays (rule (a))');
+        self::assertStringContainsString('scan skipped every file', $out,
+            'an accepted layer is skip-EVIDENCE: the door fires on the honest note');
+
+        [$exit2, $out2] = $this->runDoor($root, ['--no-per-dir-configs']);
+        self::assertSame(0, $exit2, 'the same tree with the opt-out scans clean');
+        self::assertStringNotContainsString('scan skipped every file', $out2);
+        self::assertStringNotContainsString('per-directory config active', $out2,
+            'inert means inert: the layer was never accepted, so no announcement of it exists');
+    }
+
+    /**
+     * Run the real analyze command through the Application harness
+     * (KindsEmptyRosterAdmissionTest idiom): argv[0] is the script name,
+     * --no-cache pins the run out of any warm cache, the buffered output
+     * merges what the stderr venue writes (BufferedOutput is not a
+     * ConsoleOutputInterface, so the venue falls back to this stream —
+     * refusal lines are visible to the assertions).
+     *
+     * @param string        $dir  scan root
+     * @param list<string>  $tail extra argv after `analyze <dir> --no-cache`
+     * @return array{0: int, 1: string}
+     */
+    private function runDoor(string $dir, array $tail): array
+    {
+        $app = new \Symfony\Component\Console\Application('phpdup', '0.1.0');
+        $app->setAutoExit(false);
+        $app->add(new \Phpdup\Cli\Command());
+
+        $output = new \Symfony\Component\Console\Output\BufferedOutput();
+        $exit = $app->run(new \Symfony\Component\Console\Input\ArgvInput(array_merge(
+            ['phpdup', 'analyze', $dir, '--no-cache'],
+            $tail,
+        )), $output);
+
+        return [$exit, $output->fetch()];
+    }
+
+    /**
+     * Non-vacuity proof: a planted key that shapeOverrides-like admission
+     * emits but withOverrides ignores MUST classify as an unconsumed,
+     * unbanked orphan — i.e. the belt mechanism actually bites.
+     *
+     * once-S67 adapt (disclosed): the second assertion pinned 'sort' as
+     * the natural real orphan; sort is REFUSED now, so the arm pins the
+     * mirror — the planted orphan still bites and an honored key must
+     * not misfire.
+     */
     public function testPlantedOrphanIsCaughtByTheSameMechanism(): void
     {
         $emitted   = self::emittedKeys();

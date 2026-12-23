@@ -317,11 +317,15 @@ the scan stage now refuses to launder degraded *inputs*:
   and excludes everything used to zero the scan in total silence: the census
   named no WHO. Now the file that decided it is named, its admitted keys ride
   `summary.scan_notes[]`, and — because a note is left on the channel — the
-  all-skipped door above escalates the zero-file result to the exit-`2`
+  all-skipped door below escalates the zero-file result to the exit-`2`
   refusal instead of an exit-`0` blank report. A root config carrying the
   same exclude-everything posture stays exit `0`: the operator chose it and
   no file inside the tree did. `--no-per-dir-configs` makes every subtree
   layer inert up front and leaves exactly one opt-out note in their place.
+  That opt-out line is an ANNOUNCEMENT, never skip-evidence: an empty scan
+  under the flag stays an honest exit `0` (the note still rides the channel
+  so the decision is on the record) — only notes naming a real decline
+  (a skipped path, an accepted silencer layer) arm that refusal.
 - **Nonexistent paths are refused up front.** A scan path that is neither a
   directory nor a file exits `2` before the pipeline starts with one
   `phpdup: path not found:` line (see *Exit codes*); the silent-zero shape
@@ -502,7 +506,7 @@ version event: unarmed payloads stay byte-identical and the goldens stay frozen.
 | `--debug-log FILE`                        | —           | Append every `-vvv`-level debug pipeline message to FILE. Messages are also emitted to stderr when `-vvv` is set; this flag ensures they are preserved to disk for post-run inspection. Every appended line is prefixed with a UTC ISO-8601 stamp (`2026-12-23T12:00:00Z <message>`) and every fresh open writes a `── run @ <iso> pid=<pid> ──` banner, so a file that accumulates repeated runs (nightly daemons, the serve job pool) stays attributable. The sink meters the file against an 8 MiB ceiling: the append that finds the meter at or over it writes a final `── size ceiling (8388608 bytes) reached; later entries dropped ──` marker, surfaces exactly one `phpdup: warning:` on stderr, and stays silent for the rest of the run (stop-and-warn-once — nothing already on disk is truncated). The ceiling guards growth, it is not an exact quota: each fresh open is admitted with its banner even at a full file, so concurrent appenders may overshoot together by a banner plus marker each. |
 | `--diff-base REF`                          | —           | Git ref for diff-scoped analysis. When set, scans only files changed in `git diff --name-only <REF>..HEAD` plus their "clone cohort" — all files sharing n-gram fingerprints with the changed files. Useful for per-PR analysis in CI to limit scope to only affected files and their clones. A ref git cannot resolve, or a cohort that matches none of the named scan roots, refuses the run at the exit-`2` door (the unscoped full scan is never silently substituted — see *Exit codes*). |
 | `--trust-in-root-cache`                    | off         | Read the on-disk AST cache even when `cache_dir` resolves **inside** a scan root. Because the default `cache_dir` is the relative `.phpdup-cache`, a normal run stores blobs inside the tree it scans — so cloning an untrusted repository and running `phpdup analyze .` would otherwise serve the repo author's committed cache entries as freshly parsed code (a cache-poisoning / fabricated-duplicate vector, engine-006). Off by default: an untrusted run **refuses those reads**, reports real code (one cold parse pass) and prints a notice. Pass this flag only for trees you control and whose cache you deliberately committed for reuse. CLI-only (no config-file key); cache writes are unaffected, and the gate holds on the `--workers` fork path too. The default cache posture is otherwise unchanged — `cache_dir` still defaults to `.phpdup-cache`. |
-| `--no-per-dir-configs`                     | off         | Treat every per-directory `.phpdup.json` layer in the scanned tree as **inert** for this run: discovery never walks, so no subtree file can steer excludes, block kinds, normalization depth or any other honored key (sh-06). CLI-only (no config-file key, like `--trust-in-root-cache`): a root or subtree file naming `no_per_dir_configs` fails the load as the unknown key it is. The opt-out is per-invocation by design — a tree that may contain planted layers should not be able to switch its own disclosure off through a file inside it. Every accepted layer already announces itself on the scan-notes channel (see *Scan signals*); this flag replaces those announcements with one opt-out note. |
+| `--no-per-dir-configs`                     | off         | Treat every per-directory `.phpdup.json` layer in the scanned tree as **inert** for this run: discovery never walks, so no subtree file can steer excludes, block kinds, normalization depth or any other honored key (sh-06). CLI-only (no config-file key, like `--trust-in-root-cache`): a root or subtree file naming `no_per_dir_configs` fails the load as the unknown key it is. The opt-out is per-invocation by design — a tree that may contain planted layers should not be able to switch its own disclosure off through a file inside it. Every accepted layer already announces itself on the scan-notes channel (see *Scan signals*); this flag replaces those announcements with one opt-out note — and that note is an announcement, never skip-evidence: a zero-file scan under the flag stays an honest exit `0`. |
 
 #### Cache retention and pruning
 
@@ -1445,7 +1449,10 @@ subtree (admitted keys: …)` scan note naming the file and the keys it was
 admitted to steer (sh-06 — see *Scan signals* above for the channel and the
 all-skipped escalation). The whole class is opted out of by the CLI-only
 `--no-per-dir-configs` flag: discovery never walks, the notes collapse to one
-opt-out line, and no subtree file can steer anything. The flag has no
+opt-out line, and no subtree file can steer anything. That lone line is an
+announcement, not skip-evidence — a zero-file scan under the flag keeps the
+clean exit `0` posture, while an ACCEPTED layer's note remains evidence that
+arms the all-skipped refusal (sh-06 fix round 1, M1). The flag has no
 config-file key by design — a root or subtree `phpdup.json` naming
 `no_per_dir_configs` fails the load as an unknown key.
 
