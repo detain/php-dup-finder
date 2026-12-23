@@ -10,6 +10,7 @@ use Phpdup\Extraction\Block;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Reporting\GitLabSastReporter;
 use Phpdup\Reporting\Report;
+use Phpdup\Reporting\Severity;
 use Phpdup\Reporting\ScanWindow;
 use Phpdup\Util\LineRange;
 
@@ -157,7 +158,8 @@ final class GitLabSastReporterTest extends TestCase
      * clusters — five member slots, severity tier per impact
      * (120 > 100 High; 30 >= 20 Low — Severity::forImpact), confidence
      * tier per exact/score (exact 'High'; 0.7 >= 0.65 Medium —
-     * Severity::forScore), and the id/location/range projection.
+     * Severity::gitlabConfidence over forScore), and the id/location/range
+     * projection.
      */
     public function testSyntheticReportEmitsVulnerabilityPerMember(): void
     {
@@ -173,6 +175,51 @@ final class GitLabSastReporterTest extends TestCase
         $this->assertSame('/phpdup-syn/alpha.php', $vulns[0]['location']['file']);
         $this->assertSame([11, 21, 31, 41, 51], array_column(array_column($vulns, 'location'), 'start_line'));
         $this->assertSame([15, 25, 35, 45, 55], array_column(array_column($vulns, 'location'), 'end_line'));
+    }
+
+    /**
+     * output-036: the confidence leg routes through the venue's per-format
+     * router — Severity::gitlabConfidence(exact, confidence) — no longer an
+     * inlined literal at the call site. Observable router semantics: an
+     * exact cluster with a low score still reads 'High' (the top tier is
+     * exactness-driven), while the near arm is graded by score, matching
+     * the router tier for tier.
+     */
+    public function testConfidenceLegRoutesThroughTheSeverityVenue(): void
+    {
+        $stmts  = (new AstParser())->parseCode('<?php $x;');
+        $member = static function (string $id) use ($stmts): Block {
+            $b = new Block(
+                file: '/phpdup-syn/' . $id . '.php',
+                range: new LineRange(1, 5),
+                kind: 'function',
+                namespace: null, class: null, name: $id,
+                ast: $stmts[0],
+            );
+            $b->id = $id;
+            return $b;
+        };
+
+        $exactLow = new Cluster('F00000000000000AA', [$member('Ma')], 1.0, true);
+        $exactLow->impact = 10; // confidence stays at the 0.0 default
+
+        $nearLow = new Cluster('F00000000000000BB', [$member('Mb')], 0.5, false);
+        $nearLow->impact     = 10;
+        $nearLow->confidence = 0.4;
+
+        $payload = (new GitLabSastReporter())->build(
+            new Report(2, 2, 0, [$exactLow, $nearLow], Config::defaults([])),
+        );
+
+        $emitted = array_column($payload['vulnerabilities'], 'confidence');
+        $this->assertSame('High', $emitted[0],
+            'exactness takes the top tier even when the score says otherwise — router semantics, not a raw forScore pass');
+        $this->assertSame('Low', $emitted[1],
+            'the near arm is graded by score through the venue');
+        $this->assertSame(
+            [Severity::gitlabConfidence(true, 0.0), Severity::gitlabConfidence(false, 0.4)],
+            $emitted,
+        );
     }
 
     /**

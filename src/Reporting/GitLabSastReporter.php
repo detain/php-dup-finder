@@ -146,7 +146,7 @@ final class GitLabSastReporter
                 CsvReporter::defuseFormula((string)$cluster->signature),
             )),
             'severity'   => Severity::forImpact($cluster->impact),
-            'confidence' => $cluster->exact ? 'High' : Severity::forScore($cluster->confidence),
+            'confidence' => Severity::gitlabConfidence($cluster->exact, $cluster->confidence),
             'scanner' => [
                 'id'   => 'phpdup',
                 'name' => 'phpdup',

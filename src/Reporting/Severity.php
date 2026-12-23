@@ -14,9 +14,11 @@ namespace Phpdup\Reporting;
  *
  * - `SarifReporter` — `sarifLevel()` per result, `sarifRuleDefaultLevel()` for rule metadata
  * - `CheckstyleReporter` — `checkstyleSeverity()` per `<error>` element
- * - `GitLabSastReporter` — `forImpact()` (severity) and `forScore()` (confidence)
+ * - `GitLabSastReporter` — `forImpact()` (severity) and `gitlabConfidence()` (confidence)
  * - `GraphvizReporter` — `forImpact()` when colouring nodes by severity
  * - `CliReporter` — `forScore()` for confidence badges
+ * - `AuditMdReporter` — `forImpact()` for the markdown severity readouts
+ * - `PrometheusReporter` — `forImpact()` for the severity label on metrics
  *
  * Three orthogonal label scales are provided:
  *
@@ -29,9 +31,9 @@ namespace Phpdup\Reporting;
  *   alignment is not required.
  *
  * - **Wire-label routing** (`sarifLevel`, `sarifRuleDefaultLevel`,
- *   `checkstyleSeverity`) — per-format labels driven by a cluster's
- *   exactness, byte-for-byte preserving the mapping both reporters carried
- *   inline before it was centralized here.
+ *   `checkstyleSeverity`, `gitlabConfidence`) — per-format labels driven by a
+ *   cluster's exactness, byte-for-byte preserving the mapping each reporter
+ *   carried inline before it was centralized here.
  */
 final class Severity
 {
@@ -192,5 +194,32 @@ final class Severity
     public static function checkstyleSeverity(bool $exact): string
     {
         return $exact ? 'warning' : 'info';
+    }
+
+    /**
+     * GitLab SAST `confidence` for a cluster, routed from exactness.
+     *
+     * The SAST report grades its confidence leg: an exact clone claims the
+     * top tier outright (the literal the reporter carried inline), while a
+     * near-duplicate is graded by the cluster's confidence score through
+     * forScore().  Centralizing the whole expression — not just the exact
+     * tier — keeps every per-format label in this class, as AGENTS requires
+     * of the single severity authority; a single-argument router could not
+     * replace the call-site ternary without re-inlining forScore() there.
+     *
+     * Byte-frozen against the inline expression it replaces
+     * (pre-output-036 GitLabSastReporter:
+     * `$cluster->exact ? 'High' : Severity::forScore($cluster->confidence)`).
+     *
+     * @param bool  $exact       Whether the cluster is an exact clone.
+     * @param float $confidence  Cluster confidence score in [0.0, 1.0]
+     *                           (clamped by forScore); consulted only on the
+     *                           near arm — the exact tier ignores it.
+     *
+     * @return string            One of: 'High' | 'Medium' | 'Low'
+     */
+    public static function gitlabConfidence(bool $exact, float $confidence): string
+    {
+        return $exact ? 'High' : self::forScore($confidence);
     }
 }

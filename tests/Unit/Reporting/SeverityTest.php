@@ -65,4 +65,57 @@ final class SeverityTest extends TestCase
         self::assertSame('High', Severity::forScore(1.5));
         self::assertSame('Low', Severity::forScore(-0.5));
     }
+
+    public function testGitlabConfidenceRoutesExactnessToTopTierAndScoresNearDups(): void
+    {
+        // Pre-centralization GitLabSastReporter:149:
+        //   $cluster->exact ? 'High' : Severity::forScore($cluster->confidence)
+        // The exact tier takes the literal regardless of the score...
+        self::assertSame('High', Severity::gitlabConfidence(true, 0.0));
+        self::assertSame('High', Severity::gitlabConfidence(true, 0.4));
+        // ...while the near arm is forScore() verbatim, tier for tier.
+        self::assertSame('Low', Severity::gitlabConfidence(false, 0.4));
+        self::assertSame('Medium', Severity::gitlabConfidence(false, 0.7));
+        self::assertSame('High', Severity::gitlabConfidence(false, 0.9));
+        foreach ([0.0, 0.649, 0.65, 0.849, 0.85, 1.0] as $score) {
+            self::assertSame(Severity::forScore($score), Severity::gitlabConfidence(false, $score));
+        }
+    }
+
+    /**
+     * Grep-parity belt (output-035): the class docblock self-declares that
+     * "the consumer roster below is kept in sync with grep -rn 'Severity::'
+     * src/Reporting/" — prose alone let it drift to 5 of 7. Pinned here in
+     * the PatternRecognizer tag-inventory idiom: parse the roster bullets,
+     * re-run the grep over the group dir, and assert the sets are equal.
+     */
+    public function testDocblockConsumerRosterMatchesSeverityGrep(): void
+    {
+        $ref = new \ReflectionClass(Severity::class);
+        $doc = (string) $ref->getDocComment();
+
+        // Roster lines are " * - `Name` — ..."; the backtick+em-dash anchor
+        // keeps prose mentions and the scale bullets out of the capture.
+        $this->assertNotFalse(preg_match_all('/^ \* - `([A-Za-z]+)` —/m', $doc, $documented));
+        self::assertNotEmpty($documented[1], 'the docblock must carry at least one consumer bullet');
+
+        // The fresh grep: every file in src/Reporting/ referencing Severity::,
+        // minus the center itself (its docblock quotes the roster text).
+        $consumers = [];
+        foreach ((array) glob(dirname(__DIR__, 3) . '/src/Reporting/*.php') as $file) {
+            if (basename($file) === 'Severity.php') {
+                continue;
+            }
+            if (preg_match('/\bSeverity::/', (string) file_get_contents($file))) {
+                $consumers[] = basename($file, '.php');
+            }
+        }
+        self::assertNotEmpty($consumers, 'a zero-consumer grep means the scan path broke, not that the roster is right');
+
+        $this->assertEqualsCanonicalizing(
+            $documented[1],
+            $consumers,
+            "docblock roster and grep 'Severity::' src/Reporting/ must name the same consumers (output-035)",
+        );
+    }
 }
