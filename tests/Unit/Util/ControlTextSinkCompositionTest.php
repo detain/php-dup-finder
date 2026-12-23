@@ -20,6 +20,10 @@ use Phpdup\Util\Markup;
  * reach the capture, the crafted bytes stay visible, the arms are
  * idempotent under re-scrub, and clean names round-trip byte-identically
  * (the collateral belt for every pre-existing render pin).
+ *
+ * php-dup-finder-engine-014 widens the same census to the C1 band: raw
+ * 0x80-0x9F bytes and their UTF-8 spellings mark instead of driving the
+ * display — without collateral on legitimate multibyte names.
  */
 final class ControlTextSinkCompositionTest extends TestCase
 {
@@ -139,5 +143,73 @@ final class ControlTextSinkCompositionTest extends TestCase
             'the four forge bytes still map to exactly one U+FFFD each',
         );
         self::assertSame('untouched', ControlText::substitute('untouched'));
+    }
+
+    // ---- php-dup-finder-engine-014: the C1 band at the composed door ----
+
+    /**
+     * The finding's acceptance, verbatim at this door: both spellings of
+     * the CSI introducer — raw 0x9B and its UTF-8 pair C2 9B — render
+     * with NO raw introducer reaching the sink. The marker mints the
+     * formatter's own `< >` characters and escape-last wraps them (the
+     * same decisive ordering proof the U+202E pin gives for the Cf
+     * tier); the OSC-closing BEL rides the octal/mnemonic arm it always
+     * rode, and the two spellings collapse to ONE visible shape.
+     */
+    public function testCsiIntroducerNeverReachesTheComposedSinkRaw(): void
+    {
+        foreach (["\x9b]0;hijack\x07", "\xc2\x9b]0;hijack\x07"] as $crafted) {
+            $composed = self::composed($crafted);
+
+            self::assertStringNotContainsString(chr(0x9B), $composed, 'the raw CSI byte may never survive the composition');
+            self::assertStringNotContainsString("\xc2", $composed, 'nor the claimed C1 lead byte of the UTF-8 spelling');
+            self::assertStringContainsString('\\<U+009B\\>', $composed, 'the marker renders escaped, visible');
+            self::assertStringContainsString('\\a', $composed, 'the closing BEL stays on the established mnemonic arm');
+        }
+
+        self::assertSame(
+            ControlText::displayable("\x9b]0;hijack\x07"),
+            ControlText::displayable("\xc2\x9b]0;hijack\x07"),
+            'one codepoint, one visible shape, whichever spelling the filesystem chose',
+        );
+    }
+
+    /**
+     * No-multibyte-collateral census at this door: every band byte fed
+     * raw AND as a UTF-8 pair, in a name that also carries the euro
+     * sign — whose middle continuation byte 0x82 sits inside the swept
+     * range — must mark the control while holding the glyph exact. The
+     * exact-shape assertion (not just "byte absent") is what pins the
+     * guard limbs: a blind sweep would have shredded the euro in every
+     * one of these rows.
+     */
+    public function testC1BandSweptWithoutMultibyteCollateral(): void
+    {
+        for ($byte = 0x80; $byte <= 0x9F; $byte++) {
+            $marker = sprintf('<U+%04X>', $byte);
+
+            self::assertSame(
+                '€' . $marker . 'x',
+                ControlText::displayable('€' . chr($byte) . 'x'),
+                'raw band byte 0x' . dechex($byte) . ' next to a band-byte-carrying glyph',
+            );
+            self::assertSame(
+                '€' . $marker . 'x',
+                ControlText::displayable('€' . "\xc2" . chr($byte) . 'x'),
+                'UTF-8 band spelling next to a band-byte-carrying glyph',
+            );
+        }
+    }
+
+    /**
+     * The idempotence property, restated for the new arm's output: the
+     * `<U+00XX>` marker is pure ASCII, so re-scrubbing a scrubbed value
+     * — the stray double-apply shape — is a strict no-op on it.
+     */
+    public function testC1MarkersAreSweepFixedUnderReApplication(): void
+    {
+        $once = ControlText::displayable("\x9b]0;hijack\x07");
+        self::assertSame($once, ControlText::displayable($once));
+        self::assertSame($once, ControlText::displayable(ControlText::displayable($once)));
     }
 }

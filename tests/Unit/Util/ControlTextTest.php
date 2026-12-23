@@ -176,4 +176,92 @@ final class ControlTextTest extends TestCase
         // char — the composed display pass must not treat it as one.
         $this->assertFalse(ControlText::containsInvisibleFormatting(ControlText::substitute("a\x00b")));
     }
+
+    // ---- php-dup-finder-engine-014: the C1 band under the visible arm ----
+
+    /**
+     * The raw spelling: every byte of 0x80-0x9F is a C1 CONTROL (the
+     * finding's named resident is CSI 0x9B — ESC and `[` fused into one
+     * byte, the same terminal driver the forge arm substitutes when it
+     * arrives as two bytes), and the visible arm renders each as the
+     * Cf-oracle-shaped `<U+00XX>` marker instead of passing the live
+     * control through to the display surface.
+     */
+    public function testRawC1BandMarksEveryByte(): void
+    {
+        for ($byte = 0x80; $byte <= 0x9F; $byte++) {
+            $this->assertSame(
+                'a' . sprintf('<U+%04X>', $byte) . 'b',
+                ControlText::visibleControlBytes('a' . chr($byte) . 'b'),
+                'raw C1 byte 0x' . dechex($byte) . ' passed the sweep live'
+            );
+        }
+    }
+
+    /**
+     * The UTF-8 spelling of the same codepoints (U+0080-U+009F encode as
+     * C2 80-C2 9F) marks IDENTICALLY — one codepoint never wears two
+     * visible shapes on one surface.
+     */
+    public function testUtf8SpellingOfC1MarksIdentically(): void
+    {
+        for ($low = 0x80; $low <= 0x9F; $low++) {
+            $this->assertSame(
+                sprintf('<U+%04X>', $low),
+                ControlText::visibleControlBytes("\xc2" . chr($low)),
+                'UTF-8 C1 spelling U+00' . strtoupper(dechex($low))
+            );
+        }
+    }
+
+    /**
+     * The regression wall of the raw arm: 0x80-0x9F are ordinary UTF-8
+     * CONTINUATION bytes, and the tempting one-line "fix" — widening the
+     * addcslashes charlist to "\x00..\x1F\x7F\x80..\x9F" — would shred
+     * every name in this file's own Unicode sample (the euro sign rides
+     * 0x82 mid-sequence; 'À' literally IS C3 80). The sweep may only
+     * claim a high byte no valid lead owns.
+     */
+    public function testWellFormedMultibyteTextSurvivesTheC1Sweep(): void
+    {
+        foreach ([
+            'ÀÂ',            // C3 80 / C3 82 — second bytes sit INSIDE the band
+            'Ђђ',           // D0 82 / D1 91 — the whole Cyrillic supplement rides it
+            '€',             // E2 82 AC — MIDDLE byte 0x82 rides it
+            '⧟',             // E2 9F 9F — band bytes in the MIDDLE and LAST position
+            '😀', // F0 9F 98 80 — three band bytes inside one sequence
+            'ünïcode/файл.php',
+        ] as $name) {
+            $this->assertSame($name, ControlText::visibleControlBytes($name));
+            $this->assertSame($name, ControlText::displayable($name), 'the composed door leaves clean Unicode byte-identical');
+        }
+    }
+
+    /**
+     * Band neighbours keep their established forms: DEL stays the
+     * addcslashes mnemonic-octal it always was, the UTF-8 NBSP is
+     * printable Latin-1 supplement (untouched), and a stray 0xA0 —
+     * outside the C1 band, outside every control class — documents the
+     * sweep's scope honesty: the finding's band, not a maximal-panic.
+     */
+    public function testBandNeighboursKeepTheirEstablishedForms(): void
+    {
+        $this->assertSame('a\\177b', ControlText::visibleControlBytes("a\x7fb"), 'DEL is addcslashes-owned, unmoved');
+        $this->assertSame('a' . "\xc2\xa0" . 'b', ControlText::visibleControlBytes('a' . "\xc2\xa0" . 'b'), 'NBSP untouched');
+        $this->assertSame('a' . "\xa0" . 'b', ControlText::visibleControlBytes('a' . "\xa0" . 'b'), 'stray 0xA0 is not C1: documented pass-through, same as before the sweep');
+    }
+
+    /**
+     * The band joins the class's own vocabulary claim: the marker is the
+     * Cf oracle's `<U+XXXX>` shape with the codepoint spelled four-hex
+     * (U+009B => `<U+009B>`), so one visible grammar covers every
+     * invisible hazard, and the marker mints pure ASCII — addcslashes
+     * and the delegate never re-touch it.
+     */
+    public function testC1MarkersAreSweepFixedAscii(): void
+    {
+        $once = ControlText::displayable("\x9b]0;title\x07");
+        $this->assertSame($once, ControlText::visibleControlBytes($once));
+        $this->assertSame($once, ControlText::displayable($once), 'idempotence holds across the new arm');
+    }
 }

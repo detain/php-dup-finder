@@ -39,7 +39,14 @@ use SugarCraft\Core\Util\Sanitize;
  * sanitizer.
  *
  * The forge-byte arms are exactly `\r \n \0 \x1b`: tabs and spaces are
- * legal filename bytes and stay untouched. Alongside them sits the
+ * legal filename bytes and stay untouched. The display arms are wider:
+ * the visible-control arm ({@see self::visibleControlBytes()}) renders
+ * the rest of C0+DEL in octal and marks the C1 band — the codepoints
+ * U+0080–U+009F, carried either as raw stray bytes or as the well-formed
+ * UTF-8 pair `\xc2\x80`–`\xc2\x9f` — as `<U+00XX>` markers
+ * (php-dup-finder-engine-014: a raw 0x9B is CSI, ESC-and-`[` fused into
+ * one byte, and it drives the display surface exactly as hard as the
+ * ESC the forge arm substitutes). Alongside those sits the
  * invisible-format arm ({@see self::markInvisibleFormatting()}): the Cf
  * class is NOT a control byte, so the forge sweeps cannot see it, yet a
  * bidi override or zero-width character changes what a rendered name
@@ -69,6 +76,35 @@ final class ControlText
         "\r"  => '\x0D',
         "\x1b" => '\x1B',
     ];
+
+    /**
+     * Single-pass C1-band screen for {@see self::visibleControlBytes()}
+     * (php-dup-finder-engine-014), in either spelling of the bytes:
+     *
+     *  - `\xc2([\x80-\x9f])` — U+0080–U+009F in canonical UTF-8. The
+     *    0xC2 lead can never itself be a continuation byte (only
+     *    0x80–0xBF continue), so the pair is unambiguous wherever it
+     *    starts to match.
+     *  - the three well-formed multibyte limbs — consumed and returned
+     *    untouched. THIS is the wall that stops the raw arm shredding
+     *    legitimate names: 0x80–0x9F are ordinary UTF-8 CONTINUATION
+     *    bytes (`À` is C3 80, the euro sign is E2 82 AC, the whole
+     *    Cyrillic range rides them).
+     *  - `([\x80-\x9f])` — a C1 byte no valid lead claimed: stray
+     *    control traffic (CSI 0x9B, the introducer the finding names).
+     *
+     * Deliberately NO `/u` modifier, in the fail-closed spirit of
+     * {@see self::containsInvisibleFormatting()}: on malformed input the
+     * sweep must still answer, and an unclaimable high byte becoming a
+     * marker is the safe direction. The marker grammar is the Cf oracle's
+     * own `<U+XXXX>` shape, so one visible vocabulary covers both bands.
+     */
+    private const C1_PATTERN =
+        '/\xc2([\x80-\x9f])'
+        . '|[\xc2-\xdf][\x80-\xbf]'
+        . '|[\xe0-\xef][\x80-\xbf]{2}'
+        . '|[\xf0-\xf4][\x80-\xbf]{3}'
+        . '|([\x80-\x9f])/';
 
     /**
      * First forging control byte in $text, or null when the text is safe to
@@ -193,6 +229,20 @@ final class ControlText
      * rest), every other byte passed through untouched (printable ASCII
      * and UTF-8 multibyte sequences alike).
      *
+     * Since php-dup-finder-engine-014 the arm also sweeps the C1 band:
+     * the raw bytes 0x80–0x9F and their UTF-8 spellings `\xc2\x80`–
+     * `\xc2\x9f` (codepoints U+0080–U+009F) render as `<U+00XX>`
+     * markers. A raw 0x9B is CSI — ESC and `[` fused into a single byte
+     * — and before this sweep a crafted Latin-1 file name reached the
+     * console carrying a live introducer the forge sweep (ESC only), the
+     * addcslashes arm (C0+DEL only) and the Cf oracle (U+0080+ is not Cf)
+     * each in turn waved through: the screen surface is C0 in 8-bit
+     * clothing. Well-formed multibyte text is NEVER collateral here — the
+     * 0x80–0x9F bytes inside 2/3/4-byte UTF-8 sequences (the euro sign,
+     * every Cyrillic name) are continuation bytes, consumed intact by
+     * the guard limbs of {@see self::C1_PATTERN} before the raw arm can
+     * touch them.
+     *
      * Deliberately WIDER than {@see self::FORGE_BYTES}: inside
      * {@see self::displayable()} the four forge bytes have already become
      * {@see self::SUBSTITUTE} by the time this arm runs; this arm exists
@@ -203,16 +253,33 @@ final class ControlText
      */
     public static function visibleControlBytes(string $text): string
     {
-        return addcslashes($text, "\x00..\x1F\x7F");
+        $swept = preg_replace_callback(
+            self::C1_PATTERN,
+            static fn(array $m): string => match (true) {
+                ($m[1] ?? '') !== '' => sprintf('<U+%04X>', ord($m[1])),
+                ($m[2] ?? '') !== '' => sprintf('<U+%04X>', ord($m[2])),
+                default => $m[0],
+            },
+            addcslashes($text, "\x00..\x1F\x7F"),
+        );
+        if ($swept === null) {
+            // A sanitizer that answered with the UNSCRUBBED text on a PCRE
+            // internal error would launder the finding back in; fail loud
+            // like every other door in this class instead.
+            throw new \RuntimeException('phpdup: ControlText C1 sweep failed: ' . preg_last_error_msg());
+        }
+        return $swept;
     }
 
     /**
      * The display sweep between raw bytes and a console sink (shell-S10 /
-     * php-dup-finder-shell-045): substitute the forge bytes, show the rest
-     * of the C0+DEL class in octal, then mark the invisible-format
-     * characters — every crafted byte of filesystem or argv text arrives
-     * as VISIBLE text, never as a live terminal drive (the ESC ]0;…BEL
-     * title-hijack, NUL, and U+202E the finding names).
+     * php-dup-finder-shell-045, widened by the engine-014 C1 arm):
+     * substitute the forge bytes, show the rest of the C0+DEL class in
+     * octal and mark the C1 band `<U+00XX>`, then mark the invisible-
+     * format characters — every crafted byte of filesystem or argv text
+     * arrives as VISIBLE text, never as a live terminal drive (the ESC
+     * ]0;…BEL title-hijack, its raw-0x9B CSI twin, NUL, and U+202E the
+     * finding names).
      *
      * The call-site contract is ONE composition:
      * `Markup::escape(ControlText::displayable($bytes))` — the display
