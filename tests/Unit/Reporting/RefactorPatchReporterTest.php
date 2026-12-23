@@ -1179,4 +1179,99 @@ final class RefactorPatchReporterTest extends TestCase
         $stmts = (new AstParser())->parseCode('<?php $x;');
         return $stmts[0];
     }
+
+    // ── output-013: content-keyed stmts cache + one-traversal member verdicts ─
+
+    public function testLocatedNodeLaneParsesOncePerFileVersionNotPerMember(): void
+    {
+        // k=3 members confined to ONE file, every AST unloaded (shell-S49's
+        // production state) — the lane the finding named. The old posture
+        // paid an implode+full-source byte compare per member plus a
+        // whole-tree NodeFinder walk per member; the parse itself stays ONE
+        // per content version, and the parseComputations() counter is the
+        // pin that says so (acceptance: parses == fingerprint changes,
+        // never member count).
+        [$dir, $file] = $this->s50Write('o13-multi.php',
+            "<?php\nfunction a1(\$x) { return \$x + 1; }\nfunction b2(\$y) { return \$y + 2; }\nfunction c3(\$z) { return \$z + 3; }\n");
+        try {
+            $members = [
+                $this->s50Block($file, 2, 2, 'function'),
+                $this->s50Block($file, 3, 3, 'function'),
+                $this->s50Block($file, 4, 4, 'function'),
+            ];
+            $cluster = new Cluster('O13A', $members, 1.0, false);
+            $store   = new SourceTextStore([$dir]);
+            $r       = new RefactorPatchReporter();
+            $patch   = $r->buildPatch($cluster, null, $store);
+
+            $this->assertStringContainsString('# members: 3', $patch);
+            $this->assertSame(1, $r->parseComputations());
+
+            // A second cluster over the same generation rides the pointer
+            // hit: still ONE parse for the file version.
+            $second = new Cluster('O13B', [$this->s50Block($file, 2, 2, 'function')], 1.0, false);
+            $r->buildPatch($second, null, $store);
+            $this->assertSame(1, $r->parseComputations());
+        } finally {
+            $this->rrmdir($dir);
+        }
+    }
+
+    public function testLocatedNodeLaneReparsesExactlyOnContentChangeAndKeepsByteIdenticalReServesCheap(): void
+    {
+        // Two generations of one path (invalidation: the verdict must reflect
+        // the NEW bytes), then a same-bytes re-serve through a fresh store
+        // (regression pin for a naive identity-only cache: re-read of
+        // unchanged bytes must NOT re-parse — the byte-equality fallback arm
+        // re-binds the version token instead).
+        [$dir, $file] = $this->s50Write('o13-generations.php',
+            "<?php\nfunction a1(\$x) { return \$x + 1; }\n");
+        try {
+            $r = new RefactorPatchReporter();
+
+            $gen1 = new Cluster('O13G1', [$this->s50Block($file, 2, 2, 'function')], 1.0, false);
+            $patch1 = $r->buildPatch($gen1, null, new SourceTextStore([$dir]));
+            $this->assertStringNotContainsString('MANUAL REVIEW', $patch1);
+            $this->assertSame(1, $r->parseComputations());
+
+            file_put_contents($file,
+                "<?php\nfunction a1(\$x) { return \$this->dep(\$x); }\n");
+            $gen2 = new Cluster('O13G2', [$this->s50Block($file, 2, 2, 'function')], 1.0, false);
+            $patch2 = $r->buildPatch($gen2, null, new SourceTextStore([$dir]));
+            $this->assertStringContainsString('MANUAL REVIEW REQUIRED', $patch2);
+            $this->assertStringContainsString('member uses $this', $patch2);
+            $this->assertSame(2, $r->parseComputations(), 'changed bytes must pay exactly one re-parse');
+
+            // Same bytes again through a fresh store (fresh mint, no stat
+            // memo): the imploded-string fallback keeps the parsed tree —
+            // the count stays at 2.
+            $gen3 = new Cluster('O13G3', [$this->s50Block($file, 2, 2, 'function')], 1.0, false);
+            $patch3 = $r->buildPatch($gen3, null, new SourceTextStore([$dir]));
+            $this->assertStringContainsString('member uses $this', $patch3);
+            $this->assertSame(2, $r->parseComputations(), 'unchanged bytes must never re-parse');
+        } finally {
+            $this->rrmdir($dir);
+        }
+    }
+
+    public function testCandidateIndexAnswersSameSpanNodesInWalkOrder(): void
+    {
+        // The span bucket holds two kind-'if' nodes (outer statement and
+        // nested inner) spanning the SAME lines; the old per-member findFirst
+        // returned the OUTER node — the first match of the pre-order walk.
+        // The index keeps NodeFinder visit order in the bucket, so the
+        // located node is the outer if and its $this use refuses the cluster;
+        // an order-losing index would locate the clean inner if and wave it
+        // through.
+        [$dir, $file] = $this->s50Write('o13-order.php',
+            "<?php\nif (\$a) { \$t = \$this->m(); if (\$b) { echo 1; } }\n");
+        try {
+            $cluster = new Cluster('O13O', [$this->s50Block($file, 2, 2, 'if')], 1.0, false);
+            $patch   = (new RefactorPatchReporter())->buildPatch($cluster, null, new SourceTextStore([$dir]));
+            $this->assertStringContainsString('MANUAL REVIEW REQUIRED', $patch);
+            $this->assertStringContainsString('member uses $this', $patch);
+        } finally {
+            $this->rrmdir($dir);
+        }
+    }
 }

@@ -123,6 +123,19 @@ use Phpdup\Util\ControlText;
  * beside the cross-run collision gate Command.php runs for the ARMED
  * posture before any analysis (probe:
  * {@see FunctionNameRegistry::applyRootOccupancy()}).
+ *
+ * output-013: the re-parse lane is per-FILE economics, not per-member. The
+ * store serves a fresh lines array per generation and never mutates a served
+ * array, so the {@see stmtsFor()} memo keys on array identity — a pointer
+ * check that replaces the old implode-and-full-compare on every call — and
+ * the one parse a file version pays also builds a span-bucketed candidate
+ * index ({@see collectCandidates()}, walk order preserved) that every later
+ * member of the file answers from, replacing k whole-tree NodeFinder walks
+ * with one. Same verdicts by construction: the byte-fallback arm keeps the
+ * pre-013 string-equality law, and the unchanged kind+span+name predicate
+ * runs over the same same-span candidates in the same visit order. Pinned by
+ * the {@see parseComputations()} counter: parses == content versions, never
+ * member count.
  */
 final class RefactorPatchReporter
 {
@@ -190,14 +203,45 @@ final class RefactorPatchReporter
     private int $unsafeComputations = 0;
 
     /**
-     * output-008: one lazy re-parse per confined file for members whose AST
-     * the extractor left unloaded. Source bytes come from the store alone —
-     * the reporter never opens the file itself, so symlink confinement keeps
-     * governing every read.
+     * output-008: one lazy re-parse per confined file CONTENT VERSION for
+     * members whose AST the extractor left unloaded. Source bytes come from
+     * the store alone — the reporter never opens the file itself, so symlink
+     * confinement keeps governing every read.
      *
-     * @var array<string,array{0: string, 1: ?list<Node\Stmt>}> file => [source, stmts|null]
+     * output-013: the entry keys the store's own version token — the lines
+     * array the store serves is a fresh mint per read and is never mutated
+     * in place, so array identity IS a content fingerprint: the `===` on the
+     * first slot is a pointer check, and a hit needs no re-implode and no
+     * byte compare (the old full-source compare per member call is gone).
+     * Only when the served array differs does the lane fall back to the
+     * original byte-for-byte law (imploded string equality) before re-parse,
+     * keeping every verdict identical to the pre-013 cache. The same parse
+     * builds ONE candidate index ({@see $memberCandidateIndex}) so all
+     * members of the file answer from one traversal instead of paying a
+     * whole-tree NodeFinder re-walk each.
+     *
+     * @var array<string,array{0: list<string>, 1: ?list<Node\Stmt>}> file => [version lines, stmts|null]
      */
     private array $memberParseCache = [];
+
+    /**
+     * output-013: the candidate index behind the current
+     * {@see $memberParseCache} entries — "start:end" span → the nodes the
+     * kind table can match there, in NodeFinder visit (pre-)order, collected
+     * by the ONE whole-tree walk each parse lane pays per file version. A
+     * member lookup is an ordered scan of its span bucket under the same
+     * {@see self::nodeIsMember()} predicate findFirst used to run per member,
+     * so the first hit is the node findFirst would have returned.
+     *
+     * Replaced wholesale whenever a file version is (re)parsed; entries are
+     * references into the cached stmt trees, never copies.
+     *
+     * @var array<string,array<string,list<Node>>> file => span => candidates
+     */
+    private array $memberCandidateIndex = [];
+
+    /** output-013 pin surface: parses actually performed (cache hits excluded). */
+    private int $parseComputations = 0;
 
     /**
      * @param SourceTextStore|null $sourceText shared per-run source store
@@ -741,10 +785,11 @@ final class RefactorPatchReporter
                  . $this->textRiskSuffix($member, $lines);
         }
 
-        $node = (new NodeFinder())->findFirst(
-            $stmts,
-            fn (Node $n): bool => $this->nodeIsMember($n, $member)
-        );
+        // output-013: located from the one-traversal candidate index the
+        // parse lane built for this content version — the node findFirst
+        // would have walked the whole tree to return, answered from its
+        // span bucket in walk order.
+        $node = $this->locateMember($file, $member);
         if (!$node instanceof Node) {
             return 'member not found at its recorded span — unverified, fail closed'
                  . $this->textRiskSuffix($member, $lines);
@@ -968,6 +1013,17 @@ final class RefactorPatchReporter
     }
 
     /**
+     * output-013 pin surface: number of whole-file re-parses the located-node
+     * verdict lane actually performed (content-keyed cache hits excluded).
+     * The per-file law this pins: parses == distinct content versions of the
+     * files whose members ran the lane, never member count.
+     */
+    public function parseComputations(): int
+    {
+        return $this->parseComputations;
+    }
+
+    /**
      * Render the edit hint for one cluster member — the words the dry-run
      * patch gives the human for THIS member's shape.
      *
@@ -1037,24 +1093,107 @@ final class RefactorPatchReporter
     }
 
     /**
-     * Lazily parse a confined file's store bytes, memoized per reporter
-     * (one parse per file even for multi-member clusters). The bytes are
-     * always the store's — output-016's single-read path keeps its promise:
-     * this class opens no file, so symlink confinement governs every read.
+     * Lazily parse a confined file's store bytes, memoized per reporter and
+     * per file CONTENT VERSION (one parse per version even for multi-member
+     * clusters). The bytes are always the store's — output-016's single-read
+     * path keeps its promise: this class opens no file, so symlink
+     * confinement governs every read.
+     *
+     * output-013: the cache entry holds the store's lines array itself as
+     * the version token. The store mints a fresh array per read and never
+     * mutates a served array in place, so the fast hit below is a pointer
+     * check — within one generation every member of the file after the
+     * first costs no implode, no byte compare, no walk. When the served
+     * array differs the lane falls back to the ORIGINAL byte law (imploded
+     * string equality) before re-parsing, so a same-path same-bytes re-read
+     * stays a hit exactly as pre-013; only genuinely changed bytes pay a
+     * parse. That parse also builds the file's one-traversal candidate
+     * index ({@see self::collectCandidates()}) answering every later member
+     * of the file without another whole-tree walk.
      *
      * @param list<string> $lines
      * @return ?list<Node\Stmt> null when the source does not parse
      */
     private function stmtsFor(string $file, array $lines): ?array
     {
-        $code = implode("\n", $lines);
         $cached = $this->memberParseCache[$file] ?? null;
-        if ($cached !== null && $cached[0] === $code) {
+        if ($cached !== null && $cached[0] === $lines) {
             return $cached[1];
         }
-        $stmts = (new AstParser())->parseCode($code);
-        $this->memberParseCache[$file] = [$code, $stmts];
+        if ($cached !== null && implode("\n", $cached[0]) === implode("\n", $lines)) {
+            // Same bytes under a freshly minted array: re-bind the version
+            // token to the current generation, keep the parsed tree and its
+            // index — the pre-013 string hit, still without a re-parse.
+            $this->memberParseCache[$file] = [$lines, $cached[1]];
+            return $cached[1];
+        }
+        $stmts = (new AstParser())->parseCode(implode("\n", $lines));
+        $this->parseComputations++;
+        $this->memberParseCache[$file] = [$lines, $stmts];
+        $this->memberCandidateIndex[$file] = $stmts === null ? [] : $this->collectCandidates($stmts);
         return $stmts;
+    }
+
+    /**
+     * output-013: the ONE whole-tree walk each file version pays. Bucket
+     * every node the kind table can match at all, keyed by its exact
+     * start:end span, in NodeFinder visit (pre-)order — the same order the
+     * per-member findFirst walks used to run. Member lookup then scans only
+     * its own span's bucket, so k members of one file share one traversal
+     * instead of k of them.
+     *
+     * @param list<Node\Stmt> $stmts
+     * @return array<string,list<Node>> span "start:end" => candidates in walk order
+     */
+    private function collectCandidates(array $stmts): array
+    {
+        $nodes = (new NodeFinder())->find($stmts, static fn (Node $n): bool => self::nodeIsCandidateKind($n));
+        $index = [];
+        foreach ($nodes as $node) {
+            $index[$node->getStartLine() . ':' . $node->getEndLine()][] = $node;
+        }
+        return $index;
+    }
+
+    /**
+     * output-013: answer one member from the candidate index — the node the
+     * old per-member findFirst returned. The bucket is scanned in walk order
+     * under the UNCHANGED {@see self::nodeIsMember()} predicate, and nodes
+     * outside the member's exact span are never touched, so the located
+     * node (and every verdict derived from it) is byte-identical to the
+     * whole-tree walk it replaces.
+     */
+    private function locateMember(string $file, Block $member): ?Node
+    {
+        $bucket = $this->memberCandidateIndex[$file][$member->range->start . ':' . $member->range->end] ?? [];
+        foreach ($bucket as $node) {
+            if ($this->nodeIsMember($node, $member)) {
+                return $node;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Any node the {@see self::nodeMatchesKind()} table can match at all —
+     * the candidate screen for the one-traversal index (output-013). The
+     * class list mirrors that table exactly: a node class in neither list
+     * answers no member and never enters a bucket.
+     */
+    private static function nodeIsCandidateKind(Node $node): bool
+    {
+        return $node instanceof Node\Stmt\Function_
+            || $node instanceof Node\Stmt\ClassMethod
+            || $node instanceof Node\Expr\Closure
+            || $node instanceof Node\Expr\ArrowFunction
+            || $node instanceof Node\Stmt\If_
+            || $node instanceof Node\Stmt\For_
+            || $node instanceof Node\Stmt\Foreach_
+            || $node instanceof Node\Stmt\While_
+            || $node instanceof Node\Stmt\Do_
+            || $node instanceof Node\Stmt\TryCatch
+            || $node instanceof Node\Stmt\Switch_
+            || $node instanceof Node\Expr\Match_;
     }
 
     /**
