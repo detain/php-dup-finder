@@ -73,7 +73,7 @@ N/A = not applicable.
 | Auto-tune by corpus size                | ✓      | ✗      | ✗       | ✗     | ✗      |
 | Memory footprint (small corpus) | cold-run peak 83.3–104.9 MB on `tests/Fixtures` (range until refresh, once-S165: capture 83.3 MB at sha `6ac5809c9…` in `bench/results/s85-comparative-tests-fixtures.json`; tip re-check 104.9 MB on 2026-12-03, PD-BENCH-06) | not measured (no committed run; binary absent on recording host) | medium (JVM warmup) | medium-high (V8 heap) | medium |
 | Memory footprint (multi-MLOC)           | medium (lazy AST + incremental) | low | high | high | medium |
-| PHP 8.x support                         | ✓ (8.1+) | partial (no PHP 8.2+ tokens beyond v6) | ✓ via Java | ✓ | partial |
+| PHP 8.x support                         | ✓ (8.3+) | partial (no PHP 8.2+ tokens beyond v6) | ✓ via Java | ✓ | partial |
 | Maintenance status                      | active | **archived 2023** | active | active | sporadic |
 
 ## Honest take
@@ -93,7 +93,7 @@ N/A = not applicable.
   so equivalent ORM/raw-SQL variants of the same operation cluster
   together; 29 `profiles/db-aware-*.json` symbol packs ship (flag
   reference: docs/CLI.md). None of the compared tools has an equivalent.
-- Reporter coverage. phpdup ships 12 output formats including SARIF,
+- Reporter coverage. phpdup ships 15 output formats including SARIF,
   GitLab SAST, Prometheus, Graphviz, and time-series JSONL. None of
   the others ship more than three.
 - Pattern-tag classification. Tagging clusters as `sql-builder`,
