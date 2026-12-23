@@ -33,9 +33,11 @@ exposure command.
 | GET    | `/api/jobs/{id}/result` | —                                 | `application/json` (result file bytes) |
 | POST   | `/mcp`                  | JSON-RPC 2.0 (MCP `initialize` / `ping` / `tools/list` / `tools/call` / notifications) | `application/json` (MCP responses; `202` empty for notifications) — **armed only**, see [Agent tool surface](#agent-tool-surface-mcp) |
 
-These seven method+path pairs are the **fixed allow-list** enforced at
-the HTTP layer (`ServeCommand::ROUTE_ALLOW_LIST`); `{id}` is a hex job
-id (`[0-9a-f]+`). Anything outside the table answers 404 *before* the
+The unconditional rows of the table above form the **fixed
+allow-list** enforced at the HTTP layer
+(`ServeCommand::ROUTE_ALLOW_LIST`), and the conditional `POST /mcp`
+row is the single pair that can join it; `{id}` is a hex job
+id (`[0-9a-f]+`). Anything outside the roster answers 404 *before* the
 body is read, so unknown routes never consume request bytes. The three
 `/api/*` legs are the async polling surface: `GET /api/jobs`
 reconciles and lists every retained job, `GET /api/jobs/{id}` returns
@@ -100,14 +102,53 @@ $ curl -s -X POST http://localhost:8080/analyze \
        -H 'Content-Type: application/json' \
        -d '{"paths":["./src"]}' | jq '.summary'
 {
-  "files": 152,
-  "blocks": 4023,
+  "files": 3,
+  "blocks": 9,
   "parse_errors": 0,
-  "clusters": 18,
-  "duplicated_lines": 412,
-  "total_impact": 1240
+  "clusters": 1,
+  "duplicated_lines": 42,
+  "total_impact": 21,
+  "files_scanned": 3,
+  "files_reused": null,
+  "files_processed": null,
+  "files_without_blocks": null,
+  "blocks_oversized": null,
+  "scan_notes": [],
+  "parse_failures": [],
+  "clusters_replayed": null,
+  "ml_status": null,
+  "type_1_pairs_minted": 1,
+  "total_lines": null
 }
 ```
+
+These are live bytes, measured against the 2026-12-23 master state
+(`b94f6c4e`) by a default-posture daemon (loopback, no token,
+`--serve-cache` off) scanning a small planted-clone fixture — the
+numbers belong to that corpus, the **key roster** is the portable
+fact: the serve summary emits every key of
+`JsonSchemaSpec::summaryShape()` at schema `1.10`, unconditionally and
+in declaration order, because `POST /analyze` builds its body through
+the same `JsonReporter::build()` the CLI `--json` emits. Two shape
+notes a client must keep:
+
+- The `null` values are the serve producer's tracked-not-fabricated
+  posture, not a failed-analysis signal. Both serve transports cross
+  the state→Report seam at `Application::buildServeReport()`, a
+  hand-built Report that deliberately leaves the accounting buckets
+  (`files_reused`, `files_processed`, `files_without_blocks`,
+  `blocks_oversized`, `clusters_replayed`, `ml_status`,
+  `total_lines`) unthreaded — those carriers are committed by
+  `ReportStage`, which no serve lane runs: both transports pump the
+  four-stage `PipelineFactory::analysisPipeline()` (Scan → Preprocess
+  → Cluster → Refactor) and stop before the report stage.
+  A full CLI run reports them; a serve run states them as `null`.
+- `GET /jobs/{id}` and `GET /api/jobs/{id}` do **not** carry this
+  object. The queue row stores the reduced
+  `{files, blocks, clusters, config}` summary
+  (`Application::buildSummary()`); the full shape above arrives only
+  on the synchronous `/analyze` body and on
+  `GET /api/jobs/{id}/result` result bytes.
 
 ## Readiness (`/healthz`)
 
@@ -308,9 +349,11 @@ with no body because the route takes no *parameters*, not because it
 skips authentication — the sentence above is what gates it; once the
 door passes, the answer is the readiness verdict of [Readiness
 (`/healthz`)](#readiness-healthz), so a worker-down daemon reads
-`503`, never a silent green). Serve
-token-gated behind anything that can attach the header, or probe
-without a token.
+`503`, never a silent green). Put the
+daemon behind a proxy that attaches the header, or script the probe to
+carry the bearer itself; a probe that sends no token reads `401` —
+proof the transport is alive (as the section above notes), but no
+verdict on readiness.
 
 ### Error bodies: redacted detail
 
@@ -545,6 +588,75 @@ pid — the secrecy is carried by the modes, never by obscurity:
   the platform offers no pid-liveness oracle at all the sweep is a
   no-op: it may miss a cleanup, it never misfires a deletion.
 
+### Cache placement (`--serve-cache`)
+
+The default serve posture is cacheless: every `POST /analyze`
+re-parses its tree from bytes (the historic behavior, kept as the
+default in `src/Cli/ServeCommand.php`). The opt-in is `--serve-cache`
+(documented in the `serve` option table in `docs/CLI.md`), and it
+binds exactly one lane: the synchronous `/analyze` pipeline. The knob
+threads into `PipelineFactory::analysisPipeline(useCache: …)` and
+from there into all three cache-riding stages at once —
+`PreprocessStage` (per-file index results and the AST/token tiers),
+`ClusterStage` (the cluster verdict store), and `RefactorStage` (the
+lazy member-AST reload). The async worker lane has no channel for
+the flag and contracts `useCache: false` on every job
+(`src/Server/AnalysisWorker.php`, its `executeJob()` pipeline build)
+— a dispatched job re-parses fresh no matter how the daemon was
+started.
+
+What the four disk stores are, and where they put bytes, once the
+flag is on. All four read one `cacheDir` — serve builds its config
+through `Config::defaults()`, whose `cacheDir` is the relative
+`.phpdup-cache` (`src/Cli/Config.php`), made absolute against the
+**daemon process CWD** (`src/Util/UserPath.php::toAbsolute`); with
+`--serve-root .` that lands inside the served tree. The default walk
+excludes `**/.phpdup-cache/**` (`Config::defaults()`), so the store
+never scans itself:
+
+| Store | Slot layout under `<cacheDir>` | Serve role |
+|---|---|---|
+| `IndexStore` | `<sha1(absolute path)>.idx`, one snapshot per source file | per-file extracted blocks + folds, replayed when `file_hash`/`parser_version`/`config_key` all match the header (`src/Persistence/IndexStore.php`) |
+| `AstCache` | `parser-v<n>_<marker>_<40 hex>.cache` | serialized statement lists behind the preprocess workers and the `RefactorStage` member reload (`src/Parsing/AstCache.php`, `src/Pipeline/Stages/RefactorStage.php`) |
+| `TokenCache` | `<key>.tok` | token streams for the same parse tier (`src/Parsing/TokenCache.php`) |
+| `ClusterCache` | `clusters.idx`, one last-writer-wins slot | whole-run cluster verdicts, replayed on a config-key match (`src/Persistence/ClusterCache.php`) |
+
+A miss is cheap and a stale entry never bites: every store validates
+its header fingerprints before touching the payload, so a changed
+file, a config flip, or a build upgrade degrades to a cold re-run,
+not a wrong answer. With the flag off, none of the stores is even
+constructed (`PreprocessStage` builds `IndexStore` only under
+`useCache`; `RefactorStage` passes `''` — the disabled dir — for its
+loader) and no cache directory is minted.
+
+Two trust doors guard what `--serve-cache` may replay, and serve
+walks both:
+
+- **Private-dir guard.** All four stores share
+  `EnforcesPrivateCacheDir` (`src/Persistence/EnforcesPrivateCacheDir.php`,
+  pinned by `tests/Unit/Persistence/CacheDirTrustTest.php`): a
+  symlinked cache root is refused, a fresh one is created `0700`, and
+  a pre-existing one has group/other write stripped or the store
+  switches itself off. A group-writable tree is where a co-tenant
+  could plant blobs the stores would otherwise believe, so a doubtful
+  dir degrades the run to exactly the cacheless posture — a private
+  dir is a condition of caching, never of running.
+- **In-root read refusal (engine-006).** Because the default
+  `.phpdup-cache` can sit *inside* a scanned root, a cloned tree with
+  a committed decoy blob could otherwise have that blob served as if
+  freshly parsed. `Application::runAnalyze()` re-derives the verdict
+  per request through the single venue `CacheTrustGate::refuseInRootCacheReads()`
+  (`src/Pipeline/CacheTrustGate.php`), arming the process-wide flag
+  in both directions so no earlier request's posture survives; the
+  refusal itself short-circuits the parse-tier reads at
+  `AstCache::get()`. Serve always passes `trusted: false` — the
+  recovery door `--trust-in-root-cache` is a CLI-only flag, and
+  remote payloads have no trust channel at all. When the cache dir
+  resolves outside every scan root (the usual `--serve-root .` +
+  `{"paths":["./src"]}` geometry, where the store sits beside the
+  scanned `src/`), the gate does not fire: an out-of-root store is
+  the operator's own tree, trusted by construction.
+
 ### Bounded job queue & memory management
 
 The in-memory job queue (`JobQueue`) is bounded to prevent unbounded
@@ -763,6 +875,83 @@ inputs at the pipeline entry is a fix leg outside this step's files;
 until it lands, run `serve` from a checkout for anything the daemon
 will actually scan. Async legs — ack-at-accept dispatch, terminal-event
 observation, off-thread long jobs — also need the checkout worker.
+
+## Supervision
+
+`serve` is built to live for days: the readiness verdict (see
+[Readiness (`/healthz`)](#readiness-healthz)) was shaped for probes,
+the worker is respawned at every start, and a crashed daemon's litter
+— stale results directories and dispatch socket names — is reclaimed
+by the *next* start (see the startup-sweep bullet under
+[Results on disk: /tmp hygiene](#results-on-disk-tmp-hygiene)). That
+posture assumes a supervisor restarts the process; below is the
+minimal systemd shape.
+
+```ini
+# /etc/systemd/system/phpdup-serve.service
+[Unit]
+Description=phpdup serve — duplicate-analysis HTTP daemon
+
+[Service]
+Type=simple
+User=phpdup
+Group=phpdup
+# WorkingDirectory pins two CWD-relative resolutions: the request
+# paths (resolved against the daemon's CWD, confined to --serve-root,
+# see "Path confinement") and the default cache directory
+# (.phpdup-cache — see "Cache placement (`--serve-cache`)").
+WorkingDirectory=/srv/phpdup/serve-root
+ExecStart=/usr/bin/php /usr/local/bin/phpdup serve \
+    --serve-root /srv/phpdup/serve-root \
+    --serve-workers 4 \
+    --token CHANGE_ME
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Directives carry only grounded semantics:
+
+- **`Restart=always` / `RestartSec`.** The daemon's own crash story is
+  the startup sweep above: a fresh start reclaims what the dead pid
+  left (directories owned by this uid whose pid is provably dead,
+  socket names with no live listener), so restarting is the cure, not
+  a risk. `Type=simple` because the unit process is the accept loop
+  itself; the background `phpdup-worker` is a child the supervisor
+  never tracks (and `serve` runs correctly without one — the loud
+  503 posture, see [Serving from the phar build](#serving-from-the-phar-build)).
+- **No `WatchdogSec`.** The daemon does not speak the systemd watchdog
+  protocol (there is no `WATCHDOG=1` notification anywhere in the
+  binary), so a watchdog timer would SIGTERM a perfectly healthy
+  serve. The watchdog channel is `/healthz` itself: `200 ok` means
+  the daemon admits jobs, `503` means it is honestly saying it cannot
+  (dead worker, or a worker-less refusal deployment) — the exact
+  transition a monitor alerts on. A plain probe leg for a
+  `systemd.timer`, an external checker, or a container readiness
+  stanza:
+
+  ```bash
+  curl -fsS http://127.0.0.1:8080/healthz   # --fail exits non-zero on 503/401
+  ```
+
+  With `--token` set the probe must carry the bearer header like any
+  other client — see the readiness sentence under [Bearer token
+  authentication](#bearer-token-authentication).
+- **Exit codes.** Shutdown via `SIGTERM`/`SIGINT` is documented
+  signal-death `130` (the 128+signal convention, kept as one number
+  for both signals), not a crash; an explicit `systemctl stop` does
+  not re-trigger `Restart=`.
+- **`--serve-workers`.** Default 1 (serial) exists precisely so a
+  many-core box supervised into an auto-restart loop cannot fork-
+  storm per request; raise it deliberately (see the concurrency
+  numbers under [Concurrency posture](#concurrency-posture)).
+
+The same shape holds under container init managers: a restart policy
+keyed on exit, `/healthz` wired to the readiness probe, and the
+checkout (not the phar) as the scanned deployment, per the serving
+law above.
 
 ## Agent tool surface (`--mcp`)
 

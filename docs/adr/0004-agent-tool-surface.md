@@ -16,7 +16,8 @@ parameter allow-list for the `analyze` tool; both are adjudicated below.
 
 The server substrate predates the tool surface: `ServeCommand` opens
 a serial accept loop over `Application::handle()`, whose allow-list
-is seven fixed method+path pairs, and `JobQueue` deliberately retains
+was the fixed set of serving method+path pairs with no agent route
+among them, and `JobQueue` deliberately retains
 only a **summary** per job ("never the full JsonReporter output",
 JobQueue.php docblock). `Application::buildSummary()` discards the
 decoded report after ack. Nothing on the server today can answer
