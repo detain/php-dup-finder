@@ -686,7 +686,14 @@ final class AuditMdReporter
         $out = [];
         $out[] = '## Skeleton families';
         $out[] = '';
-        $any = false;
+
+        // Full screen BEFORE the detail cap is consulted (output-023): a
+        // family sitting at or beyond the TOP_DETAIL rank boundary must never
+        // orphan the heading nor vanish silently — the cap skips rows, it
+        // does not erase existence. Screening first keeps the section honest
+        // for families under, across, or entirely beyond the boundary.
+        /** @var array<int, list<Block>> $families rank => class-kind members */
+        $families = [];
         foreach ($report->clusters as $rank => $cl) {
             $classMembers = [];
             foreach ($cl->members as $m) {
@@ -697,10 +704,25 @@ final class AuditMdReporter
             if (count($classMembers) < 2) {
                 continue;
             }
-            $any = true;
-            if ($rank >= self::TOP_DETAIL) {
-                break;
+            $families[$rank] = $classMembers;
+        }
+
+        if ($families === []) {
+            $out[] = '_No cluster carries two or more class-kind members (class extraction unarmed, no class-kind clusters, or blocks below the kind floor)._';
+
+            return rtrim(implode("\n", $out), "\n");
+        }
+
+        $skipped = 0;
+        foreach ($report->clusters as $rank => $cl) {
+            if (!isset($families[$rank])) {
+                continue;
             }
+            if ($rank >= self::TOP_DETAIL) {
+                ++$skipped;
+                continue;
+            }
+            $classMembers = $families[$rank];
             $shape = JsonReporter::classShapePayload($cl);
             $fid = FindingId::for($cl, $report->config->paths);
             $out[] = sprintf(
@@ -734,8 +756,12 @@ final class AuditMdReporter
                 : 'shapes diverged; verdicts above grade each method (identical-in-all: pull up as-is; parameterizable: template method; divergent: unify bodies first).');
             $out[] = '';
         }
-        if (!$any) {
-            $out[] = '_No cluster carries two or more class-kind members (class extraction unarmed, no class-kind clusters, or blocks below the kind floor)._';
+        if ($skipped > 0) {
+            $out[] = sprintf(
+                '_Skeleton families truncated at cluster rank %d; %d further family cluster(s) exist beyond the detail cap._',
+                self::TOP_DETAIL,
+                $skipped
+            );
         }
 
         return rtrim(implode("\n", $out), "\n");
@@ -1090,7 +1116,13 @@ final class AuditMdReporter
                 $detail[] = 'accepted at ' . substr((string) $row['git_sha'], 0, 10);
             }
             if (isset($row['accepted_at'])) {
-                $detail[] = gmdate('Y-m-d', strtotime((string) $row['accepted_at']) ?: 0);
+                // Never forge the epoch for an unparseable stamp (output-023
+                // adjacent fold): the honest reading of a broken date is the
+                // broken value, labelled — not a fabricated 1970-01-01.
+                $stamp = strtotime((string) $row['accepted_at']);
+                $detail[] = $stamp === false
+                    ? 'unparseable accepted_at: ' . (string) $row['accepted_at']
+                    : gmdate('Y-m-d', $stamp);
             }
             if (isset($row['note'])) {
                 $detail[] = (string) $row['note'];

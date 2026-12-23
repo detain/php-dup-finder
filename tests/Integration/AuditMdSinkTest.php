@@ -121,6 +121,26 @@ final class AuditMdSinkTest extends TestCase
         // Unarmed producer sections must say Pending honestly, never fabricate.
         $this->assertStringContainsString('Pending — corpus rollups (2.2) unarmed', $md);
         $this->assertStringContainsString('Pending — history sidecar unarmed', $md);
+        // O-21 honesty belt through the real pipeline: the skeleton section
+        // never sits orphaned under its heading — whatever the corpus shape,
+        // the heading is followed by family rows, the honest "none" footer,
+        // or (once families cross the detail cap) the truncation disclosure.
+        $this->assertNotSame('', $this->sectionBody($md, '## Skeleton families'),
+            'an orphaned "## Skeleton families" heading means a boundary family was silently dropped');
+    }
+
+    /**
+     * Body text between a `## ` heading and the next section heading
+     * (trimmed); empty means the heading sat there alone.
+     */
+    private function sectionBody(string $md, string $heading): string
+    {
+        $start = strpos($md, $heading . "\n");
+        $this->assertIsInt($start, 'section heading missing from the render: ' . $heading);
+        $rest = (string) substr($md, $start + strlen($heading) + 1);
+        $end = strpos($rest, "\n## ");
+
+        return trim($end === false ? $rest : (string) substr($rest, 0, $end));
     }
 
     public function testArmedConfigSectionsLightUpMonotonically(): void

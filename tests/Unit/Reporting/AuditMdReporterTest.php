@@ -242,6 +242,59 @@ final class AuditMdReporterTest extends TestCase
         $this->assertStringContainsString('_No cluster carries two or more class-kind members', $md);
     }
 
+    public function testSkeletonFamilyAtTheDetailBoundaryIsDisclosedNotOrphaned(): void
+    {
+        // output-023: a family at exactly the TOP_DETAIL rank used to fire
+        // the existence flag, break before rendering, and suppress the
+        // "none" footer — leaving the heading alone. The boundary now rides
+        // the truncation disclosure instead.
+        $clusters = [];
+        for ($i = 0; $i < 25; $i++) {
+            $clusters[] = $this->bareCluster('P' . $i, 2);
+        }
+        $clusters[] = $this->classFamilyCluster('FAM');
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report($clusters));
+
+        $this->assertStringContainsString(
+            "## Skeleton families\n\n_Skeleton families truncated at cluster rank 25; 1 further family cluster(s)",
+            $md,
+            'the boundary family must produce a disclosure row directly under the heading, never an orphaned heading'
+        );
+        $this->assertStringNotContainsString('skeleton classes', $md, 'the beyond-cap family contributes no detail row');
+        $this->assertStringNotContainsString('_No cluster carries two or more class-kind members', $md,
+            'the honest "none" footer would be a lie here — a family exists');
+    }
+
+    public function testSkeletonFamiliesStraddlingTheDetailCapDiscloseTheSkippedCount(): void
+    {
+        $clusters = [$this->classFamilyCluster('LOW')];
+        for ($i = 0; $i < 24; $i++) {
+            $clusters[] = $this->bareCluster('P' . $i, 2);
+        }
+        $clusters[] = $this->classFamilyCluster('HIGH1');
+        $clusters[] = $this->classFamilyCluster('HIGH2');
+        $md = (new AuditMdReporter($this->quietStore()))->build($this->report($clusters));
+
+        $this->assertSame(1, substr_count($md, 'skeleton classes'),
+            'exactly the below-cap family renders its four-part block');
+        $this->assertStringContainsString('truncated at cluster rank 25; 2 further family cluster(s)', $md);
+    }
+
+    public function testUnparseableAcceptedAtIsLabelledNeverTheFabricatedEpoch(): void
+    {
+        // Adjacent fold (output-023): strtotime false used to collapse onto
+        // gmdate(0) — a fabricated 1970-01-01. The broken value now reads
+        // honestly as what it is.
+        $report = $this->report([], baselineAppendix: [
+            ['finding_id' => 'Fcccc', 'status' => 'accepted', 'source' => 'registry',
+                'resurfaced' => false, 'accepted_at' => 'not-a-date'],
+        ]);
+        $md = (new AuditMdReporter($this->quietStore()))->build($report);
+
+        $this->assertStringContainsString('| Fcccc | accepted | registry | unparseable accepted_at: not-a-date |', $md);
+        $this->assertStringNotContainsString('1970-01-01', $md, 'the epoch must never stand in for a broken stamp');
+    }
+
     // ----------------------------------------------------------------
     // idioms / adoption / calls
     // ----------------------------------------------------------------
@@ -536,6 +589,24 @@ final class AuditMdReporterTest extends TestCase
         $cl = new Cluster($id, $members, 0.85, false);
         $cl->impact = 12;
         $cl->safety = 0.5;
+
+        return $cl;
+    }
+
+    /**
+     * A class-kind pair on one shared structural hash: the skeleton-family
+     * screen (>= 2 class members) lights up on this cluster.
+     */
+    private function classFamilyCluster(string $id): Cluster
+    {
+        $a = $this->bareBlock($id . '-A.php', 'class', $id . 'Alpha');
+        $a->structuralHash = 'sh-' . $id;
+        $a->shapeMethods = ['go' => ['s' => 'm1', 'd' => 'm1']];
+        $b = $this->bareBlock($id . '-B.php', 'class', $id . 'Bravo');
+        $b->structuralHash = 'sh-' . $id;
+        $b->shapeMethods = ['go' => ['s' => 'm1', 'd' => 'm1']];
+        $cl = new Cluster($id, [$a, $b], 1.0, true);
+        $cl->impact = 40;
 
         return $cl;
     }
