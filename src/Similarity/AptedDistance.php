@@ -89,7 +89,11 @@ use Phpdup\Util\IdentifierIds;
  * matching the engine-S01 df-cap house style).
  *
  * Returns a normalised similarity in [0, 1]:
- *     sim = 1 - TED(a,b) / max(|a|, |b|)
+ *     sim = 1 - TED(a,b) / max(cost-sum(a), cost-sum(b))
+ * — the denominator is the larger of the two weighted cost sums
+ * (engine-003), order-independent like the distance itself; under the
+ * default unit model cost sum ≡ node count, so this is the familiar
+ * 1 − TED/max(|a|,|b|).
  */
 final class AptedDistance
 {
@@ -201,7 +205,12 @@ final class AptedDistance
      * @param Node $a
      * @param Node $b
      * @param float $threshold  abort as soon as the running cost passes
-     *                          (1 − threshold) × max(|a|,|b|); returns 0
+     *                          (1 − threshold) × max(cost-sum(a), cost-sum(b))
+     *                          (engine-003: the denominator is the max of
+     *                          both weighted cost sums, never the
+     *                          node-count-selected one — under unit costs
+     *                          the two coincide, under semantic weights
+     *                          only the max keeps sim order-free); returns 0
      */
     public function similarity(Node $a, Node $b, float $threshold = 0.0): float
     {
@@ -267,9 +276,27 @@ final class AptedDistance
             return $n === $m ? 1.0 : self::REFUSE;
         }
 
-        // Worst-case weighted distance is the sum of node costs in the
-        // larger tree; that's the upper bound for the normalisation step.
-        $worst = $n >= $m ? $ta['worst'] : $tb['worst'];
+        // Normalisation denominator (engine-003): the MAX of the two
+        // trees' cost sums. The raw distance IS symmetric — insertion
+        // and deletion charge the node's own cost, substitution charges
+        // max(costA, costB) — so symmetry of the verdict is fully
+        // decided by making the denominator order-free too. The previous
+        // orientation-selected `$n >= $m ? $ta['worst'] : $tb['worst']`
+        // picked the sum of whichever tree had MORE NODES (equal counts:
+        // the first argument wins the tie), which under the semantic
+        // model is not the larger sum (a node-cheap/call-heavy tree can
+        // out-sum a node-rich/literal-cheap one), so sim(a,b) != sim(b,a)
+        // and the banded budget inherited the same skew — accept/reject
+        // verdicts depended on which block id sorted first.
+        //
+        // DEFAULT-MODEL IDENTITY (the golden zero-diff proof): with unit
+        // costs tupleOf() sums n nodes at 1 scaled unit each, so
+        // ta['worst'] === n and tb['worst'] === m; the old ternary then
+        // evaluates to max(n, m) and max($ta['worst'], $tb['worst'])
+        // evaluates to the same integer. Budget, DP and final division
+        // are bit-identical on the default lane; only the semantic lane
+        // moves (intended: id-ordering sensitivity dies).
+        $worst = max($ta['worst'], $tb['worst']);
         $budget = (int)ceil((1.0 - $threshold) * $worst);
 
         $cost = $this->ted($ta, $tb, $budget);

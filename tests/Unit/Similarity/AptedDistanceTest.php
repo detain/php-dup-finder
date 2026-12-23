@@ -1341,7 +1341,15 @@ final class AptedDistanceTest extends TestCase
                 $t2 = $tupleOf->invoke($d, $b);
                 $n = count($t1['labels']);
                 $m = count($t2['labels']);
-                $worst = $n >= $m ? $t1['worst'] : $t2['worst'];
+                // eng-04 mirror: production normalises by the MAX of
+                // both cost sums (engine-003 symmetry), not the
+                // node-count-selected one. This transcribed reference
+                // must feed ted()/the public seam the same denominator
+                // the class computes, or the differential compares
+                // different budgets. Under the default config max() is
+                // the identity of the old ternary (worst ≡ node count);
+                // on the semantic configs this is the whole point.
+                $worst = max($t1['worst'], $t2['worst']);
                 foreach ([0.0, 0.5, 0.85, 0.95, 0.99] as $threshold) {
                     $budget = (int)ceil((1.0 - $threshold) * $worst);
                     $sliceCost = $ted->invoke($d, $t1, $t2, $budget);
