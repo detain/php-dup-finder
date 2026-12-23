@@ -36,6 +36,13 @@ namespace Phpdup\Reporting;
  * (once-S88, php-dup-finder-once-111) replaces an existing artifact through
  * a private sibling temp plus rename, so an interrupted overwrite can never
  * leave a torn half-old/half-new file at the trusted name.
+ * Sink dispatch (once-011, E-10): the address `-` — and its spelled-out
+ * twin `/dev/stdout` — names the process stdout, not a file called "-".
+ * The whole-file legs write the bytes to the stream under the same
+ * byte-for-byte-or-throw accounting instead of planting a literal `./-`
+ * (which, being a RELATIVE name, moved with the working directory — the
+ * litter this dispatch ends). The atomic leg refuses the address with the
+ * way-forward sentence: stdout has no name to swap a temp under.
  *
  * Consumers call {@see writeFile()} (or {@see appendFile()}) from their own
  * public `writeTo()` method, which is the contract expected by ReportStage:
@@ -67,11 +74,21 @@ trait WritesReportFile
      * (output-S31): the wrapper owns the whole address, directories
      * included — see {@see ensureParentDirectory()}.
      *
-     * @param string $path    Absolute or relative file path to write to.
+     * The sink addresses `-` and `/dev/stdout` (once-011, E-10) place the
+     * bytes on the process stdout under the same accounting — see
+     * {@see writeStdoutSink()}; they create no parents and admit no links,
+     * because no filesystem name is addressed at all.
+     *
+     * @param string $path    Absolute or relative file path to write to, or a stdout sink address.
      * @param string $content The complete serialized report content.
      */
     protected function writeFile(string $path, string $content): void
     {
+        if (self::isStdoutSinkAddress($path)) {
+            $this->writeStdoutSink($path, $content);
+            return;
+        }
+
         $this->ensureParentDirectory($path);
         $this->refuseLinkRoutedTarget($path, 'writing');
 
@@ -96,11 +113,19 @@ trait WritesReportFile
      * says so with the byte delta. A scheme-bearing target skips native
      * parent creation on this leg too (output-S31, shared admission).
      *
-     * @param string $path    File to append to (created, with parents, when absent).
+     * @param string $path    File to append to (created, with parents, when absent), or a stdout sink address.
      * @param string $content The line (and newline) to append.
      */
     protected function appendFile(string $path, string $content): void
     {
+        if (self::isStdoutSinkAddress($path)) {
+            // once-011 (E-10): a stdout stream has no history to append
+            // around — the dispatch lands the bytes exactly once, under the
+            // same accounting, with the 'appending' voice preserved.
+            $this->writeStdoutSink($path, $content, 'appending');
+            return;
+        }
+
         $this->ensureParentDirectory($path);
         $this->refuseLinkRoutedTarget($path, 'appending');
 
@@ -149,6 +174,19 @@ trait WritesReportFile
      */
     protected function writeFileAtomic(string $path, string $content): void
     {
+        if (self::isStdoutSinkAddress($path)) {
+            // once-011 (E-10): way-forward refusal, not silence. The atomic
+            // posture is rename(2) over a NAME; a stream has no name to
+            // swap, so no atomically-replaceable artifact can live here.
+            throw new ReportWriteException(sprintf(
+                'atomically replacing %s refused: the address names the process stdout, which has no file name for '
+                . 'the temp-plus-replace dance. This sink writes a named artifact a reader trusts without opening — '
+                . 'point it at a real file path; whole-report stdout output rides the file-sink flags that speak '
+                . '"-" (see docs/CLI.md, stdout sink). No bytes were written.',
+                $path,
+            ));
+        }
+
         $dir      = dirname($path);
         $this->ensureParentDirectory($path);
         $temp     = $dir . DIRECTORY_SEPARATOR . '.' . basename($path) . '.' . bin2hex(random_bytes(8));
@@ -259,6 +297,56 @@ trait WritesReportFile
         }
 
         $this->ensureDirectory(dirname($path));
+    }
+
+    /**
+     * once-011 (E-10): the two spellings of "write to the process stdout".
+     * `-` is the tool-convention dash (git, curl, GNU stdio family); the
+     * venue treats it as an ADDRESS, never as the relative file name it
+     * once planted — and being relative, that litter moved with whatever
+     * directory the process happened to run in. `/dev/stdout` is the same
+     * fd spelled as a path; on platforms without the device node the
+     * address still means the same stream, so the dispatch answers it
+     * there too.
+     */
+    private static function isStdoutSinkAddress(string $path): bool
+    {
+        return $path === '-' || $path === '/dev/stdout';
+    }
+
+    /**
+     * Sink leg of the dispatch (once-011, E-10): place `$content` on the
+     * process stdout with the identical fail-loud byte accounting as the
+     * file legs — a refused open, a short stream write, or a closed pipe
+     * lands as a {@see ReportWriteException} naming the addressed sink and
+     * the delta, never as a silent success. This leg speaks the STREAM
+     * primitives (fopen/fwrite on php://stdout), not a file write: no
+     * filesystem name is addressed, so the venue's whole native-admission
+     * family — parent creation, the leaf-link refusal — is simply not in
+     * play (pinned as an invariant by WritesReportFileTest's exactly-three
+     * guarded file_put_contents census: the stdout leg must not join it).
+     */
+    private function writeStdoutSink(string $address, string $content, string $verb = 'writing'): void
+    {
+        $expected = strlen($content);
+        [$written, $diagnostic] = self::attempt(static function () use ($content) {
+            $stream = fopen('php://stdout', 'wb');
+            if ($stream === false) {
+                return false;
+            }
+            $bytes = fwrite($stream, $content);
+            fclose($stream);
+            return $bytes;
+        });
+        if ($written === false || $written !== $expected) {
+            throw ReportWriteException::writeFailed(
+                $address,
+                $diagnostic,
+                $expected,
+                is_int($written) ? $written : 0,
+                $verb,
+            );
+        }
     }
 
     /**

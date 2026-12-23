@@ -209,7 +209,7 @@ and the `kinds` field row under [Field reference](#field-reference).
 | Option                                     | Default | Description                                                                            |
 |--------------------------------------------|---------|----------------------------------------------------------------------------------------|
 | `--html DIR`                               | —       | Write the interactive HTML report into DIR. At scale the index ships a bounded shape: above 500 clusters each row's client-side filter vocabulary carries the first 10 members' paths/names/kinds (every member still appears on the cluster's own page) and the impact minimap count-buckets to at most 500 bars, so expect index bytes to grow with row count, not with members per row; reports at or below 500 clusters keep the full per-row vocabulary byte-for-byte. |
-| `--json FILE`                              | —       | Write the structured JSON dump to FILE.                                                |
+| `--json FILE`                              | —       | Write the structured JSON dump to FILE. FILE may be `-` (or `/dev/stdout`) to stream the dump on the process stdout — see the stdout-sink note below the table. |
 | `--sarif FILE`                             | —       | Write a SARIF 2.1.0 report to FILE (GitHub Code Scanning, GitLab Code Quality).        |
 | `--gitlab-sast FILE`                       | —       | Write a GitLab SAST v15.x report to FILE.                                              |
 | `--diff DIR`                               | —       | Write one `.diff` per cluster (pairwise from member[0]) into DIR.                      |
@@ -237,6 +237,19 @@ and the `kinds` field row under [Field reference](#field-reference).
 | `--pager MODE`                             | `never`   | Page the CLI report through `$PAGER` (default `less -R`). Modes: `auto` \| `never` \| `always`. `auto` pages when stdout is a TTY and the rendered output exceeds ~60 lines. An unknown mode is fatal (exit 2). |
 | `--dry-run [=BOOL]`                        | `true`    | With an apply posture (`--apply` or config `"apply": true`): `true` (bare flag or default) previews — the refactor patch lands as `refactored/apply.diff` and member files are untouched; `--dry-run=false` runs the real apply — member files are rewritten in place and `refactored/apply-summary.md` lands instead of `apply.diff`. Accepted boolean spellings: `true`/`false`/`1`/`0`/`yes`/`no`/`on`/`off`; any other value is fatal (exit 2) at admission. Inert without an apply posture. The exit code of the run is unchanged by either posture. The posture is announced before the pipeline runs: a preview prints `phpdup: dry-run apply posture … no member file is rewritten`, real apply prints `phpdup: real apply armed …` instead. |
 | `--stats`                                  | off     | Print pipeline stage timings, block-kind histogram, and worker info after the report.  |
+
+Stdout sink (once-011): every single-file output flag above — `--json`, `--sarif`,
+`--gitlab-sast`, `--checkstyle`, `--csv`, `--prometheus`, `--timeseries`, `--graphviz`,
+`--plantuml`, `--patch`, `--audit-md` — admits `-` (also spelled `/dev/stdout`) as its
+FILE value: the bytes are written to the process stdout, not to a file named `-`, and no
+litter is planted in the working directory (the historical behavior of `--json=-` was a
+relative `./-` file that moved with the CWD). The write shares the fail-loud byte-for-byte
+contract of the file legs. Combine with `-q` for a machine-parseable stream: the human
+report body and the `→ -` announce lines drop out and stdout carries exactly the payload.
+Directory-shaped sinks (`--html`, `--diff`, `--refactor-patch`, `--refactor-tests`,
+`--evidence-packs`, `--apply-dir`) have no single stream to place and keep treating `-`
+as an ordinary directory name. The atomic apply artifacts refuse the address loudly with
+the same guidance rather than writing torn or missing bytes.
 
 Naming posture for the generated-code surfaces (`--apply`, `--refactor-patch`, `--refactor-tests`): the first cluster to claim a function name keeps it verbatim — including ungainly-but-legal names such as `__construct` — and later collisions gain a suffix derived from their content cluster id.
 
@@ -1358,7 +1371,7 @@ The **Disposition** column qualifies a row's runtime posture: `documented-inert 
 | `optional_blocks.max_per_cluster`      | integer          | `3`              | `>= 0`. Cap on optional segments before falling back to a whole-array hole. | — |
 | `optional_blocks.min_segment_length`   | integer          | `1`              | `>= 1`. Minimum stmt-array gap length to promote.                        | **documented-inert at root** — validated (`>= 1`) and threaded through `Config` → the cluster-cache key → stage → worker → `AntiUnifier`, and never read there; flipping it only churns warm caches (identical verdicts). See the root-layer note below and ADR-0002. |
 | `report.html`                          | string           | —                | Equivalent to `--html DIR`.                                              | — |
-| `report.json`                          | string           | —                | Equivalent to `--json FILE`. Never point it at the config file's own name (the one `phpdup init` writes): the report overwrites it silently. | — |
+| `report.json`                          | string           | —                | Equivalent to `--json FILE`. The stdout-sink spelling (`"-"` or `"/dev/stdout"`, once-011) rides this key too. Never point it at the config file's own name (the one `phpdup init` writes): the report overwrites it silently. | — |
 | `accepted`                               | list of strings  | `[]`             | Baseline decisions held in config: finding ids the team has accepted. Suppressed from the main report into the baseline appendix with source `config`, excluded from the `--baseline` gate's new-cluster count, and fail-open resurfaced when the finding's code drifts (see "Accepted findings and the appendix" under CI / Baseline). Precedence: registry > directive > this list. Root config only — per-directory `.phpdup.json` files carrying this key fail the load; no CLI flag (`baseline` sibling posture). | — |
 | `drift_flags`                            | object           | —                | Item 4.1 `DriftAnalyzer` vocabulary: `predicates` (entries one of `guard-drift`, `sanitizer-divergence`, `copy-paste-literal`, `odd-one-out`) plus `sanitizers` and `auth` (lower-cased call names the arms classify) and `options` (security-relevant option CONSTANTS, verbatim spelling — the option-divergence arm claims only enumerated names); an optional `_description` note is admitted and stripped. A layer that names the block replaces it wholesale (CLI dict > config file > profile tier). Absent/empty = inert analyzer, byte-unchanged reports — arm via this key or `--profile generic\|auto`. Root config only — per-directory `.phpdup.json` files carrying this key fail the load; no CLI flag (`accepted` sibling posture — same suppression-hazard family). | — |
 
