@@ -147,7 +147,10 @@ final class BaselineAppendixEndToEndTest extends TestCase
         $run = $this->cli(['analyze', $this->tree, '--baseline', $baseline]);
         $this->assertNotSame($liveId, 'F0000000000000000');
         $this->assertSame(4, $run['exit'], 'a resurfaced finding re-trips the gate — fail-open re-review');
-        $this->assertStringContainsString('1 new duplicate cluster found since baseline', $run['stdout']);
+        // E-15 (once-085): the exit-4 gate verdict is halt voice and rides
+        // the stderr venue with its --fail-on-impact/--max-clusters
+        // siblings; the report body below it stays on stdout.
+        $this->assertStringContainsString('1 new duplicate cluster found since baseline', $run['stderr']);
         $this->assertStringContainsString('summary  1 cluster · ', $run['stdout'], 'the drifted finding stays in the main report');
         $this->assertStringContainsString('RESURFACED (was accepted as F0000000000000000', $run['stdout']);
     }
