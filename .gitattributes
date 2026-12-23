@@ -8,6 +8,11 @@
 # The runtime surface that MUST stay in the export:
 #   src/  bin/  profiles/  composer.json  LICENSE  README.md
 #   build-phar.php  (the single phar build path)
+#   ...and nothing else: tests/Unit/Build/ArchiveContentsBeltTest.php
+#   (php-dup-finder-once-176) round-trips `git archive HEAD` and pins
+#   the archive's root entries to EXACTLY this roster, so a tracked
+#   root file added without an export-ignore rule below fails there
+#   before it leaks into downstream dists.
 #   .phpdup-cache-key.version  (cache-identity roster — NOT read at
 #                               runtime: no executing src/ path opens it;
 #                               cache keys derive from the stores' own
@@ -41,6 +46,7 @@
 /AGENTS.md                export-ignore
 /CALIBER_LEARNINGS.md     export-ignore
 /CLAUDE.md                export-ignore
+/CONTRIBUTING.md          export-ignore
 /improve_logic.md         export-ignore
 /improve_logic_info.md    export-ignore
 /plan_review.md           export-ignore
@@ -51,6 +57,9 @@
 /psalm.xml                export-ignore
 /psalm-baseline.xml       export-ignore
 /.gitignore               export-ignore
+/.gitattributes           export-ignore
+/.cspell.json             export-ignore
+/composer.lock            export-ignore
 
 # --- entrypoint scripts: keep LF on every checkout ---
 # These launchers are `#!/usr/bin/env php` scripts executed directly;
