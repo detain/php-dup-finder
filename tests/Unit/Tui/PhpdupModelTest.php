@@ -697,6 +697,65 @@ final class PhpdupModelTest extends TestCase
     }
 
     /**
+     * once-196 (E-39 fix r1): the clean-completion arm owes the SAME
+     * repaint and its own comment names its case — a watch crumb surviving
+     * into the frame that ends the run — yet only the halt mirror proved
+     * the schedule. This is that mirror against a generator that COMPLETES
+     * (no throw): the crumb pushed between the last yields survives the
+     * chain end, the arm hands back the one TickRequest at the exact
+     * min-TTL boundary (fake clock — no wall window here), the wake paints
+     * the eviction, and the closed chain re-arms nothing.
+     */
+    public function testCleanCompletionSchedulesTheSameExpiryRepaintForASurvivingCrumb(): void
+    {
+        $now = 500.0;
+        $clock = static function () use (&$now): float { return $now; };
+        $viewState = new ViewState();
+        // A plain closure, not an arrow fn: the generator must share the
+        // method-scope $now BY REFERENCE (arrow binding is by value).
+        $factory = static function () use ($viewState, &$now): array {
+            $gen = (static function () use ($viewState, &$now): \Generator {
+                yield Stage::Scanning;
+                $viewState->pushToast('watch: 1 file changed', $now);
+                yield Stage::Preprocessing;
+            })();
+            return [$gen, new PipelineState(Config::defaults([__DIR__]))];
+        };
+        $model = new PhpdupModel(
+            new PipelineState(Config::defaults([__DIR__])),
+            $viewState,
+            TuiRunner::resolveTheme('plain'),
+            $factory,
+            $clock,
+        );
+        $model->init();
+        $model->update(new StagePumpedMsg());               // rewind → first yield
+        $model->update(new StagePumpedMsg());               // crumb pushed → second yield
+        [$_, $cmd] = $model->update(new StagePumpedMsg()); // generator ends → clean completion
+        $this->assertCount(1, $viewState->toastQueue, 'the crumb survives the chain end — the queue still owes its eviction');
+        $expiry = $cmd();
+        $this->assertInstanceOf(TickRequest::class, $expiry);
+        $this->assertSame(ViewState::TOAST_TTL_SECONDS, $expiry->seconds, 'fake clock pins the window exactly: min-TTL redraw');
+        $wake = ($expiry->produce)();
+        $this->assertInstanceOf(StagePumpedMsg::class, $wake);
+
+        $this->assertStringContainsString(
+            'watch: 1 file changed',
+            $model->view()->body,
+            'inside the window the crumb paints',
+        );
+
+        $now += $expiry->seconds;                            // the TTL boundary, fake clock
+        [$_, $after] = $model->update($wake);                // the one owed redraw
+        $this->assertNull($after, 'the expiry wake pumps nothing and re-arms nothing — the completion chain stays closed');
+
+        $body = $model->view()->body;
+        $this->assertStringNotContainsString('watch: 1 file changed', $body, 'the crumb leaves the static screen at its window end');
+        $this->assertSame([], $viewState->toastQueue, '…and the paint drained it from memory');
+        $this->assertTrue($viewState->analysisComplete, 'completion stays completion — the wake resurrected no run');
+    }
+
+    /**
      * once-197 (E-39): beginRun zeroed every run fact except the detail
      * pane — selection, fold posture, page cursor and window geometry all
      * survived into the new run, whose cluster ids are freshly minted; the
