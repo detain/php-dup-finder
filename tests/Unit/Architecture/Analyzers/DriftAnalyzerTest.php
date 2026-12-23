@@ -362,12 +362,14 @@ final class DriftAnalyzerTest extends TestCase
 
     public function testClipEllipsizesAValueSittingExactlyAtTheCeiling(): void
     {
-        // Disclosed one-byte edge (O-23): the historic body passed a value
-        // of exactly $max bytes through uncut, while any longer value lost
+        // Disclosed edge (O-23): the historic body passed a value of
+        // exactly $max bytes through uncut, while any longer value lost
         // a byte to the marker. The venue's single threshold (cap at
-        // $max - 1, marker composed here) clips both cases alike — a
-        // 90-byte repr now reads 89 bytes + …, one byte shorter than
-        // before, and never overruns its budget by the marker's width.
+        // $max - 1, marker composed here) clips both cases alike — the
+        // 90-byte repr now reads 89 bytes + the 3-byte marker, 92 total:
+        // one byte of value traded for the marker, so the clipped edge
+        // now costs the same budget overrun (max + 2) the old >max path
+        // always had.
         $edge      = str_repeat('b', 88); // repr = exactly 90 bytes
         $odd       = 'public function handle() { $m = "' . $edge . '"; report($m); }';
         $uniform   = 'public function handle() { $m = "disk"; report($m); }';
