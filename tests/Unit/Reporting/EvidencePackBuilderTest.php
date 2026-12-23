@@ -308,6 +308,43 @@ final class EvidencePackBuilderTest extends TestCase
         );
     }
 
+    public function testSweepAdmitsTheFourDigitRankWideningOfTheMint(): void
+    {
+        // O-08 (output-008) boundary pin: the '%03d' mint pads to three
+        // digits but widens to four at rank >= 1000 (singletons ride the
+        // rank counter without earning a pack), so BOTH digit widths are
+        // owned names — the planted four-digit pack is exactly the stale
+        // generation the one-generation-per-dir law exists to kill, and a
+        // one-digit-narrower or non-hex name is one the mint can never
+        // speak, so it must survive the sweep untouched.
+        $cluster = $this->bareCluster('C1', [
+            $this->bareBlock('a1.php', 1, 2),
+            $this->bareBlock('b1.php', 1, 2),
+        ]);
+
+        $dir = $this->tmp . '/packs';
+        mkdir($dir, 0o775, true);
+        @touch($dir . '/099-F0000000000000000.pack.json');   // 3-digit owned (the historical arm)
+        @touch($dir . '/1000-F0000000000000000.pack.json');  // 4-digit owned (the output-008 drift)
+        @touch($dir . '/99-F0000000000000000.pack.json');    // 2 digits: %03d can never mint this — foreign
+        @touch($dir . '/1000-FZZZZZZZZZZZZZZZZ.pack.json');  // non-hex id — foreign
+        @touch($dir . '/keep-me.txt');
+
+        (new EvidencePackBuilder($this->quietStore()))->writeTo($this->report([$cluster]), $dir);
+
+        $landed = array_values(array_slice(scandir($dir) ?: [], 2));
+        $this->assertSame(
+            [
+                '001-' . FindingId::for($cluster, [$this->tmp]) . '.pack.json',
+                '1000-FZZZZZZZZZZZZZZZZ.pack.json',
+                '99-F0000000000000000.pack.json',
+                'keep-me.txt',
+            ],
+            $landed,
+            'the sweep owns every width the mint can speak and nothing it cannot — reverting {3,} to {3} strands the 1000-arm, widening to + swallows the 99-arm',
+        );
+    }
+
     public function testAdoptionCapIsFlaggedNotSilent(): void
     {
         $cluster = $this->pairCluster(); // BLK1 tmp/m1.php 2..2

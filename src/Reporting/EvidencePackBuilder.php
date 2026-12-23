@@ -84,8 +84,14 @@ final class EvidencePackBuilder
      * Owned-name pattern for the once-074 one-generation-per-dir sweep:
      * exactly the names {@see build()} mints (rank prefix + F-hex finding
      * id); anything else in the directory is not this surface's business.
+     * The digit run is `{3,}`, not `{3}` (output-008): the mint's `%03d`
+     * PADS to three digits but WIDENS past three once the rank passes 999
+     * (the rank counter walks every cluster while singletons earn no pack,
+     * so the 100th pack can ride a four-digit rank), and under a `{3}`
+     * screen a stale four-digit pack would survive the sweep — mixing
+     * generations in one dir and breaking the name-ownership contract.
      */
-    private const OWNED_PACK_PATTERN = '/^\d{3}-F[0-9a-f]{16}\.pack\.json$/';
+    private const OWNED_PACK_PATTERN = '/^\d{3,}-F[0-9a-f]{16}\.pack\.json$/';
 
     /** The printer-normalization disclosure carried with every template (§2 matrix letter). */
     private const TEMPLATE_FIDELITY = 'template text is printer-normalized AST output, not source bytes';
