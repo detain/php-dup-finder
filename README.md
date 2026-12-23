@@ -130,10 +130,16 @@ Without root: `mv phpdup.phar ~/.local/bin/phpdup` — any directory on your
 `PATH` works the same.
 
 Caches: a run writes its disk caches under `cache_dir`, which defaults to the
-relative `.phpdup-cache` materialized against the current working directory —
-so a read-only cwd fails loudly (exit 1, `creating directory ... failed`)
-instead of silently skipping caching. Run from a writable directory, or point
-`cache_dir` at an absolute path in the root `phpdup.json`.
+relative `.phpdup-cache` materialized against the current working directory.
+Under a read-only cwd that directory cannot be created. The analysis stores
+degrade quietly — an uncreatable (or untrusted) cache dir is a run-wide miss,
+never an error — but one end-of-run write is mandatory: `clusters.list`, the
+cluster-id index, is placed unless the scan found no clusters. So a read-only
+cwd fails loudly (exit 1, `creating directory ... failed: mkdir(): Permission
+denied`) whenever it finds duplicates, and exits 0 with the cache silently
+unused when it finds none. Run from a writable directory, or point
+`cache_dir` at an absolute path in the root `phpdup.json` (no `--cache-dir`
+CLI flag exists).
 
 The sidecar confirms the download arrived intact; it authenticates nothing.
 On reproducibility: `composer.lock` is tracked (once-S127), and two builds
