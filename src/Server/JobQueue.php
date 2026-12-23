@@ -32,6 +32,14 @@ use Phpdup\Util\Json;
  * even when the queue is below capacity. TTL purges are time-based
  * expiry, not capacity displacement, so they are not ledger events.
  *
+ * Every row the queue drops — TTL purge, capacity displacement, or
+ * {@see cleanup()} — records its id on a bounded dropped-row ledger
+ * ({@see drainDroppedRowIds()}, E-08, php-dup-finder-once-025/once-034).
+ * That row→id mapping is what lets the hosting layer still find the
+ * dropped row's `<id>.json` result file and unlink it: in an async
+ * `serve` deployment the request-head sweep reclaims disk in lockstep
+ * with the queue, so evicted rows never orphan their files.
+ *
  * Results are stored as summaries — only `files`, `blocks`, `clusters`,
  * and the config are retained — never the full JsonReporter output.
  *
@@ -77,6 +85,17 @@ final class JobQueue
      */
     public const MAX_EVICTION_NOTES = 64;
 
+    /**
+     * Upper bound on remembered dropped-row ids (E-08). Sized to one
+     * full queue ({@see MAX_JOBS}): between two drains at most one
+     * queue-length of rows can vanish class-wise, and an async `serve`
+     * drains on every request head. Overflow drops the oldest entry —
+     * the Application sweep's result-directory scan is the belt that
+     * still catches any file whose reclaim note aged out, and the
+     * shutdown sweep is the belt behind that.
+     */
+    public const MAX_DROPPED_ROW_IDS = self::MAX_JOBS;
+
     /** @var array<string, array{status:string, payload:array{digest:string, bytes:int}, result:?array<string, mixed>, error:?string, created_at:float, completed_at:?float}> */
     private array $jobs = [];
 
@@ -85,6 +104,13 @@ final class JobQueue
 
     /** @var list<array{job_id:string, status:string, reason:string}> capacity evictions caused by the most recent enqueue() */
     private array $lastEvictions = [];
+
+    /**
+     * @var array<string, true> ids of rows dropped from the queue since
+     *      the last {@see drainDroppedRowIds()}, oldest drop first
+     *      (reclaim ledger — see class docblock, E-08).
+     */
+    private array $droppedRowIds = [];
 
     /**
      * Injectable clock for testing.
@@ -376,7 +402,9 @@ final class JobQueue
      * Evict all completed/failed jobs that have exceeded the TTL.
      *
      * Called automatically before every mutating operation; can also be
-     * called manually to force a cleanup sweep.
+     * called manually to force a cleanup sweep. Every purge records the
+     * dropped id on the reclaim ledger ({@see drainDroppedRowIds()}) so
+     * the row's result file can still be found and unlinked (E-08).
      */
     public function evictStale(): void
     {
@@ -389,8 +417,53 @@ final class JobQueue
                 && $job['completed_at'] < $cutoff
             ) {
                 unset($this->jobs[$id]);
+                // (string) cast is load-bearing: PHP coerces an all-digit
+                // hex id (≈1 in 2000 random ids) to an INT array key, and
+                // handing that back to a strict-typed string parameter is
+                // a TypeError (the once-035 canonical-int-key law).
+                $this->noteDroppedRow((string) $id);
             }
         }
+    }
+
+    /**
+     * Remember a dropped row's id for result-file reclaim (E-08), oldest
+     * drop first. The ring cap bounds the ledger for a queue host that
+     * never drains it; an aged-out note is never a stranded file, because
+     * the async `serve` sweep's result-directory scan reclaims any `<id>.json`
+     * whose row is gone regardless of the ledger, and the shutdown sweep
+     * is the belt behind that.
+     */
+    private function noteDroppedRow(string $id): void
+    {
+        $this->droppedRowIds[$id] = true;
+        while (count($this->droppedRowIds) > self::MAX_DROPPED_ROW_IDS) {
+            unset($this->droppedRowIds[array_key_first($this->droppedRowIds)]);
+        }
+    }
+
+    /**
+     * The ids of rows the queue dropped (TTL purge, capacity displacement,
+     * or {@see cleanup()}) since this call, in drop order — the row→id
+     * mapping that lets the hosting layer locate each forgotten row's
+     * `<id>.json` result file and unlink it (E-08,
+     * php-dup-finder-once-025 / once-034). Draining empties the ledger:
+     * a noted id is handed out at most once, and under the ring bound the
+     * oldest notes age out — the hosting sweep's directory scan is the
+     * belt that still meets their files.
+     *
+     * @return list<string>
+     */
+    public function drainDroppedRowIds(): array
+    {
+        $ids = [];
+        foreach (array_keys($this->droppedRowIds) as $rawId) {
+            // Same (string) law as noteDroppedRow's call sites: array keys
+            // minted from all-digit hex ids come back as ints.
+            $ids[] = (string) $rawId;
+        }
+        $this->droppedRowIds = [];
+        return $ids;
     }
 
     /**
@@ -414,6 +487,7 @@ final class JobQueue
 
             [$id, $status] = $victim;
             unset($this->jobs[$id]);
+            $this->noteDroppedRow((string) $id);
 
             $reason = 'evicted from queue at capacity (' . self::MAX_JOBS . ' jobs) to admit a newer job';
             $this->evictions[$id] = ['status' => $status, 'reason' => $reason, 'at' => $this->now()];
@@ -460,7 +534,12 @@ final class JobQueue
                 }
             }
             if ($bestId !== null) {
-                return [$bestId, $this->jobs[$bestId]['status']];
+                // (string) for the once-035 int-key law: this id rides into
+                // the visible eviction notes and out through
+                // Application::absorbQueueEvictions() into string-typed
+                // parameters — an all-digit hex id key'd as int would
+                // TypeError a strict-typed caller.
+                return [(string) $bestId, $this->jobs[$bestId]['status']];
             }
         }
 
@@ -504,13 +583,16 @@ final class JobQueue
     /**
      * Force-evict every completed/failed job regardless of TTL.
      *
-     * Useful for administrative cleanup endpoints.
+     * Useful for administrative cleanup endpoints. Like every other row
+     * drop, each eviction records its id on the reclaim ledger so the
+     * hosting layer can still unlink the dropped rows' result files (E-08).
      */
     public function cleanup(): void
     {
         foreach ($this->jobs as $id => $job) {
             if ($job['status'] === self::STATUS_COMPLETED || $job['status'] === self::STATUS_FAILED) {
                 unset($this->jobs[$id]);
+                $this->noteDroppedRow((string) $id);
             }
         }
     }

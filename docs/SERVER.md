@@ -517,12 +517,23 @@ pid — the secrecy is carried by the modes, never by obscurity:
   by this uid whose spawned child is still alive to answer for it; a
   child that dies before binding ends the wait immediately in sync mode
   instead of polling a corpse for five seconds.
-- **Swept at shutdown.** Every exit path — the shutdown function and
-  the SIGINT/SIGTERM handlers — unlinks the result files and removes
-  the directory, so results never outlive the process. (The same law
-  that bounds memory says nothing about the disk inside a run: each
-  completed job adds a file, and TTL/eviction prune the queue rows,
-  not the files — the shutdown sweep is the reclamation point.)
+- **Swept at shutdown (the belt), reclaimed mid-run (the law).** Every
+  exit path — the shutdown function and the SIGINT/SIGTERM handlers —
+  unlinks the result files and removes the directory, so results never
+  outlive the process. Since E-08 (php-dup-finder-once-025 / once-034)
+  the disk no longer waits for shutdown: the request-head sweep
+  (`Application::sweepAsyncJobs()`) unlinks each result file when its
+  queue row is reclaimed — TTL-forgotten past `JOB_TTL_SECONDS` (1 h),
+  capacity-displaced (unlinked on the eviction beat itself), or caught
+  by the sweep's directory scan when the worker published the file
+  after its row was already gone. Inside the row's retention the file
+  stays exactly as before: while the row lives,
+  `GET /api/jobs/{id}/result` serves the full report bytes; once the
+  row is forgotten that route answers the same `result file not found`
+  refusal the absent file always spoke — result lifetime and job
+  lifetime are now one law. A daemon that sees no further traffic
+  reclaims on its next request or at shutdown: bounded by retention,
+  never by uptime.
 - **Swept at startup** (once-S71). Crashes and `kill -9` skip shutdown
   handlers, and a pid-derived directory that no longer has a server is
   invisible litter that used to accumulate forever. Before binding,
@@ -553,7 +564,13 @@ memory growth during sustained use:
   `JOB_TTL_SECONDS` (default: 1 hour) are automatically purged on every
   mutating operation (`enqueue`, `markRunning`, `markCompleted`,
   `markFailed`). This reclaims memory even when the queue is well below
-  capacity.
+  capacity. Since E-08 the async `serve` surface also drives this purge
+  at the head of every request (`Application::sweepAsyncJobs()`), and
+  every row the queue drops — TTL, capacity, or `cleanup()` — records
+  its id on a bounded ledger (`JobQueue::drainDroppedRowIds()`) so the
+  dropped row's `<id>.json` result file can still be found and unlinked
+  (with the sweep's directory scan as the belt behind the ledger's
+  ring bound).
 
 - **Administrative cleanup** — `JobQueue::cleanup()` force-evicts all
   terminal-state jobs regardless of TTL, for programmatic manual
@@ -566,12 +583,16 @@ memory growth during sustained use:
   JsonReporter output is discarded immediately after the summary is
   extracted, keeping per-job memory usage small and predictable.
 
-- **Disk growth is swept, not capped** — the bounds above are about
+- **Disk mirrors the queue (E-08)** — the bounds above are about
   RAM. Finished results also land as files under
-  `/tmp/phpdup-results-<pid>` and are not reclaimed mid-run; the
-  startup and shutdown sweeps of
-  [Results on disk: /tmp hygiene](#results-on-disk-tmp-hygiene) are
-  the on-disk counterpart to these guarantees.
+  `/tmp/phpdup-results-<pid>`; since E-08 each file lives exactly as
+  long as its row — reclaimed at the request-head sweep the moment the
+  queue forgets the job (TTL purge, capacity eviction on the beat
+  itself, or the scan leg for files the worker published after their
+  row was gone). The startup and shutdown sweeps of
+  [Results on disk: /tmp hygiene](#results-on-disk-tmp-hygiene) stay
+  as the belt for deaths between beats; on-disk growth inside a run is
+  bounded by the queue's retention, not by uptime.
 
 These guarantees apply to the built-in single-process server. If you
 swap `JobQueue` for a persistent backend (e.g. Redis) you retain the
@@ -610,7 +631,21 @@ end of this section. The legs below govern an admitted `202`.
   row whose result has not appeared while its channel stays *open yet
   silent* (a wedged worker). It is not the normal completion path, and
   it does not fire when the worker's death or verdict was already
-  observed.
+  observed. Since E-08 the window ticks at the request head
+  (`Application::sweepAsyncJobs()`), not only when a client polls the
+  job — a posted-and-abandoned wedge fails on the next request beat
+  whatever route that request takes.
+- **Reclamation is time-driven, not observation-driven (E-08).** Every
+  request entering the Application first sweeps the async state:
+  terminal rows past retention are forgotten and their result files
+  unlinked, rows past the absence deadline fail (existing honest
+  reason) and are forgotten, and landed result files are ingested into
+  the queue. A client that posts and never polls can no longer park
+  held channels, stale `running` rows, or on-disk reports. The sweep
+  observes each live row at most once per request (one observation per
+  cycle), so a late `OK` or terminal frame stays the NEXT cycle's
+  evidence to find — the once-S02 late-ack law survives the sweep
+  unchanged.
 - **Dispatch failures stay honest.** A frame the socket layer cannot
   admit at all (connect refused, short write, hang-up without any
   reply) fails that job's row and answers `500` — no silently lost job.
@@ -762,10 +797,14 @@ locations and names, symbol findings, plus the optional
 report bytes (the queue contract "never the full JsonReporter
 output" stands). Ceilings mirror the queue's discipline: 100 jobs,
 5 000 clusters per job (lowest-impact tail trimmed, `truncated:
-true` visible), one-hour TTL. When a job's entry was evicted but its
-worker result file still exists on disk, the tools lazy re-retain
-from it. Every result self-labels its provenance: `source` plus
-`missing_producers[]` and a note whenever a fallback answered.
+true` visible), one-hour TTL. When a job's entry was evicted from the
+index but its queue row survived, the tools lazy re-retain from the
+worker result file — which, E-08 law, exists exactly while the row
+does; once the row itself is reclaimed its file is unlinked with it,
+and a forgotten job cannot resurrect projections from disk (the tools
+keep their labelled-miss answer). Every result self-labels its
+provenance: `source` plus `missing_producers[]` and a note whenever a
+fallback answered.
 
 **Today's honest scope.** Serve-composed analysis uses
 `Config::defaults()`, so rollups / idiom-census / symbols blocks are

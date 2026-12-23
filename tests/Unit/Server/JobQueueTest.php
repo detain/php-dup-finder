@@ -526,4 +526,125 @@ final class JobQueueTest extends TestCase
         $this->assertSame(strlen($frame), $descriptor['bytes']);
         $this->assertSame(JobQueue::payloadDigest($valid), $descriptor['digest']);
     }
+
+    // ------------------------------------------------------------------
+    // E-08 (php-dup-finder-once-025 / once-034): the reclaim ledger.
+    // Every row the queue drops — TTL purge, capacity displacement, or
+    // cleanup() — records its id, so the hosting layer can still locate
+    // the dropped row's <id>.json result file and unlink it.
+    // ------------------------------------------------------------------
+
+    private function ageOutCompleted(JobQueue $queue, string $id): void
+    {
+        $prop = (new \ReflectionClass($queue))->getProperty('jobs');
+        /** @var array<string, array<string,mixed>> $jobs */
+        $jobs = $prop->getValue($queue);
+        $jobs[$id]['completed_at'] = ($jobs[$id]['completed_at'] ?? 0.0) - JobQueue::JOB_TTL_SECONDS - 1;
+        $prop->setValue($queue, $jobs);
+    }
+
+    public function testTtlPurgeRecordsDroppedRowIdOnReclaimLedger(): void
+    {
+        $queue = new JobQueue();
+        $id = $queue->enqueue(['paths' => ['a']]);
+        $queue->markCompleted($id, ['files' => 1, 'blocks' => 0, 'clusters' => 0]);
+        $this->ageOutCompleted($queue, $id);
+
+        $queue->evictStale();
+
+        $this->assertSame([$id], $queue->drainDroppedRowIds(), 'a TTL-purged row hands its id to the reclaim ledger');
+        $this->assertSame([], $queue->drainDroppedRowIds(), 'draining empties the ledger — an id is handed out at most once');
+    }
+
+    public function testCapacityDisplacementRecordsVictimOnReclaimLedger(): void
+    {
+        $queue = new JobQueue();
+        $victim = $queue->enqueue(['index' => 0]);
+        $queue->markFailed($victim, 'oldest terminal');
+        for ($i = 1; $i < JobQueue::MAX_JOBS; $i++) {
+            $queue->enqueue(['index' => $i]);
+        }
+
+        $queue->enqueue(['index' => 'trigger']);
+
+        $this->assertSame([$victim], $queue->drainDroppedRowIds(), 'the displaced row is noted for result-file reclaim');
+        $this->assertNotNull($queue->evictionNote($victim), 'the visible capacity note survives alongside the reclaim note');
+    }
+
+    public function testCleanupForceEvictionRecordsDroppedRowsInOrder(): void
+    {
+        $queue = new JobQueue();
+        $dropped = [];
+        for ($i = 0; $i < 3; $i++) {
+            $id = $queue->enqueue(['index' => $i]);
+            $queue->markCompleted($id, ['files' => 0, 'blocks' => 0, 'clusters' => 0]);
+            $dropped[] = $id;
+        }
+        $kept = $queue->enqueue(['index' => 'live']);
+
+        $queue->cleanup();
+
+        $this->assertSame($dropped, $queue->drainDroppedRowIds(), 'force cleanup notes every dropped row in insertion order');
+        $this->assertNotNull($queue->get($kept), 'the live row survives cleanup and never appears on the ledger');
+        $this->assertSame([], $queue->drainDroppedRowIds());
+    }
+
+    public function testReclaimLedgerReportsMixedDropsInDropOrder(): void
+    {
+        // enqueue() first evicts TTL-stale rows, then displaces for the
+        // cap — the ledger keeps that drop order across classes, which is
+        // exactly the order Application's sweep unlinks files in.
+        $queue = new JobQueue();
+        $ttlId = $queue->enqueue(['index' => 'ttl']);
+        $queue->markCompleted($ttlId, ['files' => 0, 'blocks' => 0, 'clusters' => 0]);
+        $this->ageOutCompleted($queue, $ttlId);
+
+        $pending = [];
+        for ($i = 0; $i < JobQueue::MAX_JOBS; $i++) {
+            $pending[] = $queue->enqueue(['index' => $i]);
+        }
+        // The FIRST loop enqueue's evictStale leg purged the aged row (noted
+        // first); the queue sits at exactly MAX_JOBS now, so the trigger
+        // displacement below is the second note in drop order.
+        $queue->enqueue(['index' => 'trigger']);
+
+        $drained = $queue->drainDroppedRowIds();
+        $this->assertCount(2, $drained);
+        $this->assertSame($ttlId, $drained[0], 'the TTL drop leads the capacity drop');
+        $this->assertSame($pending[0], $drained[1], 'the capacity victim follows it');
+    }
+
+    public function testReclaimLedgerRingKeepsNewestDropsWithinTheBound(): void
+    {
+        $queue = new JobQueue();
+        $ids = [];
+        $rounds = JobQueue::MAX_DROPPED_ROW_IDS + 40;
+        for ($i = 0; $i < $rounds; $i++) {
+            $id = $queue->enqueue(['index' => $i]);
+            $queue->markCompleted($id, ['files' => 0, 'blocks' => 0, 'clusters' => 0]);
+            $queue->cleanup();
+            $ids[] = $id;
+        }
+
+        $drained = $queue->drainDroppedRowIds();
+        $this->assertCount(JobQueue::MAX_DROPPED_ROW_IDS, $drained, 'the never-drained ledger stays bounded by one queue-full of drops');
+        $this->assertContains($ids[$rounds - 1], $drained, 'newest drops survive');
+        $this->assertNotContains($ids[0], $drained, 'oldest drops age out — the sweep directory scan is the belt for their files');
+    }
+
+    public function testAllDigitIdKeysComeBackAsStringsFromTheReclaimLedger(): void
+    {
+        // Canonical int-key law (once-035): PHP re-keys an all-digit hex
+        // id to an INT array key; the ledger must hand strings back or a
+        // strict-typed caller of the unlink legs TypeErrors on roughly one
+        // id in two thousand. Fabricated deterministically via the seam.
+        $queue = new JobQueue();
+        $prop = (new \ReflectionClass($queue))->getProperty('droppedRowIds');
+        $prop->setValue($queue, ['1234567890123456' => true]);
+
+        $drained = $queue->drainDroppedRowIds();
+
+        $this->assertSame(['1234567890123456'], $drained);
+        $this->assertIsString($drained[0]);
+    }
 }

@@ -87,6 +87,18 @@ use Symfony\Component\Console\Output\NullOutput;
  * `evicted` list naming the displaced ids, and polling an evicted id
  * answers 404 with the eviction note instead of a bare "job not found".
  *
+ * Async reclamation (E-08, php-dup-finder-once-025 / once-034): the
+ * request-head {@see self::sweepAsyncJobs()} pass makes every route a
+ * reclamation beat. Terminal rows older than {@see JobQueue::JOB_TTL_SECONDS}
+ * are forgotten, rows past the absence-deadline fail and are forgotten
+ * whether or not anyone polls them, landed result files are ingested,
+ * and every dropped row's `<id>.json` is unlinked (draining the queue's
+ * row→id reclaim ledger, plus a directory scan for files published after
+ * their row's eviction) — disk mirrors the queue, and a late poll of a
+ * reclaimed job answers the pre-existing honest refusals on every route
+ * (see {@see self::getJobResult()}). Capacity displacements reclaim their
+ * file on the eviction beat itself ({@see self::absorbQueueEvictions()}).
+ *
  * Security notes
  * --------------
  * - All JSON parsing uses {@see JSON_THROW_ON_ERROR} and converts
@@ -512,6 +524,17 @@ final class Application
     private array $asyncDispatchedAt = [];
 
     /**
+     * @var array<string, true> ids whose async state was reconciled during
+     *      the CURRENT request cycle (E-08 one-observation law): the
+     *      request-head sweep reconciles every live row, and the route legs
+     *      must not observe the same channel twice in one request — a
+     *      second read would consume the terminal-event evidence that
+     *      belongs to the NEXT observation cycle, turning the once-S02
+     *      late-ack "evidence of life" into a same-request timeout lie.
+     */
+    private array $asyncObservedJobs = [];
+
+    /**
      * @var array<string, resource> kept-open dispatch channels per live
      *      async job (once-002): after the frame is fully written the
      *      connection stays registered non-blocking, so status reads can
@@ -575,6 +598,18 @@ final class Application
         array $headers = [],
         ?string $peerAddress = null
     ): array {
+        // E-08 (php-dup-finder-once-025): reclamation rides the accept
+        // loop's own clock. Every request that reaches this wire entry —
+        // any route, refused or accepted alike — first sweeps the async
+        // state (terminal rows past retention forgotten, wedged rows past
+        // the deadline failed, published results ingested, reclaimed rows'
+        // result files unlinked), so a client that posts and NEVER polls
+        // still gets its job reclaimed on the next beat of the one clock
+        // this class keeps. No second timing venue is added: the sweep
+        // rides this call site and the existing {@see self::asyncNow()}
+        // seam only — no new timer, no usleep, no stream_select.
+        $this->sweepAsyncJobs();
+
         $response = $this->route($method, $path, $body, $headers, $peerAddress);
         $response['headers']['X-Content-Type-Options'] = 'nosniff';
 
@@ -1727,6 +1762,15 @@ final class Application
             return;
         }
 
+        // E-08 one-observation law: this request cycle has already watched
+        // this row (the head sweep, or an earlier leg of this same route).
+        // The state on the queue IS the verdict; re-reading the channel
+        // would eat the event that belongs to the next cycle.
+        if (isset($this->asyncObservedJobs[$jobId])) {
+            return;
+        }
+        $this->asyncObservedJobs[$jobId] = true;
+
         $job = $this->queue->get($jobId);
         if ($job === null) {
             // Row gone (capacity-evicted or TTL-purged): drop its local
@@ -1869,6 +1913,13 @@ final class Application
      * bookkeeping (dispatch timestamp + held channel) must not linger
      * behind them, and the submitting client gets the visible notes.
      *
+     * E-08 (php-dup-finder-once-025): the same reclamation the request-head
+     * sweep runs for TTL-dropped rows is mirrored here — a displaced row's
+     * result file, if it already landed, is unlinked on the eviction beat.
+     * The queue records the victim on its reclaim ledger too, so a file
+     * the worker publishes AFTER the eviction is caught by the next sweep's
+     * directory scan; capacity displacement can no longer orphan a file.
+     *
      * @return list<array{job_id:string, status:string, reason:string}>
      */
     private function absorbQueueEvictions(): array
@@ -1876,6 +1927,7 @@ final class Application
         $evicted = $this->queue->lastEvictions();
         foreach ($evicted as $note) {
             $this->forgetAsyncJob($note['job_id']);
+            $this->unlinkResultFile($note['job_id']);
         }
         return $evicted;
     }
@@ -1942,6 +1994,110 @@ final class Application
     }
 
     /**
+     * The time-driven reclamation sweep, run at the head of every request
+     * this Application handles (E-08, php-dup-finder-once-025 / once-034).
+     * Before this existed, every reclamation leg was read-driven: a
+     * workload that POSTs jobs and never polls parked its held dispatch
+     * channels and timestamps until a later enqueue displaced them, the
+     * {@see self::ASYNC_RESULT_DEADLINE_SECONDS} wedge backstop only
+     * ticked when a client looked, and result files accreted on disk for
+     * the daemon's whole uptime (only the shutdown sweep reclaimed them).
+     * Public so a hosting loop may also beat at the literal top of an
+     * accept iteration; `serve` reaches it through {@see self::handle()}.
+     *
+     * The sweep is four legs in causality order, all on the one
+     * {@see self::asyncNow()} clock:
+     *
+     * 1. **Forget terminal rows past retention** — the queue's own TTL law
+     *    ({@see JobQueue::JOB_TTL_SECONDS}, unchanged), now driven by the
+     *    request head and not only by mutating operations.
+     * 2. **Reclaim the dropped rows' files** — drain the queue's row→id
+     *    reclaim ledger and, per dropped id, drop the process-local async
+     *    state (held channel + dispatch stamp + report projection) and
+     *    unlink `<id>.json`. Disk now mirrors the queue: a forgotten row
+     *    never outlives its result file.
+     * 3. **Reconcile every live row** — one {@see self::reconcileAsyncResult()}
+     *    pass per pending/running row: a landed result file is ingested
+     *    (summary + projection into memory — the file stays on disk while
+     *    the row is retained, since `GET /api/jobs/{id}/result` serves
+     *    those bytes), an observed channel verdict transitions the row,
+     *    and a row past the absence-deadline fails AND is forgotten with
+     *    the existing honest reason — the wedge backstop finally ticking
+     *    on time, not on observation.
+     * 4. **Sweep stragglers** — any `<id>.json` whose row is gone (the
+     *    worker published after an eviction, or a note that aged out of
+     *    the bounded ledger) is unlinked here, so no orphan file survives
+     *    past one request.
+     *
+     * The per-request observation ledger ({@see $asyncObservedJobs}) makes
+     * leg 3 the cycle's only observation, keeping the once-S02 late-ack
+     * and once-002 buffered-admission semantics byte-identical for the
+     * route legs. Sync posture (no worker socket or no results dir) is a
+     * no-op, exactly like the read-driven legs it mirrors.
+     */
+    public function sweepAsyncJobs(): void
+    {
+        // A new request cycle begins its one-observation ledger here even
+        // on the sync early return, so no mark can ever straddle cycles.
+        $this->asyncObservedJobs = [];
+
+        if ($this->workerSocket === null || $this->resultDir === null) {
+            return;
+        }
+
+        // 1. Forget terminal rows older than the retention.
+        $this->queue->evictStale();
+
+        // 2. Every row the queue dropped (TTL, capacity, or cleanup) takes
+        //    its local state and its result file with it.
+        foreach ($this->queue->drainDroppedRowIds() as $droppedId) {
+            $this->forgetAsyncJob($droppedId);
+            $this->unlinkResultFile($droppedId);
+        }
+
+        // 3. Live rows reconcile on the sweep clock: ingest-if-landed,
+        //    fail-if-observed-dead, expire-if-wedged — same legs a poll
+        //    would run, just not waiting for the poll.
+        foreach ($this->queue->list() as $id => $row) {
+            $status = $row['status'] ?? null;
+            if ($status === JobQueue::STATUS_PENDING || $status === JobQueue::STATUS_RUNNING) {
+                $this->reconcileAsyncResult((string) $id);
+            }
+        }
+
+        // 4. Files outliving their rows. The literal `*.json` shape is
+        //    load-bearing: the worker publishes via temp+rename and its
+        //    temps are named `<id>.json.tmp.<pid>`, so an in-flight write
+        //    can never be scanned away.
+        $found = glob($this->resultDir . '/*.json');
+        foreach ($found === false ? [] : $found as $path) {
+            $id = basename((string) $path, '.json');
+            if ($this->queue->status($id) === null) {
+                $this->forgetAsyncJob($id);
+                $this->unlinkResultFile($id);
+            }
+        }
+    }
+
+    /**
+     * Unlink one job's result file if it is still present (E-08). Best
+     * effort by design: a failed unlink is retried by the next sweep's
+     * directory scan (the row is gone, so leg 4 keeps meeting the file),
+     * and the shutdown sweep remains the belt — reclamation can lag,
+     * never leak.
+     */
+    private function unlinkResultFile(string $jobId): void
+    {
+        if ($this->resultDir === null) {
+            return;
+        }
+        $file = $this->resultDir . '/' . $jobId . '.json';
+        if (is_file($file)) {
+            @unlink($file);
+        }
+    }
+
+    /**
      * Reconcile clock (shell-032): the seamed read, defaulting to wall time.
      * Only the timestamp source is seamable; every comparison on it is not.
      */
@@ -1954,6 +2110,17 @@ final class Application
     /**
      * Read the result file for a completed job.
      *
+     * E-08 (php-dup-finder-once-034): the result's lifetime follows the
+     * job's. The queue is consulted first, and a row the queue has already
+     * reclaimed (TTL-purged, capacity-displaced, or dropped by cleanup)
+     * answers the SAME honest refusal the file-absence path has always
+     * spoken — no new response shape. Without the consult a reclaimed job
+     * could still stream its full report from a not-yet-unlinked file, the
+     * metadata-vs-result skew the finding named; with it, every late poll
+     * of a forgotten job tells one consistent truth on every route, and
+     * that operator-visible turn (a very-late result read now refuses where
+     * it once answered) is disclosed in the step's commit body.
+     *
      * @param string $jobId
      * @return array{status:int, headers:array<string,string>, body:string}
      */
@@ -1961,6 +2128,10 @@ final class Application
     {
         if ($this->resultDir === null) {
             return $this->json(404, ['error' => 'result not available']);
+        }
+
+        if ($this->queue->status($jobId) === null) {
+            return $this->json(404, ['error' => 'result file not found']);
         }
 
         $resultFile = $this->resultDir . '/' . $jobId . '.json';

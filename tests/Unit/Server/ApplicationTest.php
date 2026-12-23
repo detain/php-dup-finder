@@ -3142,4 +3142,248 @@ final class ApplicationTest extends TestCase
             }
         }
     }
+
+    // ------------------------------------------------------------------
+    // E-08 (php-dup-finder-once-025 / once-034): the request-head sweep.
+    // Reclamation rides the accept-loop clock — a posted-and-never-polled
+    // job has its wedge deadline tick, its landed result ingested, and its
+    // file unlinked the moment its row is forgotten, without any client
+    // ever naming the job again.
+    // ------------------------------------------------------------------
+
+    private function e08QueueOf(Application $app): JobQueue
+    {
+        return (new \ReflectionProperty(Application::class, 'queue'))->getValue($app);
+    }
+
+    /** @return array{timestamps:list<string>, channels:list<string>} */
+    private function e08AsyncLocalState(Application $app): array
+    {
+        $reflection = new \ReflectionClass($app);
+        $timestamps = $reflection->getProperty('asyncDispatchedAt')->getValue($app);
+        $channels   = $reflection->getProperty('asyncChannels')->getValue($app);
+        return [
+            'timestamps' => array_map('strval', array_keys($timestamps)),
+            'channels'   => array_map('strval', array_keys($channels)),
+        ];
+    }
+
+    private function e08ResultFileCount(string $dir): int
+    {
+        return count(glob($dir . '/*.json') ?: []);
+    }
+
+    /**
+     * Age one retained row past the queue's own retention. The queue's
+     * TTL leg runs on JobQueue::now() (its clock), while the sweep's
+     * deadline legs run on the seamed asyncNow() — two domains, so the
+     * JobQueueTest reflection idiom is what retires the row honestly.
+     */
+    private function e08AgeQueueRow(JobQueue $queue, string $id, float $seconds): void
+    {
+        $prop = (new \ReflectionClass($queue))->getProperty('jobs');
+        /** @var array<string, array<string,mixed>> $jobs */
+        $jobs = $prop->getValue($queue);
+        $jobs[$id]['completed_at'] = ($jobs[$id]['completed_at'] ?? 0.0) - $seconds;
+        $prop->setValue($queue, $jobs);
+    }
+
+    private function e08CleanResults(string $dir): void
+    {
+        foreach (glob($dir . '/*') ?: [] as $path) {
+            @unlink($path);
+        }
+        @rmdir($dir);
+    }
+
+    public function testNeverPolledWedgedRowFailsAtTheNextRequestHead(): void
+    {
+        // The once-025 poster child: POST, then never poll the job again.
+        // The wedge backstop now ticks on ANY unrelated request — here an
+        // unknown route — and the row lands honestly failed with its local
+        // channel and timestamp forgotten (no parked sockets either).
+        $now = 12_000_000.0;
+        $app = $this->makeAsyncApp($now);
+        $queue = $this->e08QueueOf($app);
+        $app->asyncResultDeadlineSeconds = 300;
+        $app->workerAckProbe = $this->ackProbe('OK');
+        $app->workerChannelProbe = static function (): array {
+            return ['kind' => 'still']; // open yet silent forever — the wedge
+        };
+        $resultDir = (new \ReflectionProperty(Application::class, 'resultDir'))->getValue($app);
+
+        try {
+            $id = json_decode($app->handle('POST', '/jobs', '{"paths":["src"]}', [])['body'], true)['job_id'];
+
+            // The client walks away; the deadline expires; some other
+            // traffic beats — NOT a poll of this job.
+            $now += 400.0;
+            $beat = $app->handle('GET', '/e08-clock-beat', '', []);
+            $this->assertSame(404, $beat['status'], 'the beating request is an unrelated route');
+
+            $row = $queue->status($id);
+            $this->assertIsArray($row);
+            $this->assertSame(JobQueue::STATUS_FAILED, $row['status'], 'the sweep failed the wedged row on time, not on observation');
+            $this->assertStringContainsString('did not produce a result within 300s', (string) $row['error']);
+
+            $state = $this->e08AsyncLocalState($app);
+            $this->assertSame([], $state['timestamps'], 'the forgotten row keeps no dispatch stamp');
+            $this->assertSame([], $state['channels'], 'the forgotten row keeps no held channel');
+        } finally {
+            $this->e08CleanResults($resultDir);
+        }
+    }
+
+    public function testSweepIngestsLandedResultWithoutAnyJobPoll(): void
+    {
+        // A published result becomes queue state on the next beat of the
+        // clock, even though no request ever names the job. While the row
+        // is retained the file STAYS on disk — the result route still
+        // serves its bytes (memory mirrors disk, not memory replaces disk).
+        $now = 13_000_000.0;
+        $app = $this->makeAsyncApp($now);
+        $queue = $this->e08QueueOf($app);
+        $resultDir = (new \ReflectionProperty(Application::class, 'resultDir'))->getValue($app);
+        $app->workerAckProbe = $this->ackProbe('OK');
+
+        try {
+            $id = json_decode($app->handle('POST', '/jobs', '{"paths":["src"]}', [])['body'], true)['job_id'];
+            $bytes = json_encode(['files' => 11, 'blocks' => 12, 'clusters' => 1, 'config' => []]);
+            file_put_contents($resultDir . '/' . $id . '.json', $bytes);
+
+            $now += 1.0;
+            $app->handle('GET', '/e08-clock-beat', '', []); // unrelated beat
+
+            $row = $queue->status($id);
+            $this->assertIsArray($row);
+            $this->assertSame(JobQueue::STATUS_COMPLETED, $row['status'], 'the landed result was ingested by the sweep');
+            $this->assertSame(11, $row['result']['files']);
+
+            $result = $app->handle('GET', '/api/jobs/' . $id . '/result', '', []);
+            $this->assertSame(200, $result['status']);
+            $this->assertSame($bytes, $result['body'], 'the retained row still serves the full result bytes');
+            $this->assertFileExists($resultDir . '/' . $id . '.json');
+        } finally {
+            $this->e08CleanResults($resultDir);
+        }
+    }
+
+    public function testSweepForgetsTerminalRowPastRetentionAndUnlinksItsFile(): void
+    {
+        // once-034 as one law: past JOB_TTL_SECONDS the row is forgotten
+        // and its file unlinked on the same beat — then every late poll
+        // speaks the pre-existing honest refusals, byte-identical to the
+        // shapes that absent rows/files always spoke (no new response
+        // shape). The stat census drops to zero alongside.
+        $now = 14_000_000.0;
+        $app = $this->makeAsyncApp($now);
+        $queue = $this->e08QueueOf($app);
+        $resultDir = (new \ReflectionProperty(Application::class, 'resultDir'))->getValue($app);
+        $app->workerAckProbe = $this->ackProbe('OK');
+
+        try {
+            $id = json_decode($app->handle('POST', '/jobs', '{"paths":["src"]}', [])['body'], true)['job_id'];
+            file_put_contents($resultDir . '/' . $id . '.json', json_encode(['files' => 3, 'blocks' => 4, 'clusters' => 0, 'config' => []]));
+            $poll = json_decode($app->handle('GET', '/jobs/' . $id, '', [])['body'], true);
+            $this->assertSame(JobQueue::STATUS_COMPLETED, $poll['status']);
+            $this->assertSame(1, $this->e08ResultFileCount($resultDir));
+
+            // Retire the row past the queue's retention on the queue's own
+            // clock, then let any beat reclaim it.
+            $this->e08AgeQueueRow($queue, $id, JobQueue::JOB_TTL_SECONDS + 1.0);
+            $app->handle('GET', '/e08-clock-beat', '', []);
+
+            $this->assertNull($queue->status($id), 'the terminal row was forgotten past retention');
+            $this->assertFileDoesNotExist($resultDir . '/' . $id . '.json', 'its result file was unlinked — disk mirrors the queue');
+            $this->assertSame(0, $this->e08ResultFileCount($resultDir), 'the stat census drops with the reclamation');
+
+            $gone = $app->handle('GET', '/jobs/' . $id, '', []);
+            $this->assertSame(404, $gone['status']);
+            $this->assertSame('job not found', json_decode($gone['body'], true)['error'], 'a TTL reclamation keeps the plain not-found story');
+
+            $refused = $app->handle('GET', '/api/jobs/' . $id . '/result', '', []);
+            $this->assertSame(404, $refused['status']);
+            $this->assertSame('result file not found', json_decode($refused['body'], true)['error']);
+        } finally {
+            $this->e08CleanResults($resultDir);
+        }
+    }
+
+    public function testGetJobResultConsultsQueueRetentionDespiteSurvivingFile(): void
+    {
+        // The once-034 skew window pinned at the consult itself: the row
+        // is reclaimed while its file is still on disk (here the sync-
+        // embedded shape keeps the sweep inert BY DESIGN, so the ledger
+        // note never drains and the file provably survives). The queue
+        // consult answers the honest refusal regardless — and a retained
+        // row with its file still serves 200 untouched.
+        $queue = new JobQueue();
+        $resultDir = sys_get_temp_dir() . '/phpdup-e08-consult-' . uniqid();
+        mkdir($resultDir, 0700);
+        try {
+            $app = new Application($queue, null, null, null, $resultDir);
+
+            $id = $queue->enqueue(['paths' => ['x']]);
+            $queue->markCompleted($id, ['files' => 1, 'blocks' => 1, 'clusters' => 0]);
+            file_put_contents($resultDir . '/' . $id . '.json', '{"summary":{"files":1}}');
+            $queue->cleanup(); // drops the row; the sync sweep never drains
+
+            $this->assertFileExists($resultDir . '/' . $id . '.json', 'the refusal below is the QUEUE consult, not file absence');
+            $refused = $app->handle('GET', '/api/jobs/' . $id . '/result', '', []);
+            $this->assertSame(404, $refused['status']);
+            $this->assertSame(
+                'result file not found',
+                json_decode($refused['body'], true)['error'],
+                'the reclaimed job answers the same sentence the file-absence path speaks'
+            );
+
+            $live = $queue->enqueue(['paths' => ['y']]);
+            $queue->markCompleted($live, ['files' => 2, 'blocks' => 0, 'clusters' => 0]);
+            file_put_contents($resultDir . '/' . $live . '.json', '{"summary":{"files":2}}');
+            $ok = $app->handle('GET', '/api/jobs/' . $live . '/result', '', []);
+            $this->assertSame(200, $ok['status'], 'a retained row keeps serving its bytes');
+        } finally {
+            $this->e08CleanResults($resultDir);
+        }
+    }
+
+    public function testCapacityEvictionUnlinksVictimFileOnTheBeat(): void
+    {
+        // once-025's mirror leg: at the cap the displaced row's result
+        // file goes on the eviction beat itself — capacity displacement
+        // can no longer orphan a file (the finding's rows that could
+        // NEVER reconcile because their rows were gone).
+        $now = 15_000_000.0;
+        $app = $this->makeAsyncApp($now);
+        $queue = $this->e08QueueOf($app);
+        $resultDir = (new \ReflectionProperty(Application::class, 'resultDir'))->getValue($app);
+        $app->workerAckProbe = $this->ackProbe('OK');
+
+        try {
+            $ids = [];
+            for ($i = 0; $i < JobQueue::MAX_JOBS; $i++) {
+                $id = json_decode($app->handle('POST', '/jobs', '{"paths":["src"]}', [])['body'], true)['job_id'];
+                file_put_contents($resultDir . '/' . $id . '.json', json_encode(['files' => 1, 'blocks' => 1, 'clusters' => 0, 'config' => []]));
+                $ids[] = $id;
+                $now += 1.0; // unrelated: sweeps advance past any deadline
+            }
+            // The head sweep of POST #101 first ingests the 100th file
+            // (every row terminal now), then the enqueue displaces the
+            // oldest terminal row — ids[0].
+            $response = $app->handle('POST', '/jobs', '{"paths":["src"]}', []);
+            $this->assertSame(202, $response['status']);
+            $evicted = json_decode($response['body'], true)['evicted'];
+            $this->assertSame($ids[0], $evicted[0]['job_id']);
+
+            $this->assertFileDoesNotExist($resultDir . '/' . $ids[0] . '.json', 'the victim\'s file was unlinked on the beat');
+            $this->assertSame(JobQueue::MAX_JOBS - 1, $this->e08ResultFileCount($resultDir), 'the retained rows keep their files (99): disk mirrors the queue');
+            $this->assertNull($queue->status($ids[0]));
+
+            $poll = $app->handle('GET', '/jobs/' . $ids[0], '', []);
+            $this->assertSame(404, $poll['status']);
+            $this->assertStringContainsString('evicted from queue at capacity', (string) json_decode($poll['body'], true)['error']);
+        } finally {
+            $this->e08CleanResults($resultDir);
+        }
+    }
 }
