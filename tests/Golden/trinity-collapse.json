@@ -1,0 +1,175 @@
+{
+    "phpdup_version": "1.0.0",
+    "schema_version": "1.10",
+    "summary": {
+        "files": 1,
+        "blocks": 2,
+        "parse_errors": 0,
+        "clusters": 1,
+        "duplicated_lines": 18,
+        "total_impact": 9,
+        "files_scanned": 1,
+        "files_reused": 0,
+        "files_processed": 1,
+        "files_without_blocks": 0,
+        "blocks_oversized": 0,
+        "scan_notes": [],
+        "parse_failures": [],
+        "clusters_replayed": false,
+        "ml_status": null,
+        "type_1_pairs_minted": 1,
+        "total_lines": 37
+    },
+    "config": {
+        "min_block_size": 8,
+        "normalization_mode": "aggressive",
+        "similarity_threshold": 0.8,
+        "tree_threshold": 0.85,
+        "min_cluster_impact": 5,
+        "max_hole_coverage": 1,
+        "score_mode": "global",
+        "scope": "all",
+        "window_oversized": true
+    },
+    "clusters": [
+        {
+            "id": "Fcd667b814de6cc7e",
+            "kind": "method",
+            "exact": true,
+            "similarity": 1,
+            "confidence": 0.75,
+            "safety": 0.99,
+            "impact": 9,
+            "pattern_tags": [],
+            "outlier_members": [],
+            "architectural_findings": [],
+            "signature": "function renameByStrategy($id, mixed $expr, mixed $expr1, mixed $expr2, callable|string $name, string $value): mixed",
+            "members": [
+                {
+                    "file": "tests/Fixtures/trinity/Profiles.php",
+                    "start": 18,
+                    "end": 26,
+                    "kind": "method",
+                    "namespace": "Fixtures\\Trinity",
+                    "class": "ProfileService",
+                    "name": "renameActiveRecord",
+                    "size": 52,
+                    "repo": "trinity",
+                    "scope": "single"
+                },
+                {
+                    "file": "tests/Fixtures/trinity/Profiles.php",
+                    "start": 28,
+                    "end": 36,
+                    "kind": "method",
+                    "namespace": "Fixtures\\Trinity",
+                    "class": "ProfileService",
+                    "name": "renameDoctrine",
+                    "size": 60,
+                    "repo": "trinity",
+                    "scope": "single"
+                }
+            ],
+            "pairs": [
+                {
+                    "blockA": "54a4dd1a_0",
+                    "blockB": "54a4dd1a_1",
+                    "matchTier": "exact-hash",
+                    "matchScore": 1
+                }
+            ],
+            "holes": [
+                {
+                    "placeholder": "__P0",
+                    "kind": "subtree",
+                    "inferred_type": "mixed",
+                    "suggested_name": "$expr",
+                    "observed": [
+                        "User::find($id)",
+                        "$this->em->find(User::class, $id)"
+                    ],
+                    "value_count": 2,
+                    "degraded": false
+                },
+                {
+                    "placeholder": "__P1",
+                    "kind": "subtree",
+                    "inferred_type": "mixed",
+                    "suggested_name": "$expr1",
+                    "observed": [
+                        "$user->name = $name",
+                        "$user->setName($name)"
+                    ],
+                    "value_count": 2,
+                    "degraded": false
+                },
+                {
+                    "placeholder": "__P2",
+                    "kind": "subtree",
+                    "inferred_type": "mixed",
+                    "suggested_name": "$expr2",
+                    "observed": [
+                        "$user",
+                        "$this->em"
+                    ],
+                    "value_count": 2,
+                    "degraded": false
+                },
+                {
+                    "placeholder": "__P3",
+                    "kind": "name",
+                    "inferred_type": "callable|string",
+                    "suggested_name": "$name",
+                    "observed": [
+                        "save",
+                        "flush"
+                    ],
+                    "value_count": 2,
+                    "degraded": false
+                },
+                {
+                    "placeholder": "__P4",
+                    "kind": "literal",
+                    "inferred_type": "string",
+                    "suggested_name": "$value",
+                    "observed": [
+                        "'active_record'",
+                        "'doctrine_orm'"
+                    ],
+                    "value_count": 2,
+                    "degraded": false
+                }
+            ],
+            "scope": "single",
+            "template": {
+                "id": "54a4dd1a_0",
+                "file": "tests/Fixtures/trinity/Profiles.php",
+                "start": 18,
+                "end": 26
+            },
+            "source": {
+                "text": "    public function renameActiveRecord($id, $name)\n    {\n        $started = microtime(true);\n        $user = User::find($id);\n        $user->name = $name;\n        $user->save();\n        $audit = ['spelling' => 'active_record'];\n        return ['name' => $user->name, 'audit' => $audit, 'took' => $started];\n    }\n",
+                "truncated": false
+            },
+            "evidence_diff": {
+                "member": "54a4dd1a_1",
+                "file": "tests/Fixtures/trinity/Profiles.php",
+                "start": 28,
+                "end": 36,
+                "diff": "--- atests/Fixtures/trinity/Profiles.php\n+++ btests/Fixtures/trinity/Profiles.php\n@@ @@\n-    public function renameActiveRecord($id, $name)\n+    public function renameDoctrine($id, $name)\n     {\n         $started = microtime(true);\n-        $user = User::find($id);\n-        $user->name = $name;\n-        $user->save();\n-        $audit = ['spelling' => 'active_record'];\n+        $user = $this->em->find(User::class, $id);\n+        $user->setName($name);\n+        $this->em->flush();\n+        $audit = ['spelling' => 'doctrine_orm'];\n         return ['name' => $user->name, 'audit' => $audit, 'took' => $started];\n     }\n",
+                "truncated": false
+            },
+            "hole_coverage": 0.354,
+            "re_expressed": false,
+            "hole_fragment": null,
+            "placement": {
+                "shape": "expression_function",
+                "rationale": "3 of 5 holes replace whole subtrees \u2014 extract as a function taking the differing regions as expression-typed parameters.; members already share one class, so a base-class or trait lift keeps call sites in place. Shared namespace root: Fixtures\\Trinity.",
+                "same_host": true,
+                "lca_namespace": "Fixtures\\Trinity",
+                "host_packages": null
+            }
+        }
+    ],
+    "declared_twins": []
+}

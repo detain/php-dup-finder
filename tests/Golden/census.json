@@ -1,0 +1,332 @@
+{
+    "phpdup_version": "1.0.0",
+    "schema_version": "1.10",
+    "summary": {
+        "files": 1,
+        "blocks": 2,
+        "parse_errors": 0,
+        "clusters": 1,
+        "duplicated_lines": 20,
+        "total_impact": 10,
+        "files_scanned": 1,
+        "files_reused": 0,
+        "files_processed": 1,
+        "files_without_blocks": 0,
+        "blocks_oversized": 0,
+        "scan_notes": [],
+        "parse_failures": [],
+        "clusters_replayed": false,
+        "ml_status": null,
+        "type_1_pairs_minted": 1,
+        "total_lines": 34,
+        "idiom_census": {
+            "hashes": 14,
+            "sites": 24,
+            "rows": [
+                {
+                    "hash": "2977a85aa0e249a3556b428e73996255b45b1d52",
+                    "abstract": "93b59842db92ef1dbcd90885d8d1b1de68689c92",
+                    "nodes": 10,
+                    "root": "Stmt_Expression",
+                    "sites": 2,
+                    "files": 1,
+                    "locations": [
+                        "tests/Fixtures/census/Importers.php:18",
+                        "tests/Fixtures/census/Importers.php:29"
+                    ]
+                },
+                {
+                    "hash": "628887efff833ca4df510bd942d75161209cbb2e",
+                    "abstract": "628887efff833ca4df510bd942d75161209cbb2e",
+                    "nodes": 8,
+                    "root": "Stmt_Expression",
+                    "sites": 2,
+                    "files": 1,
+                    "locations": [
+                        "tests/Fixtures/census/Importers.php:17",
+                        "tests/Fixtures/census/Importers.php:28"
+                    ]
+                },
+                {
+                    "hash": "a3060bd41bb2ea99967985126f8f81dced941256",
+                    "abstract": "d93c41d6749cd2562f514773d1024c1c920a3eee",
+                    "nodes": 9,
+                    "root": "Stmt_Expression",
+                    "sites": 2,
+                    "files": 1,
+                    "locations": [
+                        "tests/Fixtures/census/Importers.php:20",
+                        "tests/Fixtures/census/Importers.php:31"
+                    ]
+                },
+                {
+                    "hash": "eaa59b1f310b8243dd7e4fda189d3abf0a595a15",
+                    "abstract": "5f0d16d77a89273d1dc86bc5940ef45fe48a9d1a",
+                    "nodes": 14,
+                    "root": "Stmt_Expression",
+                    "sites": 2,
+                    "files": 1,
+                    "locations": [
+                        "tests/Fixtures/census/Importers.php:19",
+                        "tests/Fixtures/census/Importers.php:30"
+                    ]
+                },
+                {
+                    "hash": "011f61299a578f8142e02d5e9cd9ac0bfb92a7db",
+                    "abstract": "5d3b5165686e710b40c1a2b4c2556cf4b495e48b",
+                    "nodes": 11,
+                    "root": "Stmt_Expression",
+                    "sites": 1,
+                    "files": 1,
+                    "locations": []
+                },
+                {
+                    "hash": "535f7247cba0231a8bbcdf38f2d1b64e98f33658",
+                    "abstract": "5d3b5165686e710b40c1a2b4c2556cf4b495e48b",
+                    "nodes": 11,
+                    "root": "Stmt_Expression",
+                    "sites": 1,
+                    "files": 1,
+                    "locations": []
+                }
+            ]
+        },
+        "call_sequences": {
+            "windows": 9,
+            "sites": 18,
+            "rows": [
+                {
+                    "names": [
+                        "Connection::open",
+                        "fetchAll",
+                        "query",
+                        "count"
+                    ],
+                    "length": 4,
+                    "sites": 2,
+                    "files": 1,
+                    "locations": [
+                        "tests/Fixtures/census/Importers.php:17",
+                        "tests/Fixtures/census/Importers.php:28"
+                    ],
+                    "arg_diff": []
+                },
+                {
+                    "names": [
+                        "fetchAll",
+                        "query",
+                        "count",
+                        "Logger::notice"
+                    ],
+                    "length": 4,
+                    "sites": 2,
+                    "files": 1,
+                    "locations": [
+                        "tests/Fixtures/census/Importers.php:18",
+                        "tests/Fixtures/census/Importers.php:29"
+                    ],
+                    "arg_diff": [
+                        {
+                            "slot": 3,
+                            "call": "Logger::notice",
+                            "values": [
+                                {
+                                    "token": "import completed",
+                                    "sites": 2
+                                },
+                                {
+                                    "token": "feed=>orders",
+                                    "sites": 1
+                                },
+                                {
+                                    "token": "feed=>users",
+                                    "sites": 1
+                                }
+                            ],
+                            "none": 0
+                        }
+                    ]
+                }
+            ]
+        },
+        "literal_census": {
+            "kinds": {
+                "string": {
+                    "entries": 2,
+                    "sites": 4
+                },
+                "array": {
+                    "entries": 1,
+                    "sites": 2
+                },
+                "number": {
+                    "entries": 0,
+                    "sites": 0
+                },
+                "skeleton": {
+                    "entries": 0,
+                    "sites": 0
+                },
+                "const": {
+                    "entries": 0,
+                    "sites": 0
+                }
+            },
+            "sites": 6,
+            "rows": [
+                {
+                    "kind": "array",
+                    "hash": "85cbb01e227cd9a40022bd9605941ae1f8813b9f",
+                    "sample": "\"errors\"=>0, \"ok\"=>true, \"rows\"=>0",
+                    "roles": {
+                        "": 2
+                    },
+                    "sites": 2,
+                    "files": 1,
+                    "locations": [
+                        "tests/Fixtures/census/Importers.php:19",
+                        "tests/Fixtures/census/Importers.php:30"
+                    ]
+                },
+                {
+                    "kind": "string",
+                    "hash": "6edac0c76ded6c576748f3b0ff6afd117a102e64",
+                    "sample": "import completed",
+                    "roles": {
+                        "": 2
+                    },
+                    "sites": 2,
+                    "files": 1,
+                    "locations": [
+                        "tests/Fixtures/census/Importers.php:21",
+                        "tests/Fixtures/census/Importers.php:32"
+                    ]
+                },
+                {
+                    "kind": "string",
+                    "hash": "d44b3acd92be9c57105de42c11a773aa55c607ea",
+                    "sample": "SELECT id, name FROM users",
+                    "roles": {
+                        "": 2
+                    },
+                    "sites": 2,
+                    "files": 1,
+                    "locations": [
+                        "tests/Fixtures/census/Importers.php:18",
+                        "tests/Fixtures/census/Importers.php:29"
+                    ]
+                }
+            ],
+            "families": [],
+            "families_computed": true
+        }
+    },
+    "config": {
+        "min_block_size": 8,
+        "normalization_mode": "aggressive",
+        "similarity_threshold": 0.8,
+        "tree_threshold": 0.85,
+        "min_cluster_impact": 5,
+        "max_hole_coverage": 1,
+        "score_mode": "global",
+        "scope": "all",
+        "window_oversized": true
+    },
+    "clusters": [
+        {
+            "id": "F3ac53c1589bd43b3",
+            "kind": "function",
+            "exact": true,
+            "similarity": 1,
+            "confidence": 1,
+            "safety": 1,
+            "impact": 10,
+            "pattern_tags": [
+                "config-driven",
+                "sql-builder",
+                "sql-query"
+            ],
+            "outlier_members": [],
+            "architectural_findings": [],
+            "signature": "function import($handle, string $value): mixed",
+            "members": [
+                {
+                    "file": "tests/Fixtures/census/Importers.php",
+                    "start": 14,
+                    "end": 23,
+                    "kind": "function",
+                    "namespace": "Fixtures\\Census",
+                    "class": null,
+                    "name": "importUserFeed",
+                    "size": 58,
+                    "repo": "census",
+                    "scope": "single"
+                },
+                {
+                    "file": "tests/Fixtures/census/Importers.php",
+                    "start": 25,
+                    "end": 34,
+                    "kind": "function",
+                    "namespace": "Fixtures\\Census",
+                    "class": null,
+                    "name": "importOrderFeed",
+                    "size": 58,
+                    "repo": "census",
+                    "scope": "single"
+                }
+            ],
+            "pairs": [
+                {
+                    "blockA": "9ed9d243_0",
+                    "blockB": "9ed9d243_1",
+                    "matchTier": "exact-hash",
+                    "matchScore": 1
+                }
+            ],
+            "holes": [
+                {
+                    "placeholder": "__P0",
+                    "kind": "literal",
+                    "inferred_type": "string",
+                    "suggested_name": "$value",
+                    "observed": [
+                        "'users'",
+                        "'orders'"
+                    ],
+                    "value_count": 2,
+                    "degraded": false
+                }
+            ],
+            "scope": "single",
+            "template": {
+                "id": "9ed9d243_0",
+                "file": "tests/Fixtures/census/Importers.php",
+                "start": 14,
+                "end": 23
+            },
+            "source": {
+                "text": "function importUserFeed($handle)\n{\n    // E-83 span pad 01 - comments never enter the canonical AST\n    $connection = Connection::open($handle);\n    $rows = $connection->query('SELECT id, name FROM users')->fetchAll();\n    $report = ['ok' => true, 'rows' => 0, 'errors' => 0];\n    $report['rows'] = count($rows);\n    Logger::notice('import completed', ['feed' => 'users']);\n    return $report;\n}\n",
+                "truncated": false
+            },
+            "evidence_diff": {
+                "member": "9ed9d243_1",
+                "file": "tests/Fixtures/census/Importers.php",
+                "start": 25,
+                "end": 34,
+                "diff": "--- atests/Fixtures/census/Importers.php\n+++ btests/Fixtures/census/Importers.php\n@@ @@\n-function importUserFeed($handle)\n+function importOrderFeed($handle)\n {\n     // E-83 span pad 01 - comments never enter the canonical AST\n     $connection = Connection::open($handle);\n@@ @@\n     $rows = $connection->query('SELECT id, name FROM users')->fetchAll();\n     $report = ['ok' => true, 'rows' => 0, 'errors' => 0];\n     $report['rows'] = count($rows);\n-    Logger::notice('import completed', ['feed' => 'users']);\n+    Logger::notice('import completed', ['feed' => 'orders']);\n     return $report;\n }\n",
+                "truncated": false
+            },
+            "hole_coverage": 0.0185,
+            "re_expressed": false,
+            "hole_fragment": null,
+            "placement": {
+                "shape": "data_table",
+                "rationale": "Every hole is a literal (2 distinct observed values) \u2014 the pair differs by data, not control flow; a lookup table plus one driver function replaces the cluster. Shared namespace root: Fixtures\\Census.",
+                "same_host": false,
+                "lca_namespace": "Fixtures\\Census",
+                "host_packages": null
+            }
+        }
+    ],
+    "declared_twins": []
+}

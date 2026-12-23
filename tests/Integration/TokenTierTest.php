@@ -18,8 +18,9 @@ use PHPUnit\Framework\TestCase;
  *  2. --kinds text surfaces ALL THREE doc families — buy_license-style JS
  *     twins, template twins, copied workflow YAML — as kind 'text' clusters
  *     with sim 1.0, while the unrelated control.js never joins;
- *  3. the real Fixtures tree at default still scans its historical 100 PHP
- *     files and surfaces no text member anywhere;
+ *  3. the real Fixtures tree at default still scans its historical PHP-file
+ *     census (E-83 re-pin: 100 -> 104, the four golden-corpus files) and
+ *     surfaces no text member anywhere;
  *  4. warm caches keep an armed run idempotent;
  *  5. apply stays NO-GO: --apply --kinds text halts with the typed
  *     TextKindApplyRefusal, writes nothing, exits 1.
@@ -108,7 +109,10 @@ final class TokenTierTest extends TestCase
 
         $decoded = json_decode((string) file_get_contents($this->tmp . '/fixtures-default.json'), true);
         self::assertIsArray($decoded);
-        self::assertSame(100, $decoded['summary']['files_scanned'], 'the token-tier fixtures stay invisible at default');
+        // E-83 re-pin: 100 -> 104 — the four golden-corpus PHP files join
+        // the census; the token-tier texts still stay invisible (no text
+        // member may appear below, and 104 is the pure-PHP count).
+        self::assertSame(104, $decoded['summary']['files_scanned'], 'the token-tier fixtures stay invisible at default');
         foreach ($decoded['clusters'] as $cluster) {
             foreach ($cluster['members'] as $member) {
                 self::assertNotSame('text', $member['kind'], 'default roster must never surface text');

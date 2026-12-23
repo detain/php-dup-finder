@@ -951,7 +951,17 @@ final class CliSmokeTest extends TestCase
         // exact family — the corpus's first default-roster proof that PHP
         // blocks extract from .phtml at all. Files 95 -> 100, clusters
         // 45 -> 46, duplicated_lines 1122 -> 1142, schema still 1.8, zero
-        // parse errors, balance law intact.
+        // parse errors, balance law intact. Re-pin E-83 (+tests/Fixtures/
+        // aggressive|dbaware|trinity|census): the four golden-corpus files
+        // join the scan (Files 100 -> 104). Three pairs cluster under the
+        // DEFAULT posture (aggressive/db-aware/census corpora are clone
+        // shapes even unarmed): clusters 46 -> 49, duplicated_lines
+        // 1142 -> 1202 (+3 x 20). The trinity pair is deliberately ABSENT
+        // from this default count — measured: the corpus run yields no
+        // default-posture cluster over it at all; its weld exists only
+        // when trinityCollapse arms, which is exactly what
+        // tests/Golden/trinity-collapse.json pins.
+        // Schema 1.10, zero parse errors, balance law intact.
         $fixtures = realpath(__DIR__ . '/../Fixtures');
         $this->assertIsString($fixtures);
 
@@ -965,10 +975,10 @@ final class CliSmokeTest extends TestCase
         $decoded = json_decode((string) file_get_contents($this->tmp . '/r.json'), true);
         $s = $decoded['summary'];
         $this->assertSame('1.10', $decoded['schema_version']);
-        $this->assertSame(100, $s['files_scanned']);
+        $this->assertSame(104, $s['files_scanned']);
         $this->assertSame(0, $s['parse_errors'], 'the fixture corpus must parse cleanly');
-        $this->assertSame(46, $s['clusters'], 'planted fixture clones must keep being found (re-pin only WITH fixture changes)');
-        $this->assertSame(1142, $s['duplicated_lines']);
+        $this->assertSame(49, $s['clusters'], 'planted fixture clones must keep being found (re-pin only WITH fixture changes)');
+        $this->assertSame(1202, $s['duplicated_lines']);
         $this->assertSame(
             $s['files_scanned'],
             $s['files_reused'] + $s['files_processed'] + $s['files_without_blocks'] + $s['parse_errors'],
