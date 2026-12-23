@@ -24,15 +24,21 @@ use PHPUnit\Framework\TestCase;
  * Pins here, mirroring the two harness idioms of the worker suite
  * (AnalysisWorkerTest socketpair + WorkerPoolTest forked loopback):
  *
- *  - inline socketpair: a stalled first byte is RELEASED within the
- *    budget, not blocked on forever (since shell-S04's two-bound mirror
- *    the completely-silent shape rides the 500 ms first-byte grace —
- *    still far inside every budget bound here); a stalled partial frame
- *    answers the same loud byte marker an EOF truncation does, is
- *    counted, and carries the `timed_out` vouch (the read itself ended
- *    on the armed deadline); the EOF arms (probe, truncation, past-cap
- *    flood, refused but complete frame) return NOT-stall — the streak
- *    counts stalls, never traffic;
+ *  - inline socketpair, one timer per leg (once-077): the completely
+ *    silent shape is released by the SEAMED first-byte grace (its own
+ *    sub-second window — never the production 500 ms constant — so a
+ *    legitimate tightening of that constant can no longer redden this
+ *    stall/deadline pin, which was never about the grace; the grace-at-
+ *    production-budget shape owns its own home in AnalysisWorkerTest).
+ *    That release carries the `timed_out` = false vouch naming the grace
+ *    as the timer (a grace expiry ends the wait on a stream that was
+ *    never read). The stalled partial frame rides PAST the grace (a byte
+ *    arrived) and is ended by the SEAMED read deadline: it answers the
+ *    same loud byte marker an EOF truncation does, is counted, and
+ *    carries the `timed_out` = true vouch naming the deadline (the read
+ *    itself ended on the armed budget). The EOF arms (probe, truncation,
+ *    past-cap flood, refused but complete frame) return NOT-stall — the
+ *    streak counts stalls, never traffic;
  *  - real forked run() over a unix socket: three stalled loopback
  *    clients fire the reaper, the worker exits cleanly (status 0) and
  *    its socket file is unlinked by the exit funnel; a completed
@@ -49,8 +55,29 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
     /** Socket path never bound — handleClient() takes the client stream directly. */
     private const UNUSED_SOCK = '/tmp/phpdup-once-s30-defence-unused.sock';
 
-    /** Sub-second seam for every stall pin; a real deadline, just a small budget. */
+    /**
+     * Sub-second seam for the per-read DEADLINE (once-S30); a real
+     * deadline, just a small budget. This is the timer the mid-frame
+     * stall leg must land on (a byte arrived, so the grace handed the
+     * connection over and this budget is what ends the stalled read).
+     */
     private const STALL_SEAM_MS = 150;
+
+    /**
+     * Sub-second seam for the first-byte GRACE (shell-S04), installed on
+     * every stall pin so the completely-silent release is governed by
+     * THIS window — never the unseamed production 500 ms constant
+     * (once-077). The point of the seam: a legitimate future tightening
+     * of {@see \Phpdup\Server\AnalysisWorker::CLIENT_FIRST_BYTE_TIMEOUT_MS}
+     * can no longer redden a stall/deadline pin that was never about the
+     * grace. The value is deliberately DISTINCT from
+     * {@see self::STALL_SEAM_MS} so a leg's elapsed window names which
+     * seam governs it: the silent leg releases near the grace (and its
+     * stream is never read, so `timed_out` stays false), the mid-frame
+     * leg rides past the grace (a byte arrived) onto the read deadline
+     * (and its `timed_out` vouches for the deadline, not the grace).
+     */
+    private const GRACE_SEAM_MS = 300;
 
     /** @var string per-test results dir (0700), mirroring AnalysisWorkerTest's harness */
     private string $resultDir = '';
@@ -143,13 +170,33 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
     }
 
     /**
-     * A worker with the stall seam installed; production posture (null
-     * seam) is pinned separately.
+     * A worker with the first-byte GRACE seam installed (the zero-byte
+     * release timer): the silent and EOF-shape pins measure THIS window,
+     * never the production grace constant (once-077). The read deadline
+     * rides production here — a grace-ended connection is never read, so
+     * the deadline cannot be what releases it; that is exactly what the
+     * `timed_out` = false vouch pins.
      */
-    private function stalledArmedWorker(): AnalysisWorker
+    private function graceArmedWorker(): AnalysisWorker
     {
         $worker = new AnalysisWorker(self::UNUSED_SOCK, $this->resultDir, null);
-        $worker->clientReadTimeoutMs = self::STALL_SEAM_MS;
+        $worker->clientFirstByteTimeoutMs = self::GRACE_SEAM_MS;
+        return $worker;
+    }
+
+    /**
+     * A worker with the per-read DEADLINE seam installed (the mid-frame
+     * release timer) and the grace opened well ABOVE it: once a byte has
+     * arrived the handover puts the connection on the read budget, and
+     * the grace must not be the timer that ends the stalled partial
+     * frame (once-077's leg isolation — the deadline leg, when named,
+     * fires on the deadline).
+     */
+    private function deadlineArmedWorker(): AnalysisWorker
+    {
+        $worker = new AnalysisWorker(self::UNUSED_SOCK, $this->resultDir, null);
+        $worker->clientReadTimeoutMs   = self::STALL_SEAM_MS;
+        $worker->clientFirstByteTimeoutMs = 400; // well above the 150 ms read seam
         return $worker;
     }
 
@@ -157,31 +204,47 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
     // Inline socketpair: the deadline legs, one connection at a time.
     // ------------------------------------------------------------------
 
-    public function testSilentStalledClientIsReleasedByTheDeadlineNotPinnedForever(): void
+    public function testSilentStalledClientIsReleasedByTheSeamedGraceNotPinnedForever(): void
     {
-        // The finding's core shape: a client connects and says NOTHING.
+        // once-077 — the GRACE leg. A client connects and says NOTHING.
         // Pre-once-S30 the frame read blocked forever and the serial
-        // worker loop went down with it. With the deadline armed, the
-        // read returns inside the (seamed, 150 ms) budget, the handler
-        // reports a stall, and no frame is answered (a connection
-        // carrying no bytes still names no job).
+        // worker loop went down with it. Since shell-S04 the completely
+        // silent shape is released by the first-byte grace, so this pin
+        // now installs the grace as a SEAM (GRACE_SEAM_MS) and measures
+        // its OWN window: the floor sits just under the seam, the ceiling
+        // just over it, and BOTH are far from the production 500 ms
+        // constant. Tightening that constant therefore can no longer
+        // redden this stall/deadline pin (the grace-at-production-budget
+        // shape is AnalysisWorkerTest's own testSilentConnectionIsReleasedBy
+        // TheFirstByteGraceNotTheReadBudget — that is where a grace change
+        // must now show up, and only there). The handler reports a stall,
+        // and no frame is answered (a connection carrying no bytes still
+        // names no job).
         [$client, $controller] = $this->makePair();
         // Deliberately: no write, no shutdown — the peer just sits there.
 
         $start = microtime(true);
-        $stalled = $this->invokeHandle($this->stalledArmedWorker(), $client);
+        $stalled = $this->invokeHandle($this->graceArmedWorker(), $client);
         $elapsed = microtime(true) - $start;
 
-        $this->assertTrue($stalled, 'a deadline/grace-ended silence is the stall the reaper counts');
-        // shell-S04 moved the zero-byte measurement from the armed READ
-        // (5 s production, 150 ms seamed) to the first-byte GRACE window
-        // (500 ms production, select-bounded): the release is even sooner,
-        // and the stream is never read, so the `timed_out` vouch now
-        // belongs to the mid-frame leg below, where the deadline itself
-        // ends the read. Bounds here stay the once-S30 promises: waited
-        // for a real window, nowhere near a pin.
-        $this->assertGreaterThanOrEqual(0.10, $elapsed, 'the budget governs, not a coincidental early return');
-        $this->assertLessThan(3.0, $elapsed, 'the stalled connection ended within the production first-byte grace');
+        $this->assertTrue($stalled, 'a grace-ended silence is the stall the reaper counts');
+        // Seam-tied bounds: the grace window is a MINIMUM wait (select
+        // returns only once it expires with nothing readable), so the
+        // floor just under GRACE_SEAM_MS proves the seamed window really
+        // elapsed — and the ceiling just over it proves the release was
+        // the seamed grace, not a fall-through to the production constant
+        // nor the 5 s production read budget (the read deadline is
+        // unseamed here on purpose: a grace-ended connection is never
+        // read, so it can never be the timer that ends this leg).
+        $this->assertGreaterThanOrEqual(0.15, $elapsed, 'the seamed grace window governs, not a coincidental early return');
+        $this->assertLessThan(0.45, $elapsed, 'released on the seamed grace, nowhere near the production budgets');
+        // The leg isolation itself: the grace is a select-bounded wait, so
+        // the stream is never read and the deadline leg's `timed_out` vouch
+        // cannot be true here. One vouch per leg — the deadline's true
+        // vouch lives in the mid-frame pin below (once-077: a broken seam
+        // can no longer hide behind the unseamed one).
+        $this->assertFalse(stream_get_meta_data($client)['timed_out'],
+            'the grace, not the read deadline, ended the silence — a select-bounded release never reads the stream, so timed_out stays false');
 
         fclose($client); // run()'s finally arm, reproduced for the inline drive
         $this->assertSame('', $this->drainLine($controller), 'a nameless stalled connection is answered with nothing');
@@ -190,21 +253,32 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
 
     public function testMidFrameStallFailsLoudWithByteMarkerAndCountsAsAStall(): void
     {
-        // The stalled sibling of AnalysisWorkerTest's EOF-truncation pin:
-        // a partial frame with the peer still (silently) OPEN. The loud
-        // byte-marker refusal must survive the stall arm — the answer
-        // the client gets is unchanged, only the COUNTING is new.
+        // once-077 — the DEADLINE leg, when named. The stalled sibling of
+        // AnalysisWorkerTest's EOF-truncation pin: a partial frame with
+        // the peer still (silently) OPEN. A byte arrived, so the grace
+        // handed the connection to the per-read deadline — and this pin
+        // arms the deadline seam (150 ms) with the grace opened well above
+        // it (400 ms), so the release can only be the deadline: the
+        // elapsed floor proves the read budget ran, and the `timed_out`
+        // vouch is the stream layer's own word that the DEADLINE (not an
+        // EOF, not the grace) ended it. The loud byte-marker refusal must
+        // survive the stall arm — the answer the client gets is unchanged,
+        // only the COUNTING is new.
         [$client, $controller] = $this->makePair();
         $partial = 'RUN ' . self::HEX_ID . ' {"paths": ["a.ph';
         fwrite($controller, $partial);
         // No shutdown: the peer keeps the connection open and stops.
 
-        $stalled = $this->invokeHandle($this->stalledArmedWorker(), $client);
+        $start = microtime(true);
+        $stalled = $this->invokeHandle($this->deadlineArmedWorker(), $client);
+        $elapsed = microtime(true) - $start;
 
         $this->assertTrue($stalled, 'a stalled partial frame is a stall, not traffic');
+        $this->assertGreaterThanOrEqual(0.10, $elapsed, 'the seamed read deadline ran the partial frame, not a coincidental early return');
+        $this->assertLessThan(0.35, $elapsed, 'ended on the 150 ms deadline seam, not the 400 ms grace opened above it (the handover is live)');
         $this->assertTrue(stream_get_meta_data($client)['timed_out'] === true,
             'the armed read deadline, not an EOF, ended the partial frame — the stream layer vouches it '
-            . '(this is the vouch shell-S04 moved here from the zero-byte pin: bytes flow, so the read itself runs)');
+            . '(once-077: this is the deadline leg\'s own vouch; the grace leg above keeps timed_out false)');
         fclose($client);
 
         $reply = $this->drainLine($controller);
@@ -225,7 +299,7 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
         fwrite($controller, 'RUN ' . self::HEX_ID . ' {"paths": ["a.ph');
         stream_socket_shutdown($controller, STREAM_SHUT_WR);
 
-        $stalled = $this->invokeHandle($this->stalledArmedWorker(), $client);
+        $stalled = $this->invokeHandle($this->graceArmedWorker(), $client);
 
         $this->assertFalse($stalled, 'EOF truncation is traffic; the refusal leg predates the reaper');
         fclose($client);
@@ -242,7 +316,7 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
         [$client, $controller] = $this->makePair();
         stream_socket_shutdown($controller, STREAM_SHUT_WR);
 
-        $stalled = $this->invokeHandle($this->stalledArmedWorker(), $client);
+        $stalled = $this->invokeHandle($this->graceArmedWorker(), $client);
 
         $this->assertFalse($stalled);
         fclose($client);
@@ -278,7 +352,7 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
         fwrite($controller, 'RUN ' . self::HEX_ID . ' {"paths":["a.php"],"ml_pair_url":"http://x.invalid/"}' . "\n");
         stream_socket_shutdown($controller, STREAM_SHUT_WR);
 
-        $stalled = $this->invokeHandle($this->stalledArmedWorker(), $client);
+        $stalled = $this->invokeHandle($this->graceArmedWorker(), $client);
 
         $this->assertFalse($stalled);
         fclose($client);
@@ -389,14 +463,22 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
             }
             $worker = new AnalysisWorker($sock, $this->resultDir, null);
             $worker->clientReadTimeoutMs = self::STALL_SEAM_MS;
+            // once-077: seam the grace here too — the held-open silent
+            // stalls this leg counts release on the SEAMED window, so a
+            // production tightening of the first-byte grace can never
+            // change how fast (or whether) the reaper fires.
+            $worker->clientFirstByteTimeoutMs = self::GRACE_SEAM_MS;
             $worker->run();
             exit(0);
         }
         $this->childPid = $pid;
 
-        // Three stalls (== CONSECUTIVE_TIMEOUT_LIMIT), each released by
-        // the deadline BEFORE this leg proceeds, so the streak is
-        // genuinely back-to-back.
+        // Three stalls (== CONSECUTIVE_TIMEOUT_LIMIT), each a held-open
+        // zero-byte connection released by the SEAMED first-byte grace
+        // (GRACE_SEAM_MS) BEFORE this leg proceeds, so the streak is
+        // genuinely back-to-back (once-077: the silent stall releases on
+        // the grace seam, never the production constant this file no
+        // longer leans on).
         for ($round = 1; $round <= AnalysisWorker::CONSECUTIVE_TIMEOUT_LIMIT; $round++) {
             $conn = $this->connectToWorker($sock);
             // Silence: nothing is written and the connection is held open.
@@ -428,6 +510,11 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
             }
             $worker = new AnalysisWorker($sock, $this->resultDir, null);
             $worker->clientReadTimeoutMs = self::STALL_SEAM_MS;
+            // once-077: seam the grace so the two stall bursts around the
+            // completed dispatch release on the SEAMED window too (same
+            // isolation as the reaper leg — production grace moves cannot
+            // redden a streak pin).
+            $worker->clientFirstByteTimeoutMs = self::GRACE_SEAM_MS;
             $worker->run();
             exit(0);
         }
@@ -505,12 +592,21 @@ final class AnalysisWorkerStallDeadlineTest extends TestCase
     {
         // 5 s mirrors DISPATCH_ACK_TIMEOUT_SECONDS / CLIENT_READ_TIMEOUT_
         // SECONDS (one order of patience across the serve channel); the
-        // reaper limit is a small lifecycle fuse, and the seam is a
-        // test-only posture by default.
+        // first-byte grace is the documented 500 ms short leg; the reaper
+        // limit is a small lifecycle fuse, and NEITHER seam is a
+        // production posture — both are test-only (once-077: the
+        // stall/deadline pins in this file install the grace seam
+        // themselves, so tightening the production first-byte constant
+        // can never redden a pin that was never about the grace; this
+        // named belt is where a production-budget change must show up).
         $this->assertSame(5_000, AnalysisWorker::CLIENT_READ_TIMEOUT_MS);
+        $this->assertSame(500, AnalysisWorker::CLIENT_FIRST_BYTE_TIMEOUT_MS);
+        $this->assertLessThan(AnalysisWorker::CLIENT_READ_TIMEOUT_MS, AnalysisWorker::CLIENT_FIRST_BYTE_TIMEOUT_MS,
+            'two bounds, not one: the grace must stay the short leg under the read deadline');
         $this->assertSame(3, AnalysisWorker::CONSECUTIVE_TIMEOUT_LIMIT);
 
         $worker = new AnalysisWorker(self::UNUSED_SOCK, $this->resultDir, null);
         $this->assertNull($worker->clientReadTimeoutMs, 'production never installs the deadline seam');
+        $this->assertNull($worker->clientFirstByteTimeoutMs, 'production never installs the grace seam');
     }
 }
