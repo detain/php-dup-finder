@@ -31,6 +31,13 @@ use Phpdup\Similarity\JaccardSimilarity;
  *     measured similarities against the run's floor — a below-floor partner
  *     is the "same filename different logic" evidence, not a merge.
  *
+ * The pair scan is adjacency-indexed (O-10): the ctor walks forcedPairs()
+ * once and records, per block id, the offsets of the pairs touching it, so
+ * analyze() visits only the pairs a cluster actually involves instead of the
+ * full clusters x pairs product. The offsets are taken in ascending order,
+ * which reproduces the canonical (reason, lo, hi) sequence of forcedPairs()
+ * exactly — the findings a full scan filed, in the order it filed them.
+ *
  * Mount is conditional and inert-by-default: ReportStage appends this
  * analyzer only when symbols_forced is armed, so every non-armed run —
  * including the frozen Goldens — never constructs it and the payload is
@@ -60,19 +67,38 @@ final class SymbolDuplicationAnalyzer implements ArchitecturalAnalyzer
     /** @var array<string, Block> block id => block, for resolving partner sites */
     private array $byId = [];
 
+    /** @var list<array{0:string, 1:string, 2:string}> forced pairs in canonical (reason, lo, hi) order */
+    private array $pairs;
+
+    /** @var array<string, list<int>> block id => offsets into $pairs — the adjacency arm */
+    private array $pairOffsetsById = [];
+
+    /** pairs actually examined across all analyze() calls (see visitedPairCount) */
+    private int $visitedPairs = 0;
+
     /**
      * @param SymbolIndex $symbols  built over the run's final BlockIndex (same
      *                              inputs as the cluster pass ⇒ same pairs,
-     *                              pinned by the determinism test)
+     *                              pinned by the determinism test). Consumed at
+     *                              arm time: the pair list is indexed into the
+     *                              adjacency tables below and never re-read.
      */
     public function __construct(
-        private readonly SymbolIndex $symbols,
+        SymbolIndex $symbols,
         private readonly float $similarityThreshold = 0.8,
     ) {
         $this->jaccard = new JaccardSimilarity();
         $this->containment = new ContainmentSimilarity();
         foreach ($symbols->blocksById() as $id => $block) {
             $this->byId[$id] = $block;
+        }
+
+        $this->pairs = $symbols->forcedPairs();
+        foreach ($this->pairs as $offset => $pair) {
+            // canonical rows carry lo < hi, so the two ids always differ;
+            // each per-id offset list fills ascending as the scan walks.
+            $this->pairOffsetsById[$pair[0]][] = $offset;
+            $this->pairOffsetsById[$pair[1]][] = $offset;
         }
     }
 
@@ -87,14 +113,28 @@ final class SymbolDuplicationAnalyzer implements ArchitecturalAnalyzer
             $memberIds[$m->id] = true;
         }
 
+        // Adjacency walk (O-10): collect the offsets of every pair touching
+        // a member, then ascend. That sequence is exactly the canonical
+        // forcedPairs() order a full scan walked, minus the pairs no member
+        // is an endpoint of — which the full scan could only ever skip.
+        $touching = [];
+        foreach ($cluster->members as $m) {
+            foreach ($this->pairOffsetsById[$m->id] ?? [] as $offset) {
+                $touching[$offset] = true;
+            }
+        }
+        if ($touching === []) {
+            return [];
+        }
+        ksort($touching);
+
         $findings = [];
         $seen = [];
-        foreach ($this->symbols->forcedPairs() as [$lo, $hi, $reason]) {
+        foreach (array_keys($touching) as $offset) {
+            $this->visitedPairs++;
+            [$lo, $hi, $reason] = $this->pairs[$offset];
             $inLo = isset($memberIds[$lo]);
             $inHi = isset($memberIds[$hi]);
-            if (!$inLo && !$inHi) {
-                continue;
-            }
 
             // forcedPairs() only ever references ids inside blocksById(),
             // so the lookups below are total by construction.
@@ -165,6 +205,16 @@ final class SymbolDuplicationAnalyzer implements ArchitecturalAnalyzer
         }
 
         return $findings;
+    }
+
+    /**
+     * Instrumentation pin (O-10): forced pairs actually examined across all
+     * analyze() calls so far — adjacency entries touched, never the
+     * clusters x pairs product the pre-index scan walked per cluster.
+     */
+    public function visitedPairCount(): int
+    {
+        return $this->visitedPairs;
     }
 
     /**

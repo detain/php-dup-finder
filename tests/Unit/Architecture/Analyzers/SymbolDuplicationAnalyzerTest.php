@@ -180,6 +180,56 @@ final class SymbolDuplicationAnalyzerTest extends TestCase
         $this->assertSame([], $this->analyzer([$a, $b, $z])->analyze(new Cluster('cz', [$z], 1.0, false)));
     }
 
+    public function testAdjacencyWalkKeepsCanonicalPairOrder(): void
+    {
+        // O-10 arm law: the touching pairs are processed in the canonical
+        // (reason, lo, hi) order of forcedPairs(), NOT in member order —
+        // so the walk files exactly what a full scan filed, in sequence.
+        $a = $this->block('a', '/x/1/tools/shared.php', 'oneAlpha', null, ['k1' => 1, 'k2' => 2]);
+        $b = $this->block('b', '/x/2/tools/shared.php', 'oneAlpha', null, ['k1' => 1, 'k2' => 2]);
+        $c = $this->block('c', '/x/1/tools/other.php', 'twoBeta', null, ['k7' => 1]);
+        $d = $this->block('d', '/x/2/tools/other.php', 'twoBeta', null, ['k7' => 1]);
+
+        // The member list deliberately starts with d; a naive per-member
+        // walk would file the (c,d) shadow first. Pairs sort (a,b) < (c,d),
+        // so the merged row must lead.
+        $findings = $this->analyzer([$a, $b, $c, $d])
+            ->analyze(new Cluster('c1', [$d, $a, $b], 1.0, false));
+
+        $this->assertCount(2, $findings);
+        $this->assertSame(SymbolDuplicationAnalyzer::CODE_MERGED, $findings[0]->code, 'pair (a,b) precedes (c,d) in canonical order');
+        $this->assertSame(SymbolDuplicationAnalyzer::CODE_SHADOW, $findings[1]->code);
+    }
+
+    public function testAdjacencyCounterPinsTouchedEntriesNotFullScans(): void
+    {
+        // O-10 economy law: three forced pairs, three cluster walks. A full
+        // scan would touch 3 x 3 = 9 entries (plus the pair (e,f) no member
+        // carries); the adjacency arm must examine exactly the two pairs a
+        // member actually endpoints.
+        $a = $this->block('a', '/x/1/tools/f.php', 'pairOne', null, ['k1' => 1]);
+        $b = $this->block('b', '/x/2/tools/f.php', 'pairOne', null, ['k1' => 1]);
+        $c = $this->block('c', '/x/1/tools/g.php', 'pairTwo', null, ['k2' => 1]);
+        $d = $this->block('d', '/x/2/tools/g.php', 'pairTwo', null, ['k2' => 1]);
+        $e = $this->block('e', '/x/1/tools/h.php', 'pairThree', null, ['k3' => 1]);
+        $f = $this->block('f', '/x/2/tools/h.php', 'pairThree', null, ['k3' => 1]);
+        $z = $this->block('z', '/x/1/tools/solo.php', 'loneZulu', null, ['k9' => 1]);
+
+        $analyzer = $this->analyzer([$a, $b, $c, $d, $e, $f, $z]);
+        $this->assertSame(0, $analyzer->visitedPairCount(), 'arm time indexes the pairs without examining any');
+
+        $merged = $analyzer->analyze(new Cluster('c1', [$a, $b], 1.0, false));
+        $this->assertCount(1, $merged, 'the (a,b) row rides both members\' adjacency lists but is examined once');
+        $this->assertSame(1, $analyzer->visitedPairCount());
+
+        $shadow = $analyzer->analyze(new Cluster('c2', [$c], 1.0, false));
+        $this->assertCount(1, $shadow);
+        $this->assertSame(2, $analyzer->visitedPairCount());
+
+        $this->assertSame([], $analyzer->analyze(new Cluster('cz', [$z], 1.0, false)));
+        $this->assertSame(2, $analyzer->visitedPairCount(), 'an untouched cluster examines zero pairs');
+    }
+
     // ── end-to-end (stage-driven, hermetic tmp corpus) ───────────────────
 
     /** @return array{0:string,1:string,2:string} */
