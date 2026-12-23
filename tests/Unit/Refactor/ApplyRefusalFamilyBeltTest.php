@@ -20,6 +20,7 @@ use Phpdup\Refactor\InterruptedApplyRefusal;
 use Phpdup\Refactor\OptionalBlockApplyRefusal;
 use Phpdup\Refactor\ReplayedRangesApplyRefusal;
 use Phpdup\Refactor\ScriptKindApplyRefusal;
+use Phpdup\Refactor\ThisContextApplyRefusal;
 use Phpdup\Refactor\TextKindApplyRefusal;
 use Phpdup\Refactor\TypedSlotApplyRefusal;
 use Phpdup\Refactor\WindowApplyRefusal;
@@ -34,7 +35,9 @@ use Phpdup\Util\LineRange;
  * OUTPUT. Every message the typed classes in the family mint — the six
  * kind doors plus the three transactional siblings (once-S47 counted
  * eight; output-S03's free-variable door makes nine; shell-S48's
- * replayed-ranges door makes ten; O-07's typed-slot door makes eleven) — is byte-pinned
+ * replayed-ranges door makes ten; O-07's typed-slot door makes eleven;
+ * O-05's this-context leg of the free-variable door makes twelve) — is
+ * byte-pinned
  * here (prose included — these literals are the words the pre-fold files
  * carried, so an edit to any CORE/KIND/SUFFIX constant reddens this belt
  * instead of silently re-shaping an operator-facing refusal). The SCRIPT
@@ -265,6 +268,35 @@ final class ApplyRefusalFamilyBeltTest extends TestCase
             );
             $this->assertStringContainsString('no files were written.', $refusal->getMessage());
         }
+    }
+
+    public function testThisContextDoorMintsItsSentenceByteIdentically(): void
+    {
+        // O-05 (php-dup-finder-output-005) joins the transactional run as
+        // the twelfth family member: the context leg of the free-variable
+        // door. The door speaks the same skeleton, the same closing clause
+        // and its own `this-context: $this` voice; the message is
+        // byte-pinned here — prose included — so an edit to the CORE or
+        // the sentence redds the belt instead of silently re-shaping an
+        // operator-facing refusal. The wiring this sentence rides (the
+        // walk records '$this' wherever no frame class-scopes it (the M1
+        // ladder) and planRewrites leads the roster voice with it) is
+        // pinned in ApplyExtractorTest's
+        // context-door arms; the precedence law (context first, roster
+        // never enumerates $this) is pinned there too.
+        $cluster = new Cluster(self::CLUSTER_ID, [$this->block('function', 'm1')], 1.0, false);
+        $refusal = ThisContextApplyRefusal::forBody($cluster, 'carry');
+        $this->assertInstanceOf(ApplyRefusal::class, $refusal);
+        $this->assertInstanceOf(\RuntimeException::class, $refusal, 'the family\'s catch surface stays valid');
+        $this->assertSame(
+            'a hoisted artifact body that reads $this, which the emitted namespace-level function can never bind: '
+            . 'refusing cluster C-b1 — this-context: $this — the generated function carry() is emitted as a plain '
+            . 'namespace-level function, and PHP binds $this only in a method-call context; the hoisted body reads '
+            . 'the object its members were invoked on, so the applied artifact would dereference nothing at '
+            . 'runtime. Emitting the artifact in method or trait context is out of scope for extraction in v1 — '
+            . 'the shared code stays in the class. The tree is unchanged; no files were written.',
+            $refusal->getMessage(),
+        );
     }
 
     public function testSharedSkeletonIsTheTransactionalShape(): void

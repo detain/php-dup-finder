@@ -311,8 +311,13 @@ final class ApplyExtractor
      * hoisted body reading one reads the same thing it read in the member,
      * $GLOBALS included (the legitimate always-bound global-read posture)
      * and $_REQUEST unconditionally like its siblings (output-S03 fix1,
-     * r1-m1). `$this` is the tolerated context leg handled beside the
-     * roster, not a member of it.
+     * r1-m1). `$this` is likewise beside the roster, but it is NOT a
+     * tolerated leg: wherever no enclosing frame binds an object, the walk
+     * records it as the '$this' free token and
+     * planRewrites answers that token with the named sibling
+     * {@see ThisContextApplyRefusal} — the engine binds `$this` only to a
+     * method call, while buildFunctionFile emits a plain namespace-level
+     * function (O-05, closing the output-005 "context binding" fiction).
      */
     private const ARTIFACT_SUPER_GLOBALS = [
         '_GET', '_POST', '_SERVER', '_COOKIE', '_SESSION', '_FILES', '_REQUEST', '_ENV', 'GLOBALS',
@@ -1802,9 +1807,13 @@ final class ApplyExtractor
         // never executed). The full cure that rider banked for the next
         // door-owner lane is the scan below: every read of the hoisted
         // body that no promoted formal, hole projection, emitted-signature
-        // parameter, in-region declaration, superglobal or tolerated
-        // context binding supplies now throws the named
-        // {@see FreeVariableApplyRefusal} with zero files written.
+        // parameter, in-region declaration or superglobal supplies now
+        // throws the named {@see FreeVariableApplyRefusal} with zero files
+        // written. The old "tolerated context binding" leg of that census
+        // is CLOSED (O-05 / output-005): a hoisted body reading $this
+        // throws its own named sibling {@see ThisContextApplyRefusal} —
+        // the emitted artifact is a plain namespace-level function and
+        // never receives the member's object.
         $promoted = ParamIntersection::promote(
             $cluster->members,
             SignatureBuilder::renderedHoleVars($cluster),
@@ -1814,6 +1823,14 @@ final class ApplyExtractor
             $artifactBody,
             $this->boundArtifactNames($cluster, $promoted),
         );
+        if (in_array('$this', $freeVariables, true)) {
+            // O-05: the context leg speaks its own named voice, and it
+            // LEADS — a body reading the object the hoist can never
+            // receive is the dominant defect beside any ordinary free
+            // reads it also carries (the precedence is pinned in the
+            // door's belt arm).
+            throw ThisContextApplyRefusal::forBody($cluster, $funcName);
+        }
         if ($freeVariables !== []) {
             throw FreeVariableApplyRefusal::forNames($cluster, $funcName, $freeVariables);
         }
@@ -1878,8 +1895,11 @@ final class ApplyExtractor
      * artifact carries silently today.
      *
      * Frame kinds, mirroring PHP's real scoping: a closure gets its own
-     * frame (only `use` imports cross it; `$this` is the tolerated context
-     * leg); an arrow function's UNBOUND reads bubble to the parent frame
+     * frame (only `use` imports cross it; the context leg rides the
+     * class-scope ladder — a closure declared straight in the hoist has no
+     * object to inherit and refuses, one declared inside a nested class's
+     * method keeps that method's `$this` and stays lawful); an arrow
+     * function's UNBOUND reads bubble to the parent frame
      * (arrow functions inherit the enclosing scope — fn($x) => $x + $y
      * resolves $y where the arrow stands, so the door must resolve it
      * against the region too); a nested Function_/ClassMethod frame stays
@@ -1897,11 +1917,18 @@ final class ApplyExtractor
      *
      * Static legs stay untouched by design (the non-revert census):
      * static-property fetches, class constants and global function names
-     * are plain Name shapes this walk never resolves, and `$this` is
-     * tolerated everywhere the walk can see it.
+     * are plain Name shapes this walk never resolves. `$this` is NOT a
+     * tolerated leg (O-05), but it is not a sledgehammer either: the
+     * token records only where NO enclosing frame binds an object. Frame
+     * zero (the artifact context — a namespace-level function) is never
+     * class-scoped, and the flag follows PHP's own ladder: nested class
+     * methods bind their own `$this` (anonymous classes included — the
+     * class expression rides the hoist and its methods execute
+     * unchanged), closures/arrows inherit the frame they stand in, and a
+     * named function clears the flag because no call ever hands it one.
      *
      * @param array<string, true> $boundNames the seed for the region frame
-     * @return list<string> sorted, sigiled free-read tokens ('$row', '${dynamic}')
+     * @return list<string> sorted, sigiled free-read tokens ('$row', '${dynamic}', '$this')
      */
     private function collectFreeVariableReads(Node $body, array $boundNames): array
     {
@@ -1940,7 +1967,26 @@ final class ApplyExtractor
 
                 return;
             }
-            if ($node->name === 'this' || in_array($node->name, self::ARTIFACT_SUPER_GLOBALS, true)) {
+            if ($node->name === 'this') {
+                // O-05 (php-dup-finder-output-005): the context leg is no
+                // longer tolerated WHERE THE ARTIFACT CANNOT CARRY IT. The
+                // token records scope-faithfully: lawful only inside a
+                // classScoped frame (a nested class's own method, or a
+                // closure/arrow inheriting that scope — PHP hands `$this`
+                // down exactly that ladder); every other frame, frame zero
+                // included, is a read of an object the emitted
+                // namespace-level function never receives, and
+                // planRewrites answers the token with its own named door
+                // ({@see ThisContextApplyRefusal}) ahead of the roster
+                // voice. Assignment-role occurrences ($this = …) are
+                // invalid PHP anyway; refusing them costs nothing sound.
+                if (!$frame->classScoped) {
+                    $free['$this'] = true;
+                }
+
+                return;
+            }
+            if (in_array($node->name, self::ARTIFACT_SUPER_GLOBALS, true)) {
                 return;
             }
             if ($role === 'bind' || $role === 'destructure') {
@@ -1992,6 +2038,16 @@ final class ApplyExtractor
             $enclosing = $this->currentArtifactFrame($frames);
             $frames[] = new ArtifactFrame(
                 bubbles: $node instanceof Node\Expr\ArrowFunction,
+                // O-05 class-scope ladder: a (possibly anonymous) class's
+                // method binds its own object; closures and arrows inherit
+                // the enclosing frame's flag exactly the way PHP hands
+                // $this down; a named function never receives one.
+                classScoped: match (true) {
+                    $node instanceof Node\Stmt\ClassMethod => true,
+                    $node instanceof Node\Expr\Closure,
+                    $node instanceof Node\Expr\ArrowFunction => $enclosing->classScoped,
+                    default => false,
+                },
             );
             if ($node instanceof Node\Expr\Closure) {
                 foreach ($node->uses as $use) {

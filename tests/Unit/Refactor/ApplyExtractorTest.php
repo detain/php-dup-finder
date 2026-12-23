@@ -17,6 +17,7 @@ use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\OptionalBlockApplyRefusal;
 use Phpdup\Refactor\PlacementMiss;
 use Phpdup\Refactor\SignatureBuilder;
+use Phpdup\Refactor\ThisContextApplyRefusal;
 use Phpdup\Reporting\WritesReportFile;
 use PhpParser\Node;
 use PhpParser\Node\Expr\Variable;
@@ -2476,7 +2477,10 @@ final class ApplyExtractorTest extends TestCase
     // refuses with the named family voice and writes zero bytes; every
     // legitimately-bound read (promoted formals, hole projections,
     // signature-bound knob positions, in-region declarations,
-    // superglobals, $this) still lands.
+    // superglobals) still lands. The old $this leg of that roster is
+    // CLOSED (O-05 / php-dup-finder-output-005): a hoisted body reading
+    // the member's object now answers through its own named sibling
+    // {@see ThisContextApplyRefusal}, refused before any byte is written.
     // ---------------------------------------------------------------
 
     /**
@@ -2679,18 +2683,258 @@ final class ApplyExtractorTest extends TestCase
         $this->assertStringContainsString('$includeFee', (string) file_get_contents($dir . '/out/Refactored/S03D.php'));
     }
 
-    public function testThisContextStaysToleratedThroughTheDoor(): void
+    public function testTheDoorRefusesAHoistedThisReadByItsOwnNamedVoice(): void
     {
-        // Non-revert census: the $this legs are RefactorPatchReporter's
-        // UNSAFE screen's business (untouched); the door tolerates $this
-        // as context, so a $this-reading hoist behaves EXACTLY as it did
-        // before output-S03.
+        // O-05 (php-dup-finder-output-005) FLIPS the old
+        // testThisContextStaysToleratedThroughTheDoor pin — same fixture,
+        // inverted verdict. That pin claimed the $this legs were "beside"
+        // the door; the door itself promised $this rides the caller.
+        // Nothing rides: buildFunctionFile emits a plain namespace-level
+        // function and no call binds $this inside it, so the tolerated
+        // posture was the silent-artifact defect the finding counted —
+        // the same body now refuses, loudly, with zero bytes written.
         $dir = $this->makeScratchDir();
         $cluster = $this->s03DoorCluster($dir, 'return strlen($u) + ($this->lim ?? 0);', 'function s03($u, $s): mixed');
+        $pre = (string) file_get_contents($dir . '/two.php');
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('a hoisted $this read lands an artifact whose object is nothing — the context door must refuse it');
+        } catch (ThisContextApplyRefusal $e) {
+            $this->assertStringContainsString('refusing cluster S03D', $e->getMessage());
+            $this->assertStringContainsString('this-context: $this', $e->getMessage(),
+                'the voice names the context leg beside its own prefix');
+            $this->assertStringContainsString('The tree is unchanged; no files were written.', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($dir . '/out', 'the refusal precedes every byte');
+        $this->assertSame($pre, (string) file_get_contents($dir . '/two.php'), 'the member file is byte-untouched');
+    }
+
+    /**
+     * O-05 acceptance corpus: two CLASS-METHOD members of the same shape
+     * in one file, hand-primed to the planRewrites seam exactly like
+     * {@see s03DoorCluster()} — the body arm varies ($this-reading for
+     * the refusal pin, $this-free for the N2 positive control).
+     */
+    private function o05MethodDoorCluster(string $dir, string $body = 'return $u . $s . $this->tag;'): Cluster
+    {
+        $src = "<?php\nclass O05GateA {\n    public function carry(\$u, \$s) { {$body} }\n}\n"
+             . "class O05GateB {\n    public function carry(\$u, \$s) { {$body} }\n}\n";
+        $file = $dir . '/gates.php';
+        file_put_contents($file, $src);
+        $stmts = (new AstParser())->parseCode($src);
+        $this->assertNotNull($stmts);
+        $blocks = [];
+        foreach ((new BlockExtractor(minSize: 1))->extract($file, $stmts) as $block) {
+            if ($block->kind === 'method') {
+                $blocks[] = $block;
+            }
+        }
+        $this->assertCount(2, $blocks, 'fixture: two same-shape methods');
+
+        $cluster = new Cluster('O05M', $blocks, 0.9, false);
+        $cluster->generalizedAst = $blocks[0]->ast;
+        $cluster->signature = 'function carry($u, $s): mixed';
+        $cluster->holePaths = ['__P0' => ['stmts', 0]];
+        return $cluster;
+    }
+
+    public function testTheDoorRefusesAClassMethodClusterWhoseHoistReadsThisProperty(): void
+    {
+        // The acceptance corpus proper: class-method members whose bodies
+        // read $this->prop. The artifact beside that hoist is a namespace
+        // function — the prop read dereferences nothing at landing time —
+        // so the door refuses the cluster by its named voice and the tree
+        // stays byte-untouched. (The /tmp CLI probe of this same corpus
+        // answers through RefactorPatchReporter's gate leg beside it —
+        // two floors, one verdict.)
+        $dir = $this->makeScratchDir();
+        $cluster = $this->o05MethodDoorCluster($dir);
+        $pre = (string) file_get_contents($dir . '/gates.php');
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('a hoisted $this->prop read must refuse — the emitted function receives no object');
+        } catch (ThisContextApplyRefusal $e) {
+            $this->assertStringContainsString('refusing cluster O05M', $e->getMessage());
+            $this->assertStringContainsString('this-context: $this', $e->getMessage());
+            $this->assertStringContainsString('out of scope for extraction in v1', $e->getMessage(),
+                'the method/trait-context posture (refuse, do not fix) rides the verdict itself');
+        }
+
+        $this->assertDirectoryDoesNotExist($dir . '/out', 'the refusal precedes every byte');
+        $this->assertSame($pre, (string) file_get_contents($dir . '/gates.php'), 'the member file is byte-untouched');
+    }
+
+    public function testAClassMethodClusterWithoutAnyThisReadStillHoistsClean(): void
+    {
+        // O-05 fix1 (N2, the positive control the brief demands): the door
+        // is a door, not a wall — a method cluster whose hoisted bodies
+        // read NO $this at all lands exactly as it did at base: artifact
+        // emitted, lint-green, and both member methods rewritten to
+        // delegate through the namespace-level function.
+        $dir = $this->makeScratchDir();
+        $cluster = $this->o05MethodDoorCluster($dir, 'return $u . $s . strtolower($u);');
 
         $files = (new ApplyExtractor())->apply($cluster, $dir . '/out');
 
-        $this->assertNotSame([], $files, '$this is tolerated context for the door — the legs above the hoist stay as shipped');
+        $this->assertNotSame([], $files, 'a $this-free method cluster rides the base hoist path untouched');
+        $this->assertPhpLints($dir . '/out/Refactored/O05M.php');
+        $rewritten = (string) file_get_contents($dir . '/gates.php');
+        $this->assertStringContainsString('Refactored', $rewritten,
+            'the member bodies were rewritten to delegate — the real hoist, not a silent skip');
+    }
+
+    public function testThisContextLeadsTheFreeVariableVoiceWhenBothReadsRideTheBody(): void
+    {
+        // Deterministic precedence at the door: a body that carries the
+        // context leg AND an ordinary free read refuses by the context
+        // voice FIRST — the object the hoist can never receive dominates
+        // locals a future promotion might. Without the split the roster
+        // sentence would enumerate $this among bindable names, which is
+        // exactly the fiction this step retired.
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster(
+            $dir,
+            '$q = 1; return $q + $zeta + $this->tag;',
+            'function s03($u, $s): mixed',
+        );
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('the context leg must refuse');
+        } catch (ThisContextApplyRefusal $e) {
+            $this->assertStringContainsString('this-context: $this', $e->getMessage());
+            $this->assertStringNotContainsString('free-variable:', $e->getMessage(),
+                '$zeta stays unspoken beside the dominating leg — one verdict per cluster');
+        }
+        $this->assertDirectoryDoesNotExist($dir . '/out');
+    }
+
+    public function testAThisReadNestedInAClosureRefusesLikeADirectOne(): void
+    {
+        // Scope faithfulness, refuse side: a closure declared STRAIGHT in
+        // the hoist inherits frame zero's context — and frame zero is the
+        // emitted namespace-level function, which no call ever hands an
+        // object. The old tolerance docblock claimed closures were the
+        // method artifact's context; the artifact is not a method, so the
+        // read refuses like a direct one. (The lawful counterpart — a
+        // closure nested inside a class scope that rides the hoist — is
+        // pinned by the anon-class arms below.)
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster(
+            $dir,
+            'return array_map(function ($x) { return $x . $this->tag; }, []);',
+            'function s03($u, $s): mixed',
+        );
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('a $this read nested in a hoisted closure must refuse like a direct one');
+        } catch (ThisContextApplyRefusal $e) {
+            $this->assertStringContainsString('this-context: $this', $e->getMessage());
+        }
+        $this->assertDirectoryDoesNotExist($dir . '/out');
+    }
+
+    public function testTheDoorLetsAnAnonymousClassOwnThisRideTheHoist(): void
+    {
+        // O-05 fix1 (M1, the accept half of the class-scope ladder): the
+        // finding's refusal targets the hoisted body reading the MEMBER'S
+        // object — an anonymous class declared inside that body is an
+        // expression that rides the hoist UNCHANGED, and its methods bind
+        // their own $this at runtime. Reviewer ground truth: this exact
+        // shape prints 7 under plain php (rc=0) — refusing it is the
+        // over-refusal regression the r1 verdict caught, so the r1 shape
+        // must HOIST with a lint-green artifact.
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster(
+            $dir,
+            'return (new class { public int $t = 7; public function run(): int { return $this->t; } })->run();',
+            'function s03($u, $s): mixed',
+        );
+
+        $files = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+
+        $this->assertNotSame([], $files, 'an anonymous class keeps its own object through the hoist — the door must not touch it');
+        $this->assertPhpLints($dir . '/out/Refactored/S03D.php');
+    }
+
+    public function testTheDoorLetsAClosureInsideAnAnonClassMethodKeepItsObject(): void
+    {
+        // M1's second lawful shape: the closure-inheritance leg. A closure
+        // declared INSIDE an anonymous class's method inherits that
+        // method's scope — PHP hands $this down exactly that ladder — so
+        // the read is bound and the hoist lands. Reviewer ground truth:
+        // this shape also prints 7 under plain php (rc=0).
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster(
+            $dir,
+            'return (new class { public int $t = 7; public function run(): int { $f = function () { return $this->t; }; return $f(); } })->run();',
+            'function s03($u, $s): mixed',
+        );
+
+        $files = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+
+        $this->assertNotSame([], $files, 'a closure inside a hoisted anon-class method inherits the object — lawful, must land');
+        $this->assertPhpLints($dir . '/out/Refactored/S03D.php');
+    }
+
+    public function testABareThisAndAThisWriteRideTheSameContextVoice(): void
+    {
+        // The token is recorded before the bind/read dispatch: a bare
+        // `return $this;` is a plain read of nothing the artifact binds,
+        // and `$this = …` is already an engine-level fatal inside a
+        // method — either way the hoist refuses it as the same context
+        // leg, frame independently and role independently.
+        $dirA = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster($dirA, 'return $this;', 'function s03($u, $s): mixed');
+        try {
+            (new ApplyExtractor())->apply($cluster, $dirA . '/out');
+            $this->fail('a bare $this read must refuse');
+        } catch (ThisContextApplyRefusal $e) {
+            $this->assertStringContainsString('this-context: $this', $e->getMessage());
+        }
+        $this->assertDirectoryDoesNotExist($dirA . '/out');
+
+        $dirB = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster($dirB, '$this = $u; return $s;', 'function s03($u, $s): mixed');
+        try {
+            (new ApplyExtractor())->apply($cluster, $dirB . '/out');
+            $this->fail('a $this write is not a binding the artifact carries — it must refuse');
+        } catch (ThisContextApplyRefusal $e) {
+            $this->assertStringContainsString('this-context: $this', $e->getMessage());
+        }
+        $this->assertDirectoryDoesNotExist($dirB . '/out');
+    }
+
+    public function testGlobalFunctionNameLegsStillPassTheDoorUntouched(): void
+    {
+        // The non-revert census, held precise: this door refuses $this and
+        // NOTHING widens with it. Global function names are plain
+        // Node\Name shapes the walk never resolves — a hoisted
+        // strtolower() call lands, runs, and lints clean. The
+        // self::/static::/parent:: const-fetch legs stay compile-fatal
+        // material for the file's post-write `php -l` backstop beside the
+        // reporter's class-bound UNSAFE screen, NOT this walk's v1
+        // business. Dated observation (O-05 development): an earlier arm
+        // drafted here expected `self::FOO` to LAND and the interpreter
+        // backstop refused it LOUDLY instead — window rolled back, zero
+        // artifacts — so nothing emits silently either way; widening the
+        // door to Name shapes stays the plan's deferred leg, booked in
+        // reviews/exec/O-05.impl.md for closeout.
+        $dir = $this->makeScratchDir();
+        $cluster = $this->s03DoorCluster(
+            $dir,
+            'return strtolower($u) . $_GET[\'z\'];',
+            'function s03($u, $s): mixed',
+        );
+
+        $files = (new ApplyExtractor())->apply($cluster, $dir . '/out');
+
+        $this->assertNotSame([], $files, 'the Name-shaped legs are not this walk to widen — bound corpora still hoist');
+        $this->assertPhpLints($dir . '/out/Refactored/S03D.php');
     }
 
     // ---------------------------------------------------------------
