@@ -199,9 +199,28 @@ final class Block
         return $this->file . ':' . $this->range;
     }
 
+    /**
+     * PHP-correct qualified name: the namespace joins the class with `\`
+     * and the class joins the member with `::` (engine-011 — the old
+     * `implode('::')` minted `Ns::Class::method`, invalid as a PHP
+     * qualified name). Degenerate shapes (script folds carry only the
+     * namespace, fragments carry namespace+class) never grow a trailing
+     * separator, and a fully anonymous block still renders `<kind>`.
+     */
     public function qualifiedName(): string
     {
-        $parts = array_filter([$this->namespace, $this->class, $this->name]);
-        return implode('::', $parts) ?: '<' . $this->kind . '>';
+        $namespace = $this->namespace ?? '';
+        $class = $this->class ?? '';
+        $name = $this->name ?? '';
+
+        $tail = $class !== ''
+            ? ($name !== '' ? $class . '::' . $name : $class)
+            : $name;
+
+        if ($namespace !== '') {
+            return $tail !== '' ? $namespace . '\\' . $tail : $namespace;
+        }
+
+        return $tail !== '' ? $tail : '<' . $this->kind . '>';
     }
 }
