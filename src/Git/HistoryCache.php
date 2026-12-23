@@ -101,14 +101,17 @@ use Phpdup\Util\Json;
  *    shape roster-029 indicts, and buy nothing a miss does not: git
  *    re-answers. The bump is payload-wide by idiom: the log door pays one
  *    re-fetch per repo, which is a miss, never an error.
- *  - GROWTH SEAM: one sibling-prefix gc per instance, run strictly AFTER
- *    the trusted publish path (the S36/S37 gc-after-trust ordering): it
- *    keeps the newest self::BLAME_HEADS_KEPT head8 buckets in the blame
- *    dir and retires the files under older ones, ranked by max file mtime
+ *  - GROWTH SEAM: one sibling-prefix gc per family per instance, run
+ *    strictly AFTER the trusted publish path (the S36/S37 gc-after-trust
+ *    ordering): it keeps the newest kept-cap head8 buckets in the blame
+ *    dir (roster-S38: self::BLAME_HEADS_KEPT) and — generalised by E-19
+ *    (php-dup-finder-once-108) — in the log dir (self::LOG_HEADS_KEPT)
+ *    too, retiring the files under older ones, ranked by max file mtime
  *    (roster-S35's downstream note: entries cannot be mapped back to live
- *    files — the key hashes the abs path irreversibly — so retirement is
- *    recency-based). Measure before delete; it never follows a link, never
- *    touches a stranger-writable dir, never eats the entry it just
+ *    files — the blame key hashes the abs path irreversibly and a log
+ *    since-day leg cannot be re-named by a live window — so retirement
+ *    is recency-based). Measure before delete; it never follows a link,
+ *    never touches a stranger-writable dir, never eats the entry it just
  *    published, and a throw anywhere in it is swallowed: the cache is an
  *    optimisation, never an error.
  *
@@ -160,6 +163,16 @@ final class HistoryCache
     private const BLAME_HEADS_KEPT = 24;
 
     /**
+     * E-19 (php-dup-finder-once-108): the log dir's twin of the kept-cap.
+     * storeLog mints one file per (head8, since-day) pair — HEAD rotation
+     * (every commit!) and the day roll each mint new entries, and nothing
+     * deleted them: gcBlameSiblings was called only from the blame path
+     * and its own guard early-returned on the log dir. Same
+     * recency-of-mtime law, same generous bucket count.
+     */
+    private const LOG_HEADS_KEPT = 24;
+
+    /**
      * The blame filename domain as blameKey() mints it: substr(head,0,8)
      * (git hex is lowercase at both object widths) + '-' + the 64-hex
      * sha256 path digest, plus roster-S41's optional third '-<64-hex>'
@@ -179,6 +192,27 @@ final class HistoryCache
     private const LOG_KEY_SHAPE = '/^[0-9a-f]{8}-[0-9]{1,20}$/';
 
     /**
+     * E-19 (once-108): the growth seam's per-family table — the entry
+     * attribution grammar (the filename domain of each family's OWN mint,
+     * re-derived verbatim from the shapes the replay fences police) and
+     * the kept-heads cap. Only names matching the family grammar are
+     * attributed and counted; anything else is planted residue the seam
+     * never names (the roster-S38 law, unchanged for both families).
+     *
+     * @var array<string, array{grammar: string, kept: int}>
+     */
+    private const FAMILY_SEAMS = [
+        'blame' => [
+            'grammar' => '/^([0-9a-f]{8})-[0-9a-f]{64}(?:-[0-9a-f]{64})?\.json$/',
+            'kept'    => self::BLAME_HEADS_KEPT,
+        ],
+        'log' => [
+            'grammar' => '/^([0-9a-f]{8})-[0-9]{1,20}\.json$/',
+            'kept'    => self::LOG_HEADS_KEPT,
+        ],
+    ];
+
+    /**
      * The commit-sha field law, roster-S31 form: one bounded {40,64}
      * range at every hex-sha site (sha1 and sha256 repos, fixed-width
      * porcelain, no intermediate width a real git can print; 65+ and
@@ -194,8 +228,15 @@ final class HistoryCache
     /** Whether the root trust guard has rendered its verdict this instance. */
     private bool $rootEnforced = false;
 
-    /** Whether this instance has already run the blame growth seam (once is enough). */
-    private bool $blameGcDone = false;
+    /**
+     * E-19 (once-108): which growth seams this instance has already run.
+     * One slot per family — the blame sweep and the log sweep are
+     * independent once-per-instance laws (roster-S38 posture preserved
+     * exactly for blame; the log leg adopts its twin).
+     *
+     * @var array<string, bool>
+     */
+    private array $familyGcDone = [];
 
     /**
      * @var list<string> named-and-ignored replay refusals (test witness;
@@ -494,7 +535,7 @@ final class HistoryCache
         // write needed has already been rendered by writeJson's
         // enforceRoot/ensurePrivateDir legs, and the gc re-checks the
         // blame dir's own trust before touching a name.
-        $this->gcBlameSiblings($path);
+        $this->gcFamilySiblings($path, 'blame');
     }
 
     /**
@@ -559,12 +600,17 @@ final class HistoryCache
         foreach ($records as $record) {
             $serialised[] = [$record['sha'], $record['time'], $record['subject'], $record['files']];
         }
-        $this->writeJson($this->dir . '/log/' . $key . '.json', [
+        $path = $this->dir . '/log/' . $key . '.json';
+        $this->writeJson($path, [
             'v'       => self::VERSION,
             'head'    => $headSha,
             'since'   => $sinceDay,
             'records' => $serialised,
         ]);
+        // E-19 (once-108): the log dir's retirement seam — the same
+        // gc-after-trust ordering the blame side has run since roster-S38,
+        // now generalised over the family table.
+        $this->gcFamilySiblings($path, 'log');
     }
 
     /** @return array<string, mixed>|null */
@@ -727,48 +773,60 @@ final class HistoryCache
     }
 
     /**
-     * roster-S38 growth seam — the cheap sibling-prefix gc on write.
+     * roster-S38 growth seam, E-19-generalised (once-108) — the cheap
+     * sibling-prefix gc on write, run per family from the FAMILY_SEAMS
+     * table (blame and log, each with its own attribution grammar and
+     * kept-heads cap; the two sweeps are independent once-per-instance
+     * events).
      *
-     * The finding (roster-029): every HEAD rewrite mints a fresh 8-hex
-     * bucket and the (head8, path) entries under the old ones never
-     * retired — per-(head,path) growth with no ceiling. The seam: after a
-     * blame publish, rank the blame dir's head8 buckets by their newest
-     * file mtime and retire the files under everything older than the
-     * newest self::BLAME_HEADS_KEPT. Rationale for recency-of-mtime (not
+     * The findings (roster-029 for blame, once-108 for log): every HEAD
+     * rewrite mints a fresh 8-hex bucket and the entries under the old
+     * ones never retired — per-(head,…) growth with no ceiling. The seam:
+     * after a publish, rank the family dir's head8 buckets by their
+     * newest file mtime and retire the files under everything older than
+     * the newest kept count. Rationale for recency-of-mtime (not
      * content-compare): roster-S35's downstream note — the key hashes the
-     * abs path irreversibly, so an entry cannot be mapped back to a live
-     * file; age is the only honest retirement axis from the cache side.
+     * abs path irreversibly (blame) or carries a since-day no live window
+     * can re-name (log), so an entry cannot be mapped back to a live
+     * question; age is the only honest retirement axis from the cache
+     * side.
      *
      * Posture — the cache is an optimisation, never an error:
-     *  - runs AT MOST ONCE per instance, strictly after the trusted write
-     *    path (S36/S37 gc-after-trust ordering) — a whole analysis prunes
-     *    once, not once per file;
+     *  - runs AT MOST ONCE per instance PER FAMILY, strictly after the
+     *    trusted write path (S36/S37 gc-after-trust ordering) — a whole
+     *    analysis prunes once per family, not once per file;
      *  - measure before delete: the dir is only acted on once its minted
      *    entries have been tallied, and an unreadable tally means NO
      *    deletions;
      *  - trust first, always: no link is followed at the dir or entry
-     *    level, a stranger-writable blame dir is not touched at all (what
-     *    lives there is planted material, and this run is not its
+     *    level, a stranger-writable family dir is not touched at all
+     *    (what lives there is planted material, and this run is not its
      *    shredder), and the entry just published is never eaten;
-     *  - only names INSIDE the mint grammar are attributed and counted;
-     *    anything else is planted residue the replay doors already refuse,
-     *    and sweeping unattributable names would be deletion by guess;
+     *  - only names INSIDE the family's mint grammar are attributed and
+     *    counted; anything else — including *.tmp publisher litter, which
+     *    clearTempLitter owns per-key (the roster-S38 posture this seam
+     *    keeps byte-identical, pinned by HistoryCacheGrowthTest; the
+     *    never-repeating-key orphan arm lives in CacheGc and is banked
+     *    as this family's follow-up) — is planted residue the replay
+     *    doors already refuse, and sweeping unattributable names would
+     *    be deletion by guess;
      *  - every failure mode — vanished file, exotic fs, a throw from any
      *    leg — is swallowed. On such a host the cache may sit over the
      *    cap; that is the same honest degradation a refused write already
      *    is. Nothing here is ever an error, a note, or a changed exit code.
      */
-    private function gcBlameSiblings(string $publishedPath): void
+    private function gcFamilySiblings(string $publishedPath, string $family): void
     {
         try {
-            if ($this->blameGcDone || $this->disabled()) {
+            $seam = self::FAMILY_SEAMS[$family] ?? null;
+            if ($seam === null || isset($this->familyGcDone[$family]) || $this->disabled()) {
                 return;
             }
             $dir = dirname($publishedPath);
-            if (basename($dir) !== 'blame') {
+            if (basename($dir) !== $family) {
                 return;
             }
-            $this->blameGcDone = true;
+            $this->familyGcDone[$family] = true;
             if (is_link($dir)) {
                 return;
             }
@@ -786,7 +844,7 @@ final class HistoryCache
             /** @var array<string, list<string>> $files head8 -> minted entry names */
             $files = [];
             foreach ($entries as $entry) {
-                if (preg_match('/^([0-9a-f]{8})-[0-9a-f]{64}(?:-[0-9a-f]{64})?\.json$/', $entry, $m) !== 1) {
+                if (preg_match($seam['grammar'], $entry, $m) !== 1) {
                     continue; // litter, tmp, and unattributable names are not this seam's business
                 }
                 $full = $dir . '/' . $entry;
@@ -800,7 +858,7 @@ final class HistoryCache
                 $files[$m[1]][] = $entry;
                 $newest[$m[1]]  = max($newest[$m[1]] ?? 0, $mtime);
             }
-            if (count($newest) <= self::BLAME_HEADS_KEPT) {
+            if (count($newest) <= $seam['kept']) {
                 return;
             }
             // Rank heads newest-first; an equal mtime resolves by head8
@@ -809,7 +867,7 @@ final class HistoryCache
             usort($heads, static function (string $a, string $b) use ($newest): int {
                 return $newest[$b] <=> $newest[$a] ?: strcmp($b, $a);
             });
-            foreach (array_slice($heads, self::BLAME_HEADS_KEPT) as $head8) {
+            foreach (array_slice($heads, $seam['kept']) as $head8) {
                 foreach ($files[$head8] as $entry) {
                     if ($dir . '/' . $entry === $publishedPath) {
                         continue; // belt: this write's own answer survives the sweep

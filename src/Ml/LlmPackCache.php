@@ -5,6 +5,7 @@ namespace Phpdup\Ml;
 
 use Phpdup\Parsing\AstCache;
 use Phpdup\Parsing\CacheBlob;
+use Phpdup\Persistence\CacheGc;
 use Phpdup\Util\Json;
 
 /**
@@ -59,6 +60,25 @@ use Phpdup\Util\Json;
  *    field a renderer would later trust. Value shapes stay the
  *    consumers' business (annotationRowValid / normalizeThemes), the
  *    symmetric m-1 discipline this class never duplicated.
+ *
+ * Growth seam (E-19, php-dup-finder-once-033): the key is content-
+ * addressed over the pack bytes, so every content change or re-audit
+ * mints a FRESH name and the old verdict never retired — unbounded
+ * growth ACROSS PROJECTS in one shared cache dir, the exact class
+ * once-S36/roster-S38 fixed in every sibling cache. The seam mirrors
+ * the roster-S38 posture: rank own-named entries by mtime strictly
+ * AFTER the trusted publish, keep the newest self::VERDICTS_KEPT,
+ * retire the beyond-cap surplus (recency is the only honest axis — the
+ * key hashes the pack irreversibly, so an entry cannot be mapped back
+ * to a live finding), attribute and delete ONLY names inside this
+ * store's mint grammar, never eat the entry just published, trust
+ * first (a link or a stranger-writable verdict dir is hands-off — the
+ * EnforcesPrivateCacheDir posture this dir is minted under, re-checked
+ * here for deletes), reclaim this store's own crash-stranded publish
+ * temps through the CacheGc arm, and swallow every failure: put()'s
+ * total bool contract answers for the WRITE, never for the sweep — a
+ * cache may sit over the cap on a hostile host exactly like a refused
+ * write already degrades to a miss.
  */
 final class LlmPackCache
 {
@@ -84,6 +104,27 @@ final class LlmPackCache
      * @var list<string>
      */
     private const THEME_VERDICT_KEYS = ['themes', 'summary', 'landing_order'];
+
+    /**
+     * Growth seam (E-19, once-033): how many verdict files the dir keeps
+     * after a publish. Generous on purpose — one file per distinct
+     * (host, model, prompt-version, pack) verdict, an audit landing at
+     * most dozens; 512 holds a deep multi-project/multi-audit rotation
+     * and retirement catches only the stale beyond-cap surplus the
+     * finding indicted, never a working set.
+     */
+    private const VERDICTS_KEPT = 512;
+
+    /**
+     * The entry filename domain as put() mints it: pathFor()'s key
+     * grammar plus the '.json' tail. The seam attributes and counts ONLY
+     * these names (the roster-S38 minted-names law); anything else in
+     * the dir is foreign material this store never published.
+     */
+    private const ENTRY_SHAPE = '/^[FT]-[0-9a-f]{64}\.json$/';
+
+    /** Whether this instance has already run the verdict growth seam (once is enough). */
+    private bool $verdictsGcDone = false;
 
     /**
      * @param string $dir cache root for verdicts (created 0700 on first write)
@@ -226,6 +267,10 @@ final class LlmPackCache
             @unlink($tmp);
             return false;
         }
+        // E-19 (once-033) growth seam, STRICTLY after the trusted publish
+        // (the roster-S38 gc-after-trust ordering): the bool contract above
+        // answered for the write; the sweep cannot change it.
+        $this->gcVerdictSiblings($path);
 
         return true;
     }
@@ -237,6 +282,97 @@ final class LlmPackCache
     public function directory(): string
     {
         return $this->dir;
+    }
+
+    /**
+     * E-19 (php-dup-finder-once-033) growth seam — the rank-after-publish
+     * kept-cap, mirroring the roster-S38 posture HistoryCache blazed:
+     * after a trusted publish, rank this store's OWN-NAMED verdict files
+     * by mtime, keep the newest self::VERDICTS_KEPT, retire the surplus.
+     * Recency is the only honest retirement axis here (the key hashes the
+     * pack irreversibly — an entry cannot be mapped back to a live
+     * finding), the exact rationale roster-S35/S38 recorded for the
+     * sibling caches.
+     *
+     * Posture (identical law, identical swallow):
+     *  - at most ONCE per instance, strictly after the trusted write;
+     *  - measure before delete: an unreadable tally removes nothing;
+     *  - trust first: no link is followed, a stranger-writable verdict
+     *    dir is hands-off (the EnforcesPrivateCacheDir posture the dir is
+     *    minted under, re-checked here because pruning is deletion);
+     *  - only names inside the mint grammar are attributed and counted —
+     *    foreign material in a shared dir is not this seam's business,
+     *    and this write's own entry is never eaten (belt);
+     *  - the store's crash-stranded publish temps (once-109 residue:
+     *    '<entry>.<pid>.tmp' from a killed put()) are reclaimed through
+     *    the CacheGc own-grammar arm — minted shapes only, aged past the
+     *    30-day publish-window ceiling, a young in-flight tmp is nobody's
+     *    business;
+     *  - every failure mode is swallowed: put()'s total bool contract
+     *    answers for the WRITE only — the sweep never surfaces as an
+     *    error, a note, or a changed return value.
+     */
+    private function gcVerdictSiblings(string $publishedPath): void
+    {
+        try {
+            if ($this->verdictsGcDone) {
+                return;
+            }
+            $this->verdictsGcDone = true;
+            $dir = dirname($publishedPath);
+            if ($dir === '' || is_link($dir)) {
+                return;
+            }
+            clearstatcache(true, $dir);
+            $mode = @fileperms($dir);
+            if (!is_int($mode) || ($mode & 0o022) !== 0) {
+                return; // stranger-writable: hands off (refused-to-write posture, mirrored for deletes)
+            }
+            // once-109 reclamation leg: this dir's own-grammar tmp litter
+            // ('F-….json.<pid>.tmp' / 'T-….json.<pid>.tmp' shapes aged past
+            // the publish-window horizon). Fresh temps are spared by the
+            // arm's age gate; foreign-named temps never match the pattern.
+            CacheGc::sweepTempOrphans($dir, '[FT]-*.json');
+            $entries = @scandir($dir);
+            if ($entries === false) {
+                return; // measure-before-delete: unreadable dir, nothing is removed
+            }
+            /** @var array<string, int> $ages verdict file name -> its mtime */
+            $ages = [];
+            foreach ($entries as $entry) {
+                if (preg_match(self::ENTRY_SHAPE, $entry) !== 1) {
+                    continue; // litter, tmp, and unattributable names are not this seam's business
+                }
+                $full = $dir . '/' . $entry;
+                if (is_link($full) || !is_file($full)) {
+                    continue; // never delete through a link, never a non-entry
+                }
+                $mtime = @filemtime($full);
+                if (!is_int($mtime)) {
+                    continue; // unknown age is presumed live — measure-before-delete
+                }
+                $ages[$entry] = $mtime;
+            }
+            if (count($ages) <= self::VERDICTS_KEPT) {
+                return;
+            }
+            // Rank newest-first; an equal mtime resolves by name bytes so
+            // the retirement set is deterministic, not a race (the
+            // roster-S38 tie-break law, verbatim).
+            $names = array_keys($ages);
+            usort($names, static function (string $a, string $b) use ($ages): int {
+                return $ages[$b] <=> $ages[$a] ?: strcmp($b, $a);
+            });
+            foreach (array_slice($names, self::VERDICTS_KEPT) as $entry) {
+                if ($dir . '/' . $entry === $publishedPath) {
+                    continue; // belt: this write's own answer survives the sweep
+                }
+                @unlink($dir . '/' . $entry);
+            }
+        } catch (\Throwable) {
+            // Swallowed by law: see the posture docblock — the cache is an
+            // optimisation, never an error.
+        }
     }
 
     /**
