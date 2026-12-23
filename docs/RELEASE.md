@@ -61,9 +61,9 @@ answer instead of trusting this prose.
   starts working with the first `v*` tag pushed once the `HMAC_SECRET_KEY`
   secret is configured (the sign step refuses to run without it, so no
   gate-clean release — and no complete asset set — exists until then).
-  **Traversal status, re-verified against the repository's Actions secrets
-  list 2026-12-23: `HMAC_SECRET_KEY` is still not configured** — the first
-  real traversal therefore stops at the sign step with its designed
+  **End-to-end run status, re-verified against the repository's Actions
+  secrets list 2026-12-23: `HMAC_SECRET_KEY` is still not configured** — the
+  first real run therefore stops at the sign step with its designed
   refusal, and that stop is the disclosed blocker the once-S126 gate
   accepts, not a workflow defect. The gate needs no key in the tree: the
   real secret reaches it only through the `PHPDUP_UPDATE_VERIFICATION_KEY`
@@ -111,7 +111,7 @@ timeout 60 gh release view --repo detain/php-dup-finder \
 # 2026-12-23T08:19Z answer:
 # {"assets":["phpdup.phar","phpdup.phar.sha256"],"name":"v1.0.0","publishedAt":"2026-05-11T05:51:43Z","tagName":"v1.0.0"}
 
-# 2. Is the signing secret configured yet? (establishes the traversal bullet)
+# 2. Is the signing secret configured yet? (establishes the run-status bullet)
 timeout 60 gh secret list --repo detain/php-dup-finder
 # 2026-12-23T08:19Z answer: four CODACY/CODECOV/SCRUTINIZER rows, no
 # HMAC_SECRET_KEY.
@@ -183,7 +183,7 @@ prose above needs re-dating from a fresh echo, not editing from memory.
 `--allow-unsigned` no longer exists. The only unchecked path is
 **`--dev-allow-unsigned`**, confined to development rigs: it skips the manifest
 legs entirely and prints a loud banner on both the output and **stderr**. Never
-use it for a production install. The flag does not reach the scheme law: beside
+use it for a production install. The flag does not bypass the scheme law: beside
 the once-S44 trust door (release assets must be https on exactly
 `api.github.com` or `objects.githubusercontent.com`), the download venue itself
 refuses any URL that is not literally lowercase `https://` — a `file://` read, a
@@ -339,8 +339,9 @@ git push origin v1.2.3
 3. Tag and push the new release; the round-trip gate blocks publication if
    the sign and verify legs drift apart (both read the same repository
    secret, so a drift means the swap was half-applied).
-4. Interim-scheme caveats: K1-signed manifests can never verify against K2,
-   and installed clients hold no key to rotate — they hold the placeholder.
+4. Interim-scheme caveats: a manifest signed with the old key can never
+   verify against the new one, and installed clients hold no key to
+   rotate — they hold the placeholder.
    What must be re-pointed out-of-band: any rig that pinned a real key via
    `PHPDUP_UPDATE_VERIFICATION_KEY` (set it to the new secret), and any
    phar produced under the old withdrawn in-source instruction (upgrade or
@@ -366,9 +367,9 @@ and no workflow or client change is authorised by this document alone.
   and outside every artifact.
 - The sign step emits `ed25519-sign(manifest bytes, PRIVATE_KEY)`; the
   client verifies with the embedded public half. A shipped phar then
-  carries nothing mintable — reading every byte of an installation confers
-  no signing authority — which closes exactly the gap once-027's raisers
-  (REL-01 / SUPPLY-02) describe.
+  carries nothing that could mint a signature — reading every byte of an
+  installation confers no signing authority — which closes exactly the gap
+  once-027's raisers (REL-01 / SUPPLY-02) describe.
 - The fail-closed arms (placeholder refusal, tamper refusal, round-trip
   gate) carry over unchanged. Signature/manifest schema changes travel with
   that step per the project's schema-bump law — not with this document.
@@ -433,7 +434,7 @@ target policy now matches that truth instead of pretending otherwise:
   pre-release suffix honored: `1.0.0-RC1` sorts before `1.0.0`). Plain
   `version_compare('unknown', …)` returns `-1`, so feeding the
   tag-missing placeholder straight in would call every release-less reply
-  a phantom downgrade; instead it stays uncomparable and the
+  a phantom downgrade; instead the placeholder stays uncomparable and the
   signature/manifest/hash legs decide, as always.
 
 The gate runs **before** asset resolution and before the dry-run report, so

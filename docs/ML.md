@@ -55,7 +55,7 @@ high anomaly score on a cluster with high `safety` is a strong
   Jaccard + TED, containment and IR have all rejected a pair. The
   serial path runs it inside `Phpdup\Clustering\Clusterer` (scored via
   `MlPairClient::score()`); the parallel path runs
-  `Phpdup\Parallel\PairScoreWorker`, which dials `scoreBatch()` first
+  `Phpdup\Parallel\PairScoreWorker`, which calls `scoreBatch()` first
   and retries individually after a batch miss. `ClusterStage` builds
   both from the config. A SIZE-shaped miss no longer reaches that
   retry lane whole: `scoreBatch()` pages an over-large answer by
@@ -111,8 +111,8 @@ predated the pair tier and contradicted itself; it is retired here.
   (`MlPairClient::pairEndpointDecision()`) resolves a name once per
   client (engine-S21 memo and the pinned-transport posture kept) and
   fail-closes on zero records or any refused record — re-classifying
-  every resolved address, which also adds the NAT64 `64:ff9b::/96`
-  embedded-IPv4 recursion the pre-existing shared matrix predates
+  every resolved address, which also adds to the pre-existing shared
+  matrix the NAT64 `64:ff9b::/96` embedded-IPv4 recursion
   (once-083: `64:ff9b::7f00:1` is `127.0.0.1` wearing IPv6 bytes).
   The documented local-sidecar topology is no longer refused outright
   (once-084): the opt-in `ml_pair_allow_private` (root config key,

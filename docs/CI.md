@@ -104,7 +104,7 @@ scan roots, so the same cluster mints the same id on any machine.
 The Psalm leg is green at current master: zero baseline — fix, don't suppress.
 The repo carries no baseline file and `psalm.xml` admits none, so every
 reported finding is real and must be resolved in code. `vendor/bin/psalm
---no-cache` exits 0 against HEAD (re-verified for this document; 98.68 % type
+--no-cache` exits 0 against HEAD (re-verified for this document; 98.68% type
 inference). Failure tolerance: no test leg swallows failures — the matrix
 runs `fail-fast: false` (a red leg does not cancel its siblings but still
 fails the workflow), and the tolerated non-green sites are exactly three.
@@ -212,7 +212,7 @@ a roster carrying `analyse` does NOT absorb a planted `analysed`
 **Main-tree scratch belt (`ignorePaths`).** The root config excludes
 `**/node_modules/**` and `**/bench/tools/**`. Why this is noise-control
 and not a gate hole, measured on this repo's own dirty working tree:
-the widened gate checked 2228 files and found 34 issues in 14 files —
+the widened gate checked 2,228 files and found 34 issues in 14 files —
 every finding under the gitignored `bench/tools/node_modules/` vendor
 scratch (commander/jscpd/@babel READMEs), zero anywhere else — while a
 clean CI checkout never carries those paths at all. A
@@ -321,8 +321,8 @@ per tier:
   to *install* packages that carry published advisories; that resolver-level
   block is neutralized for this step (`composer config --global
   policy.advisories.block false`) because which advisories block the build is
-  the explicit gate below's decision — a dev-tool advisory must never redden
-  the job inside `install`, before the visibility leg can even run.
+  the decision of the explicit gate below — a dev-tool advisory must never
+  redden the job inside `install`, before the visibility leg can even run.
 - **Production tier is fail-closed**: `composer audit --no-dev` — any
   advisory on what a user actually installs reddens the job. The only
   sanctioned suppression is a dated justification entry in `composer.json`
@@ -378,9 +378,9 @@ existing, now exists.
 
 A maintained composite action lives at `.github/actions/phpdup/action.yml` in
 this repo. From your workflow (as of once-S103 both refs below are *yours* to
-pin — the `uses:` ref and the `version:` input name the same kind of immutable
-choice: a released tag once the release workflow publishes one, otherwise a
-full 40-char commit SHA; no `master` defaults any more, SUPPLY-05):
+pin — the `uses:` ref and the `version:` input each name the same kind of
+immutable choice: a released tag once the release workflow publishes one,
+otherwise a full 40-char commit SHA; no `master` defaults any more, SUPPLY-05):
 
 ```yaml
 - name: phpdup
@@ -427,8 +427,8 @@ The action:
   standard flags in the GitLab/Jenkins/… snippets) uses the same per-cluster
   maximum with `>=`, not a total (the two once disagreed — unified at
   once-S15; the action re-checks the JSON report in its own step only so
-  pinned tool refs without the native CLI flag still gate). A missing JSON
-  report while gating is ON is an error, not a pass; the old silent
+  pinned tool refs without the native CLI flag still act as gates). A missing
+  JSON report while gating is ON is an error, not a pass; the old silent
   `exit 0` when `jq` was unavailable is gone — the gate and the
   `clusters` output parse the JSON with PHP itself, so no external `jq` is
   required anywhere in the action anymore.
@@ -633,7 +633,7 @@ one machine (it is what once-S14 executed before landing; adapt paths).
 2. **Gate legs** — `--fail-on-impact 1` against any corpus with clones must
    exit 3; the action's `fail-on-impact` input enforces the same canonical
    per-cluster-maximum formula, exits 3 on a max-impact hit and exits 1 when
-   the JSON report is missing or unparseable while gating.
+   gating is ON and the JSON report is missing or unparseable.
 3. **GitLab mirror** — drive the template's `before_script` + `script` strings
    verbatim inside the default image against a fixture project:
 

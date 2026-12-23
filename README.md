@@ -98,17 +98,18 @@ ever blocking it:
 | `ext-gmp` | the n-gram similarity popcount fast path | a byte-table fallback runs automatically |
 | `ext-inotify` | kernel file events behind `--watch` | the watcher falls back to polling |
 
+The serve-tier deep dive for the fallback notices and worker posture is
+[`docs/SERVER.md`](docs/SERVER.md#concurrency-posture) ("Concurrency
+posture"); `composer.json`'s `suggest` block carries the accelerator
+notes.
+
 **A cold-cache install is a long step.** From source, `composer install`
 downloads the whole locked graph — a little over 100 packages, including
 the pinned `sugarcraft/*` dist-zips fetched from GitHub. `composer.lock`
 is committed (since once-S127), so every clone installs exactly the same
 dependency bytes: no per-clone re-resolution and no drift between
 machines. The download itself is still a multi-minute first step — plan
-around it. The serve-tier deep dive for the fallback notices and worker
-posture is
-[`docs/SERVER.md`](docs/SERVER.md#concurrency-posture) ("Concurrency
-posture"); `composer.json`'s `suggest` block carries the accelerator
-notes.
+around it.
 
 ### Install
 
@@ -326,7 +327,7 @@ Invoke-Item phpdup-report\index.html              # Windows (PowerShell)
 | `--config`, `-c` | — | Load settings from a JSON config file — a root `phpdup.json` is **not** auto-discovered, so name it (`-c phpdup.json`); see [Project config](#project-config-phpdupjson) |
 | `--json FILE` | — | Structured JSON report |
 | `--html DIR` | — | Interactive HTML report |
-| `--min-impact N` | `20` | Minimum cluster impact to include — REMOVABLE DUPLICATED LINES (per-file interval-union coverage of the members × (members−1)/members), the line count a refactor could delete, not an AST-node count; default `20` measures 20 removable lines |
+| `--min-impact N` | `20` | Minimum cluster impact to include — the *removable duplicated lines* quantity (per-file interval-union coverage of the members × (members−1)/members), the line count a refactor could delete, not an AST-node count. Default `20` measures 20 removable lines |
 | `--min-block-size N` | `8` | Minimum AST node count per block |
 | `--kinds K1,K2` | all | Block kinds to analyze: `method`, `closure`, `function`, `if`, `for`, etc. |
 | `--exact-only` | off | Skip near-duplicate detection (fast Type-1 only) |

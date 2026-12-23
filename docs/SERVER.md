@@ -464,13 +464,13 @@ than letting the flag read as armed). On a public bind the defence
 is the bearer token — a custom header no cross-site form can set —
 and host trust belongs to the proxy layer and the deployment
 topology, not to a loopback authority list. A loopback bind's
-`$trusted` set, by contrast, no longer contradicts the reverse-
+trusted-proxy set, by contrast, no longer contradicts the reverse-
 proxy promise: it now has an answer for the proxy's rewritten
 `Host`, and that answer is the flag above. An embedded host that
 constructs `Application` without authorities
 keeps that same posture: the hosting runtime supplies its own trust
 layer, and `Application::handle()` will refuse nothing that a
-confident front-end did not already vet.
+configured front-end did not already vet.
 
 Verified live at this document's commit (loopback bind, scratch
 port): cross-site Origin → `403`, foreign Host and rebinding-shaped
@@ -839,7 +839,7 @@ standalone, and its only spawn contract is one environment token:
   (once-S44).
 - **`<serve-root>`** — optional re-declaration of the confinement
   boundary inside the worker process itself (defence in depth);
-  `serve` always passes it, omitting it disables worker-side
+  `serve` always passes it; omitting it disables worker-side
   re-validation — manual/dev spawns only.
 
 The socket leg is spawn-agnostic since once-S73
@@ -1027,9 +1027,9 @@ fallback answered.
 **Today's honest scope.** Serve-composed analysis uses
 `Config::defaults()`, so rollups / idiom-census / symbols blocks are
 absent from served payloads: the producer legs above are
-implemented-but-awaiting, and directory/idiom/helper queries answer
-through their fallbacks with visible labels. The producers arm today
-only outside the daemon, and rollups / idiom-census arm through the
+implemented but awaiting serve-side wiring, and directory/idiom/helper
+queries answer through their fallbacks with visible labels. The producers
+arm today only outside the daemon, and rollups / idiom-census arm through the
 root `phpdup.json` — there are deliberately **no** `--rollups` or
 `--idiom-census` flags; the keys are config-file-only
 (see the config-keys table in CLI.md):

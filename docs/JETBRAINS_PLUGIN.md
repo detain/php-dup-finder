@@ -520,7 +520,7 @@ carve-out does not apply). Current shipped value:
 | Tool window: cluster grouping | `pattern_tags`, `architectural_findings`, `scope`/`members[*].repo` for repo grouping |
 | Severity in inspection panel | take MAX of `architectural_findings[*].severity` |
 | "Where should the extraction live?" panel | `placement.shape` + `placement.rationale` |
-| Evidence pane ("why is this a cluster?") | `template`, `source`, `evidence_diff`, `hole_coverage`; refuse/gray-out apply affordances when `holes[*].placeholder == "__cap"` or `degraded` |
+| Evidence pane ("why is this a cluster?") | `template`, `source`, `evidence_diff`, `hole_coverage`; refuse or gray out the apply affordances when `holes[*].placeholder == "__cap"` or `degraded` |
 | Baseline diff / gate UX | exit codes `3`/`4` in the single source-of-truth table ([docs/CLI.md § Exit codes](CLI.md#exit-codes)); the gate that tripped is named in stderr |
 
 ## Golden fixtures (digest reference)
