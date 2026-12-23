@@ -5,6 +5,7 @@ namespace Phpdup\Reporting;
 
 use Phpdup\Clustering\Cluster;
 use Phpdup\Refactor\Hole;
+use Phpdup\Util\ControlText;
 use SebastianBergmann\Diff\Differ;
 use SebastianBergmann\Diff\Output\StrictUnifiedDiffOutputBuilder;
 
@@ -21,9 +22,10 @@ use SebastianBergmann\Diff\Output\StrictUnifiedDiffOutputBuilder;
  * output-038: member source arrives through the shared per-run
  * {@see SourceTextStore} — one read per file per run, symlink-confinement
  * refusals included. A member whose source could not be read renders an
- * explicit `[source not read: reason]` marker, never an empty cell that
- * reads like a real (empty) source, and the pairwise diff section states
- * the same posture instead of diffing placeholder bytes.
+ * explicit "Source not read: reason" badge (once-102 restyled the bracketed
+ * token into human voice), never an empty cell that reads like a real
+ * (empty) source, and the pairwise diff section states the same posture
+ * instead of diffing placeholder bytes.
  *
  * output-041: two throughput arms, rendering unchanged.
  * - Cluster pages are batched into name => html groups flushed together
@@ -134,6 +136,28 @@ use SebastianBergmann\Diff\Output\StrictUnifiedDiffOutputBuilder;
  * At or below the threshold both legs emit exactly the historic bytes; the
  * size expectation is documented in docs/CLI.md on --html. No sidecar is
  * shipped — full-member search never left the per-cluster pages.
+ *
+ * once-079 (E-36): the once-144 invisible-format screen finally reaches the
+ * HTML tier. Cf characters (U+202E bidi overrides, zero-widths) in scanned
+ * names passed htmlspecialchars untouched — the escape blunts markup, never
+ * a visual-reordering override, so a browser painted the "Trojan Source"
+ * row reversed while the byte hid. Every text emission in this file now
+ * runs through the one private esc() door, which composes
+ * ControlText::markInvisibleFormatting BEFORE the HTML escape (the marker's
+ * own '<' must be escaped last, exactly the ordering law the terminal sink
+ * documents): a Cf character arrives as the visible '&lt;U+202E&gt;' text
+ * and the raw codepoint never lands in a page, attribute, or clipboard
+ * payload. Clean text is byte-identical to the pre-screen posture, and the
+ * documented control-byte policy (they ride inert verbatim here) is
+ * unchanged — this is the Cf arm only, not the terminal displayable()
+ * sweep, which would eat the newlines the <pre> surfaces are made of.
+ *
+ * once-102 (E-36): house-voice copy pass at the four cited sites — the
+ * search placeholder is sentence-case like its hint, the baseline appendix
+ * reads as prose instead of internal vocabulary, the pairwise-diff heading
+ * names its subjects in words, and the unfetched posture renders as a
+ * styled badge ("Source not read: …") instead of the bracketed internal
+ * token [source not read: …].
  */
 final class HtmlReporter
 {
@@ -426,13 +450,13 @@ final class HtmlReporter
   <dt>Parse errors</dt><dd><?= $report->parseErrors ?></dd>
   <dt>Clusters</dt><dd><?= count($report->clusters) ?></dd>
   <dt>Duplicated lines</dt><dd><?= $report->totalDuplicatedLines() ?></dd>
-  <dt>Mode</dt><dd><?= htmlspecialchars($report->config->normalizationMode) ?></dd>
+  <dt>Mode</dt><dd><?= self::esc($report->config->normalizationMode) ?></dd>
 </dl>
 </header>
 <main>
 <?= $minimap ?>
 <div class="controls">
-  <input type="search" id="search" placeholder="filter clusters by signature, file, kind…" autocomplete="off">
+  <input type="search" id="search" placeholder="Filter clusters by signature, file, or kind…" autocomplete="off">
   <span class="hint">Click a column header to sort. Click the ⎘ button to copy a suggested signature.</span>
 </div>
 <table class="clusters" id="clusters">
@@ -454,7 +478,7 @@ final class HtmlReporter
   <th>Signature</th>
 </tr></thead><tbody>
 <?php foreach ($report->clusters as $i => $c): ?>
-<tr data-search="<?= htmlspecialchars($this->searchString($c, $memberCap)) ?>">
+<tr data-search="<?= self::esc($this->searchString($c, $memberCap)) ?>">
   <td data-num="<?= $i + 1 ?>"><a href="<?= sprintf('cluster-%03d.html', $i + 1) ?>">#<?= $i + 1 ?></a></td>
   <td class="num" data-num="<?= $c->size() ?>"><?= $c->size() ?></td>
   <td class="num" data-num="<?= $c->similarity ?>">
@@ -462,11 +486,11 @@ final class HtmlReporter
   </td>
   <td class="num" data-num="<?= $c->impact ?>"><?= $c->impact ?></td>
   <td class="num" data-num="<?= $c->confidence ?>"><?= number_format($c->confidence, 2) ?></td>
-  <td><?= htmlspecialchars(implode(', ', $c->patternTags)) ?></td>
+  <td><?= self::esc(implode(', ', $c->patternTags)) ?></td>
   <td>
 <?php if ($c->signature !== null && $c->signature !== ''): ?>
-    <button class="copy" data-copy="<?= htmlspecialchars($c->signature) ?>" title="Copy suggested signature to clipboard">⎘</button>
-    <code><?= htmlspecialchars($c->signature) ?></code>
+    <button class="copy" data-copy="<?= self::esc($c->signature) ?>" title="Copy suggested signature to clipboard">⎘</button>
+    <code><?= self::esc($c->signature) ?></code>
 <?php else: ?>
     <em class="no-signature">(no suggested signature)</em>
 <?php endif; ?>
@@ -503,9 +527,9 @@ final class HtmlReporter
 
         $html = "<section class=\"baseline-appendix\" id=\"baseline\">\n";
         $html .= "<h2>Baseline appendix</h2>\n";
-        $html .= "<p class=\"muted\">Findings the team accepted as kept duplication, suppressed from "
-            . "the report above with acknowledgement. Resurfaced findings are back in the main report "
-            . "for re-review; they never vanish silently.</p>\n";
+        $html .= "<p class=\"muted\">Findings the team accepted as kept duplication are listed here rather than "
+            . "in the report above. A resurfaced finding returns to the main report for re-review, "
+            . "so nothing drops off the page without a trace.</p>\n";
         $html .= "<table class=\"baseline\"><thead><tr>"
             . "<th>Finding</th><th>Status</th><th>Source</th><th>Accepted</th><th>Members</th><th>Files</th><th>Note</th>"
             . "</tr></thead><tbody>\n";
@@ -675,7 +699,7 @@ final class HtmlReporter
     <dt>Impact</dt><dd><?= $c->impact ?></dd>
     <dt>Confidence</dt><dd><?= number_format($c->confidence, 2) ?></dd>
     <?php if ($c->patternTags): ?>
-    <dt>Patterns</dt><dd><?= htmlspecialchars(implode(', ', $c->patternTags)) ?></dd>
+    <dt>Patterns</dt><dd><?= self::esc(implode(', ', $c->patternTags)) ?></dd>
     <?php endif; ?>
   </dl>
 </header>
@@ -683,7 +707,7 @@ final class HtmlReporter
 
 <?php if ($c->signature): ?>
 <section><h2>Suggested abstraction
-  <button class="copy" data-copy="<?= htmlspecialchars($c->signature) ?>" title="Copy to clipboard">⎘ copy</button>
+  <button class="copy" data-copy="<?= self::esc($c->signature) ?>" title="Copy to clipboard">⎘ copy</button>
 </h2>
 <pre class="signature"><?= $this->highlightPhp($c->signature) ?></pre>
 </section>
@@ -696,19 +720,19 @@ final class HtmlReporter
   Changes persist in <code>localStorage</code> and don't affect the
   source file. Click <em>Copy tweaks as JSON</em> to export.
 </p>
-<table class="holes" data-cluster-id="<?= htmlspecialchars($c->id) ?>"><thead><tr>
+<table class="holes" data-cluster-id="<?= self::esc($c->id) ?>"><thead><tr>
   <th>Placeholder</th><th>Suggested</th><th>Type</th><th>Kind</th><th>Observed</th>
 </tr></thead><tbody>
 <?php foreach ($c->holes as $h): ?>
-<tr class="hole-<?= htmlspecialchars($h->kind) ?>" data-hole="<?= htmlspecialchars($h->placeholder) ?>">
-  <td><code><?= htmlspecialchars($h->placeholder) ?></code></td>
+<tr class="hole-<?= self::esc($h->kind) ?>" data-hole="<?= self::esc($h->placeholder) ?>">
+  <td><code><?= self::esc($h->placeholder) ?></code></td>
   <td><input class="hole-name"
-             data-default="<?= htmlspecialchars($h->suggestedName) ?>"
-             value="<?= htmlspecialchars($h->suggestedName) ?>"></td>
+             data-default="<?= self::esc($h->suggestedName) ?>"
+             value="<?= self::esc($h->suggestedName) ?>"></td>
   <td><input class="hole-type"
-             data-default="<?= htmlspecialchars($h->inferredType) ?>"
-             value="<?= htmlspecialchars($h->inferredType) ?>"></td>
-  <td><?= htmlspecialchars($h->kind) ?>
+             data-default="<?= self::esc($h->inferredType) ?>"
+             value="<?= self::esc($h->inferredType) ?>"></td>
+  <td><?= self::esc($h->kind) ?>
       <?php if ($h->kind === 'optional_block'): ?>
         <span class="badge optional">type-3</span>
       <?php endif; ?>
@@ -733,7 +757,7 @@ final class HtmlReporter
               // never an empty cell that reads like a real empty value.
               echo '<span class="gap">(gap)</span>';
           } else {
-              echo htmlspecialchars($v);
+              echo self::esc($v);
           }
       }
   ?></td>
@@ -752,8 +776,8 @@ final class HtmlReporter
 <div class="members">
 <?php foreach ($c->members as $idx => $m): $src = $sources[$idx] ?? null; ?>
 <div class="member">
-  <h3><?= htmlspecialchars($m->location()) ?></h3>
-  <p class="meta"><?= htmlspecialchars($m->qualifiedName()) ?> · <?= htmlspecialchars($m->kind) ?> · <?= $m->size ?> nodes</p>
+  <h3><?= self::esc($m->location()) ?></h3>
+  <p class="meta"><?= self::esc($m->qualifiedName()) ?> · <?= self::esc($m->kind) ?> · <?= $m->size ?> nodes</p>
   <pre class="src"><?= $src === null ? $this->unfetched($store, $m->file) : $this->highlightPhp($src) ?></pre>
 </div>
 <?php endforeach; ?>
@@ -773,7 +797,7 @@ final class HtmlReporter
 
 <?php if (count($c->members) >= 2): ?>
 <?php $d0 = $sources[0] ?? null; $d1 = $sources[1] ?? null; ?>
-<section><h2>Diff: member 1 vs member 2</h2>
+<section><h2>Diff of the first two members</h2>
 <?php if ($d0 !== null && $d1 !== null): ?>
 <pre class="diff"><?= $this->renderDiff($d0, $d1) ?></pre>
 <?php else: ?>
@@ -811,22 +835,25 @@ final class HtmlReporter
 
     /**
      * The explicit unfetched marker for one member whose source the store
-     * refused. The reason string is store-controlled vocabulary; the path
-     * itself is already rendered by the member header above, so no scanned
-     * text rides this line unescaped (the label passes htmlspecialchars like
-     * every other bit of text in the page).
+     * refused, as a styled badge in human voice (once-102): the bracketed
+     * internal token `[source not read: …]` was tool vocabulary pasted into
+     * a people page. The reason string is store-controlled vocabulary; the
+     * path itself is already rendered by the member header above, so no
+     * scanned text rides this line outside the one esc() door (Cf screen +
+     * escape, like every other bit of text in the page).
      */
     private function unfetched(SourceTextStore $store, string $file): string
     {
-        return '<span class="unfetched">'
-             . htmlspecialchars('[' . SourceTextStore::UNFETCHED . ': ' . ($store->reason($file) ?? 'unavailable') . ']', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')
+        return '<span class="badge unfetched">Source not read: '
+             . self::esc($store->reason($file) ?? 'unavailable')
              . '</span>';
     }
 
     /**
      * The diff section's honest statement when either side was never
-     * fetched: name which member(s) could not be read and why, instead of
-     * rendering a diff of placeholder bytes that would read as real data.
+     * fetched: name which member(s) could not be read and why, as the same
+     * human-voice badge, instead of rendering a diff of placeholder bytes
+     * that would read as real data (once-102 retired the bracket token).
      */
     private function diffSkipped(SourceTextStore $store, Cluster $c, ?string $d0, ?string $d1): string
     {
@@ -837,10 +864,9 @@ final class HtmlReporter
         if ($d1 === null) {
             $sides[] = 'member 2: ' . ($store->reason($c->members[1]->file) ?? 'unavailable');
         }
-        return '<span class="unfetched">' . htmlspecialchars(
-            '[diff skipped: ' . SourceTextStore::UNFETCHED . ' (' . implode('; ', $sides) . ')]',
-            ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8',
-        ) . '</span>';
+        return '<span class="badge unfetched">Diff skipped: source not read ('
+             . self::esc(implode('; ', $sides))
+             . ')</span>';
     }
 
     /**
@@ -878,7 +904,7 @@ final class HtmlReporter
             if (str_starts_with($line, '+')) $cls = 'add';
             elseif (str_starts_with($line, '-')) $cls = 'del';
             elseif (str_starts_with($line, '@@')) $cls = 'hunk';
-            $out .= '<span class="' . $cls . '">' . htmlspecialchars($line) . "</span>\n";
+            $out .= '<span class="' . $cls . '">' . self::esc($line) . "</span>\n";
         }
         $this->diffMemo[$key] = $out;
         return $out;
@@ -988,7 +1014,7 @@ final class HtmlReporter
                 $out .= self::htmlSpan('k', $text);
                 continue;
             }
-            $out .= htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+            $out .= self::esc($text);
         }
         return $out;
     }
@@ -1037,26 +1063,35 @@ final class HtmlReporter
     }
 
     /**
-     * The one escape venue for explicitly-flagged emissions (once-127):
+     * The one escape venue for EVERY text emission on this surface
+     * (once-127 consolidated the flags; once-079 consolidated the Cf
+     * screen into the same door): ControlText::markInvisibleFormatting
+     * renders bidi overrides and zero-widths as the visible `<U+XXXX>`
+     * marker BEFORE escaping, so the marker's own '<' becomes inert text
+     * (`&lt;U+202E&gt;`) instead of live markup — the escape-last ordering
+     * law the terminal sink documents, applied to the browser. A scanned
+     * name can now no more reverse a rendered line than it can open a tag.
      * ENT_QUOTES keeps hostile bytes from opening or closing markup and
      * ENT_SUBSTITUTE makes invalid UTF-8 (legacy Latin-1 provenance,
      * TPL-04) arrive as the visible U+FFFD marker instead of blanking the
      * whole string — pre-8.1-style ENT_QUOTES-only calls silently dropped
      * an ENTIRE field on one offending byte, so evidence vanished from
-     * the baseline appendix. The rest of the file rides the same posture
-     * through the PHP >= 8.1 default (which includes ENT_SUBSTITUTE) or
-     * the once-069 (S60) sites spelling it out.
+     * the baseline appendix. Clean text passes through byte-identical to
+     * the PHP >= 8.1 htmlspecialchars default the rest of the file used to
+     * carry (which includes ENT_SUBSTITUTE), which is what keeps every
+     * golden and every existing page pin unmoved.
      */
     private static function esc(string $text): string
     {
-        return htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        return htmlspecialchars(
+            ControlText::markInvisibleFormatting($text),
+            ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8',
+        );
     }
 
     private static function htmlSpan(string $class, string $text): string
     {
-        return '<span class="' . $class . '">'
-             . htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')
-             . '</span>';
+        return '<span class="' . $class . '">' . self::esc($text) . '</span>';
     }
 
     private function js(): string
@@ -1299,6 +1334,7 @@ th.sorted-desc::after { content: ' ▼'; font-size: 10px; }
 .gap { color: #9ca3af; font-style: italic; }
 .badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 11px; margin-left: 6px; }
 .badge.optional { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+.badge.unfetched { margin-left: 0; font-style: normal; background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 

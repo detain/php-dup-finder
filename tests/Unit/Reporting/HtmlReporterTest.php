@@ -242,11 +242,13 @@ final class HtmlReporterTest extends TestCase
             $this->assertNotSame('', $html);
 
             // output-016: silence-as-empty-cell and the placeholder string
-            // are both replaced by one explicit, honestly-labelled marker.
-            $this->assertStringContainsString('<span class="unfetched">[source not read: file not present]</span>', $html);
+            // are both replaced by one explicit, honestly-labelled marker;
+            // once-102 restyled that marker into a human-voice badge.
+            $this->assertStringContainsString('<span class="badge unfetched">Source not read: file not present</span>', $html);
             $this->assertStringNotContainsString('<source unavailable', $html);
             $this->assertStringNotContainsString('<unreadable', $html);
-            $this->assertStringContainsString('[diff skipped: source not read (member 2: file not present)]', $html);
+            $this->assertStringNotContainsString('[source not read', $html, 'the bracketed internal token is retired (once-102)');
+            $this->assertStringContainsString('<span class="badge unfetched">Diff skipped: source not read (member 2: file not present)</span>', $html);
         } finally {
             $this->rrmdir($dir);
         }
@@ -278,7 +280,7 @@ final class HtmlReporterTest extends TestCase
             // output-048 (SEC-06 read-side): the planted target's bytes
             // never reach the shareable artifact — grep finds nothing.
             $this->assertStringNotContainsString('TOP-SECRET-OUT-OF-ROOT', $html);
-            $this->assertStringContainsString('[source not read: target escapes the scan root]', $html);
+            $this->assertStringContainsString('<span class="badge unfetched">Source not read: target escapes the scan root</span>', $html);
             $this->assertSame(["skipped symlinked path {$link} (target escapes the scan root)"], $store->skipNotes());
         } finally {
             $this->rrmdir($dir);
@@ -1946,5 +1948,172 @@ final class HtmlReporterTest extends TestCase
             $perClusterB,
             sprintf('per-row index bytes must shrink across scale (A=%.1fB/cluster, B=%.1fB/cluster)', $perClusterA, $perClusterB),
         );
+    }
+
+    // ------------------------------------------------------------------
+    // php-dup-finder-once-079 / -102 (step E-36): the once-144 Cf screen
+    // finally reaches the HTML tier — planted invisible formatting renders
+    // as the visible <U+XXXX> marker, the raw codepoint never lands in a
+    // page or attribute — and the four cited copy sites ride the house
+    // voice (sentence-case placeholder, prose baseline paragraph, the
+    // diff heading naming its subjects in words, the unfetched badge).
+    // ------------------------------------------------------------------
+
+    /**
+     * One-member cluster whose ONLY member is the given on-disk file, with
+     * the real store rooted at its directory — the Cf carriers render
+     * through the member header, data-search and the lexer leg exactly as
+     * a pipeline run would.
+     */
+    private function cfReport(string $file, string $root, ?string $signature = null): Report
+    {
+        $stmts = (new AstParser())->parseCode((string)file_get_contents($file));
+        $block = new Block(
+            file: $file, range: new LineRange(2, 2), kind: 'function',
+            namespace: null, class: null, name: 'm', ast: $stmts[0],
+        );
+        $cluster = new Cluster('CF01', [$block], 1.0, false);
+        $cluster->signature = $signature ?? 'function m(): int';
+        return new Report(files: 1, blocks: 1, parseErrors: 0, clusters: [$cluster], config: Config::defaults([$root]));
+    }
+
+    public function testPlantedBidiOverrideInMemberPathRendersMarkedInHtml(): void
+    {
+        // once-079 acceptance, path leg: U+202E in a scanned file name is
+        // the Trojan Source row — htmlspecialchars blunts markup, never a
+        // visual-reordering override, so the esc door must mark it first.
+        $dir = sys_get_temp_dir() . '/phpdup-html-cf-path-' . uniqid('', true);
+        mkdir($dir, 0o775, true);
+        $crafted = $dir . "/admin\u{202E}no-reverse.php";
+        file_put_contents($crafted, "<?php\nfunction m() { return 1; }\n");
+        $outDir = $dir . '/html';
+        try {
+            (new HtmlReporter(new SourceTextStore([$dir], warnOnSkip: false)))->writeTo($this->cfReport($crafted, $dir), $outDir);
+            $index = (string)file_get_contents("$outDir/index.html");
+            $page  = (string)file_get_contents("$outDir/cluster-001.html");
+
+            $this->assertStringNotContainsString("\u{202E}", $index, 'a live bidi override must never land in the index');
+            $this->assertStringNotContainsString("\u{202E}", $page, 'a live bidi override must never land in a cluster page');
+            $this->assertStringContainsString('&lt;U+202E&gt;', $page, 'the header shows the visible marker');
+            $this->assertStringContainsString('&lt;U+202E&gt;', $index, 'the lowercased data-search vocabulary carries the marker too');
+
+            $doc = $this->parseDom("$outDir/cluster-001.html");
+            $h3  = (new \DOMXPath($doc))->query('//div[@class="members"]//h3')->item(0);
+            $this->assertNotNull($h3);
+            $this->assertStringContainsString('<U+202E>', (string)$h3->textContent, 'the decoded DOM text is the escaped marker, not the override');
+        } finally {
+            $this->rrmdir($dir);
+        }
+    }
+
+    public function testPlantedZeroWidthsInSourceBodyRenderMarkedInHtml(): void
+    {
+        // once-079, lexer leg: the override and a zero-width space inside a
+        // string token ride htmlSpan(); U+200B is always-mark tier, so both
+        // become visible text and no hidden byte reaches the browser.
+        $dir = sys_get_temp_dir() . '/phpdup-html-cf-src-' . uniqid('', true);
+        mkdir($dir, 0o775, true);
+        $file = $dir . '/s.php';
+        file_put_contents($file, "<?php\nfunction m() { return \"a\u{202E}b\u{200B}c\"; }\n");
+        $outDir = $dir . '/html';
+        try {
+            (new HtmlReporter(new SourceTextStore([$dir], warnOnSkip: false)))->writeTo($this->cfReport($file, $dir), $outDir);
+            $page = (string)file_get_contents("$outDir/cluster-001.html");
+
+            $this->assertStringNotContainsString("\u{202E}", $page);
+            $this->assertStringNotContainsString("\u{200B}", $page);
+            $this->assertStringContainsString('&lt;U+202E&gt;', $page, 'the string-token override renders marked');
+            $this->assertStringContainsString('&lt;U+200B&gt;', $page, 'the zero-width space renders marked');
+        } finally {
+            $this->rrmdir($dir);
+        }
+    }
+
+    public function testPlantedBidiOverrideInSignatureEscapesCopyPayload(): void
+    {
+        // once-079, clipboard leg: the ⎘ data-copy payload passes the same
+        // door, so the bytes a reader copies are the marked text — the
+        // preview <code> and its payload stay honest twins (once-104).
+        $dir = sys_get_temp_dir() . '/phpdup-html-cf-sig-' . uniqid('', true);
+        mkdir($dir, 0o775, true);
+        $file = $dir . '/sig.php';
+        file_put_contents($file, "<?php\nfunction m() { return 1; }\n");
+        $outDir = $dir . '/html';
+        try {
+            $report = $this->cfReport($file, $dir, "function m\u{202E}(): int");
+            (new HtmlReporter(new SourceTextStore([$dir], warnOnSkip: false)))->writeTo($report, $outDir);
+            $page = (string)file_get_contents("$outDir/cluster-001.html");
+
+            $this->assertStringNotContainsString("\u{202E}", $page);
+            $this->assertStringContainsString('data-copy="function m&lt;U+202E&gt;(): int"', $page, 'the copy attribute carries the marker, not the override');
+            $this->assertStringContainsString('&lt;U+202E&gt;', $page);
+        } finally {
+            $this->rrmdir($dir);
+        }
+    }
+
+    public function testEscapeDoorIsTheSoleHtmlEmissionSite(): void
+    {
+        // once-079 single-seam law: every text emission routes through the
+        // one esc() door (htmlSpan delegates to it) — a raw htmlspecialchars
+        // call site added anywhere in this file bypasses the Cf screen and
+        // reddens this pin first.
+        $src = (string)file_get_contents((new \ReflectionClass(HtmlReporter::class))->getFileName());
+        $this->assertSame(1, substr_count($src, 'htmlspecialchars('), 'esc() must stay the only htmlspecialchars door');
+        $this->assertStringContainsString('ControlText::markInvisibleFormatting', $src, 'the Cf screen must ride the door');
+    }
+
+    public function testHouseVoiceCopyAtTheOnce102Sites(): void
+    {
+        [$report, $root] = $this->diffCapableReport(1);
+        $dir = $root . '/html';
+        try {
+            (new HtmlReporter())->writeTo($report, $dir);
+            $index = (string)file_get_contents("$dir/index.html");
+            $page  = (string)file_get_contents("$dir/cluster-001.html");
+
+            // Site 1 (:435): placeholder is sentence-case like its hint.
+            $this->assertStringContainsString('placeholder="Filter clusters by signature, file, or kind…"', $index);
+            $this->assertStringNotContainsString('placeholder="filter clusters', $index);
+
+            // Site 3 (:776): the telegraphic "member 1 vs member 2" heading
+            // names its subjects in words.
+            $this->assertStringContainsString('<h2>Diff of the first two members</h2>', $page);
+            $this->assertStringNotContainsString('vs member', $page);
+        } finally {
+            $this->rrmdir($root);
+        }
+    }
+
+    public function testBaselineAppendixCopyReadsAsProse(): void
+    {
+        // Site 2 (:505-508): internal vocabulary ('suppressed … with
+        // acknowledgement', 'they never vanish silently') becomes a human
+        // sentence on the people page.
+        $stmts = (new AstParser())->parseCode("<?php\nfunction m() { return 1; }\n");
+        $block = new Block(
+            file: '/phpdup-syn/a.php', range: new LineRange(2, 2), kind: 'function',
+            namespace: null, class: null, name: 'm', ast: $stmts[0],
+        );
+        $cluster = new Cluster('BA01', [$block], 1.0, false);
+        $report  = new Report(
+            files: 1, blocks: 1, parseErrors: 0, clusters: [$cluster],
+            config: Config::defaults([]),
+            baselineAppendix: [[
+                'finding_id' => 'F00000000000000A1', 'status' => 'accepted', 'source' => 'registry',
+                'resurfaced' => false, 'accepted_at' => '2026-12-23T08:00:00+00:00',
+                'git_sha' => null, 'members' => 2, 'impact' => 40,
+                'files' => ['/phpdup-syn/a.php', '/phpdup-syn/b.php'],
+                'mtimes' => [], 'member_hashes' => ['sha256:1', 'sha256:2'], 'note' => null,
+            ]],
+        );
+        $site = (new HtmlReporter())->build($report);
+        $index = $site['index.html'];
+
+        $this->assertStringContainsString('accepted as kept duplication are listed here rather than', $index);
+        $this->assertStringContainsString('returns to the main report for re-review', $index);
+        $this->assertStringNotContainsString('with acknowledgement', $index);
+        $this->assertStringNotContainsString('never vanish silently', $index);
+        $this->assertStringNotContainsString('suppressed from', $index);
     }
 }

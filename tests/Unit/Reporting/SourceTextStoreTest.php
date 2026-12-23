@@ -359,7 +359,9 @@ final class SourceTextStoreTest extends TestCase
             $this->assertStringNotContainsString('<unreadable', $body, "{$surface} carries no placeholder text");
         }
         $this->assertStringContainsString('#   source not read (file not present)', $diff);
-        $this->assertStringContainsString('[source not read: file not present]', $html);
+        // E-36 (once-102): the HTML leg of the unfetched posture is now the
+        // human-voice badge, not the bracketed internal token.
+        $this->assertStringContainsString('<span class="badge unfetched">Source not read: file not present</span>', $html);
     }
 
     private function block(string $file, int $start, int $end, ?string $name = null): Block
