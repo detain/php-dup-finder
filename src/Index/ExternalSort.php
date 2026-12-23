@@ -23,7 +23,11 @@ namespace Phpdup\Index;
  *
  *     <key>\t<payload>
  *
- * Caller-supplied keys must not contain tab/newline.
+ * Caller-supplied keys must not contain tab/newline. A payload
+ * containing a line break is refused by the writer with a
+ * \RuntimeException (engine-019): the format is line-based, so a
+ * continuation line would be silently lost at merge — the same
+ * refuse-don't-shrink posture as the tempnam/short-write arms.
  */
 final class ExternalSort
 {
@@ -40,7 +44,8 @@ final class ExternalSort
      * @param iterable<array{0:string,1:string}> $records  (key, payload) pairs
      * @return \Generator<int, array{0:string,1:string}>  sorted-by-key
      * @throws \RuntimeException When a run cannot be spilled, fully
-     *         written, or re-opened for merging (engine-027) — every
+     *         written, or re-opened for merging (engine-027), or when
+     *         a payload contains a line break (engine-019) — every
      *         run file already created is unlinked on the way out.
      */
     public function sortStream(iterable $records): \Generator
@@ -77,8 +82,9 @@ final class ExternalSort
      * @param list<array{0:string,1:string}> $buffer
      * @return string Path to the on-disk sorted run.
      * @throws \RuntimeException When tempnam returns false (no writable
-     *         temp dir), the run file cannot be opened for writing,
-     *         or a line cannot be written in full (engine-027).
+     *         temp dir), the run file cannot be opened for writing, a
+     *         payload contains a line break (engine-019), or a line
+     *         cannot be written in full (engine-027).
      */
     private function flushRun(array $buffer): string
     {
@@ -114,20 +120,37 @@ final class ExternalSort
 
     /**
      * Persist a sorted buffer as one "<key>\t<payload>\n" line per
-     * record, verifying each write consumed the full line.
+     * record, refusing any payload that carries a line break and
+     * verifying each write consumed the full line.
      *
      * @param resource $h        run-file handle opened for writing
      * @param list<array{0:string,1:string}> $buffer
      * @param string   $path     run file path, for the error text
-     * @throws \RuntimeException When fwrite returns fewer bytes than
-     *         the line's byte length (e.g. ENOSPC) — engine-027's
-     *         corrupt-run path. Byte length is the right basis:
-     *         fwrite counts bytes, so multibyte payloads compare
-     *         consistently.
+     * @throws \RuntimeException When a string payload contains \n or \r
+     *         (engine-019: the line-based format would forge extra
+     *         records on re-read and the merge reader would silently
+     *         skip the tab-less continuation lines) or when fwrite
+     *         returns fewer bytes than the line's byte length (e.g.
+     *         ENOSPC) — engine-027's corrupt-run path. Byte length is
+     *         the right basis: fwrite counts bytes, so multibyte
+     *         payloads compare consistently.
      */
     private function writeRunLines($h, array $buffer, string $path): void
     {
         foreach ($buffer as [$k, $v]) {
+            // engine-019: a payload carrying a line break splits one
+            // record across lines, and the merge reader skips the
+            // tab-less continuation in silence — record loss in a
+            // venue whose posture is refuse-don't-shrink (engine-027).
+            // The screen is string-only by design: non-string payloads
+            // keep aborting at the concatenation seam below, the throw
+            // the engine-S31b poison test pins verbatim. The message
+            // names only the class-created path, never caller text.
+            if (is_string($v) && (str_contains($v, "\n") || str_contains($v, "\r"))) {
+                throw new \RuntimeException(
+                    "ExternalSort: newline-bearing payload refused for line-based run file {$path}"
+                );
+            }
             $line = $k . "\t" . $v . "\n";
             // engine-027: an unchecked fwrite can return fewer bytes
             // than the line (disk full) and leave a corrupt run that

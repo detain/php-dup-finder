@@ -207,6 +207,89 @@ final class ExternalSortTest extends TestCase
         $this->assertSame("kë\tünïcodé\nplain\tx\n", $bytes);
     }
 
+    // ---------------------------------------------------------------
+    // engine-019 legs: the run format is one record per line, so a
+    // payload carrying \n or \r would forge extra lines on re-read and
+    // the merge reader would silently skip the tab-less continuations
+    // — record loss. The writer refuses such records loudly, mirroring
+    // the engine-027 refuse-don't-shrink posture.
+    // ---------------------------------------------------------------
+
+    public function testNewlineBearingPayloadThrows(): void
+    {
+        // Acceptance leg: feeding the record whose payload spans two
+        // lines throws instead of spilling a run the merge would
+        // shrink on the way out.
+        $sorter = new ExternalSort(sys_get_temp_dir(), runSize: 4);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('newline-bearing payload refused');
+        iterator_to_array($sorter->sortStream([['k', "line1\nline2"]]), false);
+    }
+
+    public function testCarriageReturnBearingPayloadThrows(): void
+    {
+        // \r is refused alongside \n even though this reader alone
+        // would round-trip it: the byte forges line structure for
+        // every line-based consumer of the run files (and trim-mode
+        // readers), and the refusal class is "any line break".
+        $sorter = new ExternalSort(sys_get_temp_dir(), runSize: 4);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('newline-bearing payload refused');
+        iterator_to_array($sorter->sortStream([['k', "line1\rline2"]]), false);
+    }
+
+    public function testNewlineRefusalLeavesNoRunFileBehind(): void
+    {
+        // The refusal travels flushRun()'s catch (unlink of the
+        // half-created run) and sortStream()'s finally (sweep of the
+        // already-spilled run): a rejected stream leaves the temp
+        // dir completely empty.
+        $tempDir = $this->freshTempDir();
+        try {
+            $sorter = new ExternalSort($tempDir, runSize: 1);
+            try {
+                iterator_to_array($sorter->sortStream([
+                    ['a', 'ok'],
+                    ['b', "bad\npayload"], // poison: aborts the second flush
+                ]), false);
+                $this->fail('a newline-bearing payload must abort the sort');
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString(
+                    'newline-bearing payload refused',
+                    $e->getMessage(),
+                );
+            }
+            $this->assertSame(
+                [],
+                glob($tempDir . '/*') ?: [],
+                'refusal path must leave zero files in the temp dir',
+            );
+        } finally {
+            $this->removeTempDir($tempDir);
+        }
+    }
+
+    public function testValidPayloadsRoundTripThroughForcedMerge(): void
+    {
+        // Positive acceptance leg: three records over runSize 2 force
+        // a genuine multi-run merge, and a payload that embeds a TAB
+        // (legal — the split is on the FIRST tab only) plus multibyte
+        // bytes must come back byte-identical, sorted by key. The
+        // refusal targets line breaks, never the tab or any other
+        // single-line byte.
+        $sorter = new ExternalSort(sys_get_temp_dir(), runSize: 2);
+        $records = [
+            ['b', "tab\tinside"],
+            ['a', "ünïcodé ✓"],
+            ['c', 'plain'],
+        ];
+        $sorted = iterator_to_array($sorter->sortStream($records), false);
+        $this->assertSame(
+            [['a', "ünïcodé ✓"], ['b', "tab\tinside"], ['c', 'plain']],
+            $sorted,
+        );
+    }
+
     private function freshTempDir(): string
     {
         $dir = sys_get_temp_dir() . '/phpdup-s31b-' . bin2hex(random_bytes(6));
