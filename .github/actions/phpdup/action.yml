@@ -17,10 +17,13 @@ inputs:
       (once-S103): the old 'master' default silently handed every consumer
       the moving branch HEAD, pulling upstream tool changes into the
       consumer's own workflow trust boundary (SUPPLY-05). Pin a released tag
-      (v1.2.3) or a full commit SHA. Today's runnable choice is a full SHA at
-      or after the once-S11 dev-master pin migration: the only historical
-      tag, v1.0.0, references renamed upstream packages and fatals at report
-      time (see docs/RELEASE.md "Current publication status"). A branch ref
+      or a full commit SHA — a released tag (v1.0.0 or newer) is the PREFERRED
+      pin: v1.0.0's assets were rebuilt and re-attached (afc3f44) and work, so
+      the older guard text here ("references renamed upstream packages and
+      fatals at report time") is retired lore (E-94 / php-dup-finder-once-184;
+      see docs/RELEASE.md "Current publication status"). A full commit SHA at
+      or after the once-S11 dev-master pin migration is equally runnable for
+      deliberate pre-release pins. A branch ref
       still materializes — for deliberate one-off runs — but prints a
       workflow warning, because the bytes under your gate change whenever
       upstream pushes.
@@ -160,7 +163,10 @@ runs:
             ;;
         esac
         # SHA-resolution provenance line: what exact ref these bytes came from.
-        echo "materializing php-dup-finder ref '${PHPDUP_VERSION}' (pinned refs: full commit SHA today, released tag once the release workflow publishes one)"
+        # E-94 (php-dup-finder-once-184): the old parenthetical claimed only
+        # full SHAs were runnable "today" — the same stale lore the version
+        # input's description carried. Tags from v1.0.0 up pin working bytes.
+        echo "materializing php-dup-finder ref '${PHPDUP_VERSION}' (pinned refs: a released tag v1.0.0+ or a full commit SHA)"
         echo "tool-ref=${PHPDUP_VERSION}" >> "$GITHUB_OUTPUT"
         case "$PHPDUP_MODE" in
           zip)

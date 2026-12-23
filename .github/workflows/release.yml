@@ -39,14 +39,19 @@ on:
     tags:
       - 'v*'
 
-# once-S96 (once-214, REL-07): a stuck run used to occupy the ONLY signing
-# path indefinitely. A force-pushed tag now supersedes its own previous
-# run — cancel-in-progress frees the runner immediately — while pushes of
-# two DIFFERENT tags never cancel each other, because the group names the
-# ref (the canonical release-workflow shape).
+# once-S96 (once-214, REL-07) set cancel-in-progress: true so a force-pushed
+# tag superseded its own previous run. E-94 (php-dup-finder-once-188, REL-10)
+# RETIRES that stance: this repo's releases answer immutable:false and their
+# assets are individually hand-swappable, so killing the in-flight publisher
+# between asset uploads left a HALF-PUBLISHED six-asset release that nothing
+# later re-checked. A racing v* push on the same ref now QUEUES behind the run
+# already on it — a publish either completes or never starts. The once-S96
+# worry ("a stuck run occupies the ONLY signing path") stays answered by the
+# timeout-minutes every job carries: the ceiling is the job budgets, not a
+# mid-publish cancellation.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 # Default for every job: read-only repository access. Only `publish`
 # escalates (to contents: write), and only because creating a GitHub
@@ -87,6 +92,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # E-94 (php-dup-finder-once-187, REL-09): the default shallow
+          # checkout fetches no tag refs, so build-phar's
+          # `git describe --tags --exact-match` release stamp fails on every
+          # tag push and the artifact ships the stamp 'unknown' — while the
+          # builder's own comment promises "on a release build (tag push ...)
+          # this is the exact tag". Hand-proved on a /tmp clone: describe
+          # resolves v1.0.0 with the tag ref present, dies 'No names found'
+          # without it. fetch-depth: 0 fetches the tags (the same trap the
+          # ci.yml version-parity job already documents and avoids).
+          fetch-depth: 0
 
       - name: Set up PHP
         # Third-party action on the signing path — this is precisely the
@@ -96,8 +112,35 @@ jobs:
           php-version: '8.3'
           extensions: phar
 
+      - name: Release identity parity — tag must equal Version::STRING (E-94 / once-075)
+        # The once-S55 version-parity law in ci.yml watches only branch/PR
+        # refs (its job has no tags: trigger), so the TAG PATH was ungated:
+        # any v* push — misordered, force-moved, or simply out of sync with
+        # the constant — built and published an artifact whose embedded
+        # identity contradicted its tag, and self:update then perpetually
+        # treats that release as newer/older than reality. This is the tag
+        # path's copy of the same gate, placed FIRST so no build minutes are
+        # spent on a release whose identity is already wrong. On a tag push
+        # github.ref_name IS the tag — no describe needed (that fetch is what
+        # the checkout's fetch-depth: 0 above buys for the phar stamp).
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          expected="$(php -r 'require "src/Util/Version.php"; echo Phpdup\Util\Version::expectedReleaseTag();')"
+          if [ "${RELEASE_TAG}" != "${expected}" ]; then
+            echo "::error::once-075 version-parity on the tag path: pushed tag '${RELEASE_TAG}' does not match Version::expectedReleaseTag() = '${expected}'. Move the tag and the constant together (the law the ci.yml version-parity job enforces on branches) — refusing to build a release whose identity contradicts its tag."
+            exit 1
+          fi
+          echo "release identity holds: tag ${RELEASE_TAG} == Version::expectedReleaseTag() == ${expected}"
+
       - name: Install dependencies
-        run: composer install --no-interaction --no-dev
+        # E-94 (php-dup-finder-once-185, REL-05): the builder header mandates
+        # the lean --no-dev --optimize-autoloader shape and the ci.yml
+        # artifact-smoke leg tests exactly that vendor; this leg used to omit
+        # the optimizer, so the autoloader baked into the SHIPPED phar could
+        # diverge from the one CI ever proved.
+        run: composer install --no-interaction --no-dev --optimize-autoloader
 
       - name: Build PHAR
         # once-S96 (once-208): this step used to export a dead box-era
@@ -105,6 +148,23 @@ jobs:
         # self-contained build-phar.php never read it) — removed, along
         # with every trace of the token so a grep here stays empty.
         run: php -d phar.readonly=0 build-phar.php
+
+      - name: Built artifact carries the release identity (E-94 / once-075)
+        # The pre-build gate proved the SOURCE identity; this proves the
+        # ARTIFACT's — the stub embeds Version::STRING (build-phar.php
+        # section 5), so `--version` through the shipped packaging must read
+        # exactly the pushed tag. A packaging-side identity regression
+        # cannot leave this job.
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          actual="$(php ./phpdup.phar --version)"
+          if [ "${actual}" != "phpdup ${RELEASE_TAG#v}" ]; then
+            echo "::error::once-075: the built phar reports '${actual}' but the tag demands 'phpdup ${RELEASE_TAG#v}' — refusing to sign an artifact whose identity contradicts the release."
+            exit 1
+          fi
+          echo "artifact identity holds: ./phpdup.phar --version == '${actual}'"
 
       - name: Record reproducible build metadata (once-S11 / once-015)
         # Emits two files that make the release auditable + reproducible:
@@ -124,8 +184,11 @@ jobs:
         #   * phpdup.releasenotes.md — a human summary that the publish job
         #     attaches as the GitHub release body, so the recorded hashes are
         #     visible in the release itself (the once-015 "publish dist
-        #     hashes in release notes" compromise, chosen over committing the
-        #     gitignored composer.lock).
+        #     hashes in release notes" compromise, chosen in its era over
+        #     committing the then-gitignored composer.lock — E-94 / once-185
+        #     notes the premise retired when once-S127 made the lock tracked;
+        #     the body still carries the resolved refs for readers without a
+        #     checkout, which is what the compromise was always for).
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
@@ -287,7 +350,11 @@ jobs:
           php-version: '8.3'
 
       - name: Install dependencies
-        run: composer install --no-interaction --no-dev
+        # Canonical lean shape (E-94 / once-185) — and kept honest about its
+        # role: the proof legs below execute the STAGED PHAR, not this vendor;
+        # the install remains so the job's checkout is a working source tree
+        # for triage, in the same autoloader shape the phar was built with.
+        run: composer install --no-interaction --no-dev --optimize-autoloader
 
       - name: Fetch staged release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -295,8 +362,13 @@ jobs:
           name: release-assets
 
       - name: Round-trip — good artifact verifies (exit 0)
+        # E-94 (php-dup-finder-once-186, REL-07): this leg used to invoke the
+        # CHECKOUT's bin/phpdup while standing in for the shipped bytes — a
+        # phar-packaging-only regression in the update path sailed through.
+        # The client is now ./phpdup.phar, the exact artifact the release
+        # attaches.
         run: |
-          php bin/phpdup self:update \
+          php ./phpdup.phar self:update \
             --verify-artifact=phpdup.phar \
             --verify-manifest=phpdup.release.json \
             --verify-signature=phpdup.release.json.sig
@@ -305,7 +377,7 @@ jobs:
         run: |
           cp phpdup.phar phpdup.tampered.phar
           printf 'TAMPER' >> phpdup.tampered.phar
-          if php bin/phpdup self:update \
+          if php ./phpdup.phar self:update \
               --verify-artifact=phpdup.tampered.phar \
               --verify-manifest=phpdup.release.json \
               --verify-signature=phpdup.release.json.sig; then
@@ -321,6 +393,9 @@ jobs:
   # fail closed: the compiled placeholder is the entire key material, and
   # verification must REFUSE. Were it ever to pass, a real key had entered
   # the client — the exact fail-open regression once-028 describes.
+  # E-94 (php-dup-finder-once-186) made the header's "shipped bytes" claim
+  # literal: the leg below executes ./phpdup.phar, the very artifact the
+  # release attaches, not the checkout's bin/phpdup.
   placeholder-refusal:
     name: Round-trip gate — keyless placeholder refusal (shipped bytes fail closed)
     runs-on: ubuntu-latest
@@ -341,7 +416,9 @@ jobs:
           php-version: '8.3'
 
       - name: Install dependencies
-        run: composer install --no-interaction --no-dev
+        # Canonical lean shape (E-94 / once-185); the proof leg executes the
+        # phar, this install keeps the checkout a working triage tree.
+        run: composer install --no-interaction --no-dev --optimize-autoloader
 
       - name: Fetch staged release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -353,8 +430,10 @@ jobs:
           # No PHPDUP_UPDATE_VERIFICATION_KEY anywhere in this job: the
           # compiled-in constant is still the build placeholder, and
           # verification of a manifest signed with the REAL secret must
-          # REFUSE.
-          if php bin/phpdup self:update \
+          # REFUSE. E-94 (once-186): the client is the SHIPPED artifact
+          # (./phpdup.phar), so this proves the bytes a user would install
+          # fail closed — not merely the bytes in this checkout.
+          if php ./phpdup.phar self:update \
               --verify-artifact=phpdup.phar \
               --verify-manifest=phpdup.release.json \
               --verify-signature=phpdup.release.json.sig; then
@@ -401,8 +480,10 @@ jobs:
             phpdup.releasenotes.md
           # once-S11: attach the recorded-hash release notes as the body so
           # the exact upstream commits behind this build are public on the
-          # release page (the publish-dist-hashes compromise over shipping
-          # the gitignored composer.lock).
+          # release page (the once-015 publish-dist-hashes compromise; its
+          # era's "gitignored composer.lock" alternative was mooted when
+          # once-S127 made the lock tracked — the body's job is visibility
+          # for readers without a checkout, unchanged).
           body_path: phpdup.releasenotes.md
           draft: false
           prerelease: false
@@ -411,3 +492,52 @@ jobs:
           # NOTE: HMAC_SECRET_KEY deliberately absent — the upload step
           # never needed it; the old placement (secret on upload, missing
           # on sign) is the bug once-S05 fixed.
+
+      - name: Asset census — the release carries exactly the six staged assets (E-94 / once-188)
+        # once-188 (REL-10): releases here are mutable, assets individually
+        # hand-swappable (they have been), and the workflow previously had no
+        # post-publish check — a half-published six-asset release could (and
+        # did) exist unnoticed. With cancel-in-progress flipped false, an
+        # abort mid-publish is gone as a cause; this leg closes the effect
+        # side: ask the API what the release OBJECT holds and refuse to call
+        # the release done unless it carries EXACTLY the six files this
+        # workflow stages (adding a seventh legitimate asset later means
+        # updating this census in the same change — that is the point of a
+        # census, not an accident). python3 ships on every ubuntu runner
+        # image; this job installs no PHP on purpose (it only moves bytes).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" \
+            -o /tmp/release-object.json
+          python3 - <<'PY'
+          import json, sys
+          required = {
+              "phpdup.phar",
+              "phpdup.phar.sha256",
+              "phpdup.release.json",
+              "phpdup.release.json.sig",
+              "phpdup.build.json",
+              "phpdup.releasenotes.md",
+          }
+          with open("/tmp/release-object.json", encoding="utf-8") as handle:
+              release = json.load(handle)
+          present = {asset["name"] for asset in release.get("assets", [])}
+          missing = sorted(required - present)
+          extra = sorted(present - required)
+          if missing:
+              print("::error::once-188 asset census: release '%s' is missing assets: %s"
+                    % (release.get("tag_name"), ", ".join(missing)), file=sys.stderr)
+          if extra:
+              print("::error::once-188 asset census: release '%s' carries assets this workflow never staged: %s"
+                    % (release.get("tag_name"), ", ".join(extra)), file=sys.stderr)
+          if missing or extra:
+              sys.exit(1)
+          print("asset census holds: release %s carries exactly the six staged assets"
+                % release.get("tag_name"))
+          PY
+          rm -f /tmp/release-object.json
