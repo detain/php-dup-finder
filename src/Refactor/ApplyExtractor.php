@@ -10,6 +10,7 @@ use PhpParser\PrettyPrinter\Standard;
 use Phpdup\Cli\SignalHandler;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
+use Phpdup\Extraction\KindMatch;
 use Phpdup\Normalization\Normalizer;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Reporting\ReportWriteException;
@@ -3331,7 +3332,7 @@ final class ApplyExtractor
                 if ($node->getEndLine() !== $this->block->range->end) {
                     return null;
                 }
-                if (!self::matchesKind($node, $this->block->kind)) {
+                if (!KindMatch::matches($node, $this->block->kind)) {
                     return null;
                 }
                 if ($this->block->name !== null) {
@@ -3346,25 +3347,6 @@ final class ApplyExtractor
                 }
                 $this->found = $node;
                 return null;
-            }
-
-            private static function matchesKind(Node $node, string $kind): bool
-            {
-                return match ($kind) {
-                    'function' => $node instanceof Node\Stmt\Function_,
-                    'method' => $node instanceof Node\Stmt\ClassMethod,
-                    'closure' => $node instanceof Node\Expr\Closure,
-                    'arrow' => $node instanceof Node\Expr\ArrowFunction,
-                    'if' => $node instanceof Node\Stmt\If_,
-                    'for' => $node instanceof Node\Stmt\For_,
-                    'foreach' => $node instanceof Node\Stmt\Foreach_,
-                    'while' => $node instanceof Node\Stmt\While_,
-                    'do' => $node instanceof Node\Stmt\Do_,
-                    'try' => $node instanceof Node\Stmt\TryCatch,
-                    'switch' => $node instanceof Node\Stmt\Switch_,
-                    'match' => $node instanceof Node\Expr\Match_,
-                    default => false,
-                };
             }
         });
         $traverser->traverse($stmts);

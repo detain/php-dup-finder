@@ -1412,30 +1412,29 @@ final class BlockVisitor extends NodeVisitorAbstract
 
     private function classifyKind(Node $node): ?string
     {
-        if ($node instanceof Stmt\Function_)    return 'function';
-        if ($node instanceof Stmt\ClassMethod)  return 'method';
-        if ($node instanceof Node\Expr\Closure) return 'closure';
-        if ($node instanceof Node\Expr\ArrowFunction) return 'arrow';
-        if ($node instanceof Stmt\If_)          return 'if';
-        if ($node instanceof Stmt\For_)         return 'for';
-        if ($node instanceof Stmt\Foreach_)     return 'foreach';
-        if ($node instanceof Stmt\While_)       return 'while';
-        if ($node instanceof Stmt\Do_)          return 'do';
-        if ($node instanceof Stmt\TryCatch)     return 'try';
-        if ($node instanceof Stmt\Switch_)      return 'switch';
-        if ($node instanceof Node\Expr\Match_)  return 'match';
+        // E-32 (once-063): the arms live in the shared KindMatch table —
+        // the same venue the loader/apply/reporter legs consult, so the
+        // mint and every locate can no longer diverge.
+        $kind = KindMatch::kindOf($node);
+        if ($kind === null) {
+            return null;
+        }
         // Item 2.3: the class-declaration kind, minted ONLY under an
         // explicit roster (CLASS_KIND's docblock states why the
         // never-implicit law lives at the mint, not at the :615 gate —
         // the empty-roster accept-all stance would leak class blocks
-        // into every default run). NAMED ClassLikes only: an anonymous
-        // class has no declaration identity to twin against.
-        if ($node instanceof Stmt\ClassLike && $node->name !== null
-            && in_array(BlockExtractor::CLASS_KIND, $this->allowedKinds, true)
+        // into every default run). The roster gate stays HERE, outside
+        // the pure predicate: KindMatch answers 'class' for any named
+        // ClassLike, and the mint alone decides whether this run asked
+        // for them. NAMED ClassLikes only: an anonymous class has no
+        // declaration identity to twin against (kindOf never says
+        // 'class' for one).
+        if ($kind === BlockExtractor::CLASS_KIND
+            && !in_array(BlockExtractor::CLASS_KIND, $this->allowedKinds, true)
         ) {
-            return BlockExtractor::CLASS_KIND;
+            return null;
         }
-        return null;
+        return $kind;
     }
 
     /**

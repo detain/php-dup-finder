@@ -639,27 +639,22 @@ final class BlockAstLoader
     }
 
     /**
-     * The twelve candidate kinds the relocation machinery can serve, in
-     * the matchesKind table's canonical order. Item 1.3: deliberately NO
-     * 'script' entry — a synthetic fold is not a parse-tree counterpart
-     * and positional script matching is the silent-mis-anchor class.
+     * The candidate kinds the relocation machinery can serve — the
+     * {@see KindMatch::RELOCATABLE_KINDS} roster under its canonical
+     * (matchesKind table) order, aliased so this file's reflection
+     * belts keep probing one source. Item 1.3: deliberately NO 'script'
+     * entry — a synthetic fold is not a parse-tree counterpart and
+     * positional script matching is the silent-mis-anchor class; the
+     * same posture holds for window/fragment/html_script/text (each
+     * pinned by its own belt). E-32: the table itself lives in
+     * KindMatch; this constant is the roster view of it.
      */
-    private const CANDIDATE_KINDS = [
-        'function', 'method', 'closure', 'arrow', 'if', 'for',
-        'foreach', 'while', 'do', 'try', 'switch', 'match',
-        // Item 2.3: 'class' RELOCATES — unlike the synthetic script/
-        // window/fragment species it is a real parse-tree declaration,
-        // so unloaded class blocks come back through the standard
-        // (kind, scope, name) machinery. indexFor indexes NAMED
-        // ClassLikes under this kind; anonymous classes never match a
-        // named block (the extractor never mints one).
-        'class',
-    ];
+    private const CANDIDATE_KINDS = KindMatch::RELOCATABLE_KINDS;
 
     /**
      * Classify a node into the single block kind it can serve — the
-     * matchesKind table probed per kind (the twelve candidate classes
-     * are disjoint, so at most one kind matches). Answers inside the
+     * matchesKind table probed per kind (the candidate classes are
+     * disjoint, so at most one kind matches). Answers inside the
      * once-per-file batched walk, which is why probing the table here
      * is vanishingly cheap compared to the per-block walks it replaces.
      */
@@ -1565,36 +1560,11 @@ final class BlockAstLoader
      * ScriptKindTest via reflection: a 'script' block must never
      * positionally match a parse-tree node — the typed refusal in
      * resolve()/rebaseClusters() fires long before this table matters).
+     * E-32: the truth table lives in {@see KindMatch}; this is its
+     * loader-side alias so the three reflection belts keep one source.
      */
     private static function matchesKind(Node $node, string $kind): bool
     {
-        return match ($kind) {
-            'function'  => $node instanceof Node\Stmt\Function_,
-            'method'    => $node instanceof Node\Stmt\ClassMethod,
-            'closure'   => $node instanceof Node\Expr\Closure,
-            'arrow'     => $node instanceof Node\Expr\ArrowFunction,
-            'if'        => $node instanceof Node\Stmt\If_,
-            'for'       => $node instanceof Node\Stmt\For_,
-            'foreach'   => $node instanceof Node\Stmt\Foreach_,
-            'while'     => $node instanceof Node\Stmt\While_,
-            'do'        => $node instanceof Node\Stmt\Do_,
-            'try'       => $node instanceof Node\Stmt\TryCatch,
-            'switch'    => $node instanceof Node\Stmt\Switch_,
-            'match'     => $node instanceof Node\Expr\Match_,
-            // Item 2.3: named ClassLikes serve the 'class' kind (the
-            // indexFor visitor emits them; the name!==null mirror of
-            // the extractor's anonymous exclusion keeps an anonymous
-            // class from ever being a candidate for a named block).
-            'class'     => $node instanceof Node\Stmt\ClassLike && $node->name !== null,
-            // Item 1.3: deliberately NO 'script' arm. A synthetic fold
-            // must never match a positional candidate — falling through
-            // to `default => false` is the posture, and the typed
-            // refusal in resolve()/rebaseClusters() fires long before
-            // this table is consulted for a script block. Positional
-            // matching of script kinds is the silent-mis-anchor class.
-            // Item 1.2: same posture for 'window' (also absent here by
-            // design — the WindowApplyRefusal arms are the loud backstop).
-            default     => false,
-        };
+        return KindMatch::matches($node, $kind);
     }
 }

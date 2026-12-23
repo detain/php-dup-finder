@@ -8,6 +8,7 @@ use PhpParser\NodeFinder;
 use Phpdup\Cli\Config;
 use Phpdup\Clustering\Cluster;
 use Phpdup\Extraction\Block;
+use Phpdup\Extraction\KindMatch;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Refactor\ApplyExtractor;
 use Phpdup\Refactor\FunctionNameRegistry;
@@ -876,24 +877,16 @@ final class RefactorPatchReporter
         return $name === $member->name;
     }
 
-    /** Mirror of the kind table ApplyExtractor::matchesKind() locates with. */
+    /**
+     * E-32 (once-063): the table this gate consulted was a 12-arm
+     * hand-copy of the loader's (missing the Item-2.3 'class' arm —
+     * latent drift, never live because writeTo()'s pre-scan refuses
+     * class members before any verdict). The predicate now rides the
+     * shared {@see KindMatch} truth table every other leg consults.
+     */
     private static function nodeMatchesKind(Node $node, string $kind): bool
     {
-        return match ($kind) {
-            'function' => $node instanceof Node\Stmt\Function_,
-            'method' => $node instanceof Node\Stmt\ClassMethod,
-            'closure' => $node instanceof Node\Expr\Closure,
-            'arrow' => $node instanceof Node\Expr\ArrowFunction,
-            'if' => $node instanceof Node\Stmt\If_,
-            'for' => $node instanceof Node\Stmt\For_,
-            'foreach' => $node instanceof Node\Stmt\Foreach_,
-            'while' => $node instanceof Node\Stmt\While_,
-            'do' => $node instanceof Node\Stmt\Do_,
-            'try' => $node instanceof Node\Stmt\TryCatch,
-            'switch' => $node instanceof Node\Stmt\Switch_,
-            'match' => $node instanceof Node\Expr\Match_,
-            default => false,
-        };
+        return KindMatch::matches($node, $kind);
     }
 
     /**
@@ -1226,25 +1219,18 @@ final class RefactorPatchReporter
     }
 
     /**
-     * Any node the {@see self::nodeMatchesKind()} table can match at all —
-     * the candidate screen for the one-traversal index (output-013). The
-     * class list mirrors that table exactly: a node class in neither list
-     * answers no member and never enters a bucket.
+     * Any node the {@see KindMatch} table can match at all — the
+     * candidate screen for the one-traversal index (output-013). E-32:
+     * the screen IS the table's inverse now (kindOf answers exactly
+     * when some arm matches), so the boolean-chain mirror that used to
+     * restate the class list — and silently shadowed the same class-arm
+     * drift — is gone. The located-node law is unchanged: nodes outside
+     * the member's exact span never match, and a screen-survivor that
+     * fails nodeIsMember still answers no member.
      */
     private static function nodeIsCandidateKind(Node $node): bool
     {
-        return $node instanceof Node\Stmt\Function_
-            || $node instanceof Node\Stmt\ClassMethod
-            || $node instanceof Node\Expr\Closure
-            || $node instanceof Node\Expr\ArrowFunction
-            || $node instanceof Node\Stmt\If_
-            || $node instanceof Node\Stmt\For_
-            || $node instanceof Node\Stmt\Foreach_
-            || $node instanceof Node\Stmt\While_
-            || $node instanceof Node\Stmt\Do_
-            || $node instanceof Node\Stmt\TryCatch
-            || $node instanceof Node\Stmt\Switch_
-            || $node instanceof Node\Expr\Match_;
+        return KindMatch::kindOf($node) !== null;
     }
 
     /**
