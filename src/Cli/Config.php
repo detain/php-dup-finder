@@ -1500,6 +1500,101 @@ final class Config
     }
 
     /**
+     * sh-05 (php-dup-finder-shell-005): the same explicit named-copy
+     * contract as {@see self::withNormalizationPlugins()}, replacing
+     * `diffBase` instead of the plugin roster — admission uses this to
+     * derive its pipeline config from the ALREADY-LOADED Config instead of
+     * re-running the loader (a second full discovery walk purely to drop
+     * one key, which echoed every per-directory skip note twice on
+     * STDERR). The loaded value already resolved every source (CLI flag
+     * and config file alike), so vacating it on the copy is exactly what
+     * the re-load with a null override produced — minus the walk.
+     *
+     * Field completeness is bound by tests/Unit/Cli/
+     * AdmissionDiffBaseDerivationTest.php (sentinel roster + replace-only
+     * belt), mirroring the ConfigTest pair that guards the sibling venue:
+     * a ctor param forgotten from the copy list below resets to its
+     * default here and fails the belt.
+     */
+    public function withoutDiffBase(): self
+    {
+        return new self(
+            paths:                          $this->paths,
+            exclude:                        $this->exclude,
+            minBlockSize:                   $this->minBlockSize,
+            maxBlockSize:                   $this->maxBlockSize,
+            normalizationMode:              $this->normalizationMode,
+            similarityThreshold:            $this->similarityThreshold,
+            treeThreshold:                  $this->treeThreshold,
+            minClusterImpact:               $this->minClusterImpact,
+            maxDocumentFrequency:           $this->maxDocumentFrequency,
+            ngramSize:                      $this->ngramSize,
+            fingerprintIdMode:              $this->fingerprintIdMode,
+            cacheDir:                       $this->cacheDir,
+            parallelism:                    $this->parallelism,
+            htmlReportDir:                  $this->htmlReportDir,
+            jsonReportFile:                 $this->jsonReportFile,
+            workers:                        $this->workers,
+            incremental:                    $this->incremental,
+            lazyAst:                        $this->lazyAst,
+            allowedKinds:                   $this->allowedKinds,
+            optionalBlocksEnabled:          $this->optionalBlocksEnabled,
+            optionalBlocksContainment:      $this->optionalBlocksContainment,
+            optionalBlocksMinOverlap:       $this->optionalBlocksMinOverlap,
+            optionalBlocksMaxPerCluster:    $this->optionalBlocksMaxPerCluster,
+            optionalBlocksMinSegmentLength: $this->optionalBlocksMinSegmentLength,
+            sort:                           $this->sort,
+            tedWeights:                     $this->tedWeights,
+            normalizationPlugins:           $this->normalizationPlugins,
+            perDirectoryOverrides:          $this->perDirectoryOverrides,
+            dbAware:                        $this->dbAware,
+            trinityCollapse:                $this->trinityCollapse,
+            dbSymbolsMethods:               $this->dbSymbolsMethods,
+            dbSymbolsFunctions:             $this->dbSymbolsFunctions,
+            scorer:                         $this->scorer,
+            irThreshold:                    $this->irThreshold,
+            mlPairUrl:                      $this->mlPairUrl,
+            mlPairThreshold:                $this->mlPairThreshold,
+            debugLog:                       $this->debugLog,
+            lowMemory:                      $this->lowMemory,
+            failOnImpact:                   $this->failOnImpact,
+            maxClusters:                    $this->maxClusters,
+            baselineFile:                   $this->baselineFile,
+            baselineOutFile:                $this->baselineOutFile,
+            diffBase:                       null,
+            apply:                          $this->apply,
+            applyDir:                       $this->applyDir,
+            candidateBudget:                $this->candidateBudget,
+            candidateMassFilter:            $this->candidateMassFilter,
+            scope:                          $this->scope,
+            scoreMode:                      $this->scoreMode,
+            maxTedSize:                     $this->maxTedSize,
+            windowOversized:                $this->windowOversized,
+            honorGitignore:                 $this->honorGitignore,
+            maxHoleCoverage:                $this->maxHoleCoverage,
+            mlPairAllowPrivate:             $this->mlPairAllowPrivate,
+            llmUrl:                         $this->llmUrl,
+            llmModel:                       $this->llmModel,
+            llmMaxFindings:                 $this->llmMaxFindings,
+            llmAllowPrivate:                $this->llmAllowPrivate,
+            idiomMining:                    $this->idiomMining,
+            symbolsForced:                  $this->symbolsForced,
+            helperAdoption:                 $this->helperAdoption,
+            callSequence:                   $this->callSequence,
+            literalCensus:                  $this->literalCensus,
+            accepted:                       $this->accepted,
+            driftVocabulary:                $this->driftVocabulary,
+            history:                        $this->history,
+            historyWindowMonths:            $this->historyWindowMonths,
+            corpusRollups:                  $this->corpusRollups,
+            themes:                         $this->themes,
+            scopeLabels:                    $this->scopeLabels,
+            lshTier:                        $this->lshTier,
+            maxFileSize:                    $this->maxFileSize,
+        );
+    }
+
+    /**
      * Resolve the `exclude` value of an override dict against an inherited
      * exclude list (item 5.2 — append-merge, never an accidental wipe).
      *

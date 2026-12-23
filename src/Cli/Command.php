@@ -848,8 +848,9 @@ HELP;
         //  • an empty cohort — the misconfiguration case the finding was
         //    about — exits 2 with a message instead of the silent fallback;
         //  • a resolved cohort is threaded to dispatch and pre-set on every
-        //    PipelineState, while the pipeline's OWN config re-loads with
-        //    diff_base explicitly null: ScanningStage probes only when that
+        //    PipelineState, while the pipeline's OWN config is the loaded
+        //    one with diff_base explicitly vacated (sh-05 named-copy venue):
+        //    ScanningStage probes only when that
         //    key is set, so the legacy join never double-probes and never
         //    prints a count its broken mapping discarded. The single
         //    truthful count line below is emitted by this admission, in the
@@ -919,29 +920,17 @@ HELP;
                     implode(', ', array_map(static fn (string $p): string => Markup::escape(ControlText::displayable($p)), $cohort['unmatched'])),
                 ));
             }
-            // Re-load with an explicit null so BOTH sources of diff_base
-            // (CLI flag and config file — OverrideResolver checks the
-            // overrides key first) vacate the pipeline config. Admission
-            // already consumed the value; the pipeline must not re-derive
-            // the cohort through the legacy mapping.
-            $tryConfig    = $overrides;
-            $tryConfig['diff_base'] = null;
-            try {
-                $pipelineConfig = $this->doorConfigLoader()->load(
-                    paths: $paths,
-                    configFile: $input->getOption('config'),
-                    overrides: $tryConfig,
-                    profileExclude: $profileExclude,
-                    profileOverrides: $profileOverrides,
-                );
-            } catch (\RuntimeException | \InvalidArgumentException | \TypeError $e) {
-                // Same friendly exit-2 posture as the first load, the same
-                // shell-S27 \TypeError class arm; in practice nothing can
-                // newly fail here — the inputs differ only in the key this
-                // block just consumed.
-                $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
-                return ['code' => 2];
-            }
+            // sh-05 (php-dup-finder-shell-005): derive the pipeline config
+            // from the already-loaded Config through the named-copy venue —
+            // NOT a second loader pass. The retired re-load re-ran the whole
+            // per-directory discovery walk (config file, CLI overrides and
+            // profile layers all re-resolved) purely to drop one key, and
+            // every discovery skip note echoed on STDERR a second time.
+            // Both sources of diff_base (CLI flag and config file) vacate
+            // here exactly as the explicit-null override did: admission
+            // already consumed the resolved value; the pipeline must not
+            // re-derive the cohort through the legacy mapping.
+            $pipelineConfig = $config->withoutDiffBase();
         }
 
         // shell-S27 (php-dup-finder-shell-053): the loaded Config already

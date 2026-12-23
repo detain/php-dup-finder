@@ -256,7 +256,13 @@ final class CommandCountGrammarTest extends TestCase
         // and shell-S48 bf5034b added one (the replayed-ranges refusal
         // message). Every venue is a single wrap of an untrusted value —
         // no drop, no double-wrap — so the one-for-one law holds as-is.
+        // Re-pinned 42->41 (sh-05, php-dup-finder-shell-005): the SECOND
+        // diff_base config re-load retired with its friendly exit-2 echo of
+        // the exception message (Markup::escape($e->getMessage())); the
+        // pipeline config is now derived through Config::withoutDiffBase(),
+        // a pure copy with no raw echo at that venue. No surviving wrap was
+        // dropped or double-added — the one-for-one law holds unchanged.
         $src = (string)file_get_contents(dirname(__DIR__, 3) . '/src/Cli/Command.php');
-        self::assertSame(42, substr_count($src, 'Markup::escape'));
+        self::assertSame(41, substr_count($src, 'Markup::escape'));
     }
 }
