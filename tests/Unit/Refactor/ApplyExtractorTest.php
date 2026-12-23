@@ -3694,6 +3694,121 @@ final class ApplyExtractorTest extends TestCase
 
         return $root;
     }
+
+    // ---------------------------------------------------------------
+    // O-15 (php-dup-finder-output-017): the post-write `php -l` gate
+    // actually speaks to the FILE for dash-leading paths. The old child
+    // form `php -l <path>` let the CLI getopt eat any path whose leading
+    // run of characters is valid option letters — host-proven on PHP
+    // 8.3.38: `-draft.php`, `-data.php`, `-db.php`, `-cache.php`,
+    // `-case.php`, `-config.php` all fell through to STDIN mode and came
+    // back exit 0 + "No syntax errors detected in Standard input code"
+    // WITHOUT READING THE FILE (a broken file waved through a claimed-
+    // fail-closed belt); `-file.php` is the path-confusion sibling: `f`
+    // grabs the tail and lints a DIFFERENT path. The cure is the
+    // documented `-f <file>` force flag (consumes the next argv as the
+    // file unconditionally) plus a pass clause that only accepts the
+    // success line naming OUR path. The conventional `--` separator is
+    // NOT the cure — PHP's own usage puts `--` AFTER <file>, and
+    // `php -l -- <path>` was host-proven to hit the same STDIN false-
+    // success, widening the fail-open to every path.
+    // ---------------------------------------------------------------
+
+    /**
+     * Drive the production gate's one-child runner directly (the brief's
+     * reachable-venue leg): private static lintFile, reflection edition
+     * (the file's own idiom for privates — rollbackWriteWindow,
+     * assertBuffersReparse ride the same route).
+     */
+    private function lintVerdict(string $path): ?string
+    {
+        $refl = new \ReflectionMethod(ApplyExtractor::class, 'lintFile');
+
+        return $refl->invoke(null, $path);
+    }
+
+    public function testADashLeadingBrokenPathIsActuallyLintedNotEatenAsOptions(): void
+    {
+        // The fail-open repro, made a pin: `-draft.php` is the finding's
+        // dangerous class — `d` is php.ini's -D flag, the rest rides as
+        // option payload, the bare form never reaches the file. Pre-fix
+        // this call returned null (exit 0 + the STDIN-mode success
+        // substring); post-fix the gate must carry the REAL parse error
+        // naming the path we handed it.
+        $dir = $this->makeScratchDir('phpdup_o15_');
+        file_put_contents($dir . '/-draft.php', "<?php (\n");
+        $entry = (string) getcwd();
+        chdir($dir);
+        try {
+            $verdict = $this->lintVerdict('-draft.php');
+            $this->assertNotNull($verdict,
+                'a broken dash-leading file must not wave through the post-write gate (output-017 fail-open)');
+            $this->assertStringContainsString('-draft.php', $verdict,
+                'the refusal must name the file the interpreter actually read');
+            $this->assertStringContainsString('parse error', strtolower($verdict),
+                'the verdict carries the real parse error, not the usage spew of option munching');
+        } finally {
+            chdir($entry);
+        }
+        $this->assertSame($entry, (string) getcwd(), 'the chdir is restored (once-S93 posture)');
+    }
+
+    public function testADashLeadingCleanPathPassesByReallyBeingLinted(): void
+    {
+        // The honest-green leg of the same class: a well-formed dash-
+        // leading file must PASS — by being linted, not by the STDIN
+        // fiction. Same shape as the broken arm: verdict null under both
+        // forms on this host, but the force flag is what makes that null
+        // a statement about THE FILE (the pass clause below already
+        // proves the fiction cannot satisfy it).
+        $dir = $this->makeScratchDir('phpdup_o15_');
+        file_put_contents($dir . '/-draft.php', "<?php echo 1;\n");
+        $entry = (string) getcwd();
+        chdir($dir);
+        try {
+            $this->assertNull($this->lintVerdict('-draft.php'),
+                'a clean dash-leading file still passes — the cure must not mis-refuse valid members');
+        } finally {
+            chdir($entry);
+        }
+    }
+
+    public function testAMissingDashLeadingPathRefusesFailClosed(): void
+    {
+        // Fail-closed by construction, dash edition: a name nobody
+        // created cannot lint clean. Under the force flag the child
+        // answers "Could not open input file: -draft.php" — a refusal,
+        // never the empty-STDIN success the old form served for this
+        // path shape.
+        $dir = $this->makeScratchDir('phpdup_o15_');
+        $entry = (string) getcwd();
+        chdir($dir);
+        try {
+            $verdict = $this->lintVerdict('-draft-never-written.php');
+            $this->assertNotNull($verdict, 'a nonexistent path must refuse, never pass');
+            $this->assertStringNotContainsString('No syntax errors', (string) $verdict,
+                'the refusal voice carries no success substring');
+        } finally {
+            chdir($entry);
+        }
+    }
+
+    public function testTheMainlinePathPairStillSpeaksThroughThePassClause(): void
+    {
+        // Regression beside the cure: ordinary (non-dash) clean and
+        // broken members ride the SAME pass clause that now demands the
+        // path echo — clean nulls, broken refuses, byte-recognisably the
+        // old verdicts for the old mainstream.
+        $dir = $this->makeScratchDir('phpdup_o15_');
+        file_put_contents($dir . '/clean.php', "<?php echo 1;\n");
+        file_put_contents($dir . '/broken.php', "<?php (\n");
+
+        $this->assertNull($this->lintVerdict($dir . '/clean.php'),
+            'a clean absolute path still passes the widened clause');
+        $verdict = $this->lintVerdict($dir . '/broken.php');
+        $this->assertNotNull($verdict, 'a broken absolute path still refuses');
+        $this->assertStringContainsString('broken.php', (string) $verdict);
+    }
 }
 
 /**

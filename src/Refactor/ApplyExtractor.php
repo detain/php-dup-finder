@@ -1550,15 +1550,38 @@ final class ApplyExtractor
      * Run one `php -l` child over $path: closed stdin, non-blocking
      * drained pipes, wall deadline (the S53 child-harness doctrine rides
      * production here). Returns null on a clean pass — exit 0 AND the
-     * linter's own success line — else the diagnostic text the refusal
-     * carries. Fail-closed by construction: an unspawnable child or an
-     * expired deadline is reported as a refusal, never waved through.
+     * linter's own success line NAMING $path — else the diagnostic text
+     * the refusal carries. Fail-closed by construction: an unspawnable
+     * child or an expired deadline is reported as a refusal, never waved
+     * through.
+     *
+     * O-15 (php-dup-finder-output-017): the child speaks
+     * `php -l -f <path>`, and the pass clause demands the linter echoed
+     * THIS path. A dash-leading path passed bare (`-l <path>`) is eaten
+     * as CLI options — `-draft.php`, `-data.php`, `-cache.php` and every
+     * other name whose prefix is valid option letters fall through to
+     * STDIN mode, where the closed pipe lints EMPTY code and answers
+     * exit 0 + "No syntax errors detected in Standard input code" — the
+     * success substring the old clause matched, without the file ever
+     * being read (fail-open of the claimed-fail-closed gate,
+     * host-proven on PHP 8.3.38; `-file.php` is worse yet: `f` grabs the
+     * tail as a DIFFERENT file). The documented `-f <file>` force flag
+     * consumes the next argv as the file unconditionally, so a dash-
+     * leading name is really linted; the path-scoped pass clause is the
+     * belt behind the belt — any future build (or option-munching shape)
+     * that lands the child back in STDIN mode prints "in Standard input
+     * code", never our path, so the fiction reads as a refusal. Note the
+     * conventional `--` end-of-options separator is NOT this cure: PHP's
+     * own grammar (`php [options] [-f] <file> [--] [args...]`) places it
+     * AFTER the file, and `php -l -- <path>` was host-proven to fall to
+     * the same STDIN false-success — it would have widened the fail-open
+     * to every path instead of closing it.
      */
     private static function lintFile(string $path): ?string
     {
         $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
         error_clear_last();
-        $proc = @proc_open([PHP_BINARY, '-l', $path], $descriptors, $pipes);
+        $proc = @proc_open([PHP_BINARY, '-l', '-f', $path], $descriptors, $pipes);
         if (!is_resource($proc)) {
             return sprintf('php -l could not be started: %s', self::describeLastFailure($path));
         }
@@ -1596,7 +1619,7 @@ final class ApplyExtractor
         if ($timedOut) {
             return sprintf('the `php -l` child exceeded the %d s deadline and was killed', self::LINT_TIMEOUT_S);
         }
-        if ($exit === 0 && str_contains($out, 'No syntax errors detected')) {
+        if ($exit === 0 && str_contains($out, 'No syntax errors detected in ' . $path)) {
             return null;
         }
         $diagnostic = trim(str_replace("\n", ' ', $err !== '' ? $err : $out));
