@@ -781,6 +781,12 @@ final class FileScannerTest extends TestCase
             }
         }
         $this->s40Dirs = [];
+        // sh-17 (shell-017): interleave scratch trees.
+        foreach (glob(sys_get_temp_dir() . '/phpdup-sh17-' . getmypid() . '-*') ?: [] as $dir) {
+            if (is_dir($dir)) {
+                self::purgeTree($dir);
+            }
+        }
     }
 
     /** scratch dirs built by the once-S34 cohort tests */
@@ -2090,5 +2096,148 @@ final class FileScannerTest extends TestCase
             }
         }
         $this->assertSame(['FileScanner.php'], $defs);
+    }
+
+    // ── sh-17 / shell-017: per-generator layer binding (interleave safety) ───
+
+    /**
+     * The heart of the shell-017 cure: two live scan() generators over
+     * roots with DIFFERENT per-directory overlays, B begun while A is
+     * suspended mid-walk. Before sh-17 the B-side bind re-bound the
+     * scanner-wide activeLayers, so every verdict A still owed its tail
+     * entries judged against B's layers — and A's excluded paths leaked.
+     * Each generator now carries its own captured binding, so A's tail is
+     * judged against A's layers no matter what began scanning in between.
+     */
+    public function testInterleavedGeneratorsJudgeEachTailAgainstItsOwnLayers(): void
+    {
+        $t = $this->interleaveTrees();
+        // Each root's overlay also names the SIBLING's visible files: if a
+        // tail is ever judged against the wrong root's layers, the sibling
+        // pattern either lets an excluded path leak or wrongly prunes a
+        // visible one. The second visible file of a root is always decided
+        // after that generator's first suspension (the first accepted leaf
+        // is the only verdict owed before it), so the wrong-layer signature
+        // fires whatever order the filesystem hands back — no readdir bet.
+        $scanner = new FileScanner([], warnOnSkip: false, perDirExcludes: [
+            $t['rootA'] => ['exclude' => ['hiddenA/', 'canaryA.php', 'keepB*.php']],
+            $t['rootB'] => ['exclude' => ['hiddenB/', 'canaryB.php', 'keepA*.php']],
+        ]);
+
+        $genA = $scanner->scan($t['rootA']);
+        $this->assertTrue($genA->valid(), 'root A opens on its first visible file');
+
+        // Root B begins — and binds ITS layers — while A is suspended.
+        // Pre-sh-17 this is the exact point A's remaining verdicts poison.
+        $genB = $scanner->scan($t['rootB']);
+        $this->assertTrue($genB->valid());
+
+        $seenA = $this->drainGenerator($genA);
+        $seenB = $this->drainGenerator($genB);
+        sort($seenA);
+        sort($seenB);
+
+        $this->assertSame([
+            $t['rootA'] . '/keepA1.php',
+            $t['rootA'] . '/keepA2.php',
+        ], $seenA, "A's tail must judge against A's own layers");
+        $this->assertSame([
+            $t['rootB'] . '/keepB1.php',
+            $t['rootB'] . '/keepB2.php',
+        ], $seenB, "B's entries must judge against B's own layers");
+    }
+
+    /**
+     * The symmetric drain order: A begins while B is already suspended, so
+     * it is B's TAIL whose verdicts the interleaving used to hijack. Same
+     * isolation contract, pinned from the other side.
+     */
+    public function testInterleavedGeneratorsDrainedInReverseOrderStayIsolated(): void
+    {
+        $t = $this->interleaveTrees();
+        // Same sibling-poison overlay as the forward pin (see its comment):
+        // a wrong-layer verdict on B's tail removes keepB2 (or leaks B's
+        // canaries) whatever order the filesystem hands back.
+        $scanner = new FileScanner([], warnOnSkip: false, perDirExcludes: [
+            $t['rootA'] => ['exclude' => ['hiddenA/', 'canaryA.php', 'keepB*.php']],
+            $t['rootB'] => ['exclude' => ['hiddenB/', 'canaryB.php', 'keepA*.php']],
+        ]);
+
+        $genB = $scanner->scan($t['rootB']);
+        $this->assertTrue($genB->valid());
+
+        $genA = $scanner->scan($t['rootA']);
+        $this->assertTrue($genA->valid());
+
+        $seenB = $this->drainGenerator($genB);
+        $seenA = $this->drainGenerator($genA);
+        sort($seenB);
+        sort($seenA);
+
+        $this->assertSame([
+            $t['rootB'] . '/keepB1.php',
+            $t['rootB'] . '/keepB2.php',
+        ], $seenB, "B's tail must judge against B's own layers");
+        $this->assertSame([
+            $t['rootA'] . '/keepA1.php',
+            $t['rootA'] . '/keepA2.php',
+        ], $seenA, "A's entries must judge against A's own layers");
+    }
+
+    /**
+     * Two sibling scratch roots for the sh-17 interleave pins. Sensitivity
+     * is proven by a mutation run against the pre-sh-17 scanner (every
+     * wrong-layer signature fires there; none may here) and it does NOT
+     * bet on readdir order: each root carries TWO visible files, and the
+     * filter callback for the SECOND-visible leaf always runs after that
+     * generator's first suspension (the walk yields the first accepted
+     * leaf before it ever reaches the second). So whatever order the FS
+     * returns, exactly one visible verdict per generator is taken while the
+     * tail is suspended — and that is where the interleaved sibling bind
+     * used to land. The overlays carry the sibling's `keep*` glob so a
+     * wrong-layer tail WRONGLY PRUNES that visible file, plus their own
+     * canaries/hidden dirs so a wrong-layer tail would also LEAK excluded
+     * paths; both signatures point the same way. Post-sh-17 the captured
+     * per-generator binding makes each root answer to its own layers and
+     * every signature is silent.
+     *
+     * @return array{base: string, rootA: string, rootB: string}
+     */
+    private function interleaveTrees(): array
+    {
+        $base = sys_get_temp_dir() . '/phpdup-sh17-' . getmypid() . '-' . spl_object_id($this);
+        $rootA = $base . '/rootA';
+        $rootB = $base . '/rootB';
+        mkdir($rootA . '/hiddenA', 0777, true);
+        mkdir($rootB . '/hiddenB', 0777, true);
+        $php = "<?php\nfunction probe() { return 1; }\n";
+        file_put_contents($rootA . '/keepA1.php', $php);
+        file_put_contents($rootA . '/keepA2.php', $php);
+        file_put_contents($rootA . '/canaryA.php', $php);
+        file_put_contents($rootA . '/hiddenA/secretA.php', $php);
+        file_put_contents($rootB . '/keepB1.php', $php);
+        file_put_contents($rootB . '/keepB2.php', $php);
+        file_put_contents($rootB . '/canaryB.php', $php);
+        file_put_contents($rootB . '/hiddenB/secretB.php', $php);
+        clearstatcache();
+        return ['base' => $base, 'rootA' => $rootA, 'rootB' => $rootB];
+    }
+
+    /**
+     * Continue an ALREADY STARTED generator to exhaustion — foreach/
+     * iterator_to_array would rewind and a run generator cannot rewind,
+     * so the interleave pins step it manually.
+     *
+     * @param \Generator<mixed, string> $gen
+     * @return list<string>
+     */
+    private function drainGenerator(\Generator $gen): array
+    {
+        $seen = [];
+        while ($gen->valid()) {
+            $seen[] = (string) $gen->current();
+            $gen->next();
+        }
+        return $seen;
     }
 }

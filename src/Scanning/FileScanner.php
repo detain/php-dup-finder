@@ -66,7 +66,13 @@ use Phpdup\Util\PathCanonical;
  * Excluded directories are pruned silently, exactly as root-excluded ones,
  * UNLESS a resetting layer sits at or below the pruned directory — that
  * config re-roots its subtree, so the walk descends and the per-entry
- * verdicts inside get their chance to flip. The overlay governs scan()
+ * verdicts inside get their chance to flip. Each scan() generator binds its
+ * own layer list before the first walk decision and threads it through the
+ * filter closures as a captured value — never as scanner state — so two
+ * interleaved live drains over different roots can never judge one root's
+ * tail entries against another root's overlay (sh-17 / shell-017, the same
+ * root-bound-by-construction posture as the .gitignore cache). The overlay
+ * governs scan()
  * only: isExcluded() and the ConfigLoader discovery gate stay root-list
  * matchers, so a tree excluded at the ROOT is still never read, never
  * noted, and can never be resurrected by a config hidden inside it.
@@ -703,16 +709,6 @@ final class FileScanner
     private int $gitignoreSkipped = 0;
 
     /**
-     * The overlay layers bound to the root currently being walked, anchored
-     * in root-relative form and sorted shallow→deep (once-S28). Empty while
-     * no scan() with layers is running, so every walk decision falls back
-     * to the root-list fast path.
-     *
-     * @var list<array{rel: string, patterns: list<array{source: string, regex: string, tokens: list<array{0: int, 1: string}>, pcre: bool}>, reset: bool}>
-     */
-    private array $activeLayers = [];
-
-    /**
      * @param list<string> $excludeGlobs
      * @param bool         $warnOnSkip emit a stderr warning line per skipped
      *                                 path recorded in skipNotes() (in
@@ -998,12 +994,18 @@ final class FileScanner
             $rootReal = $root;
         }
 
-        // once-S28: bind the per-directory overlay to THIS root before the
-        // walk starts. Layers live in absolute form (ConfigLoader keys); the
-        // walk decides in the root-relative frame, so each anchor is aliased
-        // here. Accepted through both the literal root and its realpath form:
+        // once-S28 / sh-17 (shell-017): bind the per-directory overlay to
+        // THIS root before the walk starts — as a local of this generator
+        // call, never as scanner state. Two interleaved live scan()
+        // generators over different roots each carry the binding their own
+        // walk began with: root A's tail entries are judged against A's
+        // layers no matter which root most recently started a scan(), the
+        // same root-bound-by-construction posture as $gitignoreCache below.
+        // Layers live in absolute form (ConfigLoader keys); the walk decides
+        // in the root-relative frame, so each anchor is aliased here.
+        // Accepted through both the literal root and its realpath form:
         // discovery may have keyed a directory through either.
-        $this->activeLayers = $this->bindLayers($root, $rootReal);
+        $activeLayers = $this->bindLayers($root, $rootReal);
 
         // W2a: .gitignore state for THIS scan() call only. The rule cache is
         // keyed by root-relative directory, so it is root-bound by
@@ -1017,7 +1019,7 @@ final class FileScanner
         $iter = new \RecursiveIteratorIterator(
             new \RecursiveCallbackFilterIterator(
                 $dirIterator,
-                function (\RecursiveDirectoryIterator|\SplFileInfo|string $current) use ($root, $rootReal, &$gitignoreCache, &$gitignoreStats, &$gitignoreRootSkipped): bool {
+                function (\RecursiveDirectoryIterator|\SplFileInfo|string $current) use ($root, $rootReal, $activeLayers, &$gitignoreCache, &$gitignoreStats, &$gitignoreRootSkipped): bool {
                     // Psalm models every value the inner iterator may hand a
                     // RecursiveCallbackFilterIterator callback; only
                     // SplFileInfo carries paths/permissions, anything else
@@ -1054,7 +1056,7 @@ final class FileScanner
                         // sits at or below it — that config re-roots its
                         // subtree, and the per-entry verdicts inside need
                         // their chance to flip (re-root honesty).
-                        if ($this->excludesWalkPath($rel, true) && !$this->hasResetAtOrBelow($rel)) {
+                        if ($this->excludesWalkPath($rel, true, $activeLayers) && !$this->hasResetAtOrBelow($rel, $activeLayers)) {
                             return false;
                         }
                         if ($this->honorGitignore
@@ -1077,7 +1079,7 @@ final class FileScanner
                         }
                         return true;
                     }
-                    if ($this->excludesWalkPath($rel, false)) {
+                    if ($this->excludesWalkPath($rel, false, $activeLayers)) {
                         return false;
                     }
                     if ($this->honorGitignore
@@ -1152,7 +1154,10 @@ final class FileScanner
      * literal or realpath form of it) and re-anchor each survivor in the
      * root-relative frame the walk decides in. A layer belonging to a
      * different root can govern no entry of this one and is dropped for
-     * this scan() — the stored layer list itself is never mutated.
+     * this scan() — the stored layer list itself is never mutated. The
+     * answer is owned by ONE scan() generator call (sh-17 / shell-017):
+     * scan() keeps it in a local and threads it to the per-entry verdicts
+     * by capture, never in scanner state an interleaved drain could clobber.
      *
      * @return list<array{rel: string, patterns: list<array{source: string, regex: string, tokens: list<array{0: int, 1: string}>, pcre: bool}>, reset: bool}>
      */
@@ -1208,16 +1213,21 @@ final class FileScanner
      * discards the accumulated chain below it, including the root list; the
      * discard is one-way, exactly like Config::effectiveFor(). With no
      * layers bound the verdict is the plain root match, byte-for-byte the
-     * pre-overlay walk.
+     * pre-overlay walk. The layers arrive as an argument — the binding of
+     * the scan() generator this verdict belongs to (sh-17 / shell-017) —
+     * never as scanner state, so an interleaved drain judges in its own
+     * root's frame.
+     *
+     * @param list<array{rel: string, patterns: list<array{source: string, regex: string, tokens: list<array{0: int, 1: string}>, pcre: bool}>, reset: bool}> $activeLayers
      */
-    private function excludesWalkPath(string $rel, bool $isDir): bool
+    private function excludesWalkPath(string $rel, bool $isDir, array $activeLayers): bool
     {
-        if ($this->activeLayers === []) {
+        if ($activeLayers === []) {
             return $this->isExcluded($isDir ? $rel . '/' : $rel);
         }
         $chain = [];
         $rootSuppressed = false;
-        foreach ($this->activeLayers as $layer) {
+        foreach ($activeLayers as $layer) {
             if ($layer['rel'] !== '' && !str_starts_with($rel, $layer['rel'] . '/')) {
                 continue;
             }
@@ -1265,10 +1275,12 @@ final class FileScanner
      * every walked directory, so a directory excluded despite it was
      * excluded by that layer's own surviving list, and only a strictly
      * deeper reset can contradict it.
+     *
+     * @param list<array{rel: string, patterns: list<array{source: string, regex: string, tokens: list<array{0: int, 1: string}>, pcre: bool}>, reset: bool}> $activeLayers
      */
-    private function hasResetAtOrBelow(string $relDir): bool
+    private function hasResetAtOrBelow(string $relDir, array $activeLayers): bool
     {
-        foreach ($this->activeLayers as $layer) {
+        foreach ($activeLayers as $layer) {
             if (!$layer['reset']) {
                 continue;
             }
