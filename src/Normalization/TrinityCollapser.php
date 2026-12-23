@@ -6,6 +6,7 @@ namespace Phpdup\Normalization;
 use PhpParser\Node;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
+use Phpdup\Semantic\NodeWalker;
 
 /**
  * Collapses the canonical CRUD trinity — *read → mutate → save* —
@@ -543,17 +544,10 @@ final class TrinityCollapser extends NodeVisitorAbstract
                     return true;
                 }
             }
-            foreach ($node->getSubNodeNames() as $sub) {
-                $value = $node->$sub;
-                if ($value instanceof Node) {
-                    $stack[] = $value;
-                } elseif (is_array($value)) {
-                    foreach ($value as $child) {
-                        if ($child instanceof Node) {
-                            $stack[] = $child;
-                        }
-                    }
-                }
+            // E-42 (once-155): children() pushes in the same order the
+            // hand-rolled scan did, so the stack drains identically.
+            foreach (NodeWalker::children($node) as $kid) {
+                $stack[] = $kid;
             }
         }
         return false;
@@ -577,17 +571,10 @@ final class TrinityCollapser extends NodeVisitorAbstract
             if ($node instanceof Node\Expr\Variable && is_string($node->name)) {
                 $into[$node->name] = true;
             }
-            foreach ($node->getSubNodeNames() as $sub) {
-                $value = $node->$sub;
-                if ($value instanceof Node) {
-                    $stack[] = $value;
-                } elseif (is_array($value)) {
-                    foreach ($value as $child) {
-                        if ($child instanceof Node) {
-                            $stack[] = $child;
-                        }
-                    }
-                }
+            // E-42 (once-155): the set merge makes visit order immaterial;
+            // the venue list is anyway the identical extraction order.
+            foreach (NodeWalker::children($node) as $kid) {
+                $stack[] = $kid;
             }
         }
     }

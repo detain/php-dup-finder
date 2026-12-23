@@ -5,6 +5,7 @@ namespace Phpdup\Util;
 
 use PhpParser\Node;
 use Phpdup\Parsing\CacheBlob;
+use Phpdup\Semantic\NodeWalker;
 
 /**
  * Serializes a PhpParser AST to a deterministic, prefix-free token stream.
@@ -130,17 +131,10 @@ final class AstSerializer
         while ($stack !== []) {
             $current = array_pop($stack);
             ++$count;
-            foreach ($current->getSubNodeNames() as $sub) {
-                $val = $current->$sub;
-                if ($val instanceof Node) {
-                    $stack[] = $val;
-                } elseif (is_array($val)) {
-                    foreach ($val as $v) {
-                        if ($v instanceof Node) {
-                            $stack[] = $v;
-                        }
-                    }
-                }
+            // E-42 (once-155): the venue's extraction is what nodeCount()
+            // hand-rolled; pushing it in order keeps the count identical.
+            foreach (NodeWalker::children($current) as $kid) {
+                $stack[] = $kid;
             }
         }
         return $count;

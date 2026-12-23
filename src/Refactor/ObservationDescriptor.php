@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Refactor;
 
 use PhpParser\Node;
+use Phpdup\Semantic\NodeWalker;
 use Phpdup\Util\AstSerializer;
 
 /**
@@ -73,21 +74,9 @@ final class ObservationDescriptor
                 }
             }
 
-            $children = [];
-            foreach ($current->getSubNodeNames() as $sub) {
-                $value = $current->$sub;
-                if ($value instanceof Node) {
-                    $children[] = $value;
-                    continue;
-                }
-                if (is_array($value)) {
-                    foreach ($value as $child) {
-                        if ($child instanceof Node) {
-                            $children[] = $child;
-                        }
-                    }
-                }
-            }
+            // E-42 (once-155): the venue's list is the identical
+            // extraction this loop hand-rolled.
+            $children = NodeWalker::children($current);
             // Push reversed: the stack pops the LAST entry, so this is
             // what keeps callNames in true first-seen (source) order.
             for ($k = count($children) - 1; $k >= 0; $k--) {

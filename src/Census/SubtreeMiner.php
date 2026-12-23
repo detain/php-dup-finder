@@ -6,6 +6,7 @@ namespace Phpdup\Census;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use Phpdup\Semantic\NodeWalker;
 use Phpdup\Util\AstSerializer;
 use Phpdup\Util\Delimiters;
 
@@ -204,13 +205,14 @@ final class SubtreeMiner
      *    their own fold, even when their exact keys later merge in the
      *    sites bucket — the memo conflates byte-identical serials only.
      *  - walk tables: sizesBottomUp() stashed every child list, so this
-     *    pass never re-derives childNodes(), and the emitted node count
+     *    pass never re-derives children, and the emitted node count
      *    is the sizes entry. Metric identity CONFIRMED, not assumed:
-     *    AstSerializer::nodeCount() and sizesBottomUp() traverse the
-     *    same graph under the same rule (every Node reachable through
-     *    getSubNodeNames, direct slots and array elements alike), so
-     *    the two totals agree on every node by construction — pinned
-     *    against the independent primitive in SubtreeMinerFoldMemoTest.
+     *    AstSerializer::nodeCount() and sizesBottomUp() enumerate the
+     *    same graph through the same venue (NodeWalker::children() —
+     *    every Node reachable through getSubNodeNames, direct slots and
+     *    array elements alike, since E-42/once-155), so the two totals
+     *    agree on every node by construction — pinned against that
+     *    primitive in SubtreeMinerFoldMemoTest.
      *
      * @param array<string, array{exact:string, abstract:string}> $foldMemo per-file memo, threaded by mineFile()
      * @return list<array{0: Node, 1: array{exact:string,abstract:string}, 2: string, 3: int}>
@@ -268,7 +270,7 @@ final class SubtreeMiner
         // Frame: [node, nextChildIdx]; children cached per frame.
         $stack    = [[$top, 0]];
         /** @var list<list<Node>> $childSets */
-        $childSets = [$this->childNodes($top)];
+        $childSets = [NodeWalker::children($top)];
         while ($stack !== []) {
             $i    = count($stack) - 1;
             $kids = $childSets[$i];
@@ -276,7 +278,7 @@ final class SubtreeMiner
                 $child = $kids[$stack[$i][1]];
                 $stack[$i][1]++;
                 $stack[]     = [$child, 0];
-                $childSets[] = $this->childNodes($child);
+                $childSets[] = NodeWalker::children($child);
                 continue;
             }
             $total = 1;
@@ -290,27 +292,6 @@ final class SubtreeMiner
             array_pop($childSets);
         }
         return [$sizes, $children];
-    }
-
-    /** @return list<Node> */
-    private function childNodes(Node $node): array
-    {
-        $kids = [];
-        foreach ($node->getSubNodeNames() as $sub) {
-            $value = $node->$sub;
-            if ($value instanceof Node) {
-                $kids[] = $value;
-                continue;
-            }
-            if (is_array($value)) {
-                foreach ($value as $child) {
-                    if ($child instanceof Node) {
-                        $kids[] = $child;
-                    }
-                }
-            }
-        }
-        return $kids;
     }
 
     /** Whether this node type is enumerated at all (Expr or Stmt). */

@@ -6,6 +6,7 @@ namespace Phpdup\Similarity;
 use PhpParser\Node;
 use Phpdup\Fingerprint\ShapeletSketch;
 use Phpdup\Parsing\CacheBlob;
+use Phpdup\Semantic\NodeWalker;
 use Phpdup\Util\AstSerializer;
 use Phpdup\Util\IdentifierIds;
 
@@ -737,7 +738,9 @@ final class AptedDistance
         // tuple (leftmost-leaf-index, own-post-order-index) of the node
         // it just placed.
         $walk = static function (Node $node, bool $hasLeft) use (&$walk, &$labels, &$ll, &$hasLeftSibling, $unnumbered): array {
-            $children = self::orderedChildren($node);
+            // E-42 (once-155): the venue IS the physical-source-order
+            // extraction this flattening law (engine-007) depends on.
+            $children = NodeWalker::children($node);
 
             $myLeftmost = null;
             foreach ($children as $idx => $child) {
@@ -767,25 +770,6 @@ final class AptedDistance
         sort($kr);
 
         return ['labels' => $labels, 'll' => $ll, 'kr' => $kr];
-    }
-
-    /** @return list<Node> */
-    private static function orderedChildren(Node $node): array
-    {
-        $children = [];
-        foreach ($node->getSubNodeNames() as $sub) {
-            $val = $node->$sub;
-            if ($val instanceof Node) {
-                $children[] = $val;
-            } elseif (is_array($val)) {
-                foreach ($val as $v) {
-                    if ($v instanceof Node) {
-                        $children[] = $v;
-                    }
-                }
-            }
-        }
-        return $children;
     }
 
     private static function labelOf(Node $node, bool $unnumbered = false): string

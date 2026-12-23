@@ -54,4 +54,64 @@ final class NodeWalker extends NodeVisitorAbstract
         ($this->visit)($node);
         return null;
     }
+
+    /**
+     * The single child-extraction venue (E-42, fixes once-155): the
+     * direct children of $node in physical source order.
+     *
+     * Seven pure-extraction legs used to hand-roll this folklore —
+     * Normalizer's effectful-Arg probe, TrinityCollapser's two stack
+     * walkers, AptedDistance's orderedChildren, AstSerializer's
+     * nodeCount, SubtreeMiner's childNodes and ObservationDescriptor's
+     * descriptor walk — each iterating getSubNodeNames() with its own
+     * local copy of the same rules. Writing it seven times made drift a
+     * latent bug class (the finding's "drift seed"); E-42 (once-155)
+     * collapsed all seven onto this statement. The one leg deliberately
+     * NOT routed here is AstSerializer::collectSubNodes(): its node arm
+     * is interleaved with the scalar-tag arm in engine-018's merged
+     * single pass, and the E-42 differential harness pins that node arm
+     * byte-identical to this venue, so the merge law holds and the
+     * folklore still lives in exactly one place.
+     *
+     *  - order = the node class's getSubNodeNames() sequence (php-parser
+     *    declares it in physical source order: a FunctionLike's body
+     *    rides its `stmts` slot after params/returnType, an If_'s
+     *    branches follow cond/stmts/elseifs/else — no leg re-sorts);
+     *  - direct Node-valued slots are taken as-is;
+     *  - array-valued slots are flattened, element order preserved,
+     *    non-Node elements (null gaps included) skipped;
+     *  - scalar slots (flags, int kinds) and nulls are skipped — they
+     *    carry no child structure (AstSerializer's scalar arms append a
+     *    type tag in the same pass, but the tag leg never touches the
+     *    child list: a scalar is an object-free value, so the two arms
+     *    are disjoint and the extraction is identical).
+     *
+     * The returned children are the SAME objects the slots hold (no
+     * copies) — identity-preserving, so consolidating consumers through
+     * this venue moves zero emitted bytes. The folklore is pinned per
+     * node class in tests/Unit/Semantic/NodeWalkerTest.php; the
+     * leg-by-leg equivalence against all seven legacy extractions is
+     * the E-42 differential harness (witness table in
+     * reviews/exec/E-42.impl.md: 2.4M node visits, 148 classes, zero
+     * mismatches).
+     *
+     * @return list<Node>
+     */
+    public static function children(Node $node): array
+    {
+        $children = [];
+        foreach ($node->getSubNodeNames() as $name) {
+            $value = $node->$name;
+            if ($value instanceof Node) {
+                $children[] = $value;
+            } elseif (is_array($value)) {
+                foreach ($value as $child) {
+                    if ($child instanceof Node) {
+                        $children[] = $child;
+                    }
+                }
+            }
+        }
+        return $children;
+    }
 }

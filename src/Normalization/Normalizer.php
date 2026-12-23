@@ -8,6 +8,7 @@ use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
 use Phpdup\Extraction\Block;
 use Phpdup\Parsing\CacheBlob;
+use Phpdup\Semantic\NodeWalker;
 use Phpdup\Util\CanonicalNodePool;
 
 /**
@@ -829,17 +830,10 @@ final class CanonicalizingVisitor extends NodeVisitorAbstract
                     return true;
                 }
             }
-            foreach ($node->getSubNodeNames() as $sub) {
-                $value = $node->$sub;
-                if ($value instanceof Node) {
-                    $stack[] = $value;
-                } elseif (is_array($value)) {
-                    foreach ($value as $child) {
-                        if ($child instanceof Node) {
-                            $stack[] = $child;
-                        }
-                    }
-                }
+            // E-42 (once-155): push order == children() order, so the
+            // stack drains exactly as the hand-rolled scan drained it.
+            foreach (NodeWalker::children($node) as $kid) {
+                $stack[] = $kid;
             }
         }
         return false;
