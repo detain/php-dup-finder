@@ -417,6 +417,29 @@ final class Clusterer
     public const DEFAULT_ML_BATCH_CHUNK = 262_144;
 
     /**
+     * eng-01 (engine-001, once-015): the ONE candidate-budget admission,
+     * shared by the near-dup generator lane and the phase-1 exact mint.
+     * null = the run's default cap (self::MAX_CANDIDATE_PAIRS); a positive
+     * value arms the guard at exactly that pair count; the
+     * UNLIMITED_CANDIDATE_PAIRS sentinel disables it. A non-positive value
+     * is refused with the identical voice in both lanes — the admission
+     * that was inline here is what the exact lane never consulted, and
+     * duplicating its wording across the two guards is how a halt message
+     * starts to lie about which knob it wants.
+     */
+    private static function resolveCandidateBudget(?int $maxCandidatePairs): int
+    {
+        $candidateBudget = $maxCandidatePairs ?? self::MAX_CANDIDATE_PAIRS;
+        if ($candidateBudget < 1) {
+            throw new \InvalidArgumentException(sprintf(
+                'Candidate budget must be >= 1; got %d. Use Clusterer::UNLIMITED_CANDIDATE_PAIRS to disable the guard.',
+                $candidateBudget,
+            ));
+        }
+        return $candidateBudget;
+    }
+
+    /**
      * Generate the candidate-pair list (a_id, b_id) for parallel scoring.
      *
      * Used when the caller wants to dispatch pair scoring to a worker
@@ -478,13 +501,7 @@ final class Clusterer
         ?NgramInvertedIndex $inverted = null,
     ): \Generator {
         $totalBlocks = $index->size();
-        $candidateBudget = $maxCandidatePairs ?? self::MAX_CANDIDATE_PAIRS;
-        if ($candidateBudget < 1) {
-            throw new \InvalidArgumentException(sprintf(
-                'Candidate budget must be >= 1; got %d. Use Clusterer::UNLIMITED_CANDIDATE_PAIRS to disable the guard.',
-                $candidateBudget,
-            ));
-        }
+        $candidateBudget = self::resolveCandidateBudget($maxCandidatePairs);
         // engine-S37: the build (and its progress chatter) is the self-build
         // leg only; an injected index rides the enumeration verbatim. The
         // progress callback stays defined for both the self-build here and
@@ -917,16 +934,58 @@ final class Clusterer
      *
      * @param list<array{0:string,1:string,2:float,3:string}>|null $edges  pre-computed
      *        edges from a parallel scoring run; null means score serially.
+     * @param int|null $maxCandidatePairs eng-01 (engine-001, once-015): the
+     *        SAME candidate-budget quantity {@see generateCandidatePairs()}
+     *        bounds the near-dup stream by, now charging the phase-1 exact
+     *        mint. Every C(n,2) ladder is counted against one running total;
+     *        the bucket whose mint would carry the run past pair number
+     *        budget+1 halts with a loud {@see CandidateBudgetException}
+     *        BEFORE a single row of its ladder is allocated — the bill is
+     *        pure arithmetic (the 16.5 GB rerun died because the old guard
+     *        read it only after the materialization). null =
+     *        self::MAX_CANDIDATE_PAIRS; UNLIMITED_CANDIDATE_PAIRS disables
+     *        the guard — the identical sentinel law as the generator lane.
+     *        Below the cap the mint stays pair-for-pair identical: the
+     *        guard never reorders, truncates, or skips a bucket that fits.
      * @return list<Cluster>
      * @throws \RuntimeException if a supplied edge references a block id absent from $index
+     * @throws CandidateBudgetException if the exact-bucket mint breaches the budget
      */
-    public function cluster(BlockIndex $index, ?array $edges = null): array
+    public function cluster(BlockIndex $index, ?array $edges = null, ?int $maxCandidatePairs = null): array
     {
         $clusters = [];
+        $candidateBudget = self::resolveCandidateBudget($maxCandidatePairs);
 
         // Phase 1: hash buckets — always done serially, dirt cheap.
+        // eng-01: the ladder mint is budget-charged like the near lane's
+        // yield stream. $mintedPairs is the running bill; $blocksVisited
+        // is the halt census (members of multi-member buckets the sweep
+        // considered, the halting bucket included).
+        $mintedPairs = 0;
+        $blocksVisited = 0;
         foreach ($index->hashBuckets() as $hash => $blocks) {
-            if (count($blocks) < 2) continue;
+            $members = count($blocks);
+            if ($members < 2) continue;
+            // C(n,2) computed WITHOUT minting it — halving before the
+            // multiply so the product cannot overflow at any bucket size a
+            // machine could physically hold.
+            $rows = $members % 2 === 0
+                ? intdiv($members, 2) * ($members - 1)
+                : $members * intdiv($members - 1, 2);
+            $blocksVisited += $members;
+            if ($rows > $candidateBudget - $mintedPairs) {
+                // Fail loud, not OOM: this bucket owns would-be pair
+                // number budget+1 of the minted stream — the exact twin of
+                // the near lane's throw at yield budget+1. engine-024
+                // honesty: the census counts members the phase-1 sweep
+                // considered, so a first-bucket halt still reports an
+                // on-sweep position, never a vacuous "0 of N".
+                throw CandidateBudgetException::exceeded(
+                    $candidateBudget,
+                    $blocksVisited,
+                    $index->size(),
+                );
+            }
             $cluster = new Cluster(
                 // Item 4.4: the canonical FindingId recipe replaces the old
                 // 'X' + bucket-hash-prefix stream — external identity is one
@@ -947,6 +1006,7 @@ final class Clusterer
             // --exact-only and the full path both emit the ladder.
             $cluster->pairs = $this->mintExactPairs($blocks);
             $clusters[] = $cluster;
+            $mintedPairs += $rows;
         }
 
         if ($this->exactOnly) {
@@ -1196,9 +1256,14 @@ final class Clusterer
      * lane emits ({blockA, blockB, matchTier, matchScore}), in canonical
      * (low, high) id order (strcmp-ascending endpoints), so consumers can
      * join pair adjacency for the highest-confidence class exactly as they
-     * already do for type-2/3. Bounded by the member count; exact buckets
-     * are small per the finding, and the ladder is pure adjacency — it
-     * cannot move cluster membership, ids, or similarity.
+     * already do for type-2/3. The ladder is pure adjacency — it cannot move
+     * cluster membership, ids, or similarity. eng-01 (engine-001, once-015):
+     * the old "exact buckets are small per the finding" sentence was an
+     * assumption, not a check — a mega-bucket minted its whole C(n,2) list
+     * before any budget saw it (the 16.5 GB rerun). The size law is enforced
+     * by the caller: cluster() computes each bucket's ladder count
+     * arithmetically and charges it to the candidate budget BEFORE this
+     * method is ever entered, so a mint here only runs for a bucket that fits.
      *
      * @param list<Block> $blocks
      * @return list<array{blockA:string,blockB:string,matchTier:string,matchScore:float}>

@@ -52,6 +52,13 @@ use Symfony\Component\Console\Output\NullOutput;
  *       announcement (the listener learns the count-so-far, not the full
  *       list), pair-for-pair identity between windowed and full-resident
  *       scoring, and the breach-above-window interleaving tax.
+ *   (e) eng-01 twin law — the SAME budget now charges the phase-1 exact
+ *       mint at mint time (engine-001/once-015: the generator guard is
+ *       blind to a df-invisible mega-bucket, which materialized its whole
+ *       C(n,2) ladder before any guard could speak — the 16.5 GB rerun).
+ *       Here the closed-form bill completes/shorts exactly like the
+ *       near lane, and the halt keeps the engine-024 block census; the
+ *       memory-bound 5k acceptance lives in ExactPairsMintTest.
  */
 final class GenerationBudgetTest extends TestCase
 {
@@ -608,5 +615,58 @@ final class GenerationBudgetTest extends TestCase
         $this->assertSame(64, $minPairs);
         $this->assertGreaterThanOrEqual($minPairs, ClusterStage::CANDIDATE_WINDOW,
             'default window >= parallel floor: one-fill decisions at production shape');
+    }
+
+    // ------------------------------------------------------------------
+    // eng-01 (engine-001, once-015): the near lane's twin law at the mint
+    // seam. The generator's pair-count guard bounds only the near-dup
+    // stream; a same-hash mega-bucket whose grams are pruned by the df
+    // cap never enters it at all, and phase 1 used to mint the whole
+    // ladder unchecked (the 16.5 GB budget-rerun). cluster() now charges
+    // the ladders to the same budget quantity — below the cap pair-for-
+    // pair identical, at the cap the same loud halt with an honest
+    // census. The memory-bound 5k-member acceptance arm lives in
+    // ExactPairsMintTest; this arm pins the closed-form arithmetic twin.
+    // ------------------------------------------------------------------
+
+    public function testExactMintTwinHaltsAtBudgetAndCompletesAtTheExactBill(): void
+    {
+        // 30 exact clones = C(30,2) = 435 minted rows — the same family
+        // the (d) arms storm through the generator lane, read here on the
+        // mint lane the guard used to be absent from.
+        $index = $this->indexOf(...$this->cloneFamilyBlocks(30));
+        $minting = new Clusterer(
+            similarity: new JaccardSimilarity(),
+            tree: new TreeEditDistance(),
+            similarityThreshold: 0.0,
+            treeThreshold: 0.0,
+            maxDocumentFrequency: 1.0,
+            exactOnly: true,             // pure mint lane: phase 2 never runs
+            optionalBlocksEnabled: false,
+        );
+
+        $off = $minting->cluster($index, null, Clusterer::UNLIMITED_CANDIDATE_PAIRS);
+        $this->assertCount(1, $off, 'builder sanity: one 30-member exact bucket');
+        $this->assertCount(435, $off[0]->pairs, 'the closed-form bill every armed leg is measured against');
+
+        $exact = $minting->cluster($index, null, 435);
+        $this->assertSame($off[0]->pairs, $exact[0]->pairs,
+            'a budget equal to the corpus completes silently, pair for pair identical (testBudgetAtExactTotal twin)');
+
+        $exception = null;
+        try {
+            $minting->cluster($index, null, 434);
+            $this->fail('434 must halt the 435-row mint at would-be pair number budget+1');
+        } catch (CandidateBudgetException $e) {
+            $exception = $e;
+        }
+        $message = $exception->getMessage();
+        $this->assertStringContainsString('safety budget of 434 pairs', $message,
+            'the mint halt names the exact budget in the shared sweep voice');
+        $this->assertMatchesRegularExpression(
+            '/halted after 30 of 30 blocks, 100\.0%\)/',
+            $message,
+            'engine-024 honesty holds on the mint lane too: real census, never "0 of N (0.0%)"'
+        );
     }
 }
