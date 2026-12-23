@@ -18,6 +18,8 @@ use Phpdup\Refactor\OptionalBlockApplyRefusal;
 use Phpdup\Refactor\PlacementMiss;
 use Phpdup\Refactor\SignatureBuilder;
 use Phpdup\Refactor\ThisContextApplyRefusal;
+use Phpdup\Reporting\RefactorPatchReporter;
+use Phpdup\Reporting\RefactorTestReporter;
 use Phpdup\Reporting\WritesReportFile;
 use PhpParser\Node;
 use PhpParser\Node\Expr\Variable;
@@ -161,6 +163,247 @@ final class ApplyExtractorTest extends TestCase
         $output = shell_exec("php -l " . escapeshellarg($tmpFile) . " 2>&1");
         $this->assertStringContainsString('No syntax errors', $output);
         unlink($tmpFile);
+    }
+
+    /**
+     * Fixture for the O-06 belt: one cluster (two real member blocks + a
+     * generalised AST + a holePaths shape) whose id and signature the
+     * caller controls, built the way testBuildFunctionFileGeneratesValidPhp
+     * builds it — everything the docblock sink interpolates.
+     */
+    private function docblockCluster(string $id, ?string $signature = null): Cluster
+    {
+        $parser = new AstParser();
+        $extractor = new BlockExtractor(minSize: 1);
+        $blocks = [];
+        foreach (['function notifyHigh($u, $s) { if ($s > 10) { send("admin", $u); } }', 'function notifyMid($u, $s) { if ($s > 20) { send("moderator", $u); } }'] as $i => $code) {
+            $stmts = $parser->parseCode('<?php ' . $code);
+            $extracted = $extractor->extract("test{$i}.php", $stmts);
+            $blocks[] = $extracted[0];
+        }
+
+        $cluster = new Cluster($id, $blocks, 0.8, false);
+        (new AntiUnifier())->unify($cluster);
+        $cluster->signature = $signature ?? 'function notifyByThreshold(int $threshold): mixed';
+        return $cluster;
+    }
+
+    /**
+     * The O-06 acceptance shape: emitted content written to a /tmp file,
+     * `php -l`-checked, and EXECUTED — a POPPED marker printed by the run
+     * is the finding's own host-verified proof made permanent.
+     *
+     * @return string the executed artifact's stdout
+     */
+    private function lintAndRun(string $content): string
+    {
+        $tmpFile = sys_get_temp_dir() . '/phpdup_o06_' . uniqid('', true) . '.php';
+        file_put_contents($tmpFile, $content);
+        $lint = (string) shell_exec('php -l ' . escapeshellarg($tmpFile) . ' 2>&1');
+        $this->assertStringContainsString('No syntax errors', $lint,
+            'the emitted artifact must parse even with a hostile value interpolated');
+        $run = (string) shell_exec('php ' . escapeshellarg($tmpFile) . ' 2>&1');
+        unlink($tmpFile);
+        return $run;
+    }
+
+    /**
+     * O-06 (php-dup-finder-output-006 / -078): a `*\/`-bearing cluster id
+     * interpolated into the emitted `/** … *\/` used to CLOSE the docblock
+     * mid-line — `echo 'POPPED';` became top-level code and BOTH reparse
+     * backstops stayed green (an escaped docblock still parses). The sink
+     * now splits every comment-boundary pair with a space, so the artifact
+     * carries exactly one docblock before its first `function` and the
+     * run of the emitted file prints nothing.
+     */
+    public function testArtifactDocblockNeutralisesCommentBoundaryInjectionFromClusterId(): void
+    {
+        $cluster = $this->docblockCluster("*/ echo 'POPPED'; /*");
+
+        $ext = new ApplyExtractor();
+        $refl = new \ReflectionMethod($ext, 'buildFunctionFile');
+        $content = $refl->invoke($ext, 'notifyByThreshold', $cluster->generalizedAst, $cluster);
+
+        // The finding's proof: this string, raw-interpolated, escaped the
+        // comment. It must not survive the sink.
+        $this->assertStringNotContainsString("*/ echo 'POPPED'", $content);
+        // Neutralised but VISIBLE: the operator can still read what rode in.
+        $this->assertStringContainsString(" * Auto-generated abstraction for phpdup cluster * /  echo 'POPPED'; / * .", $content);
+
+        // Exactly one docblock before the first `function`: one opener,
+        // one closer. (The prettyPrinted member body carries no comments,
+        // and a comment can never START one — see the belt below.)
+        $head = substr($content, 0, (int) strpos($content, "\nfunction "));
+        $this->assertSame(1, substr_count($head, '/*'), 'one comment opener before the first function');
+        $this->assertSame(1, substr_count($head, '*/'), 'one comment closer before the first function');
+
+        $this->assertSame('', $this->lintAndRun($content), 'no POPPED execution through the docblock sink');
+    }
+
+    /**
+     * O-06: the signature arm is the SAME door — and the wider attack
+     * surface the finding names: signature is public-mutable, enriched
+     * over the worker wire (RefactorStage) and ClusterCache round-trips
+     * it with no shape screen. A `*\/`-bearing signature must not escape
+     * the docblock either; the clean declaration line below it is what
+     * extractParameters legitimately projected (the hostile tail sits
+     * AFTER the closing `):` so it never reaches the code position).
+     */
+    public function testArtifactDocblockNeutralisesCommentBoundaryInjectionFromSignature(): void
+    {
+        $hostile = "function notifyByThreshold(int \$threshold): mixed" . " */ echo 'POPPED2'; /*";
+        $cluster = $this->docblockCluster('F0123456789abcde', $hostile);
+
+        $ext = new ApplyExtractor();
+        $refl = new \ReflectionMethod($ext, 'buildFunctionFile');
+        $content = $refl->invoke($ext, 'notifyByThreshold', $cluster->generalizedAst, $cluster);
+
+        $this->assertStringNotContainsString("*/ echo 'POPPED2'", $content);
+        $this->assertStringContainsString(
+            ' * Original signature: function notifyByThreshold(int $threshold): mixed * /  echo ' . "'POPPED2'; / * ",
+            $content,
+        );
+        // The declaration kept its clean projection.
+        $this->assertStringContainsString("function notifyByThreshold(int \$threshold): mixed\n{", $content);
+
+        $head = substr($content, 0, (int) strpos($content, "\nfunction "));
+        $this->assertSame(1, substr_count($head, '/*'));
+        $this->assertSame(1, substr_count($head, '*/'));
+
+        $this->assertSame('', $this->lintAndRun($content), 'no POPPED2 execution through the signature arm');
+    }
+
+    /**
+     * O-06, clean posture: shipped ('F' + hex) ids and synthesised
+     * signatures pass the sink BYTE-IDENTICAL — the projection is visible
+     * to the operator only on hostile values. These are the exact
+     * template lines the pre-fix file emitted; they must not move.
+     */
+    public function testArtifactDocblockKeepsCleanValuesByteIdentical(): void
+    {
+        $cluster = $this->docblockCluster('F0123456789abcde');
+
+        $ext = new ApplyExtractor();
+        $refl = new \ReflectionMethod($ext, 'buildFunctionFile');
+        $content = $refl->invoke($ext, 'notifyByThreshold', $cluster->generalizedAst, $cluster);
+
+        $this->assertStringContainsString(' * Auto-generated abstraction for phpdup cluster F0123456789abcde.', $content);
+        $this->assertStringContainsString(' * Original signature: function notifyByThreshold(int $threshold): mixed', $content);
+        $head = substr($content, 0, (int) strpos($content, "\nfunction "));
+        $this->assertSame(1, substr_count($head, '/*'));
+        $this->assertSame(1, substr_count($head, '*/'));
+    }
+
+    /**
+     * O-06 rider leg (php-dup-finder-once-078): RefactorPatchReporter's
+     * `+ * … cluster {$id}` preview line is the dry-run projection of the
+     * apply artifact — defuseFormula never guards comment bytes, so the
+     * same escape rode into the .patch scaffold's file body. The leg now
+     * routes through the ONE venue; the reconstructed `+` payload must
+     * parse, carry exactly one docblock, and run silent.
+     */
+    public function testPatchReporterPreviewLegIsCommentSafe(): void
+    {
+        $cluster = new Cluster("*/ echo 'POPPED'; /*", [], 1.0, false);
+        $cluster->signature = 'function notifyByThreshold(int $threshold): mixed';
+
+        $patch = (new RefactorPatchReporter())->buildPatch($cluster);
+
+        $this->assertStringContainsString("+ * Auto-generated abstraction for phpdup cluster * /  echo 'POPPED'; / * .", $patch);
+
+        // Reconstruct the proposed file from its `+` payload (skip the
+        // hunk line; every payload row starts with `+`).
+        $at = (int) strpos($patch, "\n@@");
+        $this->assertGreaterThan(0, $at, 'the new-file hunk header is present');
+        $after = substr($patch, $at + 1);
+        $lines = explode("\n", substr($after, (int) strpos($after, "\n") + 1));
+        $file = '';
+        foreach ($lines as $line) {
+            if (!str_starts_with($line, '+')) {
+                break;
+            }
+            $file .= substr($line, 1) . "\n";
+        }
+        $head = substr($file, 0, (int) strpos($file, "\nfunction "));
+        $this->assertSame(1, substr_count($head, '/*'));
+        $this->assertSame(1, substr_count($head, '*/'));
+        $this->assertSame('', $this->lintAndRun($file), 'the previewed file cannot run POPPED');
+    }
+
+    /**
+     * O-06 rider leg (php-dup-finder-once-078): RefactorTestReporter's
+     * class-docblock row interpolates the defused id — formula-defused,
+     * comment-boundary-unsafe. Same venue, composed AFTER defuseFormula so
+     * the quote posture is applied to the ORIGINAL first byte (a
+     * substituted `\r`/tab lead would otherwise skip the guard and an
+     * id's leading quote is the spreadsheet evidence).
+     */
+    public function testRefactorTestReporterDocblockLegIsCommentSafe(): void
+    {
+        $cluster = new Cluster("*/ echo 'POPPED'; /*", [], 1.0, false);
+        $src = (new RefactorTestReporter())->buildTest($cluster);
+
+        $this->assertStringNotContainsString("cluster */ echo 'POPPED'", $src);
+        $this->assertStringContainsString(' * Auto-generated by phpdup for cluster * /  echo ' . "'POPPED'; / * .", $src);
+
+        $head = substr($src, 0, (int) strpos($src, 'final class '));
+        $this->assertGreaterThan(0, strlen($head));
+        $this->assertSame(1, substr_count($head, '/*'), 'the class docblock is the only comment before the class');
+        $this->assertSame(1, substr_count($head, '*/'));
+
+        // The generated test file is lint-only (its class body references
+        // PHPUnit, absent in a bare `php -l` child, which parse-checks).
+        $this->assertStringContainsString('No syntax errors', $this->lintFile($src));
+
+        // Composition order pin: a formula lead on a boundary-bearing id
+        // keeps its quote AND loses its escape — defuse adds the `'` on the
+        // raw `=` lead, the sweep then splits BOTH trailing pairs.
+        $hostile = (new RefactorTestReporter())->buildTest(new Cluster("=*/evil*/", [], 1.0, false));
+        $this->assertStringContainsString("for cluster '=* / evil* / .", $hostile);
+        $this->assertStringNotContainsString('=*/evil', $hostile);
+
+        // The discriminating half: a \r lead is itself a formula lead —
+        // defuse MUST see the original first byte (quote lands) even though
+        // the sweep then renders the byte invisible.
+        $crLead = (new RefactorTestReporter())->buildTest(new Cluster("\rfoo*/", [], 1.0, false));
+        $this->assertStringContainsString("for cluster '" . "\u{FFFD}" . "foo* / .", $crLead);
+    }
+
+    /** Lint-only variant of lintAndRun for sources that need absent symbols. */
+    private function lintFile(string $content): string
+    {
+        $tmpFile = sys_get_temp_dir() . '/phpdup_o06_lint_' . uniqid('', true) . '.php';
+        file_put_contents($tmpFile, $content);
+        $lint = (string) shell_exec('php -l ' . escapeshellarg($tmpFile) . ' 2>&1');
+        unlink($tmpFile);
+        return $lint;
+    }
+
+    /**
+     * O-06 venue law, unit level: the sweep can never REFORM a token at a
+     * substitution boundary — every boundary is space-padded on BOTH sides
+     * of every emitted character pair. This corpus is the adversarial
+     * boundary grammar (overlapping pairs, run-ends, run-starts); on every
+     * input the output carries neither `*\/` nor `/*`, and a second pass is
+     * the identity (idempotence = composing sinks cannot double-split).
+     */
+    public function testCommentSafeTextNeverReformsABoundaryToken(): void
+    {
+        $hostile = [
+            '', '*', '/', '**', '//', '*/', '/*', '/*/', '/**', '**/', '*//',
+            '*/*', '*//*/**', '/**/*/', '*/*/', '/*/*', 'a*/b/*c', '***//',
+            "\r", "\n", "\0", "\x1b", "*/\r\n*/*", 'a' . "\x1b" . '/*b',
+        ];
+        foreach ($hostile as $text) {
+            $safe = ApplyExtractor::commentSafeText($text);
+            $this->assertStringNotContainsString('*/', $safe, 'reformation through: ' . json_encode($text));
+            $this->assertStringNotContainsString('/*', $safe, 'reformation through: ' . json_encode($text));
+            $this->assertStringNotContainsString("\r", $safe);
+            $this->assertStringNotContainsString("\n", $safe);
+            $this->assertStringNotContainsString("\0", $safe);
+            $this->assertStringNotContainsString("\x1b", $safe);
+            $this->assertSame($safe, ApplyExtractor::commentSafeText($safe), 'idempotent: ' . json_encode($text));
+        }
     }
 
     /**

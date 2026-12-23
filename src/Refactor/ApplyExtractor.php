@@ -18,6 +18,7 @@ use Phpdup\Reporting\WritesReportFile;
 use Phpdup\Util\AstSerializer;
 use Phpdup\Util\AtomicFileWriter;
 use Phpdup\Util\AtomicWriteResult;
+use Phpdup\Util\ControlText;
 use Phpdup\Util\PathCanonical;
 
 /**
@@ -2950,6 +2951,73 @@ final class ApplyExtractor
         return FunctionNameRegistry::nameOf($signature) ?? 'f_' . $clusterId;
     }
 
+    /**
+     * Comment-safe projection of run-carried text into an emitted docblock
+     * (php-dup-finder-output-006 / php-dup-finder-once-078, O-06).
+     *
+     * The cluster id and signature are free public fields: the worker wire
+     * enriches signature after pairing and the ClusterCache round-trips
+     * both with NO shape screen, so a `*\/`-bearing value reaches every
+     * sink verbatim. Inside the emitted `/** … *\/` a raw `*\/` closes the
+     * comment mid-line and the rest of the artifact turns into top-level
+     * CODE — a host-verified `POPPED` execution. Both reparse backstops
+     * stayed green on that shape because an escaped docblock still parses
+     * (`echo` is a legal statement): syntactic validation cannot see a
+     * comment-boundary escape, so the value must be comment-safe AT THE
+     * SINK. This venue is the one projection all three docblock-bearing
+     * emitters route through (here, RefactorPatchReporter's `+` preview
+     * leg, RefactorTestReporter's class-docblock leg).
+     *
+     * Two arms, in this order:
+     *
+     *  - ControlText::substitute() — the four forge bytes (NUL/LF/CR/ESC)
+     *    become U+FFFD, so a value can neither split the artifact line nor
+     *    drive a terminal that cats it. Clean text is untouched, so every
+     *    shipped ('F' + hex) id and every synthesised signature passes
+     *    BYTE-IDENTICAL — the projection is visible to the operator only
+     *    on hostile values.
+     *  - one left-to-right, non-overlapping pass over `*\/` and `/*`
+     *    (the scan is leftmost-first: an asterisk-slash-asterisk run
+     *    consumes as `*\/` then a lone
+     *    `/`), splitting each pair with a space and trailing one: `*\/`
+     *    becomes asterisk-space-slash-space, `/*` becomes the same shape
+     *    around its slash-star pair.
+     *
+     * No substitution boundary can re-form a token. Every `/` the output
+     * carries is either region-padded (followed and preceded by a space
+     * inside its pair) or a survivor original byte — and a survivor `/`
+     * cannot sit right after a `*` (that pair matched first, leftmost),
+     * cannot sit right after a region (every region ENDS in a space), and
+     * cannot sit right before a region's leading `*` (`/` + `*` matched
+     * as `/*` at the slash). Symmetrically no output `*` is ever directly
+     * followed by `/`: survivors lose that pair to the match, region `*`
+     * s are always space-padded, and a survivor `*` before a region can
+     * only meet a region starting with `/` — impossible, since `*` + `/`
+     * matched at the `*`. So the emitted file holds exactly ONE comment
+     * opener and ONE closer around the interpolated field whatever the
+     * value carries — the belt pins this arithmetic, plus `php -l`.
+     *
+     * Idempotent: the sweep over an already-safe value matches nothing,
+     * so composing with itself (or with a caller's later pass over the
+     * finished artifact) cannot double-split anything.
+     */
+    public static function commentSafeText(string $text): string
+    {
+        $split = preg_replace_callback(
+            '~\*/|/\*~',
+            /** @param array<int, string> $m */
+            static fn (array $m): string => $m[0][0] . ' ' . $m[0][1] . ' ',
+            ControlText::substitute($text),
+        );
+        if ($split === null) {
+            // Same fail-loud law as ControlText::visibleControlBytes(): a
+            // sanitizer that answered with the UNSCRUBBED text on a PCRE
+            // internal error would launder the escape back in.
+            throw new \RuntimeException('phpdup: comment-boundary sweep failed: ' . preg_last_error_msg());
+        }
+        return $split;
+    }
+
     private function buildFunctionFile(string $funcName, Node $modifiedAst, Cluster $cluster): string
     {
         $params = $this->extractParameters($cluster->signature ?? '');
@@ -2990,10 +3058,10 @@ final class ApplyExtractor
             'namespace ' . self::ARTIFACT_NAMESPACE . ';',
             '',
             '/**',
-            " * Auto-generated abstraction for phpdup cluster {$cluster->id}.",
+            ' * Auto-generated abstraction for phpdup cluster ' . self::commentSafeText($cluster->id) . '.',
             " * Extracted from {$memberCount} members via anti-unification — REVIEW BEFORE MERGE.",
             ' *',
-            ' * Original signature: ' . (string)($cluster->signature ?? ''),
+            ' * Original signature: ' . self::commentSafeText((string) ($cluster->signature ?? '')),
             ' */',
             "function {$funcName}({$params}): mixed",
             '{',

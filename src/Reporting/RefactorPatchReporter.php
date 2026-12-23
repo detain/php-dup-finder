@@ -691,7 +691,13 @@ final class RefactorPatchReporter
             '+namespace ' . ApplyExtractor::ARTIFACT_NAMESPACE . ';',
             '+',
             '+/**',
-            "+ * Auto-generated abstraction for phpdup cluster {$cluster->id}.",
+            // O-06 (php-dup-finder-once-078): this `+` line is the dry-run
+            // PREVIEW of buildFunctionFile's docblock — apply() projects the
+            // id through ApplyExtractor::commentSafeText(), so the preview
+            // must project through the SAME venue or the patch would lie
+            // about the bytes apply writes (and a raw `*/` here would seed
+            // a comment-boundary escape into the proposed file).
+            '+ * Auto-generated abstraction for phpdup cluster ' . ApplyExtractor::commentSafeText($cluster->id) . '.',
             '+ * Signature inferred via anti-unification — REVIEW BEFORE MERGE.',
             '+ */',
         ];

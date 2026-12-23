@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Phpdup\Reporting;
 
 use Phpdup\Clustering\Cluster;
+use Phpdup\Refactor\ApplyExtractor;
 use Phpdup\Refactor\CodeParam;
 use Phpdup\Refactor\Hole;
 use Phpdup\Util\ControlText;
@@ -106,7 +107,14 @@ final class RefactorTestReporter
         // constants, provider labels always lead with "member_N_"
         // (structurally inert) and row values are PHP literals, not
         // spreadsheet cells.
-        $defusedId = CsvReporter::defuseFormula($cluster->id);
+        // O-06 (php-dup-finder-once-078): the comment-safe arm composes
+        // AFTER defuseFormula, never before — substitute-first could turn a
+        // leading \r/\t (formula leads!) into U+FFFD and silently drop the
+        // quote the spreadsheet guard owes, while token-splitting a lead-`*`
+        // id would re-form the same evasion at the other arm. Defuse sees
+        // the ORIGINAL first byte, the boundary sweep runs last; both
+        // postures hold and a clean id still passes byte-identical.
+        $defusedId = ApplyExtractor::commentSafeText(CsvReporter::defuseFormula($cluster->id));
         $paramList = $this->generateParamList($cluster->holes);
         $rows = $this->providerRows($cluster);
         $providerBody = '';
