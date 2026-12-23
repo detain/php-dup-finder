@@ -243,6 +243,16 @@ trait WritesReportFile
      * somewhere the caller never named. The refusal speaks the same
      * fail-loud sentence the creation failure already uses.
      *
+     * E-55 (php-dup-finder-once-182): the creation-failure sentence is
+     * actionable, not a raw PHP error echo. The captured mkdir diagnostic
+     * ("mkdir(): No such file or directory" and its errno family) is
+     * mapped through {@see describeMkdirFailure()} into a plain-language
+     * refusal in this venue's voice — 'the target exists and is not a
+     * directory'-style. Nothing is suppressed and nothing proceeds: every
+     * former raw-leak path still raises {@see ReportWriteException} with
+     * the same exit shape, only speaking a sentence an operator can act
+     * on instead of a C library string wearing a function name.
+     *
      * @param string $dir Directory path to ensure.
      */
     protected function ensureDirectory(string $dir): void
@@ -269,7 +279,7 @@ trait WritesReportFile
 
         [$created, $diagnostic] = self::attempt(static fn () => mkdir($dir, 0o775, true));
         if ($created === false && !is_dir($dir)) {
-            throw ReportWriteException::directoryUnreachable($dir, $diagnostic);
+            throw ReportWriteException::directoryUnreachable($dir, self::describeMkdirFailure($diagnostic));
         }
     }
 
@@ -470,6 +480,50 @@ trait WritesReportFile
         $target = @readlink($path);
 
         return $target === false ? 'unreadable' : $target;
+    }
+
+    /**
+     * E-55 (php-dup-finder-once-182): the mkdir errno family spoken in the
+     * venue's refusal voice instead of the raw PHP error echo. {@see
+     * attempt()} captures whatever the stream machinery printed — on the
+     * creation leg that is a C error string wearing a function name
+     * ('mkdir(): File exists', 'mkdir(): Not a directory', ...). The
+     * operator cannot act on a decoration; they can act on a shape. Each
+     * mapped branch names what the disk looks like and what to do about
+     * it; the unmapped arm keeps the captured reason as evidence minus the
+     * 'mkdir(): ' prefix, so even an exotic errno arrives as a sentence.
+     * The refusal itself never moves: this returns the reason clause of a
+     * throw, and no branch here lets a creation "succeed" — the same loud
+     * {@see ReportWriteException}, the same non-zero exit.
+     */
+    private static function describeMkdirFailure(string $diagnostic): string
+    {
+        if ($diagnostic === '') {
+            return 'no diagnostic recorded';
+        }
+        if (str_contains($diagnostic, 'File exists')) {
+            return 'the target exists and is not a directory — remove or rename the file '
+                . 'blocking that name, or address a different path';
+        }
+        if (str_contains($diagnostic, 'Not a directory')) {
+            return 'a parent of the path exists and is not a directory — the venue cannot create '
+                . 'a path through a file; choose a target whose whole parent chain is directories';
+        }
+        if (str_contains($diagnostic, 'Permission denied')) {
+            return 'the parent directory denies write access (Permission denied) — run from a '
+                . 'writable location or address the path under one';
+        }
+        if (str_contains($diagnostic, 'No such file or directory')) {
+            return 'a component of the path vanished while it was being created, or the working '
+                . 'directory itself no longer exists — re-run the write from a stable location';
+        }
+
+        $reason = preg_replace('/^mkdir(\([^)]*\))?:\s*/', '', $diagnostic) ?? $diagnostic;
+        if (trim($reason) === '') {
+            return 'no diagnostic recorded';
+        }
+
+        return 'the filesystem refused the creation (' . trim($reason) . ')';
     }
 
     /**

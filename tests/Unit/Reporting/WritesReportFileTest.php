@@ -26,6 +26,10 @@ use Phpdup\Testing\FuzzCorpusGenerator;
  * under a per-test uniqid, chmod-restored in tearDown); the device-full case
  * rides /dev/full so it needs no root tricks. Where DAC is what makes a
  * target unwritable, the test skips for uid 0 (root bypasses permissions).
+ * Since E-55 (php-dup-finder-once-182) the creation-failure refusals speak
+ * actionable sentences — every errno-shaped 'mkdir(): ...' echo is mapped to
+ * a plain-language cause and way forward, and the raw PHP error decoration
+ * must never reach an operator's screen (asserted, never assumed).
  *
  * @see WritesReportFile
  */
@@ -216,6 +220,10 @@ final class WritesReportFileTest extends TestCase
         } catch (ReportWriteException $failure) {
             $this->assertStringContainsString('creating directory ' . $target . ' failed', $failure->getMessage());
             $this->assertStringContainsString('Permission denied', $failure->getMessage());
+            // E-55: the errno evidence stays, the decoration goes — and the
+            // sentence names what to do about it.
+            $this->assertStringContainsString('denies write access', $failure->getMessage());
+            $this->assertStringNotContainsString('mkdir():', $failure->getMessage());
         }
 
         try {
@@ -231,6 +239,79 @@ final class WritesReportFileTest extends TestCase
             );
         } finally {
             chmod($parent, 0o700);
+        }
+    }
+
+    public function testExistingNotADirectoryTargetSpeaksAnActionableSentence(): void
+    {
+        // E-55 (php-dup-finder-once-182), crafted proof 1: a regular file
+        // planted at the addressed directory name — the EEXIST shape. Pre-
+        // cure the refusal interpolated the raw 'mkdir(): File exists';
+        // now it names the shape and the way forward, and the blocking
+        // file is still refused loudly, never written through or around.
+        $sink = new WritesReportFileSink();
+        $dir  = $this->scratch('/e55-exists');
+        mkdir($dir, 0o775, true);
+        file_put_contents($dir . '/report', 'a file wearing a directory name');
+
+        try {
+            $sink->makeRoom($dir . '/report');
+            $this->fail('mkdir over an existing regular file must throw');
+        } catch (ReportWriteException $failure) {
+            $message = $failure->getMessage();
+            $this->assertStringContainsString('creating directory ' . $dir . '/report failed', $message);
+            $this->assertStringContainsString('the target exists and is not a directory', $message);
+            $this->assertStringNotContainsString('mkdir():', $message, 'the raw PHP error decoration must never reach the operator');
+        }
+
+        $this->assertSame(
+            'a file wearing a directory name',
+            file_get_contents($dir . '/report'),
+            'the loud refusal never touches the blocking file'
+        );
+    }
+
+    public function testParentChainThroughAFileSpeaksAnActionableSentence(): void
+    {
+        // E-55 crafted proof 2: a missing parent under a file component —
+        // the recursive-creation walk the venue actually runs, hitting the
+        // ENOTDIR shape. The whole-chain-through-a-file name is what the
+        // operator needs; 'mkdir(): No such file or directory' is not.
+        $sink = new WritesReportFileSink();
+        $dir  = $this->scratch('/e55-through');
+        mkdir($dir, 0o775, true);
+        file_put_contents($dir . '/blocker', 'not a directory');
+
+        try {
+            $sink->store($dir . '/blocker/deep/report.json', '{}');
+            $this->fail('a write whose parent chain runs through a file must throw');
+        } catch (ReportWriteException $failure) {
+            $message = $failure->getMessage();
+            $this->assertStringContainsString('creating directory ' . $dir . '/blocker/deep failed', $message);
+            $this->assertStringContainsString('a parent of the path exists and is not a directory', $message);
+            $this->assertStringNotContainsString('mkdir():', $message, 'the raw PHP error decoration must never reach the operator');
+        }
+
+        $this->assertDirectoryDoesNotExist($dir . '/blocker/deep', 'a refused creation never plants a partial tree');
+    }
+
+    public function testUnmappedMkdirShapesKeepTheReasonMinusItsDecoration(): void
+    {
+        // E-55 default arm: an errno outside the voice map (here the
+        // ENAMETOOLONG name-length ceiling) still arrives as a sentence,
+        // carrying the captured reason as evidence — minus the function
+        // prefix. Suppression is never an option: the refusal still throws.
+        $sink = new WritesReportFileSink();
+        $dir  = $this->scratch('/e55-longname');
+        mkdir($dir, 0o775, true);
+
+        try {
+            $sink->makeRoom($dir . '/' . str_repeat('x', 300));
+            $this->fail('an uncreatable (ENAMETOOLONG) directory must throw');
+        } catch (ReportWriteException $failure) {
+            $message = $failure->getMessage();
+            $this->assertStringContainsString('the filesystem refused the creation (File name too long)', $message);
+            $this->assertStringNotContainsString('mkdir():', $message, 'even unmapped shapes speak as sentences, not raw PHP errors');
         }
     }
 
