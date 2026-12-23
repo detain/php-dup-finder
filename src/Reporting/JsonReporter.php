@@ -544,13 +544,21 @@ final class JsonReporter
                 // fresh data emits canonical rows only.
                 $observed = [];
                 $degraded = $h->degraded;
-                foreach (array_unique($h->observedValues) as $v) {
+                foreach ($h->observedValues as $v) {
                     if ($v === '<missing>') {
                         // Pre-5.4 cache payload: the impostor string IS a
                         // gap — normalize it and lift the flag honestly.
                         $degraded = true;
                     }
-                    $observed[] = self::isAbsenceRow($v) ? null : $v;
+                    // once-090: dedup AFTER the projection. The three
+                    // absence spellings are distinct raws that all render
+                    // as JSON null, so a raw-first dedup could emit the
+                    // same null several times in the list. Projected
+                    // first-occurrence wins, in raw order.
+                    $row = self::isAbsenceRow($v) ? null : $v;
+                    if (!\in_array($row, $observed, true)) {
+                        $observed[] = $row;
+                    }
                 }
                 $base = [
                     'placeholder'    => $h->placeholder,

@@ -103,12 +103,58 @@ final class JsonReporterTest extends TestCase
 
         // Legacy payload: '<absent>' nulls WITHOUT lifting degraded (it was
         // the verified marker), '<missing>' nulls AND lifts it honestly;
-        // neither string may survive in the emitted list.
-        $this->assertSame([null, "'u();'", null], $holes[2]['observed']);
+        // neither string may survive in the emitted list. once-090: the two
+        // distinct absence impostors project BEFORE dedup, so they collapse
+        // to a single null — never the duplicate-null list the raw-first
+        // dedup used to emit.
+        $this->assertSame([null, "'u();'"], $holes[2]['observed']);
         $this->assertSame([1, 3], $holes[2]['present_in_members']);
         $this->assertTrue($holes[2]['degraded']);
         $this->assertStringNotContainsString('<absent>', json_encode($holes));
         $this->assertStringNotContainsString('<missing>', json_encode($holes));
+    }
+
+    /**
+     * once-090: the observed list dedups AFTER the absence projection, not
+     * before. The three absence spellings are distinct raw values, so a
+     * raw-first dedup let several of them survive dedup and then collapse
+     * into duplicate nulls on the wire. The acceptance shape: raw
+     * ['', '<missing>'] emits exactly ONE null (and still lifts degraded
+     * honestly from the impostor row).
+     */
+    public function testAbsenceImpostorsCollapseToASingleNullInObserved(): void
+    {
+        $blocks  = [$this->blk('a.php'), $this->blk('b.php'), $this->blk('c.php'), $this->blk('d.php')];
+        $cluster = new Cluster('O90_MIX', $blocks, 0.9, false);
+        $cluster->holes = [
+            // The acceptance pair: canonical MISSING next to the pre-5.4
+            // impostor — one null on the wire, degraded lifted.
+            new Hole('__X0', 'literal', [Hole::MISSING, '<missing>'], false),
+            // All three spellings around a value: still one null, placed
+            // at the first absence occurrence, values keep their own rows.
+            new Hole('__X1', 'literal', [Hole::MISSING, '<missing>', "'v();'", '<absent>'], false),
+        ];
+        $report = new Report(
+            files: 4, blocks: 4, parseErrors: 0, clusters: [$cluster], config: Config::defaults([]),
+        );
+        $holes = (new JsonReporter())->build($report)['clusters'][0]['holes'];
+
+        $this->assertSame([null], $holes[0]['observed'], 'two absence spellings project then dedup to ONE null');
+        $this->assertTrue($holes[0]['degraded'], 'the impostor row still lifts degraded even when its projection collapses');
+
+        $this->assertSame([null, "'v();'"], $holes[1]['observed'], 'first projected occurrence wins, in raw order');
+        $this->assertTrue($holes[1]['degraded']);
+        // value_count keeps its raw-based reading: four distinct observed
+        // rows, even though the projected list collapses absences to one.
+        $this->assertSame(4, $holes[1]['value_count']);
+
+        // A pure-duplicate value list still collapses to one row (dedup not lost).
+        $dupes = new Cluster('O90_DUP', $blocks, 0.9, false);
+        $dupes->holes = [new Hole('__X2', 'literal', ["'w();'", "'w();'", "'w();'"], false)];
+        $dupHoles = (new JsonReporter())->build(
+            new Report(files: 4, blocks: 4, parseErrors: 0, clusters: [$dupes], config: Config::defaults([])),
+        )['clusters'][0]['holes'];
+        $this->assertSame(["'w();'"], $dupHoles[0]['observed']);
     }
 
     private function blk(string $file): Block
