@@ -37,6 +37,11 @@ use RuntimeException;
  *     - the top-level keys table                         -> topLevelShape()
  *   docs/CLI.md
  *     - "`summary` object (schema X.Y; ...)"             -> SCHEMA_VERSION
+ *   docs/config-schema.json (fix round 1, r1 Finding 1)
+ *     - BAN on any "schema X.Y" figure: the file is a pure
+ *       current-surface document, so a version figure there is a stale
+ *       claim the moment it is written — the sweep made it versionless
+ *       and this leg keeps it that way under every future bump
  *
  * docs/ML.md carries no current-version anchor (its former "at JSON
  * schema 1.6" id claim was re-spelled as the schema-invariance truth at
@@ -46,6 +51,7 @@ final class SchemaDocTruthBeltTest extends TestCase
 {
     private const JETBRAINS_DOC = 'docs/JETBRAINS_PLUGIN.md';
     private const CLI_DOC = 'docs/CLI.md';
+    private const CONFIG_SCHEMA_DOC = 'docs/config-schema.json';
 
     public function testJetbrainsSectionHeaderAdvertisesTheRuntimeSchemaVersion(): void
     {
@@ -156,6 +162,36 @@ final class SchemaDocTruthBeltTest extends TestCase
             array_keys(JsonSchemaSpec::topLevelShape()),
             $documented,
             'the documented top-level key roster no longer matches topLevelShape() in emission order'
+        );
+    }
+
+    /**
+     * E-56 fix round 1 (review r1 Finding 1): docs/config-schema.json is a
+     * pure CURRENT-surface document — it mirrors live property semantics,
+     * so it has no business naming any schema figure at all. A
+     * "rides schema 1.8"-style clause there is a present-tense claim that
+     * goes false on every future bump; the five such clauses were swept
+     * to the versionless posture ("ride(s) the current schema — NO
+     * SCHEMA_VERSION change"), mirroring the CLI.md sweep. This leg keeps
+     * it that way: ANY "schema X.Y" figure reintroduced into the file
+     * (or surviving a bulk rewrite) reddens the belt. Unlike the JETBRAINS
+     * version anchors this is a BAN, not a figure-compare — a ban holds
+     * under every future bump and therefore also closes the r1 finding's
+     * second limb ("unpolicied going forward"). Carve-out law stays named
+     * in the descriptions (idiom_census/vendored_duplicates/corpus_rollups);
+     * only the stale version figure is policed out.
+     */
+    public function testConfigSchemaCarriesNoSchemaVersionFigures(): void
+    {
+        $doc = self::readDoc(self::CONFIG_SCHEMA_DOC);
+
+        $hits = preg_match_all('/[Ss]chema\s+(?:version\s+)?1\.\d+/', $doc, $found);
+        self::assertSame(
+            0,
+            $hits,
+            'docs/config-schema.json carries current-tense schema-version claims: '
+            . implode(', ', array_slice($found[0], 0, 5))
+            . ' — this file documents the live surface; sweep to the versionless posture'
         );
     }
 
