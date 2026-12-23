@@ -19,9 +19,9 @@ use Phpdup\Util\LineRange;
  */
 final class HelperAdoptionTest extends TestCase
 {
-    private static function block(string $file, int $start, int $end, string $kind, ?string $class, ?string $name): Block
+    private static function block(string $file, int $start, int $end, string $kind, ?string $class, ?string $name, ?string $namespace = null): Block
     {
-        return new Block($file, new LineRange($start, $end), $kind, null, $class, $name, new \PhpParser\Node\Stmt\Nop());
+        return new Block($file, new LineRange($start, $end), $kind, $namespace, $class, $name, new \PhpParser\Node\Stmt\Nop());
     }
 
     /** @param list<array{0:string,1:string,2:int,3:string,4:int,5:list<int>}> $sites */
@@ -167,6 +167,54 @@ final class HelperAdoptionTest extends TestCase
         self::assertCount(1, $rows);
         self::assertSame(0, $rows[0]->callers, 'armed census with no witness is an honest 0');
         self::assertSame([], $rows[0]->callerLocations);
+    }
+
+    public function testNamespacedFunctionHelperCountsBareInNamespaceCalls(): void
+    {
+        // eng-20 fix 1 (review r1 CRITICAL): the adoption needle rides
+        // the block FIELD, never a re-split of the qualifiedName
+        // display string. A namespaced function's PHP-correct label
+        // 'Acme\helper' has no '::' to tail off, and the census
+        // buckets key only bare shortNames and '::'-tails — the old
+        // label round-trip silently reported callers=0 against real
+        // bare in-namespace call sites (honest-0 lie).
+        $index = self::armedIndex([
+            'a.php' => self::payload([['K', 'A', 8, 'Expr_Cond', 1, [11]]]),
+            'b.php' => self::payload([['K', 'A', 8, 'Expr_Cond', 1, [7]]]),
+        ]);
+        $index->recordList('a.php', ['h1'], 11, 11, 'function');
+        $index->armCalls();
+        $index->recordCallFile('b.php', json_encode([[
+            'names' => ['helper'], 'lines' => [5], 'args' => [[]],
+            'firstLine' => 5, 'lastLine' => 5,
+        ]]));
+
+        $rows = HelperAdoption::analyze($index, [
+            self::block('a.php', 10, 12, 'function', null, 'helper', 'Acme'),
+        ])->rows();
+        self::assertCount(1, $rows);
+        self::assertSame(1, $rows[0]->callers, 'the bare in-namespace call witness counts');
+        self::assertSame(['b.php:5'], $rows[0]->callerLocations);
+    }
+
+    public function testAdoptionRowLabelForNamespacedFunctionRendersPhpCorrectJoin(): void
+    {
+        // eng-20 join belt AT THE ADOPTION VENUE: the row's display
+        // label rides qualifiedName, so a scratch revert of the
+        // Block.php join to the old implode reddens this pin while the
+        // needle pin above stays green (join-decoupled by the field
+        // cure) — the documented anti-vacuity pairing.
+        $index = self::armedIndex([
+            'a.php' => self::payload([['K', 'A', 8, 'Expr_Cond', 1, [11]]]),
+            'b.php' => self::payload([['K', 'A', 8, 'Expr_Cond', 1, [7]]]),
+        ]);
+        $index->recordList('a.php', ['h1'], 11, 11, 'function');
+
+        $rows = HelperAdoption::analyze($index, [
+            self::block('a.php', 10, 12, 'function', null, 'helper', 'Acme'),
+        ])->rows();
+        self::assertCount(1, $rows);
+        self::assertSame('Acme\helper', $rows[0]->helperLabel);
     }
 
     public function testWitnessCopiesInheritOneLetterNamesThroughBothLegs(): void

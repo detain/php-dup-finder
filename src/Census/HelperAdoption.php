@@ -207,14 +207,22 @@ final class HelperAdoption
      * same-named `::method` — the fold is deliberately generous,
      * disclosed over-count territory).
      *
+     * The needle comes off the block FIELD, never round-tripped
+     * through the qualifiedName display string (eng-20 fix 1): the
+     * analyze() gate admits only function/method blocks with a
+     * non-empty name, and for BOTH arms that name IS the bare callee
+     * spelling the census buckets key — byte-identical to the needle
+     * every join spelling produced for a reachable block. The old
+     * strrpos('::') re-split of the label silently lost every
+     * namespaced FUNCTION under the PHP-correct backslash join
+     * ('Acme\helper' has no '::' to tail off, and the census never
+     * keys a bucket on a namespace-prefixed spelling).
+     *
      * @return array{callers: int, locations: list<string>}
      */
     private static function callersForBlock(CallSequenceCensus $calls, Block $block): array
     {
-        $label = $block->qualifiedName();
-        $pos   = strrpos($label, '::');
-        $name  = $pos === false ? $label : substr($label, $pos + 2);
-        return $calls->sitesForMethod($name, $block->file, $block->range->start, $block->range->end);
+        return $calls->sitesForMethod((string) $block->name, $block->file, $block->range->start, $block->range->end);
     }
 
     /**
