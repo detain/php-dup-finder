@@ -53,10 +53,10 @@ jscpd-npm       = 4.3.0
 # the committed ground truth and the planted corpus are byte-pinned here, so
 # planter drift vs the committed manifest fails materialization loudly
 # instead of silently zero-scoring the benchmark.
-ground-truth-sha256    = 8566e533540349c845dbf2440ab0052ac2b29da92a0e110c9c1bf1599f3d0582
-php-files              = 24
-php-filelist-sha256    = ac24fe316cba52e2535a0383682443f253168784468c350d4da80578a81498f3
-php-content-sha256     = 1a3a83920a5977f07ebbc3d775768b8fec006ca73aa644b13a599debd9318297
+ground-truth-sha256    = a153677988358213c03276da5bb7bce5dce5bafe2ccde3c0df0c9cbb1fafbe29
+php-files              = 29
+php-filelist-sha256    = bec5347498471e57ef400f7dbf1b28667d8bad9dd039d8466a43668b8c1ee4ee
+php-content-sha256     = 639a48dc975f7467424a411ba220f74e0fa00be56de2eac2e8ca12f46f932828
 # verification:
 #   cd bench/corpora/synthetic-fuzz
 #   sha256sum .ground-truth.json

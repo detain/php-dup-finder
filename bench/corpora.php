@@ -665,19 +665,34 @@ function diskUsageBytes(string $dir): int
 }
 
 /**
- * Plant the synthetic corpus: 4 structurally distinct clone families of
- * 5 members each, plus 4 negative control files.
+ * Plant the synthetic corpus: 4 structurally distinct exact-tier clone
+ * families of 5 members each, one NEAR-TIER family of 5 reordered
+ * members, plus 4 negative control files.
  *
- * Family members vary identifiers ONLY (class, namespace, and every
- * name carrying the `%s` suffix change per member; literals, structure
- * and the method name stay fixed), so under the default normalization's
- * identifier canonicalization the five members form exactly one type-2
- * clone family — and no two families share a control-flow shape, so
- * nothing may merge across family lines. Negative controls reuse the
- * families' method names and literals but each is structurally unique
- * (its own shape, unlike every family and unlike each other): a tool
- * that latches onto them is incurring a precision penalty the scorer
- * will actually see.
+ * The four exact families vary identifiers ONLY (class, namespace, and
+ * every name carrying the `%s` suffix change per member; literals,
+ * structure and the method name stay fixed), so under the default
+ * normalization's identifier canonicalization the five members form
+ * exactly one type-2 clone family — and no two families share a
+ * control-flow shape, so nothing may merge across family lines. That
+ * canonicalization is exactly why those families certify only the
+ * cheapest tier: every member pair is hash-identical, so the exact
+ * hash-bucket pass alone recovers them (once-068 / PD-BENCH-02).
+ *
+ * The `settle` family closes that gap. Its members each apply ZERO or
+ * ONE adjacent swap at a distinct site among mutually independent
+ * assignments (every front statement reads only `$base`), plus the same
+ * per-member identifier suffix — no two members share a normalized
+ * structural hash, so the exact tier cannot merge the family at all;
+ * only the near tiers (n-gram Jaccard, tree-edit verification and the
+ * type-3 containment path) can pair it. A run restricted to the exact
+ * tier therefore MISSES this family and a full run must RECOVER it:
+ * per-tier detection rates stop reading as whole-detector validation.
+ *
+ * Negative controls reuse the families' method names and literals but
+ * each is structurally unique (its own shape, unlike every family and
+ * unlike each other): a tool that latches onto them is incurring a
+ * precision penalty the scorer will actually see.
  *
  * Ground truth: one cluster per family, member ranges computed from the
  * rendered text (no magic line numbers), paths corpus-relative so the
@@ -815,6 +830,66 @@ PHP,
         $clusters[] = $members;
     }
 
+    // The near-tier family (once-068 / PD-BENCH-02): six front statements
+    // are mutually independent (each reads only $base), so swapping an
+    // adjacent pair preserves semantics while changing the normalized
+    // statement ORDER — the one structural axis the identifier-suffix
+    // families never bend. Member i swaps site i (member 0 is the
+    // identity order), so every pair of members differs structurally
+    // (invisible to the exact hash tier) while each sits one small edit
+    // from the common core (reachable by the near tiers). The shared
+    // straight-line tail keeps the bags overlapping; the single guard
+    // shape appears in no other family.
+    $nearFront = [
+        '$tax%s = $base%s * 0.19;',
+        '$ship%s = 4 + $base%s %% 7;',
+        '$note%s = \'x\' . $base%s;',
+        '$fee%s = $base%s * 0.05;',
+        '$batch%s = $base%s - 40;',
+        '$queue%s = abs($base%s);',
+    ];
+    $nearTail = [
+        '$total%s = $tax%s + $ship%s + $fee%s;',
+        '$ledger%s = $total%s + $queue%s - $batch%s;',
+        '$roll0%s = $ledger%s * 2 - 1;',
+        '$roll1%s = $roll0%s + $ledger%s;',
+        '$roll2%s = $roll1%s - $batch%s;',
+        '$roll3%s = $roll2%s + abs($queue%s);',
+        '$roll4%s = $roll3%s %% 97;',
+        '$roll5%s = $roll4%s + $ship%s;',
+        '$roll6%s = $roll5%s * 3;',
+        '$roll7%s = $roll6%s - $tax%s;',
+        '$check%s = $roll7%s + $note%s === $roll7%s ? $ledger%s : $total%s;',
+        'if ($check%s > 100) {',
+        "    return 'over' . \$note%s;",
+        '}',
+        "return 'ok' . \$note%s;",
+    ];
+    $nearSwapSites = [-1, 0, 1, 2, 3];
+    $nearMembers = [];
+    foreach ($nearSwapSites as $i => $swapSite) {
+        $suffix = $suffixes[$i];
+        $order = array_keys($nearFront);
+        if ($swapSite >= 0) {
+            [$order[$swapSite], $order[$swapSite + 1]] = [$order[$swapSite + 1], $order[$swapSite]];
+        }
+        $renderLine = static function (string $line) use ($suffix): string {
+            return sprintf($line, ...array_fill(0, substr_count($line, '%s'), $suffix));
+        };
+        $lines = [];
+        foreach ($order as $s) {
+            $lines[] = $renderLine($nearFront[$s]);
+        }
+        foreach ($nearTail as $line) {
+            $lines[] = $renderLine($line);
+        }
+        $method = "    public function settle(int \$base{$suffix}): string\n    {\n"
+            . implode("\n", array_map(static fn(string $l): string => '        ' . $l, $lines))
+            . "\n    }\n";
+        $nearMembers[] = plantMember($dir, 'settle', $i, $method);
+    }
+    $clusters[] = $nearMembers;
+
     $negativeFiles = [];
     foreach ($negativeTemplates as $i => $methodText) {
         plantMember($dir, 'neg', $i, $methodText);
@@ -824,10 +899,14 @@ PHP,
     file_put_contents(
         $dir . '/.ground-truth.json',
         json_encode([
-            'description' => 'Synthetic bench corpus: 4 structurally distinct clone families x 5 members '
-                . '(one ground-truth cluster per family; members vary identifiers only, so each family is '
-                . 'a type-2 clone class and families share no shape). negative_files names planted code '
-                . 'with no true clone class — detections there are false positives.',
+            'description' => 'Synthetic bench corpus: 4 exact-tier clone families x 5 members '
+                . '(members vary identifiers only, so every pair is hash-identical under normalization) '
+                . 'plus 1 near-tier family x 5 members (settle: members reorder one adjacent pair of '
+                . 'independent assignments at distinct swap sites, so no two members share a normalized '
+                . 'structural hash — only the near tiers can pair it, and an exact-tier-only run must '
+                . 'miss it). One ground-truth cluster per family; families share no control-flow shape. '
+                . 'negative_files names planted code with no true clone class — detections there are '
+                . 'false positives.',
             'clusters' => $clusters,
             'negative_files' => $negativeFiles,
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n",
@@ -835,7 +914,7 @@ PHP,
 
     printf(
         "[ok] synthetic-fuzz generated (%d family files + %d negative controls, %d ground-truth clusters)\n",
-        count($familyTemplates) * count($suffixes),
+        array_sum(array_map(static fn(array $family): int => count($family), $clusters)),
         count($negativeFiles),
         count($clusters)
     );

@@ -1,5 +1,5 @@
 {
-    "description": "Synthetic bench corpus: 4 structurally distinct clone families x 5 members (one ground-truth cluster per family; members vary identifiers only, so each family is a type-2 clone class and families share no shape). negative_files names planted code with no true clone class \u2014 detections there are false positives.",
+    "description": "Synthetic bench corpus: 4 exact-tier clone families x 5 members (members vary identifiers only, so every pair is hash-identical under normalization) plus 1 near-tier family x 5 members (settle: members reorder one adjacent pair of independent assignments at distinct swap sites, so no two members share a normalized structural hash \u2014 only the near tiers can pair it, and an exact-tier-only run must miss it). One ground-truth cluster per family; families share no control-flow shape. negative_files names planted code with no true clone class \u2014 detections there are false positives.",
     "clusters": [
         [
             {
@@ -107,6 +107,33 @@
                 "file": "retry_004.php",
                 "start": 8,
                 "end": 22
+            }
+        ],
+        [
+            {
+                "file": "settle_000.php",
+                "start": 8,
+                "end": 31
+            },
+            {
+                "file": "settle_001.php",
+                "start": 8,
+                "end": 31
+            },
+            {
+                "file": "settle_002.php",
+                "start": 8,
+                "end": 31
+            },
+            {
+                "file": "settle_003.php",
+                "start": 8,
+                "end": 31
+            },
+            {
+                "file": "settle_004.php",
+                "start": 8,
+                "end": 31
             }
         ]
     ],

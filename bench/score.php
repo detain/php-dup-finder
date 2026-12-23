@@ -46,6 +46,14 @@
  * disclosed, not disqualifying (labelled committed artifacts like
  * `once-S09.json` predate the timestamp law).
  *
+ * Knobs provenance (once-069 / E-98): the footer also carries the
+ * EFFECTIVE knobs set — every scored row's recorded argv rendered per
+ * tool — so a reader of detection-rate.md sees at a glance that the
+ * phpdup measurement ran under --min-impact 0 --max-df 0.5 rather
+ * than the shipping defaults. Rows minted before bench/run.php
+ * recorded argv are disclosed as "not recorded", never quietly
+ * assumed default.
+ *
  * Reader-side, `phpdup_sha` / `git_sha` / `sha` in run metadata are all
  * consumed when present. Both run-JSON producers now carry a provenance
  * shape the reader understands: bench/run.php stamps the
@@ -190,7 +198,16 @@ foreach ($run['rows'] as $row) {
 
 file_put_contents($mdFile, withProvenance(
     $renderer->renderDetectionRateMarkdown($scores),
-    buildProvenanceBlock($prov, $skipped, $gtFile, true, count($groundTruth), $treeSha),
+    buildProvenanceBlock(
+        $prov,
+        $skipped,
+        $gtFile,
+        true,
+        count($groundTruth),
+        $treeSha,
+        null,
+        collectRunKnobs($run['rows'], 'synthetic-fuzz'),
+    ),
 ));
 echo "[ok] wrote {$mdFile}\n";
 
@@ -400,12 +417,39 @@ function foreignGenerationNotice(?array $prov, array $accepted): ?string
 }
 
 /**
+ * Per-row effective argv of the generation being scored (once-069 /
+ * E-98), filtered to the rows this surface scores. A row written
+ * before bench/run.php started recording argv yields a null entry —
+ * the footer discloses it as such instead of implying defaults.
+ *
+ * @param list<array<string, mixed>> $rows
+ * @return list<array{tool:string, argv:?list<string>}>
+ */
+function collectRunKnobs(array $rows, string $corpus): array
+{
+    $knobs = [];
+    foreach ($rows as $row) {
+        if (($row['corpus'] ?? '') !== $corpus) {
+            continue;
+        }
+        $argv = $row['argv'] ?? null;
+        $knobs[] = [
+            'tool' => (string)($row['tool'] ?? '?'),
+            'argv' => is_array($argv) ? array_values(array_map('strval', $argv)) : null,
+        ];
+    }
+    return $knobs;
+}
+
+/**
  * Render the provenance footer for detection-rate.md — the md artifact
- * names itself, its raw source, both shas and both timestamps, and the
- * full skip ledger, so a reader can never confuse generations.
+ * names itself, its raw source, both shas and both timestamps, the
+ * full skip ledger, and the effective knobs set of every scored row
+ * (once-069), so a reader can never confuse generations or postures.
  *
  * @param array<string, mixed>|null $prov
  * @param list<array{file:string, reason:string}> $skipped
+ * @param list<array{tool:string, argv:?list<string>}> $knobs
  * @return list<string>
  */
 function buildProvenanceBlock(
@@ -416,6 +460,7 @@ function buildProvenanceBlock(
     int $gtClusters,
     string $treeSha,
     ?int $scoredAt = null,
+    array $knobs = [],
 ): array {
     $scoredAt ??= time();
     $lines = [];
@@ -433,6 +478,19 @@ function buildProvenanceBlock(
             . ' (age ' . formatAge($prov['ts']) . ')';
         $lines[] = '- Run sha: ' . ($prov['sha'] ?? 'not recorded by the writer (pre-once-S93 run artifact)');
         $lines[] = '- Run host: ' . ($prov['host'] ?? '—') . ' · Run PHP: ' . ($prov['php_version'] ?? '—');
+        // once-069 / E-98: the knobs the measurement actually ran under —
+        // never reconstructed from defaults, only echoed from the artifact.
+        $lines[] = '- Run knobs (effective argv per scored row):';
+        if ($knobs === []) {
+            $lines[] = '  - none — this run generation recorded no per-row argv (pre-E-98 writer)';
+        }
+        foreach ($knobs as $k) {
+            if ($k['argv'] === null) {
+                $lines[] = '  - `' . $k['tool'] . "`: argv not recorded by the writer (pre-E-98 run artifact)";
+            } else {
+                $lines[] = '  - `' . $k['tool'] . '`: `' . implode(' ', array_map('escapeshellarg', $k['argv'])) . '`';
+            }
+        }
     }
     $lines[] = '- Ground truth: `' . $gtFile . '`'
         . ($gtOk ? " — {$gtClusters} planted clusters" : ' — MISSING (run bench/corpora.php first)');

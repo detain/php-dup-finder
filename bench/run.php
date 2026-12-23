@@ -77,6 +77,13 @@
  * tree that produced the rows and the UTC mint time — so
  * bench/score.php ranks generations from metadata and never needs
  * file mtime (which lies after copies, restores and checkouts).
+ * Every row additionally records its EFFECTIVE argv (once-069 /
+ * E-98): the knobs a measurement was taken under are part of the
+ * measurement's meaning, not a reproducible detail — the phpdup row
+ * runs --min-impact 0 --max-df 0.5 rather than the shipping defaults,
+ * and poisoned rows still carry the argv that was attempted (it is
+ * provenance, not a measurement; the wall/peak/clusters nulling law
+ * is untouched).
  *
  * Importing this file with `PHPDUP_BENCH_RUN_LIB` defined exposes the
  * helpers WITHOUT running the sweep — the seam equivalent of
@@ -625,7 +632,7 @@ function commandPath(string $name): ?string
 /**
  * @param array{name:string, cmd_for:callable, parse:callable, ok_rc?:list<int>} $tool
  * @param array{name:string, path:string} $corpus
- * @return array{tool:string, wall_s:?float, peak_mb:?float, clusters:?int, extra:array<string,mixed>, error:?string}
+ * @return array{tool:string, argv:list<string>, wall_s:?float, peak_mb:?float, clusters:?int, extra:array<string,mixed>, error:?string}
  */
 function runTool(array $tool, array $corpus, int $timeoutSec): array
 {
@@ -697,6 +704,11 @@ function runTool(array $tool, array $corpus, int $timeoutSec): array
 
     return [
         'tool'     => $tool['name'],
+        // once-069 (E-98): the EFFECTIVE argv rides on every row, poisoned
+        // rows included — a reader of the artifact must be able to see
+        // which knobs produced the measurement (the phpdup row dials
+        // --min-impact 0 --max-df 0.5, not the shipping defaults).
+        'argv'     => $argv,
         'wall_s'   => $wallNum,
         'peak_mb'  => $peakMb,
         'clusters' => $parsed['clusters'],
