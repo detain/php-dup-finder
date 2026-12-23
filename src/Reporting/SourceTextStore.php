@@ -23,10 +23,18 @@ namespace Phpdup\Reporting;
  *    cached as a line list; surfaces slice the ranges they need. Failed
  *    reads are negative-cached too, so an unavailable path stays cheap
  *    and earns exactly one skip note per tree state.
- *  - **mtime/size revalidation** — every lookup re-stats first; a file
- *    that changed under the run (edited tree, watch-loop reprieve) is
- *    re-read rather than served stale. A cached hit with an unchanged
- *    stamp costs one stat, never a read.
+ *  - **mtime/size revalidation once per generation** (output-030) — the
+ *    first lookup of a file inside a store generation pays the full stat
+ *    triple (clearstatcache first); later lookups ride the memoized stamp
+ *    at zero syscall cost, so a file served to thirty clusters across four
+ *    report surfaces costs one revalidation, not one per hit. A file that
+ *    changed under the run (edited tree, watch-loop reprieve) is re-read
+ *    rather than served stale at the NEXT generation boundary: every new
+ *    store starts a fresh generation (ReportStage constructs one per run),
+ *    and {@see self::beginSection()} hands long-lived callers the same
+ *    revalidation mid-process. Within a generation the memo is the
+ *    documented trade — a same-generation edit ages out when the
+ *    generation ends, never on the next hit.
  *  - **root confinement on reads** (output-048 + output-009, read-side
  *    half of the durable FOLLOW_SYMLINKS root cause): each lookup
  *    canonicalizes via `realpath()` and, when roots are configured,
@@ -61,7 +69,9 @@ namespace Phpdup\Reporting;
  * roots, so the confinement defence is never opt-out by omission. It is
  * deliberately not on PipelineState — the Report stage is the only
  * consumer, and a report payload may outlive its stage, so the Report
- * surface keeps carrying no store reference at all.
+ * surface keeps carrying no store reference at all. {@see self::beginSection()}
+ * can subdivide one store's lifetime into stamp generations for callers
+ * that keep a store across tree-mutation points; it never widens one.
  */
 final class SourceTextStore
 {
@@ -104,7 +114,19 @@ final class SourceTextStore
     /** @var array<string, string|false> realpath memo for the scan roots */
     private array $rootReal = [];
 
+    /**
+     * Stamp memo for the current generation (output-030): path => the
+     * (mtime,size) triple the first lookup of this generation recorded,
+     * null when that stat failed. Flushed whole by {@see self::beginSection()};
+     * a new store starts an empty one.
+     *
+     * @var array<string, ?array{mtime:int,size:int}>
+     */
+    private array $stampMemo = [];
+
     private int $readCount = 0;
+
+    private int $statCount = 0;
 
     /**
      * @param list<string> $roots      scan roots confinement is checked against
@@ -178,6 +200,31 @@ final class SourceTextStore
     public function readCount(): int
     {
         return $this->readCount;
+    }
+
+    /**
+     * Count of revalidation stat triples performed (the clearstatcache +
+     * filemtime + filesize arm of {@see self::stampOf()}, output-030).
+     * The memo law is one triple per file per generation; cache spies
+     * assert on it the way they assert on {@see self::readCount()}.
+     */
+    public function statCount(): int
+    {
+        return $this->statCount;
+    }
+
+    /**
+     * End the current stamp generation: every file re-stats before its
+     * next cache answer (a changed file re-reads, a vanished file ages
+     * out its negative cache), while the line and refusal caches themselves
+     * survive — unchanged files cost one stat triple across the seam,
+     * never a re-read. Production needs no call here (ReportStage builds
+     * one store per run, so the store's lifetime is one generation);
+     * long-lived library callers use it at mutation points.
+     */
+    public function beginSection(): void
+    {
+        $this->stampMemo = [];
     }
 
     /**
@@ -264,15 +311,26 @@ final class SourceTextStore
     }
 
     /**
+     * The revalidation stamp of $file for the current generation
+     * (output-030): the first lookup of a file in a generation pays the
+     * full stat triple, every later hit in the same generation rides the
+     * memo at zero syscall cost. Failed stats memoize too (null) — the
+     * negative-cache posture ages out at the next generation boundary,
+     * exactly like a changed stamp did before the memo.
+     *
      * @return ?array{mtime:int,size:int} null when statting fails
      */
     private function stampOf(string $file): ?array
     {
+        if (array_key_exists($file, $this->stampMemo)) {
+            return $this->stampMemo[$file];
+        }
         // The stat cache would happily serve the stamp the previous lookup
         // recorded — which is exactly the staleness this revalidate exists
-        // to catch. Clear before each decision.
+        // to catch. Clear before each NON-memoized decision.
         clearstatcache(true, $file);
-        return self::statStamp($file);
+        $this->statCount++;
+        return $this->stampMemo[$file] = self::statStamp($file);
     }
 
     /**

@@ -23,6 +23,10 @@ use Phpdup\Util\LineRange;
  * the shell group shares with output-010). output-009 extends the
  * confinement to literal (identity-realpath) out-of-root paths when roots
  * are configured — the cache-replay / hand-built-block threat class.
+ * output-030 revalidation law: the mtime/size triple is memoized per file
+ * per stamp generation (store lifetime, subdivided by beginSection()), so
+ * a cache hit costs zero syscalls; the pins below ride the statCount()
+ * seam the same way the read pins ride readCount().
  */
 final class SourceTextStoreTest extends TestCase
 {
@@ -51,6 +55,7 @@ final class SourceTextStoreTest extends TestCase
         $this->assertSame(['<?php', 'alpha', 'bravo', ''], $first);
         $this->assertSame($first, $second);
         $this->assertSame(1, $store->readCount(), 'cache hit must not re-read the tree');
+        $this->assertSame(1, $store->statCount(), 'output-030: the second hit rides the memo — one triple per file per generation');
         $this->assertNull($store->reason($file));
         $this->assertSame([], $store->skipNotes());
     }
@@ -63,8 +68,17 @@ final class SourceTextStoreTest extends TestCase
         file_put_contents($file, "<?php\nfirst\n");
         $this->assertSame(['<?php', 'first', ''], $store->lines($file));
 
-        // Size moves → the stamp differs → re-read.
+        // output-030 disclosed trade: an edit INSIDE the live generation is
+        // not caught by the next hit — the memoized stamp keeps answering
+        // the cached lines until the generation ends at beginSection()
+        // (or at the store's lifetime boundary, the production seam).
         file_put_contents($file, "<?php\nsecond-longer\n");
+        $this->assertSame(['<?php', 'first', ''], $store->lines($file),
+            'same-generation memo answers from the cached stamp (documented posture, not a bug)');
+        $this->assertSame(1, $store->readCount());
+
+        // Generation ends → size moved → the re-cost stamp differs → re-read.
+        $store->beginSection();
         $this->assertSame(['<?php', 'second-longer', ''], $store->lines($file));
         $this->assertSame(2, $store->readCount());
 
@@ -72,8 +86,40 @@ final class SourceTextStoreTest extends TestCase
         // different bytes: only the mtime arm can catch this one.
         file_put_contents($file, "<?php\nsecond-XXXXXX\n");
         touch($file, time() + 10);
+        $store->beginSection();
         $this->assertSame(['<?php', 'second-XXXXXX', ''], $store->lines($file));
-        $this->assertSame(3, $store->readCount(), 'equal-size edits must not be served stale');
+        $this->assertSame(3, $store->readCount(), 'equal-size edits must not be served stale across a generation');
+    }
+
+    /**
+     * output-030 (O-26) stat-count pin: the report storm (one file served
+     * to many clusters across many surfaces) paid a full revalidation
+     * triple per cache hit; the per-generation memo drops that to exactly
+     * one triple per file per generation. Crossing the seam re-costs one
+     * triple per file — the line cache itself survives, so revalidation
+     * stays a stat, never a read.
+     */
+    public function testStatRevalidationCostsOneTriplePerFilePerGeneration(): void
+    {
+        $root = $this->tmp . '/root';
+        $a    = $root . '/s1.php';
+        $b    = $root . '/s2.php';
+        file_put_contents($a, "<?php\nalpha\n");
+        file_put_contents($b, "<?php\nbravo\n");
+        $store = new SourceTextStore([$root]);
+
+        for ($i = 0; $i < 12; $i++) {
+            $this->assertNotNull($store->lines($i % 2 === 0 ? $a : $b));
+        }
+        $this->assertSame(2, $store->readCount(), 'a hit must never re-read the tree');
+        $this->assertSame(2, $store->statCount(), 'twelve hits over two files = two triples, not twelve');
+
+        $store->beginSection();
+        for ($i = 0; $i < 12; $i++) {
+            $this->assertNotNull($store->lines($i % 2 === 0 ? $a : $b));
+        }
+        $this->assertSame(2, $store->readCount(), 'the line cache rides across the seam — unchanged files are re-stamped, not re-read');
+        $this->assertSame(4, $store->statCount(), 'the fresh generation re-costs exactly one triple per file');
     }
 
     public function testMissingFileIsHonestAndNegativelyCached(): void
@@ -85,10 +131,15 @@ final class SourceTextStoreTest extends TestCase
         $this->assertSame(SourceTextStore::REASON_MISSING, $store->reason($file));
         $this->assertNull($store->lines($file));
         $this->assertSame(0, $store->readCount(), 'a failed read is negative-cached, never retried per lookup');
+        $this->assertSame(1, $store->statCount(), 'output-030: the null stamp memoizes too — the repeat hit pays no second triple');
         $this->assertSame([], $store->skipNotes(), 'plain absence is informative silence, not a skip note');
 
-        // If the tree state changes underneath, the negative cache ages out.
+        // If the tree state changes underneath, the negative cache ages out
+        // at the next generation boundary (output-030: within a live
+        // generation the memoized null stamp honestly keeps answering null).
         file_put_contents($file, "<?php\nnow-here\n");
+        $this->assertNull($store->lines($file), 'same-generation memo keeps the negative answer');
+        $store->beginSection();
         $this->assertSame(['<?php', 'now-here', ''], $store->lines($file));
         $this->assertNull($store->reason($file));
     }
@@ -270,6 +321,8 @@ final class SourceTextStoreTest extends TestCase
         (new JsonReporter($store))->writeTo($report, $out . '/report.json');
 
         $this->assertSame(6, $store->readCount(), 'six distinct files = six reads, not 180 member slots × surfaces');
+        $this->assertSame(6, $store->statCount(),
+            'output-030: 900+ member-slot lookups over six files = six stat triples in one generation');
 
         $json = json_decode((string)file_get_contents($out . '/report.json'), true);
         $this->assertIsArray($json);
