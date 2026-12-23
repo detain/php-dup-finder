@@ -157,30 +157,18 @@ final class AstSerializer
             return;
         }
 
-        // Structurally significant scalar props append to the type tag —
-        // the single fragment source is propTag(), shared with the TED
-        // labels (engine-S11 / engine-013) so the two lenses can never
-        // drift on by-ref / spread flags again.
-        $type .= self::propTag($node);
+        // Structurally significant scalar props append to the type tag and
+        // child nodes are gathered for descent — in ONE pass over the
+        // node's sub-names (engine-018). The fragment grammar is the same
+        // collector propTag() delegates to, shared with the TED labels
+        // (engine-S11 / engine-013), so the two lenses can never drift on
+        // by-ref / spread flags and the names array is no longer churned
+        // twice per node on hot ASTs.
+        $tag = '';
+        $children = self::collectSubNodes($node, $tag);
+        $type .= $tag;
 
-        $hasChildren = false;
-        $children = [];
-        foreach ($node->getSubNodeNames() as $sub) {
-            $val = $node->$sub;
-            if ($val instanceof Node) {
-                $children[] = $val;
-                $hasChildren = true;
-            } elseif (is_array($val)) {
-                foreach ($val as $v) {
-                    if ($v instanceof Node) {
-                        $children[] = $v;
-                        $hasChildren = true;
-                    }
-                }
-            }
-        }
-
-        if (!$hasChildren) {
+        if ($children === []) {
             $out[] = $type;
             return;
         }
@@ -189,6 +177,40 @@ final class AstSerializer
             self::walk($c, $out);
         }
         $out[] = ')';
+    }
+
+    /**
+     * The one pass over a node's sub-names feeding both consumer legs:
+     * every structurally significant scalar sub-node value appends to
+     * `$tag` (the propTag fragment, in sub-node-name order) while Node
+     * children — direct slots and array elements alike — are collected in
+     * traversal order. A sub-node value is exactly one of scalar / Node /
+     * array, so merging the two historic loops (walk()'s children scan and
+     * propTag()'s scalar scan, each with its own getSubNodeNames() call)
+     * emits byte-for-byte the streams the double pass produced — pinned in
+     * AstSerializerTest (engine-018).
+     *
+     * @param-out string $tag
+     * @return list<Node>
+     */
+    private static function collectSubNodes(Node $node, string &$tag): array
+    {
+        $children = [];
+        foreach ($node->getSubNodeNames() as $sub) {
+            $val = $node->$sub;
+            if (is_scalar($val)) {
+                $tag .= Delimiters::TYPE_APPEND . self::stringifyScalar($val);
+            } elseif ($val instanceof Node) {
+                $children[] = $val;
+            } elseif (is_array($val)) {
+                foreach ($val as $v) {
+                    if ($v instanceof Node) {
+                        $children[] = $v;
+                    }
+                }
+            }
+        }
+        return $children;
     }
 
     public static function shortType(Node $node): string
@@ -223,16 +245,16 @@ final class AstSerializer
      * the flags cannot drift apart again. The serializer stream itself
      * is byte-for-byte what walk() emitted before this split, so the
      * exact tier — which always saw the flags — is untouched.
+     *
+     * Since engine-018 this public entry delegates to the same
+     * {@see self::collectSubNodes()} pass walk() runs, so a node's
+     * names array is visited once per consumer call instead of twice
+     * per node inside walk() — the fragment bytes are unchanged.
      */
     public static function propTag(Node $node): string
     {
         $tag = '';
-        foreach ($node->getSubNodeNames() as $sub) {
-            $val = $node->$sub;
-            if (is_scalar($val)) {
-                $tag .= Delimiters::TYPE_APPEND . self::stringifyScalar($val);
-            }
-        }
+        self::collectSubNodes($node, $tag);
         return $tag;
     }
 

@@ -556,6 +556,308 @@ final class AstSerializerTest extends TestCase
         );
     }
 
+    // ------------------------------------------------- engine-018 one-pass walk
+
+    /**
+     * eng-16 (engine-018) byte-equivalence fence. walk() used to churn
+     * getSubNodeNames() twice per composite node — once inline for the
+     * children, once through propTag() for the appended scalars. The fix
+     * shares one collectSubNodes() pass; these pins are the streams the
+     * PRE-fix double pass recorded (captured on origin/master before the
+     * refactor), so any interleaving slip in the merged loop — tag order,
+     * child order, the empty-children bare-tag arm, or a Delimiters
+     * joiner spelling — fails here on the exact diff that caused it.
+     * The fixtures cover every arm the merged loop dispatches on: a
+     * scalar-then-Node name roster (Arg/Param: null, bool, int slots
+     * between Node children), an all-Node composite with an empty tag
+     * and an optional slot (If_/ElseIf_/Else), the bare no-children arm
+     * (Return_ with a null expr), and the array-of-Node slot (FuncCall
+     * args, foreach body, attrGroups/uses).
+     *
+     * @return array<string,array{code:string,tokens:list<string>,tags:list<string>}>
+     */
+    private static function recordedStreamFixtures(): array
+    {
+        return [
+            'if_chain' => [
+                'code' => '<?php function a() { if ($x > 0) { f($x); } elseif ($x < 0) { g(); } else { return; } }',
+                'tokens' => [
+                    'Stmt_Function_#false(',
+                    'Identifier|id:a',
+                    'Stmt_If_(',
+                    'Expr_BinaryOp_Greater(',
+                    'Expr_Variable|v:x',
+                    'Scalar_Int_|i:0',
+                    ')',
+                    'Stmt_Expression(',
+                    'Expr_FuncCall(',
+                    'Name|n:f',
+                    'Arg#false#false(',
+                    'Expr_Variable|v:x',
+                    ')',
+                    ')',
+                    ')',
+                    'Stmt_ElseIf_(',
+                    'Expr_BinaryOp_Smaller(',
+                    'Expr_Variable|v:x',
+                    'Scalar_Int_|i:0',
+                    ')',
+                    'Stmt_Expression(',
+                    'Expr_FuncCall(',
+                    'Name|n:g',
+                    ')',
+                    ')',
+                    ')',
+                    'Stmt_Else_(',
+                    'Stmt_Return_',
+                    ')',
+                    ')',
+                    ')',
+                ],
+                'tags' => [
+                    'Stmt_Function_|#false',
+                    'Stmt_If_|',
+                    'Expr_BinaryOp_Greater|',
+                    'Expr_FuncCall|',
+                    'Arg|#false#false',
+                    'Stmt_ElseIf_|',
+                    'Expr_BinaryOp_Smaller|',
+                    'Expr_FuncCall|',
+                ],
+            ],
+            'args_refs' => [
+                'code' => '<?php function b() { h(1, $y, ...$rest); }',
+                'tokens' => [
+                    'Stmt_Function_#false(',
+                    'Identifier|id:b',
+                    'Stmt_Expression(',
+                    'Expr_FuncCall(',
+                    'Name|n:h',
+                    'Arg#false#false(',
+                    'Scalar_Int_|i:1',
+                    ')',
+                    'Arg#false#false(',
+                    'Expr_Variable|v:y',
+                    ')',
+                    'Arg#false#true(',
+                    'Expr_Variable|v:rest',
+                    ')',
+                    ')',
+                    ')',
+                    ')',
+                ],
+                'tags' => [
+                    'Stmt_Function_|#false',
+                    'Expr_FuncCall|',
+                    'Arg|#false#false',
+                    'Arg|#false#false',
+                    'Arg|#false#true',
+                ],
+            ],
+            'params' => [
+                'code' => '<?php function c(int $m, ?string $n = "z", ...$o): bool { return true; }',
+                'tokens' => [
+                    'Stmt_Function_#false(',
+                    'Identifier|id:c',
+                    'Param#0#false#false(',
+                    'Identifier|id:int',
+                    'Expr_Variable|v:m',
+                    ')',
+                    'Param#0#false#false(',
+                    'NullableType(',
+                    'Identifier|id:string',
+                    ')',
+                    'Expr_Variable|v:n',
+                    'Scalar_String_|s:z',
+                    ')',
+                    'Param#0#false#true(',
+                    'Expr_Variable|v:o',
+                    ')',
+                    'Identifier|id:bool',
+                    'Stmt_Return_(',
+                    'Expr_ConstFetch(',
+                    'Name|n:true',
+                    ')',
+                    ')',
+                    ')',
+                ],
+                'tags' => [
+                    'Stmt_Function_|#false',
+                    'Param|#0#false#false',
+                    'Param|#0#false#false',
+                    'Param|#0#false#true',
+                ],
+            ],
+            'foreach_assign' => [
+                'code' => '<?php function d() { foreach ([1, 2] as $k => $v) { $s .= $v; } }',
+                'tokens' => [
+                    'Stmt_Function_#false(',
+                    'Identifier|id:d',
+                    'Stmt_Foreach_#false(',
+                    'Expr_Array_(',
+                    'ArrayItem#false#false(',
+                    'Scalar_Int_|i:1',
+                    ')',
+                    'ArrayItem#false#false(',
+                    'Scalar_Int_|i:2',
+                    ')',
+                    ')',
+                    'Expr_Variable|v:k',
+                    'Expr_Variable|v:v',
+                    'Stmt_Expression(',
+                    'Expr_AssignOp_Concat(',
+                    'Expr_Variable|v:s',
+                    'Expr_Variable|v:v',
+                    ')',
+                    ')',
+                    ')',
+                    ')',
+                ],
+                'tags' => [
+                    'Stmt_Function_|#false',
+                    'Stmt_Foreach_|#false',
+                    'ArrayItem|#false#false',
+                    'ArrayItem|#false#false',
+                    'Expr_AssignOp_Concat|',
+                ],
+            ],
+            'closure' => [
+                'code' => '<?php function e() { $fn = function (string $p) use ($q, &$r): int { return strlen($p) + $q; }; }',
+                'tokens' => [
+                    'Stmt_Function_#false(',
+                    'Identifier|id:e',
+                    'Stmt_Expression(',
+                    'Expr_Assign(',
+                    'Expr_Variable|v:fn',
+                    'Expr_Closure#false#false(',
+                    'Param#0#false#false(',
+                    'Identifier|id:string',
+                    'Expr_Variable|v:p',
+                    ')',
+                    'ClosureUse#false(',
+                    'Expr_Variable|v:q',
+                    ')',
+                    'ClosureUse#true(',
+                    'Expr_Variable|v:r',
+                    ')',
+                    'Identifier|id:int',
+                    'Stmt_Return_(',
+                    'Expr_BinaryOp_Plus(',
+                    'Expr_FuncCall(',
+                    'Name|n:strlen',
+                    'Arg#false#false(',
+                    'Expr_Variable|v:p',
+                    ')',
+                    ')',
+                    'Expr_Variable|v:q',
+                    ')',
+                    ')',
+                    ')',
+                    ')',
+                    ')',
+                    ')',
+                ],
+                'tags' => [
+                    'Stmt_Function_|#false',
+                    'Expr_Assign|',
+                    'Expr_Closure|#false#false',
+                    'Param|#0#false#false',
+                    'ClosureUse|#false',
+                    'ClosureUse|#true',
+                    'Expr_BinaryOp_Plus|',
+                    'Expr_FuncCall|',
+                    'Arg|#false#false',
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * walk() leg provider: the keys match the test's parameter names
+     * exactly (a leftover key would ride in positionally and swap the
+     * expectations).
+     *
+     * @return array<string,array{code:string,tokens:list<string>}>
+     */
+    public static function recordedTokenStreams(): array
+    {
+        return array_map(
+            static fn(array $f): array => ['code' => $f['code'], 'tokens' => $f['tokens']],
+            self::recordedStreamFixtures()
+        );
+    }
+
+    /**
+     * propTag() leg provider, keyed to its own parameter names.
+     *
+     * @return array<string,array{code:string,tags:list<string>}>
+     */
+    public static function recordedTagStreams(): array
+    {
+        return array_map(
+            static fn(array $f): array => ['code' => $f['code'], 'tags' => $f['tags']],
+            self::recordedStreamFixtures()
+        );
+    }
+
+    /**
+     * walk() leg: the full pre-order token stream of each recorded
+     * fixture must equal the pre-fix capture, token for token.
+     *
+     * @param list<string> $tokens
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('recordedTokenStreams')]
+    public function testWalkEmitsTheRecordedTokenStreams(string $code, array $tokens): void
+    {
+        $stmts = self::$parser->parseCode($code);
+        self::assertNotNull($stmts, 'fixture code must parse');
+        self::assertSame(1, count($stmts), 'one recorded top-level statement per fixture');
+        self::assertSame($tokens, AstSerializer::tokens($stmts[0]));
+    }
+
+    /**
+     * propTag() leg: every node with two or more sub-names, visited in
+     * pre-order, must carry its recorded fragment — the same collector
+     * walk() now shares, so pinning the public entry pins the interleaved
+     * emission inside the stream too.
+     *
+     * @param list<string> $tags
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('recordedTagStreams')]
+    public function testPropTagEmitsTheRecordedFragmentsOnEveryMultiSubNameNode(string $code, array $tags): void
+    {
+        $stmts = self::$parser->parseCode($code);
+        self::assertNotNull($stmts, 'fixture code must parse');
+
+        /** @var \Closure(Node): list<string> $preOrder */
+        $preOrder = static function (Node $node) use (&$preOrder): array {
+            $rows = [];
+            $names = $node->getSubNodeNames();
+            if (count($names) >= 2) {
+                $rows[] = AstSerializer::shortType($node) . '|' . AstSerializer::propTag($node);
+            }
+            foreach ($names as $sub) {
+                $val = $node->$sub;
+                if ($val instanceof Node) {
+                    $rows = array_merge($rows, $preOrder($val));
+                } elseif (is_array($val)) {
+                    foreach ($val as $v) {
+                        if ($v instanceof Node) {
+                            $rows = array_merge($rows, $preOrder($v));
+                        }
+                    }
+                }
+            }
+            return $rows;
+        };
+        $expected = [];
+        foreach ($stmts as $stmt) {
+            $expected = array_merge($expected, $preOrder($stmt));
+        }
+
+        self::assertSame($tags, $expected, 'recorded multi-sub-name propTag stream moved');
+    }
+
     // ------------------------------------------------- once-S87 shuffle fence
 
     /**
