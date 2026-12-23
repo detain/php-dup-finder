@@ -806,24 +806,38 @@ bad client cannot starve the others:
 |------|-------|------|
 | Listen backlog (kernel accept queue for connections arriving while a client is being served) | 64 | `ServeCommand::LISTEN_BACKLOG` |
 | First-byte grace — an accepted client that sends **no request byte at all** (netcat half-open, classic slow-loris) is released with 408 | 500 ms | `ServeCommand::CLIENT_FIRST_BYTE_TIMEOUT_MS` |
-| Per-read deadline — bytes started then stalled; the window restarts on every chunk, so a slow-but-live client is never cut off mid-request | 5 s | `ServeCommand::CLIENT_READ_TIMEOUT_SECONDS` |
+| Per-read deadline — bytes started then stalled; the window restarts on every chunk, so a slow-but-live client is never cut off mid-request without cause — each window is additionally clamped to the remaining total-request budget below | 5 s | `ServeCommand::CLIENT_READ_TIMEOUT_SECONDS` |
+| Total per-request deadline — the hard budget for one connection's read phase, anchored at accept and carried through both raw-read loops (header and body); no window may arm past it and both loops re-check it before every read, so even a 1-byte-per-4s dribble is released with 408 at the deadline at the latest (E-30, once-065) | 15 s | `ServeCommand::CLIENT_REQUEST_DEADLINE_SECONDS` |
 | Header size cap | 64 KiB → 431 | `ServeCommand::handleClient()` |
 | Body size cap | 16 MiB → 413 | `Application::MAX_BODY_BYTES` |
 
 **Slow-loris immunity (`/healthz`).** A health probe keeps answering
-while other clients stall: a half-open connection holds the loop for at
-most the 500 ms first-byte grace, so a `GET /healthz` fired behind a
-stalling client returns its readiness verdict (see [Readiness
+while other clients stall, because every inbound read leg is bounded.
+A half-open connection holds the loop for at most the 500 ms
+first-byte grace, so a `GET /healthz` fired behind a
+connection that never sends a byte returns its readiness verdict (see [Readiness
 (`/healthz`)](#readiness-healthz)) with sub-second worst-case latency — verified
 live against a running `phpdup serve` in this step's exec-phase
 acceptance probe (hold one socket accepted-but-silent, fire a fresh
 `GET /healthz` inside the ≤500 ms grace window, time the reply: 200 in
 under a second; on an async deployment the verdict leg adds only the
 connect-only zero-byte readiness probe, instant for a live listener or a
-dead name, never a park); a client that starts a request and
-dribbles is released with 408 at the 5 s read deadline. Fresh sockets
-are never refused in either window — they ride the backlog while at
-most 64 are queued.
+dead name, never a park). A client that starts a request and then
+STALLS is released with 408 at its armed window — the per-read
+deadline, or the remaining total budget when that is smaller; a client
+that starts a request and DRIBBLES (one byte every few seconds, each
+read "fresh") is released with 408 no later than the 15 s total
+per-request deadline anchored at accept — since E-30 (once-065) every
+read window is clamped to the remaining budget, so the connection
+cannot overrun the deadline and the serial loop serves the next client
+promptly once the dribble is cut. Before E-30 the dribbler had NO
+bound at all — the pre-step law "released with 408 at the 5 s read
+deadline" was the sentence the code did not keep, because that window
+restarted on every chunk; this paragraph now states only what the code
+guarantees, and `tests/Unit/Server/ServeTotalDeadlineTest.php` pins
+the dribble arm, the clamp and the prompt-next-client law. Fresh
+sockets are never refused in either window — they ride the backlog
+while at most 64 are queued.
 
 **Known-serial limitation + sizing guidance.** The bounds limit
 *stalled clients*, not *busy handlers*: exactly one request is in

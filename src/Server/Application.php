@@ -96,6 +96,15 @@ use Symfony\Component\Console\Output\NullOutput;
  * - {@see Application::MAX_BODY_BYTES} caps decoded JSON to a sane
  *   ceiling so a misbehaving client cannot eat unbounded memory.
  *   ServeCommand applies the matching limit at the HTTP layer.
+ * - The transport ceiling behind every request handled here is owned by
+ *   `ServeCommand`: an accepted connection rides a TOTAL per-request
+ *   deadline anchored at accept, clamping every header/body read window
+ *   ({@see \Phpdup\Cli\ServeCommand::CLIENT_REQUEST_DEADLINE_SECONDS},
+ *   E-30 php-dup-finder-once-065), so a 1-byte-per-4s dribble can never
+ *   hold the serial accept loop past it. A request that reaches
+ *   {@see self::handle()} has therefore been fully admitted under that
+ *   budget; the async dispatch legs below add their own worker-channel
+ *   deadlines on top of it.
  * - When a token is configured, all requests must present a matching
  *   `Authorization: Bearer <token>` header. Missing or mismatched
  *   tokens result in a 401 response.
@@ -451,7 +460,8 @@ final class Application
      * accepted/rejected verdict and every queue transition below run
      * unseamed — only the kernel socket I/O, which a single-threaded unit
      * cannot reproduce the async ordering of, is replaced. Mirrors how
-     * ServeCommand seams its read deadline rather than its parsing.
+     * ServeCommand seams its read deadlines (the per-read windows and the
+     * total request budget, E-30) rather than its parsing.
      *
      * @var (callable(string, string): (?string))|null
      */

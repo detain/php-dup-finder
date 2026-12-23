@@ -106,7 +106,14 @@ use Symfony\Component\Console\Output\OutputInterface;
  *   ({@see self::CLIENT_FIRST_BYTE_TIMEOUT_MS}): an accepted client
  *   that sends NOTHING is answered 408 after the 500 ms window, so a
  *   half-open slow-loris socket costs the queue at most that window and
- *   `GET /healthz` keeps answering while it stalls.
+ *   `GET /healthz` keeps answering while it stalls. Both windows are
+ *   additionally CLAMPED to a total per-request deadline anchored at
+ *   accept ({@see self::CLIENT_REQUEST_DEADLINE_SECONDS}, E-30 once-065):
+ *   a client that dribbles one byte every few seconds keeps every
+ *   individual read "fresh" and would hold the serial worker forever
+ *   under window-only bounds — the total budget makes the hard
+ *   guarantee: no accepted connection's read phase outlives the
+ *   deadline, and the loop serves the next client once it fires.
  * - The listener's accept queue is bounded explicitly
  *   ({@see self::LISTEN_BACKLOG}, once-S43) instead of inheriting PHP's
  *   default backlog, and the server is a documented KEEP-SERIAL design
@@ -275,8 +282,10 @@ final class ServeCommand extends SymfonyCommand
      * requests serially, so any single read that blocks forever blocks
      * every later client; this bounds it. The window restarts on every
      * chunk that arrives, so a slow-but-live client is never cut off —
-     * only a silent one. `docs/SERVER.md` documents the constant in the
-     * shell-S09 pass.
+     * only a silent one, and never past the total per-request deadline
+     * {@see self::CLIENT_REQUEST_DEADLINE_SECONDS} (E-30), to which
+     * every window this arms is clamped. `docs/SERVER.md` documents the
+     * constant in the shell-S09 pass.
      */
     public const CLIENT_READ_TIMEOUT_SECONDS = 5;
 
@@ -294,10 +303,31 @@ final class ServeCommand extends SymfonyCommand
      * acceptance bound, while remaining far above a real client's
      * post-connect first byte. It applies to the FIRST byte only: once
      * any request byte arrives the shell-S04 deadline takes over, so a
-     * slow-but-live client is still never cut off mid-request.
-     * `docs/SERVER.md` documents the posture and its sizing guidance.
+     * slow-but-live client is still never cut off mid-request — within
+     * the total-request budget ({@see self::CLIENT_REQUEST_DEADLINE_SECONDS},
+     * E-30) both windows ride. `docs/SERVER.md` documents the posture
+     * and its sizing guidance.
      */
     public const CLIENT_FIRST_BYTE_TIMEOUT_MS = 500;
+
+    /**
+     * Total per-request deadline in seconds (E-30, php-dup-finder-once-065):
+     * the hard budget for ONE accepted connection's read phase, anchored
+     * at the accept point and carried through BOTH raw-read loops in
+     * {@see self::handleClient()}. The window bounds above restart on
+     * every chunk, so a 1-byte-per-4s dribble keeps each read "fresh"
+     * and — pre-E-30 — held a serial worker forever. With the total
+     * deadline, every read window is clamped to the remaining budget
+     * ({@see self::readBudgetMs()}, the one clock seam) and both loops
+     * check the budget before arming, so the dribble is answered 408 no
+     * later than this ceiling and no read can be armed past it. 15 s
+     * sits above three full per-read windows: a client that stalls
+     * inside one window still rides the shell-S04 grace, and the
+     * worst-case starvation one accepted connection can impose on the
+     * serial queue is this ceiling. `docs/SERVER.md` "Slow-loris
+     * immunity" states the law for operators.
+     */
+    public const CLIENT_REQUEST_DEADLINE_SECONDS = 15;
 
     /**
      * Explicit `listen()` backlog for the server socket (once-S43):
@@ -406,6 +436,18 @@ final class ServeCommand extends SymfonyCommand
      * {@see $readTimeoutSeconds} treats the read deadline.
      */
     public ?int $firstByteTimeoutMs = null;
+
+    /**
+     * Test seam for the total per-request deadline in seconds (E-30,
+     * once-065): null uses {@see self::CLIENT_REQUEST_DEADLINE_SECONDS};
+     * a probe lowers the whole-connection budget so the dribble and
+     * clamp units pin the arms without a wall-clock wait beyond a few
+     * seconds. Only the number is seamed — the clamp math
+     * ({@see self::readBudgetMs()}), the budget checks and the 408
+     * paths run unseamed, mirroring how {@see $readTimeoutSeconds}
+     * treats the read window.
+     */
+    public ?int $requestDeadlineSeconds = null;
 
     /**
      * Test seam for the phar-detection in {@see spawnWorker()} (shell-S35):
@@ -899,16 +941,46 @@ final class ServeCommand extends SymfonyCommand
         // first-byte grace, so it can never hold the serial accept loop
         // past the /healthz probe budget. The first byte that does arrive
         // hands the connection to the shell-S04 read deadline below: it
-        // restarts on every chunk, so a slow-but-live client is still
-        // never cut off mid-request.
+        // restarts on every chunk, so a slow-but-live client is never cut
+        // off mid-request WITHOUT cause.
+        // E-30 (once-065) completes the lattice: the restart-on-chunk law
+        // alone let a 1-byte-per-4s dribble hold a worker FOREVER (every
+        // read was "fresh"), so the two windows above are now clamped to
+        // a TOTAL per-request deadline anchored at accept. The deadline
+        // is computed exactly once — the first line of the accepted
+        // connection's service — and every read below arms through the
+        // single readBudgetMs() clock seam, so no window can reach past
+        // the deadline and the budget check answers the live-but-slow
+        // client no single window ever catches.
+        $deadline = microtime(true) + ($this->requestDeadlineSeconds ?? self::CLIENT_REQUEST_DEADLINE_SECONDS);
         $firstByteGraceMs = $this->firstByteTimeoutMs ?? self::CLIENT_FIRST_BYTE_TIMEOUT_MS;
-        stream_set_timeout($client, intdiv($firstByteGraceMs, 1000), $firstByteGraceMs % 1000 * 1000);
+        $readWindowMs = ($this->readTimeoutSeconds ?? self::CLIENT_READ_TIMEOUT_SECONDS) * 1000;
+
+        $budgetMs = self::readBudgetMs($deadline, $firstByteGraceMs);
+        if ($budgetMs === null) {
+            // Only reachable under an absurdly small seamed budget: the
+            // total expired before the first arm. Same 408 road as every
+            // other deadline release.
+            $this->writeStatus($client, 408, 'Request Timeout');
+            return;
+        }
+        stream_set_timeout($client, intdiv($budgetMs, 1000), $budgetMs % 1000 * 1000);
 
         $raw = '';
         // Read until end of headers, but cap headers to keep a single
         // misbehaving client from exhausting memory.
         $headerCap = 64 * 1024;
+        $windowMs = $firstByteGraceMs;
         while (!feof($client)) {
+            // E-30: re-arm before EVERY read — the per-read window
+            // clamped to the remaining total budget; null once the
+            // whole-connection deadline is gone (the dribble arm).
+            $budgetMs = self::readBudgetMs($deadline, $windowMs);
+            if ($budgetMs === null) {
+                $this->writeStatus($client, 408, 'Request Timeout');
+                return;
+            }
+            stream_set_timeout($client, intdiv($budgetMs, 1000), $budgetMs % 1000 * 1000);
             $chunk = @fread($client, 4096);
             if ($chunk === false || $chunk === '') {
                 if (self::readTimedOut($client)) {
@@ -919,9 +991,10 @@ final class ServeCommand extends SymfonyCommand
             }
             if ($raw === '') {
                 // shell-007: the connection is live — from here the full
-                // per-client read deadline governs every later read
-                // (including the body loop below).
-                stream_set_timeout($client, $this->readTimeoutSeconds ?? self::CLIENT_READ_TIMEOUT_SECONDS);
+                // per-client read window governs every later read
+                // (including the body loop below), still clamped to the
+                // E-30 total budget.
+                $windowMs = $readWindowMs;
             }
             $raw .= $chunk;
             if (strlen($raw) > $headerCap) {
@@ -1047,6 +1120,15 @@ final class ServeCommand extends SymfonyCommand
                 return;
             }
             while (strlen($body) < $expected && !feof($client)) {
+                // E-30: same clock seam as the header loop — a body
+                // dribble that keeps every window fresh still ends at
+                // the total deadline, never at "one more chunk".
+                $budgetMs = self::readBudgetMs($deadline, $readWindowMs);
+                if ($budgetMs === null) {
+                    $this->writeStatus($client, 408, 'Request Timeout');
+                    return;
+                }
+                stream_set_timeout($client, intdiv($budgetMs, 1000), $budgetMs % 1000 * 1000);
                 $chunk = @fread($client, 4096);
                 if ($chunk === false || $chunk === '') {
                     if (self::readTimedOut($client)) {
@@ -1395,8 +1477,9 @@ final class ServeCommand extends SymfonyCommand
     }
 
     /**
-     * True when the last read on `$client` ended because the per-client
-     * read deadline fired (shell-007). The socket layer raises
+     * True when the last read on `$client` ended because the armed read
+     * window expired (shell-007) — the per-client deadline itself or,
+     * since E-30, its clamped remainder of the total per-request budget. The socket layer raises
      * `timed_out` in the stream metadata when a blocking read returns
      * empty on the deadline (an EOF close raises `eof` instead, which is
      * NOT a timeout — it keeps the pre-existing short-request path).
@@ -1408,6 +1491,26 @@ final class ServeCommand extends SymfonyCommand
     private static function readTimedOut($client): bool
     {
         return stream_get_meta_data($client)['timed_out'] === true;
+    }
+
+    /**
+     * E-30 (once-065): milliseconds left for the NEXT read — the
+     * per-read window clamped to the remaining total-request budget, or
+     * null once the whole-connection budget is gone. The ONE place the
+     * serve read path reads the request clock: the deadline arrives as
+     * a parameter (anchored at accept in {@see self::handleClient()})
+     * and both raw-read loops arm their socket timeout through this
+     * seam, so no read can ever be armed past the total deadline and
+     * the dribble arithmetic has a single home for the serve chain and
+     * its reviewers to read.
+     */
+    private static function readBudgetMs(float $deadline, int $windowMs): ?int
+    {
+        $remainingMs = (int) ceil(($deadline - microtime(true)) * 1000);
+        if ($remainingMs <= 0) {
+            return null;
+        }
+        return min($remainingMs, $windowMs);
     }
 
     /**
