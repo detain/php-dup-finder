@@ -57,6 +57,13 @@ use Symfony\Component\Console\Output\OutputInterface;
  *   and one carrying an obs-fold continuation is ambiguous — either
  *   answers 400 `invalid Content-Length` instead of silently demoting the
  *   header to absent and letting the body read size itself blind.
+ * - An announced `Content-Length` on a BODY-LESS method (shell-031:
+ *   GET/HEAD/OPTIONS/DELETE) is DISCARDED — the body-read wait, and the
+ *   413 size decision riding it, are armed for body-carrying methods
+ *   only. Honouring the field on those verbs made `GET /healthz` with
+ *   `Content-Length: 999999` sit in the read window until the deadline
+ *   answered 408; the instant 200 is restored, while the shape/conflict
+ *   refusals above still fire for every method.
  * - The method+path pair is matched against an allow-list before the
  *   body is read, so unknown routes do not consume request bytes.
  * - Request framing is HTTP/1.1 without chunked bodies (shell-047): a
@@ -1114,7 +1121,18 @@ final class ServeCommand extends SymfonyCommand
         $body = $end === null ? '' : substr($raw, $end[0] + $end[1]);
         // Read the claimed body, still capped by MAX_BODY_BYTES at the
         // stream level so a lying header can never buffer unbounded.
-        if ($expected !== null) {
+        // shell-031 (sh-29): the wait arms ONLY for methods that can
+        // carry a body. A body-less verb's announced Content-Length is
+        // framing about bytes that are never coming — honouring it sat
+        // `GET /healthz` with `Content-Length: 999999` in the read
+        // window until the deadline answered 408. The field is
+        // discarded for those methods: no read wait, no size gate (a
+        // payload that cannot exist is never oversize), and the
+        // request is answered from the header section alone, promptly.
+        // Every refusal that precedes this point — invalid/conflicting
+        // Content-Length shapes, Transfer-Encoding, route 404, the
+        // trust verdict — is untouched: they all fire BEFORE the arming.
+        if ($expected !== null && self::methodCarriesBody($method)) {
             if ($expected < 0 || $expected > Application::MAX_BODY_BYTES) {
                 $this->writeStatus($client, 413, 'Payload Too Large');
                 return;
@@ -1359,6 +1377,27 @@ final class ServeCommand extends SymfonyCommand
             }
         }
         return false;
+    }
+
+    /**
+     * Does this request method admit a payload the daemon must read?
+     *
+     * shell-031 (sh-29): RFC 9110 9.3 lists GET, HEAD, OPTIONS and
+     * DELETE as the methods with no defined request payload — a client
+     * that ANNOUNCES a Content-Length beside one of them is describing
+     * bytes that are never coming, and waiting for them turns an
+     * instant verdict into a stall toward the deadline. handleClient
+     * consults this gate before arming the body-read loop; the four
+     * body-less verbs discard the announced field and are answered
+     * from the header section alone. Everything else fail-CLOSES to
+     * the wait: POST/PUT/PATCH keep honouring their length, and an
+     * unrecognised verb (never routable today, but one allow-list row
+     * away from being one) must not silently free its clients to
+     * dribble unannounced.
+     */
+    private static function methodCarriesBody(string $method): bool
+    {
+        return !in_array($method, ['GET', 'HEAD', 'OPTIONS', 'DELETE'], true);
     }
 
     /**
