@@ -246,7 +246,7 @@ jobs:
         # Genuinely strict (0.4): exit code alone was false confidence —
         # the old step passed even if the pipeline silently dropped files.
         # Pins now: schema major stays 1, every file-accounting key exists,
-        # the fixture corpus parses clean, the 100-file scan is fully
+        # the fixture corpus parses clean, the 104-file scan is fully
         # accounted for by the balance law, and the planted clones are
         # still found. A cold throwaway cache_dir keeps the run hermetic
         # (--no-cache never suppressed the on-disk AST cache).
