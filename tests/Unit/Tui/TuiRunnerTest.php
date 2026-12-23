@@ -72,6 +72,97 @@ final class TuiRunnerTest extends TestCase
     }
 
     /**
+     * E-17 (php-dup-finder-once-073): the scoped signal contract the TUI
+     * arms on its first tick covers SIGTERM with the SAME closure as
+     * SIGINT. A kill -TERM on a live plain-TUI run therefore cancels the
+     * model and hard-stops the Program cooperatively — the child drives a
+     * clean run, self-sends TERM at 0.05 s ( microseconds after the 0.001 s
+     * arming tick), and must RETURN 0 with its state cancelled. Red-before-
+     * green: pre-E-17 this scope armed SIGINT only (the once-S13
+     * armTermination pass was watch-lane exclusive), so the exact same
+     * press raw-died the child on signal 15 with no cancel recorded.
+     */
+    public function testTuiScopeInterceptsSigtermCooperatively(): void
+    {
+        if (
+            !function_exists('pcntl_signal')
+            || !function_exists('pcntl_fork')
+            || !function_exists('posix_kill')
+            || !defined('SIGTERM')
+        ) {
+            $this->markTestSkipped('pcntl/posix unavailable — the TERM arm cannot be exercised here');
+        }
+
+        $pid = pcntl_fork();
+        $this->assertNotSame(-1, $pid, 'pcntl_fork failed — the contract cannot be observed');
+        if ($pid === 0) {
+            // The child owns the whole exchange; exit() codes below are its
+            // verdict channel (the SignalHandlerTest fork idiom — a raw
+            // signal death here shows up as wifsignaled in the parent).
+            $sockets = @stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+            if ($sockets === false) {
+                exit(97);
+            }
+            [$input, $inputWriter] = $sockets;
+            $output = @fopen('php://memory', 'w+');
+            if ($output === false) {
+                exit(97);
+            }
+
+            $loop    = new StreamSelectLoop();
+            $factory = static function (): array {
+                $gen = (static function (): \Generator {
+                    yield Stage::Scanning;
+                })();
+                return [$gen, new PipelineState(Config::defaults([__DIR__]))];
+            };
+            $model = (new TuiRunner())->buildLiveModel('plain', $factory);
+
+            // 0.05 s: safely behind the 0.001 s first-tick arm; the clean
+            // model has pumped to exhaustion and the loop idles on input —
+            // the same live window a user's Ctrl+C (or kill -TERM) meets.
+            $loop->addTimer(0.05, static function (): void {
+                posix_kill(posix_getpid(), SIGTERM);
+            });
+            $loop->addTimer(5.0, static function () use ($loop): void {
+                $loop->stop(); // never-hang net
+            });
+
+            try {
+                $status = (new TuiRunner())->runWithModel(
+                    $model,
+                    useAltScreen: false,
+                    loop: $loop,
+                    input: $input,
+                    output: $output,
+                );
+                $ok = $model->state->isCancelled() && $status === $model->exitCode();
+            } finally {
+                fclose($input);
+                fclose($inputWriter);
+                fclose($output);
+            }
+            exit($ok ? 0 : 96); // 96: returned without the cooperative cancel
+        }
+
+        $status = 0;
+        pcntl_waitpid($pid, $status);
+
+        $this->assertFalse(
+            pcntl_wifsignaled($status) && pcntl_wtermsig($status) === 15,
+            'the TUI scope must intercept SIGTERM cooperatively — a raw death on signal 15 means '
+            . 'runProgramScoped armed SIGINT only (the once-073 gap this leg pins closed)'
+        );
+        $this->assertTrue(pcntl_wifexited($status), 'the driven TUI exited with a code, not by signal');
+        $this->assertSame(
+            0,
+            pcntl_wexitstatus($status),
+            'press 1 cancels the model state and stops the Program (0 = clean cooperative return; '
+            . '96 = returned un-cancelled, 97 = harness setup failure)'
+        );
+    }
+
+    /**
      * Boot the real Program through TuiRunner::runWithModel() with piped IO,
      * let the pump chain run to either a halt or exhaustion, then send `q`.
      * Returns the halted/completed model together with the int status.

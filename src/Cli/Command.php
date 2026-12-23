@@ -2381,7 +2381,15 @@ HELP;
         // apply-scope posture instead — press 2 RECORDS the flag (the
         // window's boundary checks roll back), press 3+ keeps the hard
         // exit above. Non-apply runs pass false and are byte-unchanged.
-        $restoreSignals = SignalHandler::install($state, applyScope: $config->apply);
+        // E-17 (php-dup-finder-once-073): SIGTERM now rides the SAME
+        // press-counting closure here as on the watch lanes (once-S13's
+        // armTermination posture) — a kill -TERM mid-analyze unwinds
+        // cooperatively (press 1 cancels, the polling stages stop, the
+        // partial report renders) and reaps on press 2, instead of
+        // raw-dying the parent behind live pool children. The press-1
+        // cancel/press-2 reap machinery was already signal-agnostic;
+        // this only widens which signal reaches it.
+        $restoreSignals = SignalHandler::install($state, armTermination: true, applyScope: $config->apply);
         $pipeline = $buildPipeline(null);
         // shell-S23 (php-dup-finder-shell-040): drive the cooperative
         // generator here instead of Pipeline::run() so a ScanningStage that

@@ -128,6 +128,12 @@ final class TuiRunner
      * word: whatever the process walked in with is exactly what it walks
      * out with (async mode included — the S93 "leave it as found"
      * discipline).
+     *
+     * E-17 (php-dup-finder-once-073): the scope arms SIGTERM with the same
+     * closure (armTermination) — the watch lanes already carried this under
+     * WatchRunner's own once-S13 arm; before this change a TUI press of
+     * either flavour that reached this scope first (plain `phpdup` live
+     * run) died raw on kill -TERM, orphaning the pool behind it.
      */
     private function runProgramScoped(Program $program, PhpdupModel $model, LoopInterface $loop): void
     {
@@ -139,10 +145,15 @@ final class TuiRunner
         $entry          = SignalHandler::captureEnvironment();
         $restoreSignals = null;
         $timer          = $loop->addTimer(0.001, static function () use (&$restoreSignals, $model, $program): void {
+            // E-17 (php-dup-finder-once-073): armTermination — SIGTERM
+            // reaches the same press-counting closure as SIGINT, so a
+            // kill -TERM on a live TUI cancels the model and stops the
+            // program cooperatively (press 1) instead of raw-dying the
+            // process behind its pool children.
             $restoreSignals = SignalHandler::install(static function () use ($model, $program): void {
                 $model->state->cancellation->cancel();
                 $program->kill();
-            });
+            }, armTermination: true);
         });
 
         try {

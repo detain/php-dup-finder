@@ -27,9 +27,13 @@ use SugarCraft\Core\Util\Proc\BoundedShutdown;
  *     exit(130) — the canonical SIGINT code the CLI has carried since
  *     S24. A signal-driven exit never launders into success-exit-0.
  *
- * Where /proc is absent (non-Linux), the reaper cannot enumerate the
- * child table; the second press then restores SIG_DFL and re-raises, so
- * the death still reports 130 and the children are inherited by init —
+ * Where /proc is absent (portable hosts), the reaper cannot enumerate the
+ * child table. once-179 (E-17): a caller that passed a childPids provider
+ * now has its pool children SIGKILLed best-effort from that list BEFORE
+ * the fallback dies, so the second press still reaps the children this
+ * process is contractually responsible for. With no provider (or no
+ * posix_kill at all) the old shape stands: restore SIG_DFL and re-raise,
+ * so the death still reports 130 and the children are inherited by init —
  * a bounded, documented fallback.
  *
  * once-S13 (php-dup-finder-once-152): call sites that own a boot window
@@ -75,6 +79,25 @@ final class SignalHandler
     private static bool $applyInterrupted = false;
 
     /**
+     * E-17 (php-dup-finder-once-179) test seam: overrides the is_dir('/proc')
+     * verdict inside the second-press reaper so the no-/proc fallback is
+     * exercisable on Linux hosts (the census itself is unmockable). A
+     * null probe — the shipped posture everywhere but this file's tests —
+     * leaves the real /proc check in force.
+     */
+    private static ?\Closure $procCensusProbe = null;
+
+    /**
+     * Install (null clears) the no-/proc fallback seam probe. Suite-only:
+     * every call site restores null in its own finally, obeying the S93
+     * leave-it-as-found fence the signal tests already stand under.
+     */
+    public static function setProcCensusProbe(?\Closure $probe): void
+    {
+        self::$procCensusProbe = $probe;
+    }
+
+    /**
      * Arm the scoped SIGINT contract for one call site.
      *
      * @param PipelineState|\Closure(int):void $onCancel       first-press sink
@@ -90,6 +113,16 @@ final class SignalHandler
      *                                                         (the --apply run — the
      *                                                         press-3+ hard posture
      *                                                         is unchanged)
+     * @param \Closure(): list<int>|null       $childPids      once-179 (E-17): a
+     *                                                         provider of this
+     *                                                         process's pool-child
+     *                                                         pids, consulted ONLY
+     *                                                         by the second press
+     *                                                         when /proc cannot be
+     *                                                         enumerated — the
+     *                                                         portable-host fallback
+     *                                                         SIGKILLs these before
+     *                                                         re-raising
      *
      * @return \Closure idempotent restorer — closes the scope, returns
      *                  the signal environment to as-found
@@ -98,6 +131,7 @@ final class SignalHandler
         PipelineState|\Closure $onCancel,
         bool $armTermination = false,
         bool $applyScope = false,
+        ?\Closure $childPids = null,
     ): \Closure {
         if (!function_exists('pcntl_signal')) {
             return static function (): void {
@@ -124,8 +158,8 @@ final class SignalHandler
         // (measured on 8.3): this is the as-found capture, not a guess.
         $prevAsync = pcntl_async_signals(true);
 
-        $presses = 0;
-        $dispatch = static function (int $signo) use (&$presses, $onCancel, $applyScope): void {
+        $presses  = 0;
+        $dispatch = static function (int $signo) use (&$presses, $onCancel, $applyScope, $childPids): void {
             $presses++;
             if ($presses === 2 && $applyScope) {
                 // once-S67 (once-137): the apply posture — RECORD, never
@@ -136,7 +170,7 @@ final class SignalHandler
                 return;
             }
             if ($presses >= 2) {
-                self::reapDirectChildren();
+                self::reapDirectChildren($childPids);
                 exit(130);
             }
             if ($onCancel instanceof PipelineState) {
@@ -232,18 +266,45 @@ final class SignalHandler
      * UP-05), so the re-fork is deliberately incomplete here — when that
      * arm lands in sugar-core, the census migrates on its own step
      * (ride-not-invent; see ADR-0005 and once-S106's row).
+     *
+     * @param \Closure(): list<int>|null $childPids once-179 (E-17): the
+     *                                               install-site provider,
+     *                                               consulted only on the
+     *                                               no-/proc fallback leg
      */
-    private static function reapDirectChildren(): void
+    private static function reapDirectChildren(?\Closure $childPids = null): void
     {
         $self = function_exists('posix_getpid') ? posix_getpid() : getmypid();
         if ($self === false || $self <= 0) {
             return;
         }
 
-        if (!is_dir('/proc') || !function_exists('posix_kill')) {
-            // Cannot enumerate (or signal) the child table: die by signal
-            // instead — the shell still reports 130 and init adopts the
-            // children. Bounded fallback, documented at the class head.
+        // E-17: the probe stands in for the is_dir('/proc') verdict so the
+        // fallback leg is exercisable on Linux (suite-only; null = shipped).
+        $censusAvailable = self::$procCensusProbe !== null
+            ? (bool) (self::$procCensusProbe)()
+            : is_dir('/proc');
+
+        if (!$censusAvailable || !function_exists('posix_kill')) {
+            // once-179 (E-17): we cannot enumerate the child table — but a
+            // caller that knows its own pool children handed us the list,
+            // so the portable-host second press still reaps what it owns:
+            // best-effort SIGKILL over the provided pids (a failed kill
+            // only means that child already died or was never ours; the
+            // handler must not fault on a stale roster, and pids that are
+            // not children — or are us — are skipped by contract).
+            if ($childPids !== null && function_exists('posix_kill')) {
+                foreach ($childPids() as $pid) {
+                    if (!is_int($pid) || $pid <= 0 || $pid === $self) {
+                        continue;
+                    }
+                    @posix_kill($pid, SIGKILL);
+                }
+            }
+            // Cannot enumerate (or signal) the child table by census: die
+            // by signal instead — the shell still reports 130 and init
+            // adopts whatever survives. Bounded fallback, documented at
+            // the class head.
             pcntl_signal(SIGINT, SIG_DFL);
             if (function_exists('posix_kill')) {
                 posix_kill($self, SIGINT);

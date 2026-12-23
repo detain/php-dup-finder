@@ -41,6 +41,11 @@ use Symfony\Component\Console\Output\BufferedOutput;
  *   - the second press reaps direct children before dying (once-S74
  *       no-orphan-children precedent):
  *       testSecondPressReapsDirectChildrenWithinBound
+ *   - the no-/proc fallback SIGKILLs a pool-supplied pid roster before
+ *       re-raising, and keeps the adopt shape when no roster was named
+ *       (once-179, E-17 — census-probe seam forces the portable leg):
+ *       testFallbackPressWithoutProcSigKillsPoolSuppliedPids
+ *       testFallbackPressWithoutProcAndProviderKeepsTheAdoptShape
  *   - the TUI layering contract (scope stacked over sugar-core Program's
  *       own arm, entry snapshot gets the last word):
  *       testCaptureEnvironmentGivesTheLastWordOverStackedArms
@@ -385,6 +390,164 @@ final class SignalHandlerTest extends TestCase
         );
 
         // Do not reap the (already dead) kid ourselves twice; harmless if gone.
+        if (function_exists('pcntl_waitpid')) {
+            $status = 0;
+            pcntl_waitpid($kid, $status, WNOHANG);
+        }
+    }
+
+    /**
+     * E-17 (php-dup-finder-once-179): the no-/proc second press is no
+     * longer purely self-directed — a scope that supplied a childPids
+     * provider gets its pool children SIGKILLed best-effort BEFORE the
+     * fallback re-raise. The census probe seam forces the fallback leg on
+     * this Linux box; SIGTERM presses ride armTermination so the same test
+     * also pins TERM reaching the reaper through the portable branch.
+     * (Red-before-green: pre-E-17 this branch SIGKILLed nothing — the kid
+     * below survived the whole exchange and the assertion on its death
+     * could only fail.)
+     */
+    public function testFallbackPressWithoutProcSigKillsPoolSuppliedPids(): void
+    {
+        $this->requireSignals();
+        if (!defined('SIGTERM')) {
+            $this->markTestSkipped('SIGTERM undefined — no TERM-press surface here');
+        }
+
+        $pidFile = tempnam(sys_get_temp_dir(), 'e17-fb-');
+        self::assertIsString($pidFile);
+
+        try {
+            $outcome = $this->forkChild(function () use ($pidFile): void {
+                SignalHandler::setProcCensusProbe(static fn (): bool => false);
+
+                $kid = -1;
+                $restore = SignalHandler::install(
+                    $this->freshState(),
+                    armTermination: true,
+                    childPids: static function () use (&$kid): array {
+                        return [$kid];
+                    },
+                );
+
+                $forked = pcntl_fork();
+                if ($forked === -1) {
+                    $restore();
+                    SignalHandler::setProcCensusProbe(null);
+                    exit(97); // fork failure sentinel — parent must notice
+                }
+                if ($forked === 0) {
+                    usleep(20_000_000); // 20 s sleeper: outlives every generous bound below
+                    exit(11);
+                }
+                $kid = $forked;
+
+                file_put_contents($pidFile, json_encode(['c' => $kid]));
+                posix_kill(posix_getpid(), SIGTERM);
+                posix_kill(posix_getpid(), SIGTERM);
+                $restore();
+                SignalHandler::setProcCensusProbe(null);
+                exit(98);
+            });
+        } finally {
+            SignalHandler::setProcCensusProbe(null);
+        }
+
+        $this->assertSame(0, $outcome['code'] === 97 ? 97 : 0, 'the helper forked its child (97 = fork failed)');
+        $this->assertSame(
+            2,
+            $outcome['signal'],
+            'the forced no-/proc fallback still dies by re-raised SIGINT — shell-reported 130 (signal 2 here)'
+        );
+
+        $pids = json_decode((string) file_get_contents($pidFile), true);
+        unlink($pidFile);
+        self::assertIsArray($pids);
+        $kid = (int) $pids['c'];
+
+        // The helper died via the re-raise; the provider sweep ran in the
+        // same dispatch, BEFORE it. Census the orphan window now.
+        $deadline = microtime(true) + 2.0;
+        $alive    = true;
+        while (microtime(true) < $deadline) {
+            $alive = posix_kill($kid, 0);
+            if (!$alive) {
+                break;
+            }
+            usleep(10_000);
+        }
+
+        $this->assertFalse(
+            $alive,
+            'once-179: the no-/proc second press must SIGKILL the pool-supplied pids before '
+            . 're-raising — the 20 s sleeper is still alive after 2 s, so the sweep never ran'
+        );
+
+        if (function_exists('pcntl_waitpid')) {
+            $status = 0;
+            pcntl_waitpid($kid, $status, WNOHANG);
+        }
+    }
+
+    /**
+     * once-179 non-vacuity counterpart: with NO provider the fallback is
+     * byte-identical to the shipped once-S13 shape — re-raise and let init
+     * adopt. This test is only meaningful beside the sweep test above: it
+     * proves that test's kid died from the provider list, not from some
+     * blanket census on the fallback leg (the fallback cannot enumerate —
+     * that is the whole premise).
+     */
+    public function testFallbackPressWithoutProcAndProviderKeepsTheAdoptShape(): void
+    {
+        $this->requireSignals();
+
+        $pidFile = tempnam(sys_get_temp_dir(), 'e17-fbn-');
+        self::assertIsString($pidFile);
+
+        try {
+            $outcome = $this->forkChild(function () use ($pidFile): void {
+                SignalHandler::setProcCensusProbe(static fn (): bool => false);
+                $restore = SignalHandler::install($this->freshState());
+
+                $kid = pcntl_fork();
+                if ($kid === -1) {
+                    $restore();
+                    SignalHandler::setProcCensusProbe(null);
+                    exit(97);
+                }
+                if ($kid === 0) {
+                    usleep(20_000_000);
+                    exit(11);
+                }
+
+                file_put_contents($pidFile, json_encode(['c' => $kid]));
+                posix_kill(posix_getpid(), SIGINT);
+                posix_kill(posix_getpid(), SIGINT);
+                $restore();
+                SignalHandler::setProcCensusProbe(null);
+                exit(98);
+            });
+        } finally {
+            SignalHandler::setProcCensusProbe(null);
+        }
+
+        $this->assertSame(0, $outcome['code'] === 97 ? 97 : 0, 'the helper forked its child (97 = fork failed)');
+        $this->assertSame(2, $outcome['signal'], 'the provider-less fallback re-raises SIGINT exactly as shipped');
+
+        $pids = json_decode((string) file_get_contents($pidFile), true);
+        unlink($pidFile);
+        self::assertIsArray($pids);
+        $kid = (int) $pids['c'];
+
+        // Immediate census: with no roster to sweep, the sleeper must be
+        // ALIVE (init adopted it). Then clean it up — fleet hygiene, this
+        // is OUR orphan by construction.
+        $this->assertTrue(
+            posix_kill($kid, 0),
+            'once-179 belt: a provider-less scope must not touch children it never named — '
+            . 'the sweep is provider-list driven, not a blanket kill'
+        );
+        @posix_kill($kid, SIGKILL);
         if (function_exists('pcntl_waitpid')) {
             $status = 0;
             pcntl_waitpid($kid, $status, WNOHANG);
