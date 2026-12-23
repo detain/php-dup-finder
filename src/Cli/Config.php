@@ -1509,15 +1509,50 @@ final class Config
      * opt-out: the inherited list is discarded and only the explicit list
      * from this dict survives (empty explicit list ⇒ scan everything).
      *
+     * Nothing vanishes in silence (shell-013: the old
+     * `array_filter($overrides['exclude'], 'is_string')` swallowed int/
+     * null/bool/array/object entries without a trace — a caller feeding
+     * `['exclude' => ['vendor', 42]]` watched `42` evaporate while the
+     * config-FILE door refused the same bytes loudly). The refusal
+     * re-speaks that door's sentence (ConfigLoader::assertListOfStrings:
+     * "exclude must contain non-empty strings in <path>") minus the
+     * emptiness leg — this door checks STRINGNESS only, and an admitted
+     * empty string is unchanged behavior here, not an omission; the
+     * provenance tail rides the dialect sh-12's extractDbSymbols()
+     * established for the programmatic tiers (' (from overrides)'), and
+     * the offending entry is named through the var_export venue the ctor
+     * range gates already use (never the string cast — PHP 8.5 warns on
+     * implicit coercion; arrays and objects answer their structural
+     * names). InvalidArgumentException is the fail-fast idiom for
+     * programmatic callers; the CLI's shared catch arms render it as the
+     * conventional friendly exit 2. File-discovered lists never reach
+     * this door unvalidated: discovery runs validate() BEFORE
+     * shapeOverrides() admits the key, so the file lane's refusal
+     * grammar is untouched (shell-013: "unpinned-changed").
+     *
      * @param list<string>                    $inherited
      * @param array<string, mixed>            $overrides
      * @return list<string>
      */
     private static function mergeExclude(array $inherited, array $overrides): array
     {
-        $explicit = isset($overrides['exclude']) && is_array($overrides['exclude'])
-            ? array_values(array_filter($overrides['exclude'], 'is_string'))
-            : [];
+        $explicit = [];
+        if (isset($overrides['exclude']) && is_array($overrides['exclude'])) {
+            foreach ($overrides['exclude'] as $entry) {
+                if (is_string($entry)) {
+                    $explicit[] = $entry;
+                    continue;
+                }
+                $got = match (true) {
+                    is_array($entry)  => 'array',
+                    is_object($entry) => get_class($entry),
+                    default           => var_export($entry, true),
+                };
+                throw new \InvalidArgumentException(
+                    "exclude must contain strings (got $got) (from overrides)",
+                );
+            }
+        }
         if ((bool)($overrides['exclude_reset'] ?? false)) {
             return $explicit;
         }

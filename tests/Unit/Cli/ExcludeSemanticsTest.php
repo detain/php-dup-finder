@@ -194,6 +194,113 @@ final class ExcludeSemanticsTest extends TestCase
         $this->assertSame([], $cleared->exclude);
     }
 
+    // ── shell-013 (sh-13): the override door REFUSES, it does not filter ───
+
+    /**
+     * The plan's acceptance, verbatim: `withOverrides(['exclude' =>
+     * ['vendor', 42]])` throws LISTING `42`. Before this step the
+     * array_filter('is_string') answerd as if 42 had never existed.
+     */
+    public function testNonStringExcludeEntryThrowsListingTheOffender(): void
+    {
+        $root = new Config(paths: ['x'], exclude: ['inherited/**']);
+        try {
+            $root->withOverrides(['exclude' => ['vendor', 42]]);
+            $this->fail('a non-string exclude entry must refuse, not be dropped');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('42', $e->getMessage());
+            $this->assertSame(
+                'exclude must contain strings (got 42) (from overrides)',
+                $e->getMessage(),
+            );
+        }
+    }
+
+    /**
+     * Census of EVERY entry kind the old filter silently dropped, each
+     * pinned byte-exact: scalars and null render through the ctor range
+     * gates' var_export venue (42 / 1.5 / NULL / true / false), an array
+     * answers 'array' (the bracket-lost shape — a var_export dump would
+     * span lines, the kind alone names it), an object answers its class.
+     *
+     * @return array<string, array{0: mixed, 1: string}>
+     */
+    public static function droppedEntryCensusProvider(): array
+    {
+        return [
+            'int'    => [42, 'exclude must contain strings (got 42) (from overrides)'],
+            'float'  => [1.5, 'exclude must contain strings (got 1.5) (from overrides)'],
+            'null'   => [null, 'exclude must contain strings (got NULL) (from overrides)'],
+            'true'   => [true, 'exclude must contain strings (got true) (from overrides)'],
+            'false'  => [false, 'exclude must contain strings (got false) (from overrides)'],
+            'array'  => [['vendor'], 'exclude must contain strings (got array) (from overrides)'],
+            'object' => [new \stdClass(), 'exclude must contain strings (got stdClass) (from overrides)'],
+        ];
+    }
+
+    /**
+     * @dataProvider droppedEntryCensusProvider
+     */
+    public function testEveryDroppedKindRefusesWithTheSharedGrammar(mixed $entry, string $refusal): void
+    {
+        $root = new Config(paths: ['x'], exclude: ['inherited/**']);
+        try {
+            // A valid string sits BEFORE the offender: admission of the
+            // prefix never happens — the door refuses at the first entry
+            // that is not a string.
+            $root->withOverrides(['exclude' => ['ok/**', $entry]]);
+            $this->fail('a non-string exclude entry must refuse, not be dropped');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertSame($refusal, $e->getMessage());
+        }
+    }
+
+    public function testRefusalBindsTheResetLegToo(): void
+    {
+        // exclude_reset changes what the list MERGES into, never what the
+        // dict may CARRY: the malformed entry refuses on the reset arm as
+        // well (it used to be filtered there exactly as on the append arm).
+        $root = new Config(paths: ['x'], exclude: ['inherited/**']);
+        try {
+            $root->withOverrides(['exclude' => [42], 'exclude_reset' => true]);
+            $this->fail('the reset arm must not smuggle a dropped entry');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertSame(
+                'exclude must contain strings (got 42) (from overrides)',
+                $e->getMessage(),
+            );
+        }
+    }
+
+    public function testStringEntriesMergeByteIdenticallyIncludingTheEmptyStringLeg(): void
+    {
+        // The door checks STRINGNESS only. An empty string passed the old
+        // is_string filter and merges today exactly as it did before —
+        // the emptiness leg belongs to the file door (assertListOfStrings
+        // "non-empty") and deliberately does NOT migrate here.
+        $root = new Config(paths: ['x'], exclude: ['inherited/**']);
+        $merged = $root->withOverrides(['exclude' => ['', 'added/**']]);
+        $this->assertSame(['inherited/**', '', 'added/**'], $merged->exclude);
+
+        // Dict-shaped lists ride value-semantics unchanged (the old filter
+        // never checked keys either — stringness of ENTRIES is the scope).
+        $keyed = $root->withOverrides(['exclude' => ['slot' => 'added/**']]);
+        $this->assertSame(['inherited/**', 'added/**'], $keyed->exclude);
+    }
+
+    public function testFileDoorStillRefusesTheSameBytesUpstream(): void
+    {
+        // One voice, two doors (the sh-12 topology): a config FILE (and a
+        // per-directory .phpdup.json, which discovery validates through
+        // this same door before shapeOverrides() admits the key) refuses
+        // non-string exclude entries with assertListOfStrings' sentence —
+        // unchanged by this step, pinned so a future fold cannot silently
+        // reroute the file lane past it.
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('exclude must contain non-empty strings');
+        (new ConfigLoader())->validate(['exclude' => ['ok/**', 42]]);
+    }
+
     /**
      * @param array<string, array<string,mixed>> $dirs
      */
