@@ -123,9 +123,12 @@ final class PatternRecognizer
      * and a dropped key's entry disappears with the object).  WeakMap
      * keys are WEAK — the memo never keeps an AST alive (output-024:
      * the earlier comment stated the inverse; a map entry always dies
-     * with its key); the map holds the VALUES strongly, and
-     * MemberFacts references only interior nodes, never a key object,
-     * so no self-pinning cycle arises.  Behaviour is safe either way:
+     * with its key).  The map holds the VALUES strongly, and even a
+     * member AST that is itself a collected node — the structural
+     * if/try/switch/foreach/match block kinds store their root in the
+     * rosters — does not pin its entry: WeakMap is an ephemeron table,
+     * so a value's reference to its own key never retains the key.
+     * Behaviour is safe either way:
      * inside a window every collected AST is itself held by a live
      * Block, and should one drop its tree before the run ends the
      * memo merely loses a cache line — a later collectFacts recomputes
