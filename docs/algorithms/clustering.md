@@ -7,8 +7,10 @@ The clustering stage groups similar blocks into `Cluster` objects.
 - Index: `BlockIndex` mapping block IDs → (structuralHash, ngramBag).
 - Thresholds: `similarityThreshold` (0.80 by default), `treeThreshold` (0.85),
   containment `optional_blocks.containment` (0.85) with size-ratio floor
-  `optional_blocks.min_overlap` (0.6), `ir_threshold` (0.85) and
-  `ml_pair_threshold` (0.80) for the two optional rescuers.
+  `optional_blocks.min_overlap` (0.6), `ir_threshold` (0.85), the behavioural
+  floor (`Clusterer::DEFAULT_BEHAVIOURAL_THRESHOLD`, 0.85 — an internal
+  constant with no CLI flag and no config key; the scorer value alone arms
+  it) and `ml_pair_threshold` (0.80) for the three optional rescuers.
 - Candidate budget: `candidateBudget` (default 60,000,000; 0 = unlimited).
 
 ## Flow
@@ -22,6 +24,8 @@ Blocks (structuralHash, ngramBag)
               boilerplate n-grams above max_df skipped,
               F3 mass-bound pre-filter [default on], budget applied,
               --symbols forced pairs prepended [default off],
+              --lsh-tier MinHash/Bloom pairs appended behind the base
+                merge [default off],
               fragment-suppression exclusions [only when fragments minted])
               |
               PairScoreWorker (forked or in-process) / serial engine:
@@ -30,22 +34,25 @@ Blocks (structuralHash, ngramBag)
               |                             Containment >= 0.85 AND
               |                             size ratio >= 0.60? --yes--> edge, tier 'containment'
               |                              --no--> IR arm (scorer=ir)? --yes--> edge, tier 'ir'
-              |                                       --no--> ML arm (ml_pair_url)? --yes--> edge, tier 'ml'
-              |                                                --no--> REJECT
+              |                                       --no--> behavioural arm (scorer=behavioural)?
+              |                                                --yes--> edge, tier 'behavioural'
+              |                                                 --no--> ML arm (ml_pair_url)? --yes--> edge, tier 'ml'
+              |                                                          --no--> REJECT
               |
               +-- yes, but larger member over max_ted_size? --> edge, tier 'jaccard-unverified'
               |
               +-- yes, under cap: APTED (behind the size-delta + shapelet-sketch
-                  pre-filters; the serial engine also charges its aggregate
-                  APTED budget per pair)
+                  pre-filters; BOTH engines charge the aggregate APTED
+                  budget per paid verdict — once-S39)
                    |
                    +-- ted >= 0.85? --yes--> edge, tier 'jaccard', weight min(jac, ted)
                    |                       (first-wins: the tier records the lens
                    |                        that FOUND the match — there is no
                    |                        'ted' tier)
-                   +-- no (refuted): serial engine drops the pair to the IR and ML
-                       arms (containment stays closed); the fork engine rejects it
-                       outright (twin gap, report-only — see Parallelism).
+                   +-- no (refuted): serial engine drops the pair to the IR,
+                       behavioural and ML arms (containment stays closed); the
+                       fork engine rejects it outright (twin gap, report-only —
+                       see Parallelism).
    (all edges above:)
    Union-Find on edges -> components
    Greedy medoid-ball split (DEFAULT ON) -> Clusters
@@ -64,6 +71,7 @@ digraph clustering {
   ted    [shape=diamond, label="APTED\n>= threshold?"];
   cont   [shape=diamond, label="Containment >= 0.85\nAND ratio >= 0.60?"];
   ir     [shape=diamond, label="IR bag Jaccard\n>= ir_threshold?"];
+  beh    [shape=diamond, label="Behavioural overlap\n(--scorer=behavioural)\n>= 0.85 floor?"];
   ml     [shape=diamond, label="ML score\n>= ml_pair_threshold?"];
   uf     [shape=box, label="Union-Find"];
   split  [shape=box, label="Medoid-ball split\n(default ON)"];
@@ -80,7 +88,9 @@ digraph clustering {
   cont -> out [label="yes: containment edge", style=dashed];
   cont -> ir [label="no"];
   ir -> out [label="yes: ir edge", style=dashed];
-  ir -> ml [label="no"];
+  ir -> beh [label="no"];
+  beh -> out [label="yes: behavioural edge", style=dashed];
+  beh -> ml [label="no"];
   ml -> out [label="yes: ml edge", style=dashed];
   out -> uf;
   uf -> split;
@@ -96,14 +106,27 @@ Steps:
 
 (1) **Exact-hash clusters (Phase 1).** Blocks sharing a `structuralHash`
     are already duplicates; every bucket of ≥ 2 members becomes an
-    `exact = true` cluster with similarity 1.0. Pair evidence: exact
-    clusters carry an EMPTY `pairs` list (`Clusterer::buildExactPairs()`
-    is a documented stub — the all-identical-bucket case "doesn't go
-    through similarity scoring, so pairs are tracked as empty"). The
-    structural hash equality IS the evidence; consumers must not expect
-    per-pair rows for exact clusters (disclosed here because the CLI
-    rows output empty for exact clusters — php-dup-finder-once-078
-    DA-11).
+    `exact = true` cluster with similarity 1.0. Pair evidence: each exact
+    cluster MINTS its own full C(n,2) all-pairs ladder
+    (`Clusterer::mintExactPairs()`) — rows with the same shape the scoring
+    lane emits (`blockA`, `blockB`, `matchTier: 'exact-hash'`,
+    `matchScore: 1.0`), endpoints in canonical strcmp-ascending id order,
+    so machine consumers join adjacency for the highest-confidence class
+    exactly as they do for type-2/3. (The old contract — exact clusters
+    carry an EMPTY `pairs` list because `buildExactPairs()` was a stub —
+    died with output-S30, owner ruling 2026-12-03; the structural hash is
+    still the evidence, but the ladder rides `Cluster::$pairs`.)
+    The mint is budget-charged like the near lane's yield stream (eng-01,
+    engine-001/once-015): `cluster()` computes each bucket's ladder size
+    arithmetically (overflow-safe: halving before the multiply) and bills
+    it against `candidateBudget` BEFORE a single row is allocated — the
+    bucket whose mint would carry the run past pair number budget+1 halts
+    with `CandidateBudgetException` (its census counts the multi-member
+    bucket members the phase-1 sweep considered, the halting bucket
+    included). Below the cap the mint stays pair-for-pair identical: the
+    guard never reorders, truncates, or skips a bucket that fits. Both
+    `--exact-only` and the full path emit the ladder; membership legs are
+    untouched by the mint (only `$cluster->pairs` rides).
 
     **Coverage rule at emission (engine-054).** A phase-1
     exact bucket is suppressed only when some emitted `exact=true`
@@ -126,19 +149,21 @@ Steps:
     threshold never enter scoring; when the filter is armed the budget
     counts the SURVIVING stream.
 
-    Two lanes flank that natural enumeration: the `--symbols`
-    forced-symbol lane PREPENDS name-bonded pairs ahead of it, and the
-    fragment-suppression rules EXCLUDE structurally-bonded pairs from
-    inside it (once-075 — both documented in their own sections below
-    the F3 filter). With the flag disarmed and the default kinds roster
-    minting no `fragment` blocks, neither lane touches the stream and
-    this step is the whole story.
+    Three lanes flank that natural enumeration: the `--symbols`
+    forced-symbol lane PREPENDS name-bonded pairs ahead of it, the
+    `--lsh-tier` MinHash/Bloom lane APPENDS approximated pairs behind the
+    base merge, and the fragment-suppression rules EXCLUDE
+    structurally-bonded pairs from inside it (once-075 — all three
+    documented in their own sections below the F3 filter). With the flags
+    disarmed and the default kinds roster minting no `fragment` blocks,
+    none of the lanes touches the stream and this step is the whole
+    story.
 
 (3) **Jaccard similarity.** For candidate pairs, compute
     `|A ∩ B| / |A ∪ B|` over multiset n-gram fingerprints (bag sizes
     from each block's `ngram_size` n-grams). Below `similarityThreshold`
-    → the pair continues to the containment/IR/ML ladder in step (4).
-    Above threshold → the pair pays the tree cost gate: if the LARGER
+    → the pair continues to the containment/IR/behavioural/ML ladder in
+    step (4). Above threshold → the pair pays the tree cost gate: if the LARGER
     member exceeds `max_ted_size` (default 800 = the extraction ceiling,
     so the gate is inert unless explicitly lowered), the pair is accepted
     on the bag verdict alone, stamped `jaccard-unverified`; otherwise
@@ -148,10 +173,10 @@ Steps:
     `docs/adr/0003-similarity-stack.md`).
 
     A TED REFUTATION no longer ends the pair's story on the serial
-    engine: refuted pairs fall through to the IR and ML arms (step 4) —
-    but never to containment (refutation keeps a structural veto over
-    bag restatement). The forked pair worker still rejects refuted
-    pairs at the gate (see the Parallelism note).
+    engine: refuted pairs fall through to the IR, behavioural and ML arms
+    (steps (5)-(7)) — but never to containment (refutation keeps a
+    structural veto over bag restatement). The forked pair worker still
+    rejects refuted pairs at the gate (see the Parallelism note).
 
 (4) **Containment tier (type-3).** When `optional_blocks.enabled` (on
     by default) and the Jaccard gate REJECTED the pair (not merely
@@ -167,23 +192,42 @@ Steps:
     after the Jaccard/containment gates are re-scored with an IR token-bag
     Jaccard; passes at or above `ir_threshold` emit `ir` tier edges.
 
-(6) **ML pair tier.** With `--ml-pair-url`, still-unclaimed pairs are
+(6) **Behavioural tier.** With `--scorer=behavioural` (default off — and
+    the scorer value is the ONLY arming door: the acceptance floor,
+    `Clusterer::DEFAULT_BEHAVIOURAL_THRESHOLD` = 0.85, is an internal
+    constant with no CLI flag and no config key), pairs still unclaimed
+    after the IR arm are judged by behavioural overlap over the CANONICAL
+    ASTs — `BehaviouralSimilarity` scores dataflow summaries (var-name /
+    call-multiset / return-shape / side-effect / DB-op-tag bands) plus,
+    with the `ControlFlowGraph` config injected, CFG shape closeness: the
+    type-4 dimension the token bags cannot see. A pass at or above the
+    floor emits a `behavioural` tier edge weighted by the score (same
+    tier semantics as the IR arm). The arm is mirrored byte-for-byte in
+    BOTH scoring engines (serial `Clusterer::scorePairsSerially()` and
+    the forked `PairScoreWorker::score()`); a block whose canonical was
+    never normalized carries no behavioural evidence and the arm skips it
+    (the IR lift-failure precedent).
+
+(7) **ML pair tier.** With `--ml-pair-url`, still-unclaimed pairs are
     scored by the external model; a pass at or above `ml_pair_threshold`
     emits an `ml` tier edge. Unreachable → null → pair dropped.
 
-(7) **Union-Find** merges every edge-connected component into a cluster.
-    Near-subset and IR/ML-tier edges join components exactly like Jaccard
-    edges.
+(8) **Union-Find** merges every edge-connected component into a cluster.
+    Near-subset and IR/behavioural/ML-tier edges join components exactly
+    like Jaccard edges.
 
-(8) **Medoid-ball split** (default ON) — see the next section.
+(9) **Medoid-ball split** (default ON) — see the next section.
 
-(9) **Similarity computation** per cluster.
+(10) **Similarity computation** per cluster.
 
 ## Medoid-ball split
 
 **Default: on.** `Clusterer::DEFAULT_SPLIT_CLUSTERS = true` (with
-`DEFAULT_MIN_SPLIT_SIZE = 2`). The pre-1.4 default-off posture this
-document used to describe is history; today every shipped run that
+`DEFAULT_MIN_SPLIT_SIZE = 2`). The default-off posture this document used
+to describe is history — retired by improve-logic plan item 1.4 (ruling
+§5b, the commit that replaced single-linkage with the greedy medoid-ball
+split; the bare "1.4" era-tag elsewhere in this repo names that plan
+item, not a schema or package version); today every shipped run that
 does not construct `Clusterer` programmatically with `splitClusters:
 false` gets the split. To opt out programmatically, pass
 `splitClusters: false` when constructing `Clusterer` (no CLI flag).
@@ -274,9 +318,12 @@ across keep/kill/mixer corpora; every killed pair re-scored against the
 real gates; IR/ML inertness arms; guard-bypass and non-resurrection
 arms; budget survivor semantics) and
 `tests/Unit/Index/NgramInvertedIndexMassTest.php` (brute-force oracle
-over all bound inputs). Interaction matrix: inert when `ir_scoring` or
-`ml_pair_url` is armed (those tiers consume different bag species / an
-external sidecar that can accept bound-killed pairs); guard-injected
+over all bound inputs). Interaction matrix: inert when the IR tier, the
+behavioural tier or the ML sidecar is armed — those arms judge over a
+different bag species, the canonical-AST dataflow overlap, or external
+feature vectors, and any of them can accept a bound-killed pair (the
+serial arming test is `!irScoring && !behaviouralScoring &&`
+`mlPairClient === null`); guard-injected
 pairs bypass the bound by design (the "never lose a pair today's
 run even considered" law). Operator escape hatch: `candidate_mass_filter`
 (boolean, default true) in the root config file only — deliberately no
@@ -343,6 +390,37 @@ SymbolDuplication merged/shadow architectural rows, see `docs/CLI.md`
 `forcedSymbols = null`) the stream is byte-identical; under `--debug`
 the lane announces `symbols: injecting N forced candidate pairs`.
 
+## LSH/Bloom candidate tier (`--lsh-tier`, default off)
+
+once-S163 (owner ruling 2b, GAP-02) wired the long-held-back LSH tier as
+an opt-in SECOND DOOR into candidate generation: CLI `--lsh-tier` (argv
+twin of the root config key `lsh_tier`; per-directory values are refused
+at `.phpdup.json` discovery — candidate generation is a global pair
+space, same class as `symbols_forced`). When armed, after the n-gram
+inverted index (and the §5a R-4 guard lane)
+`Clusterer::generateCandidatePairs()` additionally builds the MinHash
+band index (`LshIndex`: two blocks colliding in any band of their
+`MinHashSignature` become candidates) and the Bloom-filter index
+(`BloomCandidateIndex`) over the same `BlockIndex`, and merges their
+candidate lists BEHIND the base merge (`Clusterer.php:722-753`). Tier
+pairs enter through a door the `max_df` and F3 screens never open — the
+guard-injection precedent: they bypass those doors but NOT the
+discipline. Every appended id rides the fragment suppression, the
+canonical `(lo, hi)` key, the shared exactly-once `$seen` map and the
+`$candidateBudget` in the SAME loop, so the budget law holds by
+placement and the tier never needs its own `exceeded()` voice; each pair
+then scores through the regular cascade at its REAL similarity —
+evidence, never a forced edge. Under `--debug` the lane announces
+`lsh-tier: injecting N additional candidate pairs (MinHash bands + Bloom
+overlap)`. Off (the default): neither index is constructed and the
+candidate stream is byte-identical. Cache law: `lshTier` is bound into
+the cluster-cache config key (`ClusterStage::cacheConfigKey()`) — an
+armed run mints different cluster sets, so no snapshot may replay across
+postures — and deliberately NOT into the pair-score batch key: per-pair
+verdicts are tier-invariant (the scorer sees the same live bags whoever
+proposed the pair). Same prophylactic binding posture as `symbolsForced`
+above.
+
 ## Fragment-suppression rules (candidate stream, fragment runs)
 
 When the kinds roster opts into `fragment` (item 2.1 — mined 3..40
@@ -392,13 +470,23 @@ APTED (the tree edit distance) is quadratic. Before paying for a pair:
   The "no number of matches could close the gap" law behind this gate
   is the UNIT-cost identity; under `semantic` weights it degrades to a
   cheap conservative screen (see `docs/adr/0003-similarity-stack.md`).
-- **Worst-case cost**: under `default` weights the maximum edit cost is
-  `nodeCount(a) + nodeCount(b)` (unit costs); the actual similarity
-  denominator is the weighted worst-case — the sum of the two trees'
-  per-node costs under the active `EditCostModel` — so the reported
-  number is honest for both cost tables. The pair budget
-  `ceil((1 − threshold) × worst)` is what the banded DP is run against;
-  a distance that cannot land inside it comes back as REFUSE.
+- **Worst-case cost**: the similarity denominator is the LARGER of the
+  two trees' weighted worst-case sums — `max(worst(a), worst(b))`, each
+  side the sum of that tree's per-node costs under the active
+  `EditCostModel` (`AptedDistance::similarity()`, eng-04). Under
+  `default` (unit) costs each worst equals its own `nodeCount`, so the
+  denominator is `max(nodeCount(a), nodeCount(b))` and the arithmetic is
+  bit-identical to the pre-eng-04 default lane; under `semantic` costs
+  the node-count-maximal tree is NOT necessarily the larger sum (a
+  node-cheap/call-heavy tree can out-sum a node-rich/literal-cheap one).
+  ORDER-FREE BY LAW: the pre-eng-04 denominator selected whichever tree
+  had MORE NODES (first argument wins equal counts), so under the
+  semantic model `sim(a,b) != sim(b,a)` — a flip case could mint an edge
+  in one orientation and refuse it in the other (the id-order sensitivity
+  eng-04 disclosed when it landed; both orientations agree today). The
+  banded DP runs against `ceil((1 − threshold) × max(worst(a),`
+  `worst(b)))`; a distance that cannot land inside the band comes back as
+  REFUSE, never as a normalised saturation value.
 - **Shapelet sketch**: a 64-bit histogram over `(nodeType, depth)` buckets
   (depth saturates at 63). Sketch similarity = Hamming-based overlap. If
   it falls below `threshold / 2` (a loose bound — tree-edit similarity is
@@ -444,7 +532,36 @@ same read-compute-write shape) end up with overlapping token bags.
 `NgramFingerprint` then fingerprints the sequence exactly as it does the
 AST token stream, and Jaccard scores the pair; `ir_threshold` (0.85 by
 default) gates the edge (which carries the `ir` tier). The stage is a
-cheap last-chance for type-4-adjacent clones without paying tree cost.
+cheap extra chance for type-4-adjacent clones without paying tree cost
+(the behavioural and ML arms follow it).
+
+## Behavioural tier (`--scorer=behavioural`, default off)
+
+The tier-4 lens (once-S162, owner ruling 2026-12-03 arm b): a pair the
+structural/IR lenses rejected is judged by behavioural overlap over the
+two CANONICAL ASTs — the type-4 dimension the bags cannot see (switch vs
+match, foreach vs array_reduce, recursion vs iteration: syntactically
+different, computing the same observable I/O).
+`BehaviouralSimilarity` scores the overlap of the dataflow summaries
+`DataflowSummarizer` derives from each tree, weighted across its bands:
+var-name intersection (weight 1), call-name multiset Jaccard (2 — the
+strongest baseline signal), return-shape Jaccard (2), matching
+side-effect flag (1), and DB op-tag multiset Jaccard (2 — the tag shape
+collapses library/extension swaps, so an Eloquent two-read/one-write
+function clusters with the equivalent PDO one regardless of call-name
+overlap). With a `ControlFlowGraph` injected — which both production
+engines do when armed — a CFG-shape band adds 1 − Σ|Δ| ÷ Σ(a+b) closeness
+over the branches/loops/returns/throws/catches counter vectors (band-
+local empty law: no control flow on BOTH sides carries no evidence and
+is skipped; one-sided structure scores zero on the band and penalises
+the pair). At or above the floor — `Clusterer::DEFAULT_BEHAVIOURAL_THRESHOLD`
+(0.85), an internal constant with no CLI flag and no config key: the
+scorer value alone arms the lens — the pair emits a `behavioural` tier
+edge weighted by the score, so the Ranker distinguishes strong from
+marginal matches (same tier semantics as the IR arm). The arm is mirrored
+byte-for-byte in both engines; a block whose canonical was never
+normalized carries no behavioural evidence and the arm skips it (the IR
+lift-failure precedent, never a fatal where there was silence).
 
 ## ML pair tier (`--ml-pair-url`, default off)
 
@@ -514,9 +631,13 @@ fields `minBlockSize`, `maxBlockSize`, `normalizationMode`,
 `idiomMining`, `callSequence`, `literalCensus`, `normalizationPlugins`,
 `perDirectoryOverrides`, and shares `ngramSize`, `scorer`,
 `fingerprintIdMode`, `allowedKinds`, `windowOversized`,
-`honorGitignore`, `lowMemory` with the cluster list above — the last
-two of the four late additions are cluster-leg only (`symbolsForced`,
-`lshTier` ride no IndexStore key). Each addition was a
+`honorGitignore`, `lowMemory` with the cluster list above — the four
+late additions on the cluster leg are `windowOversized`,
+`honorGitignore`, `symbolsForced` and `lshTier` (joined in that order:
+items 1.2/5.2, then item 3.4, then the once-S163 LSH tier): the first
+two ride BOTH keys, while `symbolsForced` and `lshTier` are
+cluster-leg only — they bind no IndexStore key, because they move WHICH
+pairs enter scoring, never which blocks a file yields. Each addition was a
 key-namespace change only — no parser-version bump; new headers
 self-invalidate old snapshots cleanly (the ClusterCache header sits at
 `cluster-cache-v5-framing-nul`; the per-file IndexStore header roster:
@@ -575,35 +696,47 @@ complete edge set, in `ClusterStage::formClusters()` — reached from
 `iter()` only after the scoring generator ends. Parallelism is confined
 to scoring; there is no live union-find.
 
-**Twin parity and its two known gaps.** The in-process
+**Twin parity — one closed gap, one shipped.** The in-process
 `PairScoreWorker::score()` body mirrors the fork-zone cascade — the
 size-delta, shapelet-sketch, `max_ted_size` and `similarityThreshold`
-gates plus the containment/IR/ML arms run identically in both. Two
-divergences ship today, both inherited from the aggregate-budget and
-first-wins eras
-and recorded as report-only rows, not silently "fixed" by prose:
+gates plus the containment/IR/behavioural/ML arms run identically in
+both. The aggregate-budget divergence this section used to carry as
+"known gap #1" is CLOSED (once-S39, php-dup-finder-once-063): BOTH legs
+now charge each paid APTED verdict `size(a)×size(b)` node-pairs BEFORE
+payment and halt loudly on the pair that would cross
+`Clusterer::DEFAULT_MAX_TED_COST` (100,000,000 units) through ONE shared
+text authority, `Clusterer::aggregateBudgetHalt()` — identical wording
+from either engine, below the budget pair-for-pair identity to the
+unguarded loop (fail-fast guard, not a filter). Ledger scope law: the
+in-process twin scores the whole run on ONE instance, so its ledger is
+the EXACT run-wide aggregate (serial-engine semantics, message and all);
+each forked child enforces the FULL budget on its own inherited ledger,
+the first breach throws in the child and the pool's error transport
+kills the run loudly master-side — sound (a child breaches only when its
+slice alone crossed the budget, which serial would also halt on) and
+bounded, but not pair-exact: the run-wide worst case is
+workers × budget before any child trips, and budget values below that
+width are the operator's lever to tighten the fork leg. So the shipped
+CLI IS covered by the aggregate guard on every leg, `workers > 1`
+included. One divergence ships today, recorded as a report-only row,
+not silently "fixed" by prose:
 
-- The AGGREGATE APTED budget (`Clusterer::DEFAULT_MAX_TED_COST =
-  100,000,000` node-pair units, charge-before-pay, loud
-  `RuntimeException`) guards the SERIAL engine's direct-API surface
-  only. The forked pool remains cost-unbounded in aggregate until the
-  budget-crossing-socketpair transport legs land.
-  The shipped CLI with `workers > 1` is NOT covered by the aggregate
-  guard; `workers = 1` / serial fallback is.
 - A TED refutation on the forked path ends the pair at the gate
-  (`continue`); the serial engine drops refuted pairs to the IR/ML
-  arms. A refuted pair therefore has a rescue lane in one engine but
-  not the other.
+  (`continue`); the serial engine drops refuted pairs to the IR,
+  behavioural and ML arms. A refuted pair therefore has a rescue lane
+  in one engine but not the other.
 
 ## Complexity
 
 - Candidate pair generation: O(total n-grams) build + per-bucket
   quadratic within the inverted index (bounded by `max_df`).
 - Jaccard: O(bag sizes); cheap with early termination.
-- TED: O(n²) per pair (bounded by `max_ted_size` per pair; the serial
-  engine additionally charges each verdict against the aggregate
-  budget of `DEFAULT_MAX_TED_COST` node-pair units and halts loudly on
-  the pair that would cross it).
+- TED: O(n²) per pair (bounded by `max_ted_size` per pair; BOTH engines
+  additionally charge each verdict against the aggregate
+  budget of `DEFAULT_MAX_TED_COST` node-pair units and halt loudly, on
+  the shared `aggregateBudgetHalt()` text, at the pair that would cross
+  it — once-S39; the fork leg's worst case is workers × budget, the in-process
+  twin's is the exact run-wide aggregate).
 - Union-Find: ~O(pairs × α(blocks)).
 - Medoid split: O(k²) per component worst-case, where k = component size;
   the greedy pass keeps the practical cost near-linear for normal clusters.
@@ -612,9 +745,12 @@ and recorded as report-only rows, not silently "fixed" by prose:
 
 - Same-branch pairs (both `a` and `b` nested in the same `if` that is itself
   inside a parent `Cluster`'s branch) are not currently split apart.
-- No LSH or MinHash banding — candidate pairs are still generated
-  from the full inverted index; `max_df` and `candidate_budget` are
-  the current controls.
+- The LSH/MinHash tier (`--lsh-tier`, once-S163 — see the LSH/Bloom
+  candidate tier section) is an OPT-IN second door, not a replacement:
+  the default candidate generator remains the full n-gram inverted
+  index with `max_df` and `candidate_budget` as the load-bearing
+  controls, and the Bloom lane itself is an O(n²) filter-overlap screen
+  ("NOT a general-purpose replacement" per its own contract).
 - ML pair tier: no embedding cache — the client returns null for every
   pair it cannot score (unreachable sidecar, total-deadline timeout, or
   a verdict the domain fence rejects) and keeps no last-good fallback;
@@ -633,6 +769,45 @@ and recorded as report-only rows, not silently "fixed" by prose:
   "all members emitted anywhere → bucket suppressed"; engine-054
   replaced it with the whole-bucket coverage rule described in step 1.
 - This document used to show only hash/Jaccard/TED in the flow. The
-  containment, IR and ML tiers, the `jaccard-unverified` stamp, the
-  first-wins `jaccard` naming of confirmed pairs, and the empty exact
-  pair evidence are now in the flow, the steps and the digraph.
+  containment, IR, behavioural and ML tiers, the `jaccard-unverified`
+  stamp, and the first-wins `jaccard` naming of confirmed pairs are now
+  in the flow, the steps and the digraph. (The old exact-pair note —
+  that the flow showed "empty exact pair evidence" — is itself now
+  superseded: eng-01 made the exact ladder a budget-charged mint of real
+  `exact-hash` rows, described in step (1).)
+
+## Dated errata (2026-12-23 E-61 contract-refresh wave)
+
+Seven claims in this document had drifted from shipped code; all seven
+were re-derived against `origin/master` at exec time and corrected in
+place (each carried in the E-61 commit body with its src venue):
+
+- Step (1) said exact clusters carry an EMPTY `pairs` list routed to
+  `buildExactPairs()`. `Clusterer::cluster()` now assigns
+  `$cluster->pairs = $this->mintExactPairs($blocks)` (eng-01), a real
+  C(n,2) ladder of `exact-hash` rows budget-charged BEFORE any row is
+  allocated.
+- The Parallelism "known gap #1" said the aggregate APTED budget guarded
+  the SERIAL leg only. once-S39 closed it: BOTH engines charge
+  `size(a)×size(b)` before payment and halt on the shared
+  `Clusterer::aggregateBudgetHalt()` text (documented under Twin parity).
+- The Known-limits flat denial of any LSH/MinHash banding was false
+  since once-S163: the
+  `--lsh-tier` MinHash/Bloom candidate lane ships (opt-in, root-only,
+  `lshTier` bound into the cluster-cache key). It now has its own section
+  and a corrected Known-limits entry.
+- The behavioural tier (`--scorer=behavioural`, `Clusterer::DEFAULT_BEHAVIOURAL_THRESHOLD`
+  = 0.85, once-S162) was absent from the flow, dot graph, step list and
+  the F3 interaction matrix. It is now in all four, and the F3 arming
+  test cites the real `!behaviouralScoring` term.
+- The APTED "worst-case cost" bullet claimed the denominator was the sum
+  of both trees' costs. eng-04 normalized it to `max(worst(a), worst(b))`
+  — order-free, resolving the pre-eng-04 semantic-model `sim(a,b) !=
+  sim(b,a)` flip case. Corrected in place.
+- The "pre-1.4" era-tag named no artifact; the bare "1.4" refers to
+  improve-logic plan item 1.4 (ruling §5b, the medoid-ball-split landing
+  commit), not a schema or package version. Spelled out.
+- The Cache section said "the last two of the four late additions are
+  cluster-leg only" without naming the four. The four (`windowOversized`,
+  `honorGitignore`, `symbolsForced`, `lshTier`) are now enumerated with
+  which ride both keys and which are cluster-leg only.
