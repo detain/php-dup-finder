@@ -143,7 +143,10 @@ use Phpdup\Util\Version;
  * is what let one refusal truth drift between the twins).
  * By default the refused space is the full engine-012 list; the
  * opt-in `ml_pair_allow_private` (root config key, default off,
- * root-config only — no argv spelling exists) admits the PRIVATE families
+ * root-config only for the file spelling — the argv twin
+ * `--ml-pair-allow-private` registered at shell-S43; both spellings
+ * merge in ConfigLoader::load into the one admission door) admits the
+ * PRIVATE families
  * (loopback, RFC 1918, CGNAT, link-local, ULA, embedded copies
  * thereof) for the documented local-sidecar topology, while the
  * non-private reserved spaces (0.0.0.0/8, 192.0.0.0/24,
@@ -464,15 +467,15 @@ final class MlPairClient implements BatchPairScorer
     private static function optInGuidance(): string
     {
         return 'set the root config key ml_pair_allow_private to admit private-range '
-            . 'sidecar addresses, or point ml_pair_url at a public address';
+            . 'sidecar addresses, or point ml_pair_url (CLI: --ml-pair-url) at a public address';
     }
 
     /**
      * once-S82 (php-dup-finder-once-188): the ONE transport-identity
      * policy this repo's ML-family clients ride — every outbound dial
-     * leg (this class's curl seam AND stream seam, and LlmClient's
-     * legs, which share the pair door) sends a stable, versioned
-     * User-Agent instead of the transports' per-host defaults
+     * leg (this class's curl seam AND stream seam, LlmClient's legs,
+     * and MlClient's safety legs since once-153) sends a stable,
+     * versioned User-Agent instead of the transports' per-host defaults
      * (`curl/8.x` on the cURL leg, `PHP/8.x` on the stream wrapper),
      * which name the runtime, not the tool, and change with the host.
      *
@@ -480,8 +483,9 @@ final class MlPairClient implements BatchPairScorer
      * the self:update leg (once-S30, REL-11 half): product token
      * `phpdup/` + {@see Version::STRING} — the one identity constant
      * the version-parity CI job binds to the release tag — followed by
-     * the tier token, so a sidecar access log can tell pair scoring
-     * from audit annotation with one grep: match `phpdup/` for all
+     * the tier token, so a sidecar access log can tell the dialling
+     * tier — pair scoring, audit annotation, cluster safety — with one
+     * grep: match `phpdup/` for all
      * phpdup traffic, `phpdup/<version> ml-pair` for this client's
      * endpoints specifically (docs/ML.md, "Transport identity").
      *
@@ -501,7 +505,8 @@ final class MlPairClient implements BatchPairScorer
      *
      * @param string $tier role token naming the dialling tier to the
      *                     sidecar log ('ml-pair' for this client,
-     *                     'llm-audit' for {@see LlmClient})
+     *                     'llm-audit' for {@see LlmClient}, 'ml-safety'
+     *                     for {@see MlClient}'s /score legs)
      *
      * @return list<string> the request-header lines every leg sends
      */

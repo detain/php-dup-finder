@@ -59,9 +59,13 @@ use Phpdup\Util\Json;
  * Response bodies are capped at MAX_RESPONSE_BYTES on both transports
  * (curl write-callback abort; stream bounded read). The two legs run
  * through the shared Util\Http transport (once-S89), so this client and
- * MlPairClient can no longer drift transport code. Callers that need a
- * tighter policy (e.g. only specific hostnames) can still prefilter the
- * URL before constructing the client.
+ * MlPairClient can no longer drift transport code. Both legs also
+ * thread MlPairClient::transportHeaders('ml-safety') (once-153), so a
+ * safety dial is as greppable in a sidecar log as a pair or audit one
+ * — the transport-identity promise now covers this class on the wire,
+ * not just in its mechanics. Callers that need a tighter policy (e.g.
+ * only specific hostnames) can still prefilter the URL before
+ * constructing the client.
  *
  * Per-instance economics (engine-S21, php-dup-finder-engine-032): the
  * base URL is fixed at construction, so the gate decision (host, port,
@@ -590,13 +594,15 @@ final class MlClient
      * curl seam: this client dials once per cluster, so it uses the
      * shared transport with a fresh handle per call (null handle — the
      * pair client's keep-alive reuse economics, engine-S21, would buy
-     * nothing here; see the class docblock).
+     * nothing here; see the class docblock). The identity header
+     * threads the shared builder with the safety-tier token
+     * (`ml-safety`, once-153) exactly as the pair and audit legs do.
      *
      * @param array{host: string, port: int, addresses: list<string>} $decision
      */
     private function postJsonCurl(string $url, string $body, array $decision): ?string
     {
-        return Http::curlPost($url, $body, self::curlPinEntries($decision), null, $this->timeoutSec, self::MAX_RESPONSE_BYTES);
+        return Http::curlPost($url, $body, self::curlPinEntries($decision), null, $this->timeoutSec, self::MAX_RESPONSE_BYTES, MlPairClient::transportHeaders('ml-safety'));
     }
 
     /**
@@ -609,13 +615,15 @@ final class MlClient
      * received that fix). One correct stream leg now serves both
      * clients; the helper-isolated pre-8.5 read moved to Http too, and
      * a token census in tests/Unit/Util/HttpTest.php pins that no
-     * transport file compiles the mention again.
+     * transport file compiles the mention again. The safety-tier
+     * identity header rides the shared builder (once-153), so both
+     * legs of this client send what the family's policy text claims.
      *
      * @param array{host: string, port: int, addresses: list<string>} $decision
      */
     private function postJsonStream(string $url, string $body, array $decision): ?string
     {
-        return Http::streamPost(self::pinnedStreamRequest($url, $decision), $body, $this->timeoutSec, self::MAX_RESPONSE_BYTES);
+        return Http::streamPost(self::pinnedStreamRequest($url, $decision), $body, $this->timeoutSec, self::MAX_RESPONSE_BYTES, MlPairClient::transportHeaders('ml-safety'));
     }
 
     /**

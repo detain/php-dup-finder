@@ -49,6 +49,11 @@ final class LlmClientTest extends TestCase
         $private = LlmClient::urlAdmissionError('http://10.0.0.5:8080', false);
         $this->assertNotNull($private, 'the shared address matrix still refuses private ranges');
         $this->assertStringContainsString('llm_allow_private', $private);
+        $this->assertStringContainsString('set the root config key llm_allow_private', $private,
+            'the guidance sentence survives the relabel intact and imperative');
+        $this->assertStringContainsString('point llm_url at a public address', $private,
+            'the URL lever lands in the llm spelling, CLI parenthetical and all');
+        $this->assertStringNotContainsString('(CLI:', $private, 'no pair CLI parenthetical may leak into an llm refusal (no argv spelling exists for llm_*)');
         $this->assertStringNotContainsString('--ml-pair-', $private, 'llm_* are config-file keys; no CLI hint (phantom or otherwise) may surface');
         $this->assertStringNotContainsString('ml_pair', $private);
 

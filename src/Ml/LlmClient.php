@@ -103,11 +103,15 @@ final class LlmClient
 
     /**
      * Shape-only admission for the llm_url key family (zero resolver
-     * calls), reusing the ml-pair guard's full address matrix and merely
-     * relabelling the key names in every message — so an operator reading
-     * a refusal sees llm_url/llm_allow_private, never a foreign key.
-     * The guard's CLI hint is dropped (llm_* are config-file keys; no
-     * argv spelling exists).
+     * calls). Name the operator's own knobs in an llm refusal, never a
+     * foreign pair spelling: the leg reuses the ml-pair guard's full
+     * address matrix (one refusal truth for both doors — engine-S19)
+     * and relabels every pair token out of the text it returns. The
+     * llm_* family is config-file-only (no argv spelling exists —
+     * AuditCommand registers only --audit/--dry-run-packs), so the
+     * pair guidance's CLI twin rides the strip list (and the legacy
+     * allow-private hint stays stripped): an operator reading an llm
+     * refusal sees exactly the keys they can set.
      */
     public static function urlAdmissionError(string $baseUrl, bool $allowPrivate): ?string
     {
@@ -120,8 +124,8 @@ final class LlmClient
         }
 
         return str_replace(
-            [' (CLI: --ml-pair-allow-private)', 'ml_pair_allow_private', 'ml_pair_url'],
-            ['', 'llm_allow_private', 'llm_url'],
+            [' (CLI: --ml-pair-allow-private)', ' (CLI: --ml-pair-url)', 'ml_pair_allow_private', 'ml_pair_url'],
+            ['', '', 'llm_allow_private', 'llm_url'],
             $refusal,
         );
     }

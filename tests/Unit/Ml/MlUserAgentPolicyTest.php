@@ -4,19 +4,23 @@ declare(strict_types=1);
 namespace Phpdup\Tests\Unit\Ml;
 
 use Phpdup\Ml\LlmClient;
+use Phpdup\Ml\MlClient;
 use Phpdup\Ml\MlPairClient;
 use Phpdup\Util\Version;
 use PHPUnit\Framework\TestCase;
 
 /**
  * once-S82 (php-dup-finder-once-188) — the ML pair/llm transports send
- * a User-Agent policy. The wire proof: every outbound leg of both
- * clients — MlPairClient's curl seam AND stream seam, LlmClient's curl
- * leg AND stream leg — arrives at a real loopback listener with exactly
+ * a User-Agent policy. once-153 extends the family: the wire proof now
+ * covers every outbound leg of all three clients — MlPairClient's curl
+ * seam AND stream seam, LlmClient's curl leg AND stream leg, and
+ * MlClient's safety curl leg AND stream leg — arriving at a real
+ * loopback listener with exactly
  * ONE User-Agent line, `phpdup/<Version::STRING> <tier>`, never the
  * per-host transport defaults (`curl/8.x`, `PHP/8.x`). The seam census
- * over both source files reads the threading as DATA, so a leg that
- * quietly drops the header again REDS here even before behavior runs.
+ * over all three source files reads the threading as DATA, so a leg
+ * that quietly drops the header again REDS here even before behavior
+ * runs.
  *
  * Hermetic: forked one-shot loopback servers only (pcntl-guarded), a
  * deliberate copy of MlPairClientTest's/LlmClientTest's helper
@@ -131,7 +135,8 @@ final class MlUserAgentPolicyTest extends TestCase
      * @param string $file   source file to read as data
      * @param string $name   method name token to count
      * @param string $owner  the qualifying token before the scope
-     *                       operator: 'self' (for self::name) or
+     *                       operator: 'self' or a class name like
+     *                       'MlPairClient' (for Owner::name), or
      *                       '$this' (for $this->name)
      */
     private static function countQualifiedCallTokens(string $file, string $name, string $owner): int
@@ -148,7 +153,7 @@ final class MlUserAgentPolicyTest extends TestCase
                 $code[] = $token;
             }
         }
-        $scopeOp = $owner === 'self' ? '::' : '->';
+        $scopeOp = $owner === '$this' ? '->' : '::';
         $count   = 0;
         for ($i = 1; $i < count($code); $i++) {
             if ($code[$i] === $name && $code[$i - 1] === $scopeOp && $i >= 2 && $code[$i - 2] === $owner) {
@@ -169,6 +174,11 @@ final class MlUserAgentPolicyTest extends TestCase
             MlPairClient::transportHeaders('llm-audit'),
             'the llm tier rides the same builder — one authority, no second format to drift',
         );
+        $this->assertSame(
+            ['User-Agent: ' . self::expectedUa('ml-safety')],
+            MlPairClient::transportHeaders('ml-safety'),
+            'the safety tier (once-153) rides the same builder — one format for all three tiers',
+        );
         $this->assertStringContainsString(
             self::expectedUa('ml-pair'),
             implode('|', MlPairClient::transportHeaders()),
@@ -186,6 +196,12 @@ final class MlUserAgentPolicyTest extends TestCase
             3,
             self::countQualifiedCallTokens($llmFile, 'wireHeaders', '$this'),
             'the llm identity merges at exactly three doors: the curl leg, the stream leg, and the injected transport seam',
+        );
+        $safetyFile = dirname(__DIR__, 3) . '/src/Ml/MlClient.php';
+        $this->assertSame(
+            2,
+            self::countQualifiedCallTokens($safetyFile, 'transportHeaders', 'MlPairClient'),
+            'the safety client threads the shared builder at exactly two legs — once-153 closed the identity-free /score dialer',
         );
     }
 
@@ -235,6 +251,58 @@ final class MlUserAgentPolicyTest extends TestCase
                 'UA=' . self::expectedUa('ml-pair') . '|COUNT=1',
                 $body,
                 'the curl leg must send exactly one User-Agent — the CURLOPT_HTTPHEADER entry replaces libcurl\'s curl/x default',
+            );
+        } finally {
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+    }
+
+    public function testSafetyStreamLegSendsExactlyOneIdentityHeader(): void
+    {
+        // once-153 wire proof: the safety dial is greppable like every
+        // other phpdup leg — one User-Agent line, our ml-safety value,
+        // no PHP/x wrapper default beside it.
+        [$pid, $port, $server] = $this->forkHttpServer(
+            static fn (string $request): string => self::uaReflector($request),
+        );
+        try {
+            $client   = new MlClient('http://safety.invalid', timeoutSec: 3);
+            $decision = ['host' => 'safety.invalid', 'port' => $port, 'addresses' => ['127.0.0.1']];
+            $body     = (new \ReflectionMethod($client, 'postJsonStream'))
+                ->invoke($client, "http://safety.invalid:$port/score", '{}', $decision);
+
+            $this->assertIsString($body, 'the seam returns the echoed probe on success');
+            $this->assertSame(
+                'UA=' . self::expectedUa('ml-safety') . '|COUNT=1',
+                $body,
+                'the safety stream leg must send exactly one User-Agent — ours, not the wrapper PHP-default beside it',
+            );
+        } finally {
+            fclose($server);
+            $this->reapForkedHttpServer($pid);
+        }
+    }
+
+    public function testSafetyCurlLegSendsExactlyOneIdentityHeader(): void
+    {
+        if (!function_exists('curl_init')) {
+            $this->markTestSkipped('curl leg pin requires ext-curl');
+        }
+        [$pid, $port, $server] = $this->forkHttpServer(
+            static fn (string $request): string => self::uaReflector($request),
+        );
+        try {
+            $client   = new MlClient('http://safety.invalid', timeoutSec: 3);
+            $decision = ['host' => 'safety.invalid', 'port' => $port, 'addresses' => ['127.0.0.1']];
+            $body     = (new \ReflectionMethod($client, 'postJsonCurl'))
+                ->invoke($client, "http://safety.invalid:$port/score", '{}', $decision);
+
+            $this->assertIsString($body);
+            $this->assertSame(
+                'UA=' . self::expectedUa('ml-safety') . '|COUNT=1',
+                $body,
+                'the safety curl leg must send exactly one User-Agent — the CURLOPT_HTTPHEADER entry replaces libcurl\'s curl/x default',
             );
         } finally {
             fclose($server);
@@ -342,6 +410,8 @@ final class MlUserAgentPolicyTest extends TestCase
         $this->assertStringContainsString('phpdup/', $docs, 'the access-log match prefix is spelled in the doc');
         $this->assertStringContainsString('ml-pair', $docs, 'the pair tier token is spelled in the doc');
         $this->assertStringContainsString('llm-audit', $docs, 'the audit tier token is spelled in the doc');
+        $this->assertStringContainsString('ml-safety', $docs, 'the safety tier token (once-153) is spelled in the doc');
         $this->assertStringContainsString('POST /score-pair' . "\n" . 'Content-Type: application/json' . "\n" . 'User-Agent: phpdup/', $docs, 'the pair request example shows the header on the wire block');
+        $this->assertStringContainsString('POST /score' . "\n" . 'Content-Type: application/json' . "\n" . 'User-Agent: phpdup/<version> ml-safety', $docs, 'the safety request example shows the header on the wire block');
     }
 }

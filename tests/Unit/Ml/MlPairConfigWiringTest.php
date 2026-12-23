@@ -43,8 +43,10 @@ use Symfony\Component\Console\Output\NullOutput;
  *      hardcoded-true shortcut in the wiring);
  *  (c) the loud-refusal leg of the same operator surface: a loopback
  *      literal WITHOUT the opt-in throws at the Config door naming the
- *      live key ml_pair_allow_private — and no phantom argv spelling
- *      (once-041 killed it: the flag is unregistered, config-only) —
+ *      live key ml_pair_allow_private — the door's opt-in clause stays
+ *      key-spelling-first (once-041 lineage; the flag's shell-S43
+ *      registration is honoured at the CLI surface, where Command
+ *      relabels refusals onto --ml-pair-url) —
  *      the refusal that tells you what to set, never a silent idle;
  *  (d) worker TRUE: PairScoreWorker->score() emits the TIER_ML edge
  *      through the batch endpoint against a live sidecar (server exit 0);
@@ -153,11 +155,13 @@ final class MlPairConfigWiringTest extends TestCase
         } catch (\InvalidArgumentException $e) {
             $message = $e->getMessage();
             self::assertStringContainsString('ml_pair_url', $message);
+            self::assertStringContainsString('ml_pair_url (CLI: --ml-pair-url)', $message,
+                'the URL lever is spelled both ways (once-104)');
             self::assertStringContainsString('ml_pair_allow_private', $message,
                 'the refusal must name the key the operator needs to set');
             self::assertStringNotContainsString('--ml-pair-allow-private', $message,
-                'once-041: the opt-in is config-only — the refusal must not '
-                . 'advertise the phantom argv spelling');
+                'once-041 lineage: this door states the opt-in in its key spelling '
+                . '(the shell-S43 argv twin merges upstream and is named at the CLI surface)');
         }
     }
 

@@ -13,6 +13,7 @@ phpdup only consumes verdicts over the contracts below.
 ```
 POST /score
 Content-Type: application/json
+User-Agent: phpdup/<version> ml-safety
 
 {
   "cluster_id":   "F2bc8447c61fba5ae",
@@ -117,7 +118,12 @@ predated the pair tier and contradicted itself; it is retired here.
   private families (loopback, RFC 1918, CGNAT, link-local, ULA,
   embedded/NAT64 forms thereof), while 0.0.0.0/8, 192.0.0.0/24,
   198.18.0.0/15 and multicast/reserved stay refused either way. Every
-  refusal message names the space AND the opt-in's config key.
+  refusal message names the space; the default-policy guidance sentence
+  names the opt-in's root config key `ml_pair_allow_private` and spells
+  the URL lever BOTH ways — `ml_pair_url (CLI: --ml-pair-url)`,
+  once-104 — while the reserved-space "does not admit" sentences name
+  the key alone: neither spelling admits those spaces, so a dead-end
+  lever is never advertised.
 - **Pinned dialing** (engine-S19b): the checked addresses are the
   dialled ones. The curl transport preloads them via
   `CURLOPT_RESOLVE` (`MlClient::curlPinEntries()`); the stream
@@ -133,30 +139,36 @@ predated the pair tier and contradicted itself; it is retired here.
 - **Response cap** (engine-S19b/engine-015): bodies larger than
   `MlClient::MAX_RESPONSE_BYTES` (1 MiB) are refused mid-transfer on
   both transports (write-callback abort / bounded read).
-- **Transport identity** (once-S82, php-dup-finder-once-188): every
-  outbound leg of the pair client (curl seam AND stream seam) and of
+- **Transport identity** (once-S82, php-dup-finder-once-188; safety
+  tier threaded by once-153): every
+  outbound leg of the pair client (curl seam AND stream seam), of
   the LLM audit transport (both its legs and the header set it hands
-  its injected transport seam) sends a stable, versioned `User-Agent`
+  its injected transport seam), and of the cluster-safety client's
+  `/score` legs (curl seam AND stream seam) sends a stable, versioned
+  `User-Agent`
   instead of the per-host transport defaults (`curl/8.x`, `PHP/8.x` —
   which name the runtime, not the tool, and change with the machine):
   `MlPairClient::transportHeaders()` yields
-  `User-Agent: phpdup/<Version::STRING> ml-pair`, and `LlmClient`
-  rides the same builder with tier token `llm-audit`. The
+  `User-Agent: phpdup/<Version::STRING> ml-pair`, `LlmClient`
+  rides the same builder with tier token `llm-audit`, and `MlClient`
+  threads it with tier token `ml-safety`. The
   `<Version::STRING>` half is the one tag-bound identity constant the
   report payloads, `--version`, and the self:update wire already
   stamp (the version-parity CI job keeps it from drifting from the
   release tag). **Sidecar-side log match:** one stable prefix finds
   every phpdup dial in an access log (`phpdup/`), and the trailing
-  tier token separates the two clients — `ml-pair` dials
+  tier token separates the three clients — `ml-pair` dials
   `/score-pair`/`/score-batch`, `llm-audit` dials `/annotate` and
-  `/themes`. The line REPLACES the transport default on both legs,
+  `/themes`, `ml-safety` dials `/score`. The line REPLACES the
+  transport default on both legs,
   never duplicates it: a `User-Agent` entry in the curl request-header
   block supersedes libcurl's own, and the stream wrapper self-inserts
   its `User-Agent: PHP/x` only when the supplied headers carry none
-  (probe-verified: exactly one User-Agent line arrives). The cluster
-  tier `MlClient`'s `/score` dialer is deliberately outside this
-  policy (it is the unwired class of the landed once-S89 ledger
-  above — should that tier ever ship, it threads the same builder).
+  (probe-verified: exactly one User-Agent line arrives). `MlClient`
+  stays the unwired class of the once-S89 ledger above — wiring is a
+  pipeline decision, transport identity a wire one: an embedder that
+  constructs it is now greppable in its sidecar log like every other
+  phpdup dial.
 - **Verdict fence** (engine-S20): every verdict number —
   `similarity`, `confidence`, `safety`, `anomaly`, named or positional
   — must clear `MlClient::coerceUnitFloat()`: numeric, finite, in

@@ -116,7 +116,7 @@ final class MlPairUrlCliAdmissionTest extends TestCase
         self::assertStringContainsString($relabelled, $display, "CLI message must name the refused space for: $url");
         self::assertStringContainsString('--ml-pair-url', $display, "CLI message must speak the operator's flag: $url");
         self::assertStringNotContainsString('ml_pair_url', $display, "CLI leg must relabel the config-key token: $url");
-        self::assertStringNotContainsString('--ml-pair-allow-private', $display, 'phantom argv spelling must not surface: ' . $url);
+        self::assertStringNotContainsString('--ml-pair-allow-private', $display, 'reserved-space refusals must not advertise a lever that cannot admit them: ' . $url);
         // The once-084 dead-end catch-all must never come back on this leg.
         self::assertStringNotContainsString('(and not 0.0.0.0)', $display);
         if (!str_contains($needle, 'inet_aton') && !str_contains($needle, 'must be an http(s)')
@@ -166,7 +166,8 @@ final class MlPairUrlCliAdmissionTest extends TestCase
         self::assertSame('', trim($output->fetch()));
 
         // ...the Config door refuses under the merged DEFAULT policy,
-        // naming the refused space and the real opt-in lever...
+        // naming the refused space and the real opt-in lever, with the
+        // URL lever spelled both ways (key + CLI flag, once-104)...
         try {
             self::makeConfig(['mlPairUrl' => $url]);
             self::fail("Config door must refuse under default policy: $url");
@@ -174,7 +175,10 @@ final class MlPairUrlCliAdmissionTest extends TestCase
             self::assertStringContainsString('ml_pair_url', $e->getMessage());
             self::assertStringContainsString($needle, $e->getMessage(), "Config refusal must name the space for: $url");
             self::assertStringContainsString('ml_pair_allow_private', $e->getMessage());
-            self::assertStringNotContainsString('--ml-pair-allow-private', $e->getMessage(), 'phantom argv must not surface: ' . $url);
+            self::assertStringContainsString('ml_pair_url (CLI: --ml-pair-url)', $e->getMessage(),
+                'the guidance names the argv flag the operator can type (once-104): ' . $url);
+            self::assertStringNotContainsString('--ml-pair-allow-private', $e->getMessage(),
+                'the opt-in clause stays key-spelling-first at this door (once-041 lineage): ' . $url);
         }
 
         // ...and the opt-in admits it.
@@ -216,12 +220,14 @@ final class MlPairUrlCliAdmissionTest extends TestCase
         self::assertSame('http://127.0.0.1:8080', $config->mlPairUrl);
 
         // Flipped posture: refusal happens at the Config door and tells
-        // the operator the honest lever (root config key, no argv).
+        // the operator the honest lever (root config key for the
+        // opt-in; the URL lever now also names its CLI flag, once-104).
         try {
             self::makeConfig(['mlPairUrl' => 'http://127.0.0.1:8080']);
             self::fail('loopback without opt-in must refuse at the Config door');
         } catch (\InvalidArgumentException $e) {
             self::assertStringContainsString('set the root config key ml_pair_allow_private', $e->getMessage());
+            self::assertStringContainsString('ml_pair_url (CLI: --ml-pair-url)', $e->getMessage());
             self::assertStringContainsString('loopback 127.0.0.0/8', $e->getMessage());
             self::assertStringNotContainsString('--ml-pair-allow-private', $e->getMessage());
         }
