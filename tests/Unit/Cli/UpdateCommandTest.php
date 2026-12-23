@@ -2460,7 +2460,12 @@ final class UpdateCommandTest extends TestCase
         // lock subclasses, so runtime pins cannot see inside it): the gate
         // must sit ahead of every stream touch in the function body, the
         // flag must have no line in it, and the grammar must have exactly
-        // the one definition + one venue call site in src.
+        // the one definition + the venue's dial call sites in src.
+        // E-23 strengthened the raw-touch half of this pin: the venue's
+        // hand-rolled arms are consolidated onto Util/Http, so the raw
+        // context/open tokens must NOT appear anywhere in the file any
+        // more — and the gate now has to precede the consolidated dial
+        // AND the first hop refusal, both.
         $source = file_get_contents(dirname(__DIR__, 3) . '/src/Cli/UpdateCommand.php');
         $this->assertIsString($source);
 
@@ -2471,21 +2476,28 @@ final class UpdateCommandTest extends TestCase
         $this->assertIsInt($tail, 'expected the next declaration after downloadFile');
         $arm = substr($rest, 0, $tail);
 
-        $gateAt  = strpos($arm, '$this->downloadSchemeRefusal($url)');
-        $fopenAt = strpos($arm, 'fopen(');
-        $legacyAt = strpos($arm, 'LegacyStreamPost::open');
-        $ctxAt   = strpos($arm, 'stream_context_create');
+        $gateAt   = strpos($arm, '$this->downloadSchemeRefusal($url)');
+        $dialAt   = strpos($arm, 'Http::streamGetOpen');
+        $hopRefAt = strpos($arm, '$this->redirectHopRefusal(');
         $this->assertIsInt($gateAt);
-        $this->assertIsInt($fopenAt);
-        $this->assertIsInt($legacyAt);
-        $this->assertIsInt($ctxAt);
-        $this->assertLessThan($fopenAt, $gateAt, 'the scheme gate precedes every fopen leg');
-        $this->assertLessThan($legacyAt, $gateAt, '...and the lazily-loaded legacy open helper');
-        $this->assertLessThan($ctxAt, $gateAt, '...and any context build');
+        $this->assertIsInt($dialAt);
+        $this->assertIsInt($hopRefAt);
+        $this->assertLessThan($dialAt, $gateAt, 'the scheme gate precedes the consolidated dial');
+        $this->assertLessThan($hopRefAt, $gateAt,
+            'the entry gate leads the redirect-hop gate too — verdict order gate -> dial -> hop gate');
+        // E-23: the venue owns NO raw stream transport any more — the
+        // forbidden tokens are absent from the WHOLE file, the strongest
+        // possible shape of "refused before any open".
+        $this->assertStringNotContainsString('stream_context_create', $source,
+            'no raw context build may survive in the update venue (E-23)');
+        $this->assertStringNotContainsString('LegacyStreamPost', $source,
+            'no legacy arm bypass: every version split lives in Util/Http now (E-23)');
+        $this->assertStringNotContainsString('http_get_last_response_headers(', $arm,
+            'the venue does not read wrapper headers itself — the Http leg owns it (E-23)');
         $this->assertSame(1, substr_count($arm, 'downloadSchemeRefusal'),
             'one gate call in the venue body — the grammar stays single-minted');
-        $this->assertSame(2, substr_count($source, 'downloadSchemeRefusal('),
-            'one definition + one venue call site — no third dial may adopt the gate silently');
+        $this->assertSame(3, substr_count($source, 'downloadSchemeRefusal('),
+            'one definition + the entry call + the redirect-hop call — no fourth dial may adopt the gate silently (E-23 re-pin: the hop call is the plan\'s effective-url re-check)');
         $this->assertStringNotContainsString('$devAllowUnsigned', $arm,
             'the dev flag has no variable line in the venue: there is nothing to bypass');
         $this->assertStringNotContainsString('getOption', $arm,

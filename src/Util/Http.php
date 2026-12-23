@@ -6,8 +6,11 @@ namespace Phpdup\Util;
 use Phpdup\Ml\LegacyStreamPost;
 
 /**
- * Shared JSON POST transport for the two Ml clients (once-S89,
- * php-dup-finder-once-112).
+ * Shared HTTP transport venue: the JSON POST legs for the two Ml
+ * clients (once-S89, php-dup-finder-once-112) and the GET legs the
+ * update lane consolidated onto in E-23 (php-dup-finder-once-083/152/
+ * 154/163) — {@see self::streamGetDetailed()} for a buffered bounded
+ * reply, {@see self::streamGetOpen()} for a streamed one.
  *
  * Before this file existed, `MlClient::postJson*` and
  * `MlPairClient::postJson*` carried ~70 byte-identical transport lines
@@ -444,6 +447,135 @@ final class Http
     }
 
     /**
+     * GET leg with the detailed shape (E-23, php-dup-finder-once-083/
+     * once-152/once-154/once-163): the update transport's raw
+     * stream_context_create arm lives here now, so every wrapper dial in
+     * the codebase shares one venue family. Like the POST detailed legs
+     * this method is mechanics only — the caller owns the ctx (method
+     * headers, TLS posture, redirect policy) and the meaning of the
+     * reply; this leg opens, reads bounded, and reports.
+     *
+     * The engine-013 smuggling guard is deliberately NOT repeated on the
+     * GET legs: unlike the POST legs, there is no caller-supplied header
+     * LIST parameter to screen — the request headers arrive already
+     * joined into the context 'header' block by the caller, from shape-
+     * constrained inputs (the update lane mints its header lines from
+     * fixed names and a token it reads itself). Screening a joined
+     * string on CRLF would be meaningless: CRLF is the block's own line
+     * delimiter.
+     *
+     * Arm law (once-S43/shell-S24, byte-for-byte the update lane's
+     * historic granularities): on the PHP >= 8.4 arm the wrapper
+     * completes the header phase inside fopen, so a reply DECLARING an
+     * over-cap Content-Length is refused BEFORE a body byte is pulled —
+     * `declaredOverCap` says true and no body was ever buffered. On the
+     * pre-8.4 arm the opening scope belongs to LegacyStreamPost, which
+     * cannot peek before the body, so that refusal collapses into the
+     * bounded read instead (`declaredOverCap` is false there; the caller
+     * still decides on at most cap+1 bytes — the same asymmetry the
+     * duplicated update arms carried before this consolidation).
+     *
+     * @param array<string, mixed> $ctxOpts         full stream-context options for the dial, owned by the caller
+     * @param int                  $maxResponseBytes byte ceiling for the read (cap+1 is pulled to distinguish exactly-at-cap from larger; {@see self::NO_BYTE_CAP} for none)
+     * @param int|null             $deadlineNs      absolute hrtime(ns) total-transfer deadline, or null for no total bound
+     * @param bool                 $isHttpDial      whether the scheme carries an HTTP reply (false = local file:// seam: no header read, empty header list)
+     *
+     * @return array{body: string|null, headers: array<array-key, mixed>, declaredOverCap: bool, declaredLength: int|null} body null = no trustworthy body arrived (open failed, stalled read, deadline overrun); headers is the wrapper's final reply block ([] on the file:// seam and on open failure); declaredLength is the single declared Content-Length when exactly one was announced on the peek-capable arm (null: absent, malformed, duplicate, or pre-8.4 arm) — declaredOverCap is true exactly when it exceeds the cap
+     * @internal
+     */
+    public static function streamGetDetailed(string $url, array $ctxOpts, int $maxResponseBytes, ?int $deadlineNs, bool $isHttpDial): array
+    {
+        if (function_exists('http_get_last_response_headers')) {
+            // PHP >= 8.4 arm of the header contract: the function exists
+            // from 8.4, which is the boundary this function_exists tests
+            // — the magic variable it replaces is deprecated only in 8.5,
+            // so 8.4 takes this arm just the same as 8.5 does.
+            $fh = @fopen($url, 'r', false, stream_context_create($ctxOpts));
+            if ($fh === false) {
+                return ['body' => null, 'headers' => [], 'declaredOverCap' => false, 'declaredLength' => null];
+            }
+            // shell-S24 (php-dup-finder-shell-025): the header phase is
+            // complete inside fopen, so the declared length is known
+            // BEFORE a body byte is pulled — an endpoint that announces
+            // an over-cap reply is refused here, without ever waiting on
+            // the drip it advertised.
+            $responseHeaders = $isHttpDial ? (array) http_get_last_response_headers() : [];
+            $declared        = $isHttpDial ? self::declaredBodyLength($responseHeaders) : null;
+            if ($declared !== null && $declared > $maxResponseBytes) {
+                fclose($fh);
+                return ['body' => null, 'headers' => $responseHeaders, 'declaredOverCap' => true, 'declaredLength' => $declared];
+            }
+            // The deadline stays the time bound; the cap is the size
+            // bound — the read takes at most cap+1 bytes and REFUSES
+            // (never truncates) at either boundary.
+            $body = self::readStreamUntil($fh, $maxResponseBytes, $deadlineNs);
+            fclose($fh);
+
+            return ['body' => $body, 'headers' => $responseHeaders, 'declaredOverCap' => false, 'declaredLength' => $declared];
+        }
+
+        // PHP < 8.4 arm via LegacyStreamPost — the scope that performs
+        // the fopen owns the response-header read, so no compiled read
+        // of the deprecated magic variable exists in this caller (CI-85
+        // leg 5; the same reasoning the POST detailed legs document).
+        [$body, $responseHeaders] = LegacyStreamPost::request(
+            $url,
+            $ctxOpts,
+            $maxResponseBytes,
+            $deadlineNs,
+            $isHttpDial
+        );
+
+        return ['body' => $body, 'headers' => $isHttpDial ? $responseHeaders : [], 'declaredOverCap' => false, 'declaredLength' => null];
+    }
+
+    /**
+     * GET leg that hands back the OPEN STREAM instead of the buffered
+     * body (E-23): the artifact download reads through
+     * {@see \Phpdup\Cli\UpdateCommand::pipeStream()} with completion
+     * honesty and ceiling checks that belong to the caller, so this leg
+     * only dials and reports the final reply block. One hop per call —
+     * the redirect policy (follow, gate, refuse) is the caller's, which
+     * is exactly what closes the redirect-gate hole E-23 names: the
+     * caller re-admits every EFFECTIVE url before the next dial.
+     *
+     * Like its buffered sibling, the engine-013 guard does not apply:
+     * request headers ride the caller-joined context 'header' block
+     * only. Failure posture matches the wrapper's own: an open that
+     * fails yields a null handle and no headers — the caller treats it
+     * as "nothing arrived".
+     *
+     * @param array<string, mixed> $ctxOpts    full stream-context options for the dial, owned by the caller
+     * @param bool                 $isHttpDial whether the scheme carries an HTTP reply (false = local file:// seam: no header read, empty header list)
+     *
+     * @return array{handle: resource|null, headers: array<array-key, mixed>} the wrapper's final reply block on success ([] on the file:// seam and on open failure)
+     * @internal
+     */
+    public static function streamGetOpen(string $url, array $ctxOpts, bool $isHttpDial): array
+    {
+        if (function_exists('http_get_last_response_headers')) {
+            // PHP >= 8.4 arm of the header contract (same 8.4/8.5
+            // boundary the docblock family documents; the download leg
+            // reads 'rb' exactly as the update lane always did).
+            $handle = @fopen($url, 'rb', false, stream_context_create($ctxOpts));
+            if ($handle === false) {
+                return ['handle' => null, 'headers' => []];
+            }
+
+            return ['handle' => $handle, 'headers' => $isHttpDial ? (array) http_get_last_response_headers() : []];
+        }
+
+        // PHP < 8.4 arm via LegacyStreamPost::open() — the scope that
+        // performs the fopen owns the header read (CI-85 leg 5).
+        [$handle, $raw] = LegacyStreamPost::open($url, $ctxOpts, $isHttpDial);
+        if ($handle === null) {
+            return ['handle' => null, 'headers' => []];
+        }
+
+        return ['handle' => $handle, 'headers' => $isHttpDial ? $raw : []];
+    }
+
+    /**
      * engine-013 (request-header smuggling): both POST legs write the
      * caller's $headers straight into the outbound request — the stream
      * leg joins them into the context 'header' block (where the wrapper
@@ -586,6 +718,36 @@ final class Http
             $declared = (int) $m[1];
         }
         return $seen === 1 && $declared !== strlen($resp);
+    }
+
+    /**
+     * The declared Content-Length of a reply in bytes, when it declares
+     * exactly one (shell-S24, php-dup-finder-shell-025). Absent or
+     * malformed is "unknown" — null, never zero: the bounded read is the
+     * backstop. Duplicate numeric lines are a framing-lie shape (the
+     * request-smuggling class {@see self} refuses whole on streamPost);
+     * here they resolve to unknown too, and the cap+1 read still binds.
+     *
+     * E-23 promoted the venue out of Cli\UpdateCommand's private copy:
+     * both Http GET arms need the same screen (the pre-read declared-
+     * length refusal), and one framing-lie parser must not exist twice.
+     *
+     * @param array<array-key, mixed> $headers
+     */
+    public static function declaredBodyLength(array $headers): ?int
+    {
+        $declared = null;
+        foreach ($headers as $header) {
+            if (!is_string($header) || preg_match('/^Content-Length:\s*(\d+)\s*$/i', trim($header), $m) !== 1) {
+                continue;
+            }
+            if ($declared !== null) {
+                return null; // duplicate label — trust none of it
+            }
+            $declared = (int) $m[1];
+        }
+
+        return $declared;
     }
 
     /**

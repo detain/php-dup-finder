@@ -10,7 +10,6 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
-use Phpdup\Ml\LegacyStreamPost;
 use Phpdup\Util\AtomicFileWriter;
 use Phpdup\Util\AtomicWriteResult;
 use Phpdup\Util\Http;
@@ -57,6 +56,12 @@ use Phar;
  *      Content-Range scan read the FINAL hop of a followed redirect
  *      chain only: a header block from an intermediate hop never binds
  *      the transfer — the final reply is the one that describes bytes.
+ *      Since E-23 (php-dup-finder-once-152) the chain is walked by this
+ *      client itself (one hop per dial, hop ceiling stated in the
+ *      refusal), and EVERY effective url re-passes both admission
+ *      authorities before its stream opens — the payload's door and the
+ *      venue's own scheme law — so a redirect can never aim the client
+ *      at a host or scheme the caller did not admit.
  *   4. Verify the HMAC over the MANIFEST bytes against the pinned
  *      verification key (raw-string form — identical on both sides).
  *   5. Validate the manifest: schema 1, artifact name, tag binding
@@ -169,9 +174,10 @@ class UpdateCommand extends SymfonyCommand
     // stream context 'timeout' only bounds EACH socket operation —
     // connect and every individual read — never the transfer as a
     // whole. These are the wall-clock TOTAL budgets, anchored at dial
-    // time and enforced in-call by the shared read loop
-    // ({@see Http::readStreamUntil()}, pre-8.4 arms reached through
-    // the lazily-loaded LegacyStreamPost), so a slow-drip endpoint
+    // time and enforced in-call by the shared read loop inside the
+    // consolidated transport venue (E-23: Http::streamGetDetailed /
+    // Http::streamGetOpen, whose pre-8.4 arms delegate to the lazily
+    // loaded helper), so a slow-drip endpoint
     // cannot hold `phpdup update` open far past its advertised budget.
     // The context 'timeout' below stays as the per-operation window
     // inside the total.
@@ -193,6 +199,15 @@ class UpdateCommand extends SymfonyCommand
      * below — shell-S24 minted it once that open item landed.)
      */
     private const MAX_DOWNLOAD_BYTES = 67_108_864;
+
+    /**
+     * Hop ceiling for one artifact download's redirect chain (E-23:
+     * the wrapper's old 'max_redirects' number, promoted to this
+     * client's own stated policy once the hop loop became ours — the
+     * web's conventional ceiling, and the same number the wrapper
+     * silently honored before; ours names itself in the refusal).
+     */
+    private const MAX_DOWNLOAD_REDIRECTS = 5;
 
     /**
      * Byte ceiling for one release-metadata reply (shell-S24,
@@ -1213,51 +1228,27 @@ HELP
             'ssl' => $this->tlsVerificationOptions($url),
         ];
         $isHttp = preg_match('#^https?://#i', $url) === 1;
-        if (function_exists('http_get_last_response_headers')) {
-            // PHP >= 8.4 arm: bounded deadline read on our own handle, so
-            // an over-budget drip is refused IN-CALL (once-S43); the old
-            // file_get_contents ran the whole transfer before anything
-            // could notice.
-            $fh = @fopen($url, 'r', false, stream_context_create($ctxOpts));
-            if ($fh === false) {
-                return $refused; // no reply at all — there is nothing to be honest about
-            }
-            // shell-S24 (php-dup-finder-shell-025): the wrapper completes
-            // the header phase inside fopen, so the declared length is
-            // known BEFORE a body byte is pulled — an endpoint that
-            // announces an over-cap reply is refused here, without ever
-            // waiting on the drip it advertised. (Header read moved up
-            // from post-fclose; the request was already the last one.)
-            $respHeaders = $isHttp ? (array) http_get_last_response_headers() : [];
-            $declared    = $isHttp ? self::declaredBodyLength($respHeaders) : null;
-            if ($declared !== null && $declared > $cap) {
-                fclose($fh);
-                return self::capRefusal($cap, $respHeaders, $isHttp,
-                    sprintf('the endpoint declares a %s-byte body', number_format($declared, 0, '.', ',')));
-            }
-            // The deadline stays the time bound; the cap is the size
-            // bound — the read takes at most cap+1 bytes.
-            $body = Http::readStreamUntil($fh, $cap, $deadlineNs);
-            fclose($fh);
-            if ($body === null) {
-                return $refused; // stalled or deadline-overrun read: no trustworthy body
-            }
-        } else {
-            // PHP < 8.4 arm via LegacyStreamPost: the scope that performs
-            // the fopen owns the response-header read, so this class must
-            // not compile the deprecated magic variable anywhere — the
-            // helper's deadline loop (once-S43, php-dup-finder-once-189)
-            // refuses at the same granularity as the arm above.
-            // shell-S24: the shared helper read is the ceiling here too —
-            // request() stops at cap+1 bytes, so the over-cap check below
-            // decides on bounded memory even on the pre-8.4 arm (that arm
-            // cannot read headers before the body — the helper owns the
-            // opening scope — so the pre-check lives on the 8.4 arm only).
-            [$body, $raw] = LegacyStreamPost::request($url, $ctxOpts, $cap, $deadlineNs, $isHttp);
-            if ($body === null) {
-                return $refused;
-            }
-            $respHeaders = $isHttp ? $raw : [];
+        // E-23 (php-dup-finder-once-083/152/154/163): the version-split
+        // raw dial arms that lived here (the 8.4+ context-build-and-
+        // fopen leg / the pre-8.4 helper leg) are consolidated onto
+        // Http::streamGetDetailed — the arm granularities are unchanged
+        // (header phase completes inside fopen on 8.4+, so a declared
+        // over-cap body is refused BEFORE the drip; the pre-8.4 arm
+        // cannot peek and collapses that refusal into the bounded read —
+        // Http documents the same asymmetry this file used to carry).
+        $reply = Http::streamGetDetailed($url, $ctxOpts, $cap, $deadlineNs, $isHttp);
+        if ($reply['declaredOverCap']) {
+            // shell-S24 (php-dup-finder-shell-025): the endpoint
+            // announced a body bigger than the ceiling — refused whole
+            // without ever waiting on the drip it advertised.
+            return self::capRefusal($cap, $reply['headers'], $isHttp,
+                sprintf('the endpoint declares a %s-byte body',
+                    number_format((int) $reply['declaredLength'], 0, '.', ',')));
+        }
+        $respHeaders = $reply['headers'];
+        $body        = $reply['body'];
+        if ($body === null) {
+            return $refused; // open failed, stalled, or deadline-overrun read: no trustworthy body
         }
         if ((int) hrtime(true) >= $deadlineNs) {
             // Late-but-complete net: both arms refused in-call already;
@@ -1285,58 +1276,9 @@ HELP
             // A non-2xx (or a reply with no parsable status line) never
             // yields a body the caller may treat as data.
             'json'       => $trusted && is_array($decoded) ? $decoded : null,
-            'retryAfter' => self::parseRetryAfter($respHeaders),
+            'retryAfter' => Http::parseRetryAfter($respHeaders),
             'refusal'    => null,
         ];
-    }
-
-    /**
-     * Retry-After in whole seconds, either form of the header. Unparseable
-     * guidance is no guidance: null, never a fabricated number.
-     *
-     * @param array<array-key, mixed> $headers
-     */
-    private static function parseRetryAfter(array $headers): ?int
-    {
-        foreach ($headers as $header) {
-            if (!is_string($header) || preg_match('/^Retry-After:\s*(.+)$/i', trim($header), $m) !== 1) {
-                continue;
-            }
-            $value = trim($m[1]);
-            if (preg_match('/^\d+$/', $value) === 1) {
-                return (int)$value;
-            }
-            $when = strtotime($value);
-
-            return $when === false ? null : max(0, $when - time());
-        }
-        return null;
-    }
-
-    /**
-     * The declared Content-Length of a reply in bytes, when it declares
-     * exactly one (shell-S24, php-dup-finder-shell-025). Absent or
-     * malformed is "unknown" — null, never zero: the bounded read is the
-     * backstop. Duplicate numeric lines are a framing-lie shape (the
-     * request-smuggling class {@see Http} refuses whole on streamPost);
-     * here they resolve to unknown too, and the cap+1 read still binds.
-     *
-     * @param array<array-key, mixed> $headers
-     */
-    private static function declaredBodyLength(array $headers): ?int
-    {
-        $declared = null;
-        foreach ($headers as $header) {
-            if (!is_string($header) || preg_match('/^Content-Length:\s*(\d+)\s*$/i', trim($header), $m) !== 1) {
-                continue;
-            }
-            if ($declared !== null) {
-                return null; // duplicate label — trust none of it
-            }
-            $declared = (int) $m[1];
-        }
-
-        return $declared;
     }
 
     /**
@@ -1353,7 +1295,7 @@ HELP
         return [
             'status'     => $isHttp ? Http::parseStatusCode($headers) : null,
             'json'       => null,
-            'retryAfter' => self::parseRetryAfter($headers),
+            'retryAfter' => Http::parseRetryAfter($headers),
             'refusal'    => sprintf(
                 'Could not fetch release info from GitHub: the reply exceeds the %s-byte metadata'
                 . ' ceiling (UpdateCommand::MAX_BODY_BYTES) — %s. An oversized metadata body is'
@@ -1531,6 +1473,17 @@ HELP
      * and the range-header scan are read from the FINAL hop of a followed
      * redirect chain ({@see self::finalHopHeaders()}): only the reply that
      * carries the bytes may describe them.
+     *
+     * Since E-23 (php-dup-finder-once-152) the chain is no longer followed
+     * by the wrapper at all: this venue dials ONE hop per request
+     * (follow_location=0), and every EFFECTIVE url the reply points at
+     * re-passes the venue scheme gate and the asset trust door
+     * ({@see self::redirectHopRefusal()}) BEFORE its stream is opened —
+     * a redirect to file://, to another host, or to a plain-http endpoint
+     * is refused with zero bytes requested from the target, the same
+     * no-chase law the token-bearing metadata GET has always held
+     * (once-S91). A non-2xx terminal reply is named by its HTTP status
+     * (plus Retry-After), mirroring {@see self::apiStatusMessage()}.
      */
     protected function downloadFile(string $url, string $dest, SymfonyStyle $io): bool
     {
@@ -1552,88 +1505,147 @@ HELP
         // once-S43: deadline anchored before the dial (same discipline as
         // Util\Http::streamPost's once-S92 anchor); property seam for the
         // pins because the out-of-lock subclasses freeze this signature.
+        // Since E-23 the chain shares ONE budget: the anchor stands here,
+        // outside the hop loop, so a redirect ladder can never stack a
+        // fresh total per hop.
         $deadlineNs = $this->downloadDeadlineOverride
             ?? ((int) hrtime(true) + self::DOWNLOAD_DEADLINE_SEC * 1_000_000_000);
 
-        $ctxOpts = [
-            'http' => [
-                'method'        => 'GET',
-                // Per-operation window inside the total budget (once-110).
-                'timeout'       => self::DOWNLOAD_DEADLINE_SEC,
-                'follow_location' => true,
-                'max_redirects' => 5,
-            ],
-            // once-S88: the former inline literal gains the peer-identity
-            // arms from the shared mint — every value here is still a
-            // named wrapper default (both verification arms are on by
-            // default; depth was already 5), so the handshake verdicts
-            // do not change.
-            'ssl' => $this->tlsVerificationOptions($url),
-        ];
+        // E-23 (php-dup-finder-once-152): redirect following moved out of
+        // the wrapper and into this loop. The wrapper's auto-follow
+        // (follow_location=true) re-dialed whatever Location said WITHOUT
+        // re-running this venue's admission, and the transport's history
+        // showed exactly why that is the wrong shape: the token-bearing
+        // metadata GET has always refused to follow (once-S91) because a
+        // replayed Authorization must not chase a host the caller never
+        // chose — the artifact leg now enforces the same law on its own,
+        // ONE hop per dial, with every EFFECTIVE url re-passing the door
+        // and the venue scheme gate BEFORE its stream is opened. The
+        // ceiling (once the wrapper's max_redirects number, honored
+        // silently) is this client's own policy now, stated in the
+        // refusal. ignore_errors=true is what makes the posture sound:
+        // every reply (3xx and 4xx/5xx included) surfaces as headers for
+        // the gates below to judge, instead of a wrapper-side open-fail
+        // that hid the status the caller must name.
+        $hops = 0;
+        while (true) {
+            $ctxOpts = [
+                'http' => [
+                    'method'        => 'GET',
+                    // Per-operation window inside the total budget (once-110).
+                    'timeout'       => self::DOWNLOAD_DEADLINE_SEC,
+                    'follow_location' => 0,
+                    'ignore_errors'   => true,
+                ],
+                // once-S88: the former inline literal gains the peer-identity
+                // arms from the shared mint — every value here is still a
+                // named wrapper default (both verification arms are on by
+                // default; depth was already 5), so the handshake verdicts
+                // do not change. Re-minted per hop (E-23): the peer
+                // identity belongs to the URL being dialed, never to the
+                // URL the payload first named.
+                'ssl' => $this->tlsVerificationOptions($url),
+            ];
 
-        // CI-85: PHP 8.5 deprecates the $http_response_header magic-
-        // variable read in favour of http_get_last_response_headers(), and
-        // flags the COMPILED read itself at class-load time — this class
-        // boots eagerly (bin/phpdup), so on the legacy arm the read cannot
-        // live here at all: it belongs to the scope that performs the
-        // fopen, which since once-S43 (absorbing once-S09/once-025) means
-        // the lazily-loaded LegacyStreamPost::open(). The headers are
-        // fetched together with the handle — exactly the content the old
-        // inline branch supplied — and only for the http(s) schemes the
-        // wrapper sets them for; a local-path open leaves them empty.
-        $isHttp = preg_match('#^https?://#i', $url) === 1;
-        if (function_exists('http_get_last_response_headers')) {
-            $handle = @fopen($url, 'rb', false, stream_context_create($ctxOpts));
-            if ($handle === false) {
-                return false;
-            }
-            $respHeaders = $isHttp ? (array) http_get_last_response_headers() : [];
-        } else {
-            [$handle, $raw] = LegacyStreamPost::open($url, $ctxOpts, $isHttp);
+            // E-23: the raw dial arms that lived here are consolidated
+            // onto Http::streamGetOpen; only for the http(s) schemes the
+            // wrapper sets headers for — a local-path open leaves them
+            // empty (the seam shape the out-of-lock tests pin).
+            $isHttp = preg_match('#^https?://#i', $url) === 1;
+            $dial   = Http::streamGetOpen($url, $ctxOpts, $isHttp);
+            $handle = $dial['handle'];
             if ($handle === null) {
+                return false; // no reply at all — there is nothing to be honest about
+            }
+            $respHeaders = $dial['headers'];
+
+            // Content-Length is parsed from the FINAL hop's block only
+            // (once-S44, php-dup-finder-once-109 — the accumulation
+            // hazard the wrapper's chain used to carry) and kept as a
+            // hard completion bound, not just progress input. With the
+            // chain walked hop-by-hop this is the block of the ONE reply
+            // that carries the bytes by construction; finalHopHeaders()
+            // stays as the multi-status-line guard for trimmed or
+            // hand-minted blocks. Duplicate-label "trust none" rides the
+            // shared Http::declaredBodyLength() venue (shell-S24).
+            $finalHeaders  = self::finalHopHeaders($respHeaders);
+            $expectedBytes = Http::declaredBodyLength($finalHeaders);
+            $finalStatus   = self::parseFinalStatusCode($respHeaders);
+
+            if ($finalStatus !== null && $finalStatus >= 300 && $finalStatus < 400) {
+                $target = $this->redirectTarget($url, $finalHeaders);
+                if ($target === null) {
+                    fclose($handle);
+                    $io->error('Download refused: the server answered HTTP ' . $finalStatus
+                        . ' without a usable Location; no target exists to admit.'
+                        . ' Nothing further was fetched or written.');
+                    return false;
+                }
+                if (++$hops > self::MAX_DOWNLOAD_REDIRECTS) {
+                    fclose($handle);
+                    $io->error('Download refused: the redirect chain passed '
+                        . self::MAX_DOWNLOAD_REDIRECTS . ' hops; this client stops at its'
+                        . ' own redirect ceiling. Nothing further was fetched or written.');
+                    return false;
+                }
+                $hopRefusal = $this->redirectHopRefusal($url, $target);
+                if ($hopRefusal !== null) {
+                    // THE E-23 SPINE: the EFFECTIVE url re-passes the
+                    // venue scheme gate and the asset trust door BEFORE
+                    // its stream opens — redirect-to-file://, protocol
+                    // downgrade, and the localhost/internal-host hop are
+                    // refused here, with zero bytes requested from the
+                    // redirected target and nothing written.
+                    fclose($handle);
+                    $io->error('Download refused: redirect hop ' . $hopRefusal
+                        . ' Nothing further was fetched or written.');
+                    return false;
+                }
+                fclose($handle);
+                $url = $target;
+                continue;
+            }
+
+            // once-S91 (php-dup-finder-once-114): a 206/Content-Range
+            // reply is a lie about completeness — this client never
+            // sends a Range request, and a range's Content-Length
+            // describes the RANGE, not the artifact, so the honest-
+            // looking length check above would "complete" a torn
+            // download. Refuse the partial reply on sight.
+            if (
+                $finalStatus === 206
+                || preg_match('/^Content-Range:/im', implode("\n", $finalHeaders)) === 1
+            ) {
+                fclose($handle);
+                $io->error(sprintf(
+                    'Download refused: the server answered %s (partial content); this client never requests ranges.',
+                    $finalStatus === 206 ? 'HTTP 206' : 'a Content-Range header',
+                ));
                 return false;
             }
-            $respHeaders = $isHttp ? $raw : [];
-        }
 
-        // Content-Length is parsed once (was re-parsed every loop tick) and
-        // kept as a hard completion bound, not just progress input. Since
-        // once-S44 (php-dup-finder-once-109) it is read from the FINAL hop's
-        // header block only: a followed redirect chain accumulates every
-        // hop's block, and the old first-match scan let an intermediate
-        // reply — whose Content-Length describes ITS error/redirect body,
-        // never the artifact — bind (or unbind) the transfer. Both hostile
-        // directions were live: an understating hop completed a download
-        // short of the final reply's honest length, an overstating one
-        // demanded bytes the final hop never promised. Routing through the
-        // shared {@see self::declaredBodyLength()} venue additionally arms
-        // the download leg with its duplicate-label "trust none" screen
-        // (the framing-lie class shell-S24 named on the metadata leg).
-        $finalHeaders = self::finalHopHeaders($respHeaders);
-        $expectedBytes = self::declaredBodyLength($finalHeaders);
+            if ($finalStatus !== null && ($finalStatus < 200 || $finalStatus >= 300)) {
+                // E-23 (once-163 cure): a non-2xx reply is named by its
+                // HTTP status (+Retry-After), mirroring the metadata
+                // leg's apiStatusMessage() posture — before the wrapper
+                // owned the open this shape surfaced as a silent
+                // fopen-failure with no status to report. The error
+                // reply is never read as artifact bytes.
+                fclose($handle);
+                $io->error(sprintf(
+                    'Download refused: the server answered HTTP %d; the release asset was not delivered.%s'
+                    . ' The reply was not read as artifact bytes, and none of it was written.',
+                    $finalStatus,
+                    $this->retryHint(Http::parseRetryAfter($finalHeaders)),
+                ));
+                return false;
+            }
 
-        // once-S91 (php-dup-finder-once-114): a 206/Content-Range reply is a
-        // lie about completeness — this client never sends a Range request,
-        // and a range's Content-Length describes the RANGE, not the
-        // artifact, so the honest-looking length check above would "complete"
-        // a torn download. Refuse the partial reply on sight. (A non-2xx
-        // reply needs no arm here: without ignore_errors the wrapper fails
-        // the open itself — the transport cannot launder it either way.)
-        // once-S44: the range scan reads the same final-hop block as the
-        // declared length — a partial-content marker on a discarded
-        // intermediate hop is not a property of the bytes on this stream
-        // (and a real 206 final status was already the last status line).
-        $finalStatus = self::parseFinalStatusCode($respHeaders);
-        if (
-            $finalStatus === 206
-            || preg_match('/^Content-Range:/im', implode("\n", $finalHeaders)) === 1
-        ) {
-            fclose($handle);
-            $io->error(sprintf(
-                'Download refused: the server answered %s (partial content); this client never requests ranges.',
-                $finalStatus === 206 ? 'HTTP 206' : 'a Content-Range header',
-            ));
-            return false;
+            // 2xx on an http(s) dial — or any reply on a scheme that
+            // carries no HTTP layer (the out-of-lock file:// seam):
+            // this hop's stream is the bytes, admission is spent,
+            // the destination may be opened.
+            break;
         }
 
         // @-suppressed once-S38: an unwritable destination (e.g. a locked
@@ -1651,6 +1663,101 @@ HELP
         fclose($handle);
 
         return $ok;
+    }
+
+    /**
+     * The absolute target of a redirect reply (E-23). One hop's header
+     * block goes in (the loop dials with follow_location=0, so there is
+     * never a chain to disambiguate); a Location whose shape this
+     // client cannot honestly resolve — absent, repeated, control-byte
+     // contaminated, scheme-relative, or based on an unparseable URL —
+     // answers null: "no usable target", never a guessed dial.
+     *
+     * @param array<array-key, mixed> $finalHeaders
+     */
+    protected function redirectTarget(string $from, array $finalHeaders): ?string
+    {
+        $locations = [];
+        foreach ($finalHeaders as $header) {
+            if (is_string($header) && preg_match('/^Location:\s*(.+)$/i', trim($header), $m) === 1) {
+                $locations[] = trim($m[1]);
+            }
+        }
+        if (count($locations) !== 1) {
+            return null; // absent or repeated — the reply does not name one honest target
+        }
+        $location = $locations[0];
+        if (preg_match('/[\x00-\x20\x7f]/', $location) === 1) {
+            return null; // control bytes survive trim() — never feed a framing-contaminated target to a dial
+        }
+        if (preg_match('/[\x00-\x20\x7f]/', $from) === 1) {
+            return null; // a contaminated BASE is resolved against only in appearance (parse_url
+            // silently underscores control bytes in the host) — refuse, never dial a mangled
+            // authority the payload never literally named
+        }
+        $base = parse_url($from);
+        if (!is_array($base)) {
+            return null; // no honest way to resolve anything against an unparseable base
+        }
+        if (preg_match('#^[a-zA-Z][a-zA-Z0-9+.\-]*:#', $location) === 1) {
+            return $location; // absolute in another-or-same scheme: gates judge it, never repair it
+        }
+        $scheme = strtolower((string) ($base['scheme'] ?? ''));
+        if ($scheme === '') {
+            return null;
+        }
+        $authority = '//' . (string) ($base['host'] ?? '');
+        if (($base['port'] ?? null) !== null) {
+            $authority .= ':' . $base['port'];
+        }
+        if (str_starts_with($location, '//')) {
+            return null; // protocol-relative: the target scheme is not this client's to guess
+        }
+        if (str_starts_with($location, '/')) {
+            return $scheme . ':' . $authority . $location;
+        }
+        $dir = (string) ($base['path'] ?? '');
+        $slash = strrpos($dir, '/');
+        $dir = $slash === false ? '' : substr($dir, 0, $slash + 1);
+        return $scheme . ':' . $authority . ($dir === '' ? '/' : $dir) . $location;
+    }
+
+    /**
+     * The admission of ONE redirect hop (E-23, php-dup-finder-once-152):
+     * the EFFECTIVE url — the address the client is about to dial next —
+     * re-passes the same two authorities every payload-named url passes:
+     * the venue scheme gate ({@see self::downloadSchemeRefusal}) and
+     * the asset trust door ({@see self::assetUrlRefusal}). Same-
+     * authority continuations (identical lowercased scheme:host, which
+     * is how the wrapper itself scopes a redirect) are followed without
+     * re-asking the door: the payload already admitted that authority,
+     * and a path-only hop inside the trusted host is how GitHub's own
+     * signed-URL redirects are shaped. Anything else — scheme move
+     * (file://, http downgrade), host move (the localhost/internal hop),
+     * port move — is judged by the full gates and refused with their
+     * own wording. An unparseable FROM answers conservatively: re-gate,
+     * never wave through. Returns the refusal sentence, or null when
+     * the hop may be dialed.
+     */
+    protected function redirectHopRefusal(string $from, string $to): ?string
+    {
+        $fromParts = parse_url($from);
+        if (is_array($fromParts)) {
+            $same = strtolower((string) ($fromParts['scheme'] ?? '')) . ':'
+                . trim(strtolower((string) ($fromParts['host'] ?? '')), '[]')
+                . ':' . (string) ($fromParts['port'] ?? '');
+            $toParts = parse_url($to);
+            if (is_array($toParts)) {
+                $toAuthority = strtolower((string) ($toParts['scheme'] ?? '')) . ':'
+                    . trim(strtolower((string) ($toParts['host'] ?? '')), '[]')
+                    . ':' . (string) ($toParts['port'] ?? '');
+                if ($same === $toAuthority) {
+                    return null; // same authority: admission already covers it
+                }
+            }
+        }
+        return $this->downloadSchemeRefusal($to)
+            ?? $this->assetUrlRefusal($to);
     }
 
     /**
@@ -1679,7 +1786,7 @@ HELP
      * line per hop in dial order and the block after the LAST status line
      * is the one that describes the bytes on the stream. An input with no
      * status line — a trimmed final-only reply (the 8.4+
-     * http_get_last_response_headers() arm), a local file:// open, an
+     * header-function arm), a local file:// open, an
      * empty list — is returned unchanged, so every single-hop verdict is
      * byte-identical to the old whole-list read.
      *
