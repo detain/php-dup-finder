@@ -23,6 +23,7 @@ use SugarCraft\Core\Msg\WindowSizeMsg;
 use SugarCraft\Core\Progress;
 use SugarCraft\Core\ProgressBarState;
 use SugarCraft\Core\Subscriptions;
+use SugarCraft\Core\Util\Ansi;
 use SugarCraft\Core\View;
 use SugarCraft\Cli\Theme;
 use SugarCraft\Flexbox\Flex\FlexBox;
@@ -105,6 +106,22 @@ final class PhpdupModel implements Model, ProgressListener
      * given model position is byte-identical to the per-yield cadence's.
      */
     public const PUMPS_PER_FRAME = 16;
+
+    /**
+     * once-080 (E-38): rows the halt-panel budget reserves for the rest of
+     * the frame. This number is the SAME irreducible-chrome count the clamp
+     * cascade uses at its floor ("5 + err rows", see renderBody) — the panel
+     * may occupy what the screen has left after those five, never more.
+     */
+    private const HALT_PANEL_CHROME_ROWS = 5;
+
+    /**
+     * once-080 (E-38): smallest panel budget that still tells the truth:
+     * its leading blank row, the ✗-headline, and one content row (a remedy
+     * or the "+N more" marker). Below this the terminal scrolls by physical
+     * necessity on any screen, which the cascade already discloses.
+     */
+    private const HALT_PANEL_MIN_ROWS = 3;
 
     /**
      * Wall time stamped at the top of every {@see self::view()} — the
@@ -191,6 +208,26 @@ final class PhpdupModel implements Model, ProgressListener
 
     /** Class of the throwable behind {@see self::$pipelineError} (diagnostics identity). */
     public ?string $pipelineErrorClass = null;
+
+    /**
+     * once-080 (E-38): expanded posture of the halt panel. Collapsed (the
+     * default) renders the remedy list inside the panel's row budget and
+     * discloses the overflow on a "+N more (h to see)" marker row; 'h' on a
+     * halted run toggles this posture so the WHOLE list comes back — the
+     * marker names a real affordance, not the help overlay (which 'h' still
+     * toggles on live and completed runs, where there is no panel to open).
+     */
+    private bool $errorPanelExpanded = false;
+
+    /**
+     * Last window size {@see self::update()} saw; null until the boot sizing
+     * arrives. A REAL resize (previous size known, both readings sized, and
+     * the geometry actually changing) re-homes the cursor before the
+     * repaint — once-086's cure. The boot dispatch and headless zero-size
+     * notices are not resizes, so they never spray clear-bytes over a frame
+     * that was never garbled.
+     */
+    private ?array $lastWindowSize = null;
 
     /**
      * @param \Closure(): array{0: \Generator<int, Stage>, 1: PipelineState}|null $iteratorFactory
@@ -360,6 +397,26 @@ final class PhpdupModel implements Model, ProgressListener
             // 0-delay shape; only a sized viewport proves real terminal
             // repaints are on the menu for the floor to govern.
             $this->paintsAreLive = $msg->cols > 0 && $msg->rows > 0;
+            // once-086 (E-38): SIGWINCH re-home. A halt frame that overshot
+            // the screen left the terminal physically scrolled; sugar-core's
+            // resize arm resets the diff baseline and repaints — AT THE
+            // SCROLLED ORIGIN — so the ✗-headline stays off the top and the
+            // frame reads garbled until a fresh run. The repo-side cure rides
+            // the Cmd channel: a real geometry change (boot sizing and
+            // headless zero-size notices are NOT resizes — there is nothing
+            // garbled yet, and the harnesses must keep seeing no stray bytes)
+            // emits cursor-home + erase-screen ahead of the repaint, so the
+            // re-rendered frame lands from row 1 on a clean screen.
+            $previous = $this->lastWindowSize;
+            $this->lastWindowSize = [$msg->cols, $msg->rows];
+            if (
+                $previous !== null
+                && $previous !== [$msg->cols, $msg->rows]
+                && $msg->cols > 0
+                && $msg->rows > 0
+            ) {
+                return [$this, Cmd::raw(Ansi::eraseScreen() . Ansi::cursorTo(1, 1))];
+            }
             return [$this, null];
         }
         if ($msg instanceof KeyMsg) {
@@ -495,6 +552,7 @@ final class PhpdupModel implements Model, ProgressListener
         // panel and the exit-1 posture clear together (init + watch restart).
         $this->pipelineError      = null;
         $this->pipelineErrorClass = null;
+        $this->errorPanelExpanded = false; // once-080: the halt posture dies with the halt
         $this->iterator        = $gen;
         $this->iteratorStarted = false;
         $this->state           = $state;
@@ -637,7 +695,13 @@ final class PhpdupModel implements Model, ProgressListener
             return match (strtolower($msg->rune)) {
                 'q'     => [$this, Cmd::quit()],
                 't'     => $this->mutate(fn() => $this->viewState->cycleSortMode()),
-                'h'     => $this->mutate(fn() => $this->viewState->helpExpanded = !$this->viewState->helpExpanded),
+                // once-080 (E-38): on a halted run 'h' IS the panel marker's
+                // named affordance — it expands the clipped remedy list (and
+                // collapses it again). Live and completed runs keep the
+                // keymap overlay toggle; there is no panel to open there.
+                'h'     => $this->pipelineError !== null
+                    ? $this->mutate(fn() => $this->errorPanelExpanded = !$this->errorPanelExpanded)
+                    : $this->mutate(fn() => $this->viewState->helpExpanded = !$this->viewState->helpExpanded),
                 default => [$this, null],
             };
         }
@@ -817,10 +881,14 @@ final class PhpdupModel implements Model, ProgressListener
 
         // Panes shrink instead of overflowing: 8 chrome rows (banner + blank
         // + status + sparkline + detail + blanks) reserved, never more rows
-        // than the screen has, never fewer than one honest row.
-        $paneRows = max(1, min($rows, $rows - 8));
-
-        $errPanel = $this->renderErrorPanel($cols);
+        // than the screen has, never fewer than one honest row. The halt
+        // panel pays out of that reservation too (once-080, E-38): a
+        // budgeted panel is worthless if the pane block still claims rows-8
+        // beside it — on a halt the panes have stopped saying anything new,
+        // so the panel rows come off the pane allowance first, down to one
+        // honest row. With no halt the arithmetic is the historical one.
+        $errPanel = $this->renderErrorPanel($cols, $rows);
+        $paneRows = max(1, min($rows, $rows - 8 - $this->countRows($errPanel)));
 
         $statusLine = $this->viewState->analysisComplete ? '' : $this->renderStatusLine($cols);
 
@@ -1006,8 +1074,20 @@ final class PhpdupModel implements Model, ProgressListener
      * WORD-WRAPPED (not clipped) at the panel width, so multi-line remedies
      * — the CandidateBudgetException "Ways forward:" advice — stay readable
      * at 80 columns instead of losing their tail to a clip.
+     *
+     * Row budget (once-080, E-38): the whole list is no longer emitted
+     * unconditionally. A 25-remedy halt used to paint a 125-row frame on a
+     * 24-row screen — the terminal's own scroll pushed the ✗-headline (the
+     * row that names WHAT halted) off the top, and the clamp cascade could
+     * not save it: the cascade treats the panel as irreducible floor
+     * ("5 + err rows"), so the budget belongs AT THE PANEL'S DOOR, not in
+     * the arms that drop the droppable rows. Collapsed posture keeps the
+     * headline plus (frame height - chrome - headline/blank) wrapped remedy
+     * rows and replaces the overflow with one "+N more (h to see)" marker
+     * row; 'h' on a halted run flips the expansion posture and every remedy
+     * is painted again (the marker's promise, kept).
      */
-    private function renderErrorPanel(int $cols): string
+    private function renderErrorPanel(int $cols, int $rows): string
     {
         if ($this->pipelineError === null) {
             return '';
@@ -1030,6 +1110,21 @@ final class PhpdupModel implements Model, ProgressListener
             }
         }
         $head = array_shift($displayLines) ?? '';
+        // Budget the REMEDY rows: the panel's total census is its leading
+        // blank + the ✗-headline + these, and it may never exceed the rows
+        // the screen has left after the rest of the frame (the same chrome
+        // count the cascade floor uses). The marker row claims one of the
+        // budgeted slots — a budget spent entirely on content could not
+        // confess that more content exists.
+        if (!$this->errorPanelExpanded) {
+            $capacity = max(self::HALT_PANEL_MIN_ROWS, $rows - self::HALT_PANEL_CHROME_ROWS) - 2;
+            if (count($displayLines) > $capacity) {
+                $shown  = max(0, $capacity - 1);
+                $hidden = count($displayLines) - $shown;
+                $displayLines   = array_slice($displayLines, 0, $shown);
+                $displayLines[] = sprintf('+%d more (h to see)', $hidden);
+            }
+        }
         // Both rows ride a final viewport clip covering their prefixes, so
         // the panel can never emit an over-wide line even at degenerate
         // widths (the wrap budget already guarantees it for sane screens).
