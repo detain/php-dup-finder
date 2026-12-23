@@ -118,6 +118,19 @@ use Phpdup\Util\PathCanonical;
  * Default OFF: without the flag the walk stays byte-identical to every
  * historical pin.
  *
+ * Folded config hunt (sh-08 / php-dup-finder-shell-008): scan() is no longer
+ * the only walk this class offers. {@see huntPerDirectoryConfigs()} exposes
+ * the same admission oracle to ConfigLoader's per-directory `.phpdup.json`
+ * discovery, so hunt and scan share ONE set of traversal venues
+ * ({@see normalizeRoot()}, the root-list frame of {@see isExcluded()},
+ * {@see symlinkEscapeReason()} and the root-iterator factory) where they
+ * once hand-mirrored each other — and discovery no longer runs its own
+ * second full walk per root. The hunt's deliberate departures from scan
+ * admission (no size/readable gates, so real reasons surface on
+ * ConfigLoader's note channel; symlinked FILE candidates are surfaced for
+ * refusal-before-decode instead of walk-side pruning) are law in the
+ * method's own docblock.
+ *
  * @phpstan-type GitignoreClasses array<int, array{0: bool, 1: list<array{0: int, 1: int}>}>
  * @phpstan-type GitignoreMatch array{source: string, regex: string, tokens: list<array{0: int, 1: string}>, pcre: bool, classes?: GitignoreClasses}
  * @phpstan-type GitignoreRule array{negate: bool, dirOnly: bool, anchored: bool, match: GitignoreMatch}
@@ -702,6 +715,22 @@ final class FileScanner
     public static bool $countMatcherCalls = false;
 
     /**
+     * sh-08 (php-dup-finder-shell-008): opt-in census of the ROOT directory
+     * iterators this class constructs — the counter pin that proves the
+     * per-directory `.phpdup.json` hunt folded into the walk machinery.
+     * Every per-root traversal of a scan lane (the scan itself and the
+     * config hunt) now flows through the single
+     * {@see self::createRootIterator()} venue, so "constructed once per
+     * root" is a countable claim, not prose: arm the switch, drive a lane,
+     * read the total. Zero cost unless armed (the same shell-S29 seam
+     * posture as {@see $matcherCalls}).
+     */
+    public static int $rootIteratorConstructions = 0;
+
+    /** Bench seam switch for {@see $rootIteratorConstructions} (sh-08). */
+    public static bool $countRootIteratorConstructions = false;
+
+    /**
      * Entries the .gitignore verdict excluded during every scan() this
      * instance has run (W2a). Directories count once — their pruned
      * descendants were never visited, exactly like the walk itself.
@@ -1012,7 +1041,7 @@ final class FileScanner
         }
 
         try {
-            $dirIterator = new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::FOLLOW_SYMLINKS);
+            $dirIterator = $this->createRootIterator($root);
         } catch (\UnexpectedValueException $e) {
             // NN2: an unreadable scan ROOT previously died with an escaping
             // SPL UnexpectedValueException (exit 1 + usage dump). Skip it,
@@ -1181,6 +1210,166 @@ final class FileScanner
                 . ($gitignoreRootSkipped === 1 ? '' : 's')
                 . ' excluded by .gitignore rules under scan root ' . $root
             );
+        }
+    }
+
+    /**
+     * The ONE root-iterator venue for every per-root traversal this class
+     * runs (sh-08): {@see self::scan()} and
+     * {@see self::huntPerDirectoryConfigs()} both open their walk here, so
+     * the construction census below counts the walk frames of a whole lane,
+     * not just one of them. The flags are the walk's historical pair —
+     * SKIP_DOTS plus FOLLOW_SYMLINKS, with containment decided by
+     * {@see self::symlinkEscapeReason()} on every entry rather than by
+     * leaving symlinked directories un-traversable.
+     *
+     * @throws \UnexpectedValueException when the root cannot be opened
+     *         (permissions, race) — both callers own their skip posture.
+     */
+    private function createRootIterator(string $root): \RecursiveDirectoryIterator
+    {
+        if (self::$countRootIteratorConstructions) {
+            self::$rootIteratorConstructions++;
+        }
+        return new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::FOLLOW_SYMLINKS);
+    }
+
+    /**
+     * sh-08 (php-dup-finder-shell-008): the folded per-directory config
+     * hunt — FileScanner's admitted walk, emitting every regular-file
+     * candidate named `.phpdup.json` it surfaces. This REPLACED
+     * ConfigLoader::discoverPerDirectoryOverrides()'s own
+     * RecursiveDirectoryIterator loop: one hunt is now one walk through
+     * this class's shared admission machinery
+     * ({@see self::normalizeRoot()}, {@see self::relpath()},
+     * {@see self::isExcluded()}, {@see self::symlinkEscapeReason()},
+     * {@see self::createRootIterator()}) instead of a second, hand-rolled
+     * walker whose verdict mirrors ConfigLoader had to be kept in sync by
+     * comment. That was the finding: a doubled traversal maintained under a
+     * DIVERGENT ADMISSION ORACLE.
+     *
+     * The frame is the ROOT exclude list only — the once-S28 law, now
+     * structural: the hunt calls isExcluded() directly and never binds the
+     * overlay layers, because the layers are what discovery produces.
+     * Per-directory configs inside a root-excluded tree are never read,
+     * never noted, and can never resurrect the pruned tree from within it.
+     *
+     * Deliberate differences from {@see self::scan()}'s walk (every one is
+     * a discovery-frame law the candidate consumer depends on, not drift):
+     *  - the emission is config candidates, not admitted source files: no
+     *    extension, size-ceiling or file-readability gate prunes a
+     *    candidate here — an unusable config must REACH
+     *    ConfigLoader::decodeConfigFile() so the skip note names its real
+     *    reason ('could not be read', the shell-S29 boundary, and the
+     *    shell-010 degrade-not-abort roster stays whole);
+     *  - a candidate that is itself a symlink is SURFACED, never pruned by
+     *    the walk: ConfigLoader's shell-S31 refusal-before-decode owns the
+     *    isLink() verdict and mints its 'skipped unusable per-directory
+     *    config … (symlink: …)' note (the containment predicate only ever
+     *    words it there);
+     *  - environmental prunes (escaping symlinked directories, unreadable
+     *    directories, the opened-but-truncated race) are SILENT — unlike
+     *    scan(), the hunt records no skip notes at all, because discovery's
+     *    note channel belongs to ConfigLoader and every historical pin on
+     *    it must ride the fold byte-identically;
+     *  - .gitignore verdicts never apply: gitignore governs scan() only
+     *    (the class docblock's two-channels law), and a discovery pass
+     *    predates any ignore decision.
+     *
+     * Containment is now decided on the WALK (symlinked directories that
+     * escape the root are pruned before descent), where before the old
+     * no-FOLLOW_SYMLINKS flag merely never descended any symlinked
+     * directory. Two disclosure-grade consequences: an escaping link
+     * directory stays candidate-free exactly as before, and an IN-ROOT
+     * link directory is now traversed — its configs are admitted where the
+     * old walker silently missed them (scan already reads PHP there;
+     * discovery reading the same subtree is the divergence cured, not a
+     * new exposure).
+     *
+     * Missing roots answer empty and silent, matching the old loop's
+     * `is_dir() → continue`: whether a root EXISTS is Command's admission
+     * door to report, not the hunt's.
+     *
+     * @return \Generator<\SplFileInfo> candidates in walk order, per root
+     */
+    public function huntPerDirectoryConfigs(string $root): \Generator
+    {
+        $root = self::normalizeRoot($root);
+        if (!is_dir($root)) {
+            return;
+        }
+        $rootReal = realpath($root);
+        if ($rootReal === false) {
+            // Same fallback scan() takes: is_dir() proved the path
+            // resolves, so realpath() only fails on exotic races.
+            $rootReal = $root;
+        }
+        try {
+            $dirIterator = $this->createRootIterator($root);
+        } catch (\UnexpectedValueException $e) {
+            // Root unreadable at open time: silent, like the old loop's
+            // `continue` (ConfigLoader minted no note for this leg either).
+            return;
+        }
+
+        $iter = new \RecursiveIteratorIterator(
+            new \RecursiveCallbackFilterIterator(
+                $dirIterator,
+                function (\RecursiveDirectoryIterator|\SplFileInfo|string $current) use ($root, $rootReal): bool {
+                    // Psalm's union for this callback position — identical
+                    // posture to scan()'s own filter: only SplFileInfo
+                    // carries paths/permissions, anything else passes
+                    // through untouched.
+                    if (!$current instanceof \SplFileInfo) {
+                        return true;
+                    }
+                    $rel = $this->relpath($current->getPathname(), $root);
+                    if ($rel === '') {
+                        return true;
+                    }
+                    if ($this->isExcluded($current->isDir() ? $rel . '/' : $rel)) {
+                        return false;
+                    }
+                    if ($current->isDir()) {
+                        // Containment first (shared predicate): escaping
+                        // subtrees are pruned silently, in-root link
+                        // directories descend like regular ones.
+                        if ($this->escapeReason($current, $rootReal) !== null) {
+                            return false;
+                        }
+                        // Descent needs the x bit; unreadable branches are
+                        // skipped SILENTLY — the old discovery loop minted
+                        // no note for an unreadable directory and every
+                        // ConfigLoader-side pin rides that unchanged.
+                        return $current->isReadable();
+                    }
+                    return true;
+                }
+            ),
+            \RecursiveIteratorIterator::LEAVES_ONLY
+        );
+
+        try {
+            foreach ($iter as $info) {
+                /** @var \SplFileInfo $info */
+                if ($info->getBasename() !== '.phpdup.json') {
+                    continue;
+                }
+                // Regularity verdict kept (an EMPTY directory named
+                // .phpdup.json is a LEAVES_ONLY leaf; the old loop's
+                // `!isFile() → continue` dropped it and this must too).
+                // isFile() follows links, so a symlink-to-regular-file
+                // candidate IS emitted for ConfigLoader's refusal gate.
+                if (!$info->isFile()) {
+                    continue;
+                }
+                yield $info;
+            }
+        } catch (\UnexpectedValueException $e) {
+            // Race: a directory passed the readable filter but went away or
+            // lost permissions before descent. The root's hunt ends here —
+            // candidates already yielded stay yielded — silently, exactly as
+            // the old loop's catch-side `continue` behaved.
         }
     }
 

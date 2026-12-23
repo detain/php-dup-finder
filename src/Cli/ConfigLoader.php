@@ -1155,20 +1155,34 @@ final class ConfigLoader
     }
 
     /**
-     * Walk each scan path looking for `.phpdup.json` files and return a map
-     * of {realpath(dir) → override-dict}. The dicts are validated via
+     * Hunt every scan path for `.phpdup.json` files and return a map of
+     * {realpath(dir) → override-dict}. The dicts are validated via
      * {@see validate()} so misconfigured per-directory files fail loudly
      * at load time rather than mid-pipeline.
      *
-     * shell-010 — two walk fixes:
+     * sh-08 (php-dup-finder-shell-008) — the hunt is FOLDED: the candidate
+     * walk is {@see \Phpdup\Scanning\FileScanner::huntPerDirectoryConfigs()},
+     * FileScanner's admitted walk emitting the `.phpdup.json` basenames it
+     * surfaces. Before the fold this method owned a SECOND, hand-rolled
+     * RecursiveDirectoryIterator loop whose admission verdicts were kept in
+     * sync with the scan by mirrored comments; the doubled traversal and the
+     * divergent oracle are the defect the fold cures. Everything below is
+     * the CANDIDATE POLICY (decode, degrade-not-abort skips, loud root-only
+     * refusals, shaping, disclosure notes) and rides the folded emission
+     * unchanged; the separate walker survives only as a fallback in
+     * FileScanner's own machinery — lanes that never construct a scanning
+     * FileScanner (the serve/audit Config doors, the --validate-config
+     * probe) still get discovery through this same single hunt leg, because
+     * the hunt needs nothing but an exclude list (the commit body names the
+     * retention law and why no ConfigLoader-side walk returns).
+     *
+     * shell-010 — two fixes the fold inherits verbatim:
      *  - EXCLUDES ARE HONOURED. Every entry is tested against the SAME
      *    resolved exclude list (hence the same segment-safe glob dialect:
      *    the decision goes through FileScanner::isExcluded(), not a second
      *    compiler) that the scanner will later apply, so ConfigLoader never
      *    reads files or directories the scan will refuse. Excluded trees are
-     *    pruned BEFORE descent: a stock run no longer costs 5.8× a whole
-     *    FileScanner pass just to discover (452.7 ms vs 77.5 ms on a
-     *    25.5k-entry tree), and a third-party package that ships its own
+     *    pruned BEFORE descent, and a third-party package that ships its own
      *    stale or broken `.phpdup.json` inside vendor/ can no longer poison
      *    the user's run.
      *  - UNUSABLE FILES DEGRADE, THEY DO NOT ABORT. A discovered config that
@@ -1193,11 +1207,14 @@ final class ConfigLoader
      * REFUSED before decodeConfigFile reads it — any link candidate skips
      * with a note (the shared FileScanner::symlinkEscapeReason predicate
      * words the escaping/dangling cases; an in-tree link is refused by the
-     * strict rule that configs must be regular files). Without the gate a
-     * planted link either admitted a foreign payload under the inner
-     * directory's key, or — a valid-but-refused object — threw out of the
-     * inner try (which only catches UnexpectedValueException) and aborted
-     * the whole scan with exit 2.
+     * strict rule that configs must be regular files). The fold keeps this
+     * refusal on the policy side: huntPerDirectoryConfigs() SURFACES link
+     * candidates rather than pruning them in the walk, so the note minted
+     * here stays byte-identical. Without the gate a planted link either
+     * admitted a foreign payload under the inner directory's key, or — a
+     * valid-but-refused object — threw past the walk's environment catch
+     * (which answers only UnexpectedValueException) and aborted the whole
+     * scan with exit 2.
      *
      * Found files override only the subtree rooted at their directory;
      * the actual layered merge happens in {@see Config::effectiveFor()}.
@@ -1213,309 +1230,260 @@ final class ConfigLoader
      * @param list<string> $paths
      * @param list<string> $excludeGlobs  the exact resolved list Config hands
      *        to FileScanner (append-merge semantics already applied), so the
-     *        two walks prune identically
+     *        hunt and the scan prune off one compiled gate
      * @return array<string, array<string, mixed>>
      */
     private function discoverPerDirectoryOverrides(array $paths, array $excludeGlobs): array
     {
         $out = [];
-        // One shared compiled exclude gate for every root. warnOnSkip: false —
-        // this instance only answers isExcluded(); every note below comes from
-        // ConfigLoader's own recorder.
+        // sh-08 (php-dup-finder-shell-008): the hunt rides FileScanner's
+        // admitted walk. huntPerDirectoryConfigs() emits every
+        // `.phpdup.json` basename candidate the walk surfaces, in walk
+        // order, under the ROOT exclude list measured with this same
+        // compiled gate — the shared normalizeRoot/relpath/isExcluded
+        // yardsticks and the shell-006 containment verdict for directories.
+        // ConfigLoader no longer constructs a directory iterator of its
+        // own: the doubled startup traversal maintained behind a divergent,
+        // hand-mirrored admission oracle is the folded-away leg. The gate
+        // instance still answers warnOnSkip: false — every note below comes
+        // from ConfigLoader's own recorder.
         $gate = new \Phpdup\Scanning\FileScanner($excludeGlobs, warnOnSkip: false);
         foreach ($paths as $root) {
-            // Same yardstick as FileScanner::scan(): ONE shared
-            // FileScanner::normalizeRoot() strips a trailing '/' and keeps a
-            // lone "/" root whole — this line used to hand-roll the guard
-            // while citing a rule FileScanner did not itself follow
-            // (shell-S30 / php-dup-finder-shell-031; the comment now names
-            // the call that makes it true of both sides).
+            // shell-S31: the yard-stick the candidate-link refusal below
+            // words its containment verdict with. Bound exactly as
+            // FileScanner::huntPerDirectoryConfigs() binds its own walk
+            // gate — normalizeRoot first, realpath with the literal-root
+            // fallback — so note wording survives the fold byte-identical.
             $root = \Phpdup\Scanning\FileScanner::normalizeRoot($root);
-            if (!is_dir($root)) {
-                continue;
-            }
-            // shell-S31 (php-dup-finder-shell-044): canonical yard-stick for
-            // the link-containment gate below, bound per root exactly as
-            // FileScanner::scan() binds it (shell-006 posture): is_dir()
-            // above proved the path resolves, so realpath() only fails on
-            // exotic races — the literal root is then the best available
-            // yard-stick, same fallback the scan walk takes.
             $rootReal = realpath($root);
             if ($rootReal === false) {
                 $rootReal = $root;
             }
-            try {
-                $dirIt = new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS);
-            } catch (\UnexpectedValueException $e) {
-                // Root exists but cannot be opened (permissions, mid-walk race):
-                // skip this path. An escaping SPL UnexpectedValueException (a
-                // RuntimeException) would otherwise be misclassified by the CLI
-                // layer as invalid config and re-badged as exit 2.
-                continue;
-            }
-            // Env robustness: real-world scan trees legitimately contain
-            // subtrees this user cannot read (other users' dirs, chmod-000
-            // seats). Descent is limited to readable directories so an
-            // unreadable branch is SKIPPED, never fatal.
-            $filter = new \RecursiveCallbackFilterIterator(
-                $dirIt,
-                static function (\RecursiveDirectoryIterator|\SplFileInfo|string $current) use ($gate, $root): bool {
-                    // Psalm models every value the inner iterator may hand a
-                    // RecursiveCallbackFilterIterator callback (entry, child
-                    // iterator, string key); only SplFileInfo carries
-                    // permissions, everything else passes through untouched.
-                    if (!$current instanceof \SplFileInfo) {
-                        return true;
-                    }
-                    // shell-010: prune anything the scanner would exclude.
-                    // A pruned directory is never descended, so configs
-                    // inside it are never read, never validated, never noted.
-                    if (self::isExcludedUnder($gate, $root, $current)) {
-                        return false;
-                    }
-                    return $current->isDir() ? $current->isReadable() : true;
-                }
-            );
-            $iter = new \RecursiveIteratorIterator($filter);
-            try {
-                foreach ($iter as $file) {
-                    if (!$file instanceof \SplFileInfo) continue;
-                    if ($file->getBasename() !== '.phpdup.json') continue;
-                    if (!$file->isFile()) continue;
-
-                    // shell-S31 (php-dup-finder-shell-044): symlink refusal,
-                    // BEFORE decodeConfigFile opens anything. The plan-body
-                    // stance is the strict union of the finding's two arms:
-                    // any is_link() candidate is refused, and FileScanner's
-                    // shared containment predicate (the same walk that let
-                    // the scan itself name a planted link's escape) decides
-                    // what the note says about it — no re-implemented realpath
-                    // walk. A link resolving INSIDE the tree is refused too:
-                    // unlike scanned PHP, a config STEERS the run, and the
-                    // tree the user pointed at — not a link's target — owns
-                    // what its directories say. Skipping here (not throwing)
-                    // is the whole point: the link's payload used to reach
-                    // validate() un-gated, so one planted symlink to a valid-
-                    // but-refused object escaped the inner try (which catches
-                    // only UnexpectedValueException) as a propagating
-                    // RuntimeException and aborted the ENTIRE scan with
-                    // exit 2 — or worse, a well-formed foreign payload was
-                    // ADMITTED under the inner directory's key.
-                    if ($file->isLink()) {
-                        $containment = \Phpdup\Scanning\FileScanner::symlinkEscapeReason($file, $rootReal);
-                        $this->addSkipNote(
-                            'skipped unusable per-directory config ' . $file->getPathname() . ' ('
-                            . ($containment !== null
-                                ? 'symlink: ' . $containment
-                                : 'symlink: per-directory configs must be regular files')
-                            . ')'
-                        );
-                        continue;
-                    }
-
-                    // shell-010 + shell-029: an unusable discovered config —
-                    // oversized, unreadable (the n-R2-2 race case; the reason
-                    // is now stated instead of swallowed), broken JSON, or a
-                    // non-object — skips with a note and the run continues.
-                    $payload = self::decodeConfigFile($file->getPathname());
-                    if (is_string($payload)) {
-                        $this->addSkipNote(
-                            'skipped unusable per-directory config ' . $file->getPathname() . " ($payload)"
-                        );
-                        continue;
-                    }
-                    // Re-use the same validator so per-directory files can't
-                    // smuggle in misspelled keys or out-of-range values.
-                    $this->validate($payload, $file->getPathname());
-
-                    // Item 1.1 (§5a): fingerprint_id_mode is ROOT-ONLY, and
-                    // the key is deliberately absent from shapeOverrides().
-                    // Refused here (not silently dropped) because per-dir
-                    // mode mixing would mint two incompatible bag species
-                    // for one shared candidate index / TED gate comparison
-                    // and one warm cache — the exact silent-misfeed class
-                    // this knob's cache-key packet exists to prevent.
-                    if (array_key_exists('fingerprint_id_mode', $payload)) {
-                        throw new \RuntimeException(
-                            "fingerprint_id_mode is not a per-directory key (root phpdup.json only): "
-                            . $file->getPathname()
-                        );
-                    }
-
-                    // Item 5.1 (review m-1): scope and score_mode are
-                    // report-level stances chosen once per run — like
-                    // fingerprint_id_mode, they are deliberately absent from
-                    // shapeOverrides() and refused here instead of silently
-                    // dropped. A misplaced per-directory "scope" would
-                    // otherwise pass validate(), evaporate at shaping, and
-                    // leave the user believing the subtree was scoped or
-                    // re-scored when it never was.
-                    foreach (['scope', 'score_mode'] as $stanceKey) {
-                        if (array_key_exists($stanceKey, $payload)) {
-                            throw new \RuntimeException(
-                                $stanceKey . ' is not a per-directory key (root phpdup.json only): '
-                                . $file->getPathname()
-                            );
-                        }
-                    }
-
-                    // Item 1.2: max_ted_size joins the root-only stance family
-                    // (same posture as fingerprint_id_mode — absent from
-                    // shapeOverrides(), refused loudly here rather than
-                    // silently dropped at the shape step). A candidate pair
-                    // spans TWO blocks that may live in different directories,
-                    // so a per-directory TED cap is ambiguous by construction:
-                    // whichever dir's value won, the other dir's blocks would
-                    // be judged under a cap its author never chose — the exact
-                    // silent-misfeed class these refusals exist to prevent.
-                    if (array_key_exists('max_ted_size', $payload)) {
-                        throw new \RuntimeException(
-                            'max_ted_size is not a per-directory key (root phpdup.json only): '
-                            . $file->getPathname()
-                        );
-                    }
-
-                    // Item 5.4: max_hole_coverage rides the same root-only
-                    // posture — a cluster spans members from many dirs, and
-                    // the re-expression threshold is a stance about the ONE
-                    // final report, not about a subtree.
-                    if (array_key_exists('max_hole_coverage', $payload)) {
-                        throw new \RuntimeException(
-                            'max_hole_coverage is not a per-directory key (root phpdup.json only): '
-                            . $file->getPathname()
-                        );
-                    }
-
-                    // once-S54: the private-range SSRF opt-in is ROOT-
-                    // ONLY. Discovery lets any directory plant a file,
-                    // so a subtree flip of ml_pair_allow_private would
-                    // silently relax the posture of a URL the operator
-                    // (or the root config) chose. Refused loudly, same
-                    // stance family as the knobs above; absent from
-                    // shapeOverrides().
-                    if (array_key_exists('ml_pair_allow_private', $payload)) {
-                        throw new \RuntimeException(
-                            'ml_pair_allow_private is not a per-directory key (root phpdup.json only): '
-                            . $file->getPathname()
-                        );
-                    }
-
-                    // shell-S22 (shell-026, ENGINE-SEC out-of-group 2): the
-                    // PATH/REF-BEARING family is root-only. These four keys
-                    // steer WRITES and EXTERNAL references — debug_log names
-                    // the file the run logs into, baseline/baseline_out name
-                    // files read and overwritten, diff_base becomes argv of a
-                    // git call. No subtree config may choose them: the
-                    // discovery walk lets any directory plant such a file, so
-                    // a future per-dir-aware consumer would inherit
-                    // attacker-chosen file targets. Refused loudly (same
-                    // posture as the stance family above), and the keys are
-                    // absent from shapeOverrides() — the derived per-file
-                    // Config copy can no longer receive them at all.
-                    foreach (['baseline', 'baseline_out', 'diff_base', 'debug_log'] as $pathKey) {
-                        if (array_key_exists($pathKey, $payload)) {
-                            throw new \RuntimeException(
-                                $pathKey . ' is not a per-directory key (root phpdup.json only): '
-                                . $file->getPathname()
-                            );
-                        }
-                    }
-
-                    // once-S67 (php-dup-finder-once-077): the ADMISSION
-                    // TOTALITY roster. A subtree config may only carry keys
-                    // the per-file Config copy truly honors — the middle
-                    // state this item closes was keys admitted by the old
-                    // shapeOverrides() loop, counted as "consumed" by the
-                    // belt's property-move proxy, and then never observed by
-                    // any per-file reader (the root-only readers receive the
-                    // ROOT config). REFUSED_PER_DIRECTORY is every remaining
-                    // KNOWN_KEYS member: neither admitted by shapeOverrides()
-                    // nor refused by the dedicated era arms above (the
-                    // fingerprint_id_mode / scope / score_mode root-only
-                    // stances, the max_ted_size and
-                    // max_hole_coverage caps, the ml_pair_allow_private
-                    // SSRF door, and the baseline / baseline_out / diff_base
-                    // / debug_log write-and-external-reference family). The
-                    // keys gathered into the roster over its life ride one
-                    // shared law — a subtree value that no per-file reader
-                    // observes must not be allowed to pretend to work; it is
-                    // refused loudly instead (root-Config-only readers,
-                    // whole-run stances inert per-subtree because clusters,
-                    // reports and gates span the entire run, run-wide census
-                    // knobs, and the suppression registers). lazy_ast
-                    // specifically: RefactorStage mints the AST loader from
-                    // the ROOT flag alone, so a per-directory true would
-                    // unload ASTs the run then could never reload. The full
-                    // census — the counts, the admitted/refused/era-arms
-                    // partition, and the KNOWN_KEYS = admitted ∪ refused ∪
-                    // era-arms equation — lives on the constant's docblock,
-                    // pinned doc-vs-code in both directions by
-                    // tests/Unit/Cli/AdmissionTotalityDocblockBeltTest.php.
-                    // Same loud posture, same message voice as the stance
-                    // and path/ref families above.
-                    foreach (self::REFUSED_PER_DIRECTORY as $refuseKey) {
-                        if (array_key_exists($refuseKey, $payload)) {
-                            throw new \RuntimeException(
-                                $refuseKey . ' is not a per-directory key (root phpdup.json only): '
-                                . $file->getPathname()
-                            );
-                        }
-                    }
-
-                    // Item 7.1: a per-directory 'kinds' roster may name PHP
-                    // extraction kinds (the worker honors it per subtree), but
-                    // it cannot arm the token tier: the scanner's second gate
-                    // and the harvest read the ROOT config once — 'text' in a
-                    // nested file would silently do nothing. Refuse it loud in
-                    // the same voice as the families above; arm the tier in the
-                    // root phpdup.json (or with --kinds).
-                    $kindNames = $payload['kinds'] ?? $payload['allowed_kinds'] ?? [];
-                    if (is_array($kindNames)) {
-                        foreach ($kindNames as $kindName) {
-                            if ($kindName === \Phpdup\Extraction\BlockExtractor::TEXT_KIND) {
-                                throw new \RuntimeException(
-                                    "kinds:'text' is not a per-directory key (the token tier arms the scan and the harvest run-wide; root phpdup.json or --kinds only): "
-                                    . $file->getPathname()
-                                );
-                            }
-                        }
-                    }
-
-                    $dir = realpath($file->getPath());
-                    if ($dir === false) {
-                        continue;
-                    }
-                    $dict = $this->shapeOverrides($payload);
-                    $out[$dir] = $dict;
-                    // sh-06 (php-dup-finder-shell-006): every ACCEPTED layer
-                    // announces itself — the file that steers a subtree is
-                    // exactly who the "0 files" census needs to name. One
-                    // note per accepted layer (path + the admitted key list,
-                    // never a per-key spam line), minted on the disclosure
-                    // channel: STDERR under warnOnSkip so the default run
-                    // sees the why, drained by Command into the run's
-                    // scan-notes surface so the census, the JSON summary
-                    // and the demanded sinks carry it too. The key list is
-                    // the ADMISSION answer (shapeOverrides' emitted keys,
-                    // which is what the per-file copy actually carries —
-                    // 'kinds' surfaces as its emitted 'allowed_kinds'
-                    // spelling, honest to the dict the subtree actually
-                    // steers with).
-                    $this->addPerDirectoryConfigNote(
-                        'per-directory config active: ' . $file->getPathname()
-                        . ' steers its subtree (admitted keys: '
-                        . ($dict === [] ? 'none' : implode(', ', array_keys($dict)))
+            foreach ($gate->huntPerDirectoryConfigs($root) as $file) {
+                // shell-S31 (php-dup-finder-shell-044): symlink refusal,
+                // BEFORE decodeConfigFile opens anything. The plan-body
+                // stance is the strict union of the finding's two arms:
+                // any is_link() candidate is refused, and FileScanner's
+                // shared containment predicate (the same walk that let
+                // the scan itself name a planted link's escape) decides
+                // what the note says about it — no re-implemented realpath
+                // walk. A link resolving INSIDE the tree is refused too:
+                // unlike scanned PHP, a config STEERS the run, and the
+                // tree the user pointed at — not a link's target — owns
+                // what its directories say. Skipping here (not throwing)
+                // is the whole point: the link's payload used to reach
+                // validate() un-gated, so one planted symlink to a valid-
+                // but-refused object escaped the inner try (which catches
+                // only UnexpectedValueException) as a propagating
+                // RuntimeException and aborted the ENTIRE scan with
+                // exit 2 — or worse, a well-formed foreign payload was
+                // ADMITTED under the inner directory's key.
+                if ($file->isLink()) {
+                    $containment = \Phpdup\Scanning\FileScanner::symlinkEscapeReason($file, $rootReal);
+                    $this->addSkipNote(
+                        'skipped unusable per-directory config ' . $file->getPathname() . ' ('
+                        . ($containment !== null
+                            ? 'symlink: ' . $containment
+                            : 'symlink: per-directory configs must be regular files')
                         . ')'
                     );
+                    continue;
                 }
-            } catch (\UnexpectedValueException $e) {
-                // A directory went unreadable/vanished between list and descend
-                // (race): keep whatever this root yielded so far and move on.
-                // Misconfigured per-directory configs still throw
-                // RuntimeException above (config errors stay exit 2); directory
-                // environment errors stay silent, unusable CONFIG FILE errors
-                // are noted (shell-010).
-                continue;
+
+                // shell-010 + shell-029: an unusable discovered config —
+                // oversized, unreadable (the n-R2-2 race case; the reason
+                // is now stated instead of swallowed), broken JSON, or a
+                // non-object — skips with a note and the run continues.
+                $payload = self::decodeConfigFile($file->getPathname());
+                if (is_string($payload)) {
+                    $this->addSkipNote(
+                        'skipped unusable per-directory config ' . $file->getPathname() . " ($payload)"
+                    );
+                    continue;
+                }
+                // Re-use the same validator so per-directory files can't
+                // smuggle in misspelled keys or out-of-range values.
+                $this->validate($payload, $file->getPathname());
+
+                // Item 1.1 (§5a): fingerprint_id_mode is ROOT-ONLY, and
+                // the key is deliberately absent from shapeOverrides().
+                // Refused here (not silently dropped) because per-dir
+                // mode mixing would mint two incompatible bag species
+                // for one shared candidate index / TED gate comparison
+                // and one warm cache — the exact silent-misfeed class
+                // this knob's cache-key packet exists to prevent.
+                if (array_key_exists('fingerprint_id_mode', $payload)) {
+                    throw new \RuntimeException(
+                        "fingerprint_id_mode is not a per-directory key (root phpdup.json only): "
+                        . $file->getPathname()
+                    );
+                }
+
+                // Item 5.1 (review m-1): scope and score_mode are
+                // report-level stances chosen once per run — like
+                // fingerprint_id_mode, they are deliberately absent from
+                // shapeOverrides() and refused here instead of silently
+                // dropped. A misplaced per-directory "scope" would
+                // otherwise pass validate(), evaporate at shaping, and
+                // leave the user believing the subtree was scoped or
+                // re-scored when it never was.
+                foreach (['scope', 'score_mode'] as $stanceKey) {
+                    if (array_key_exists($stanceKey, $payload)) {
+                        throw new \RuntimeException(
+                            $stanceKey . ' is not a per-directory key (root phpdup.json only): '
+                            . $file->getPathname()
+                        );
+                    }
+                }
+
+                // Item 1.2: max_ted_size joins the root-only stance family
+                // (same posture as fingerprint_id_mode — absent from
+                // shapeOverrides(), refused loudly here rather than
+                // silently dropped at the shape step). A candidate pair
+                // spans TWO blocks that may live in different directories,
+                // so a per-directory TED cap is ambiguous by construction:
+                // whichever dir's value won, the other dir's blocks would
+                // be judged under a cap its author never chose — the exact
+                // silent-misfeed class these refusals exist to prevent.
+                if (array_key_exists('max_ted_size', $payload)) {
+                    throw new \RuntimeException(
+                        'max_ted_size is not a per-directory key (root phpdup.json only): '
+                        . $file->getPathname()
+                    );
+                }
+
+                // Item 5.4: max_hole_coverage rides the same root-only
+                // posture — a cluster spans members from many dirs, and
+                // the re-expression threshold is a stance about the ONE
+                // final report, not about a subtree.
+                if (array_key_exists('max_hole_coverage', $payload)) {
+                    throw new \RuntimeException(
+                        'max_hole_coverage is not a per-directory key (root phpdup.json only): '
+                        . $file->getPathname()
+                    );
+                }
+
+                // once-S54: the private-range SSRF opt-in is ROOT-
+                // ONLY. Discovery lets any directory plant a file,
+                // so a subtree flip of ml_pair_allow_private would
+                // silently relax the posture of a URL the operator
+                // (or the root config) chose. Refused loudly, same
+                // stance family as the knobs above; absent from
+                // shapeOverrides().
+                if (array_key_exists('ml_pair_allow_private', $payload)) {
+                    throw new \RuntimeException(
+                        'ml_pair_allow_private is not a per-directory key (root phpdup.json only): '
+                        . $file->getPathname()
+                    );
+                }
+
+                // shell-S22 (shell-026, ENGINE-SEC out-of-group 2): the
+                // PATH/REF-BEARING family is root-only. These four keys
+                // steer WRITES and EXTERNAL references — debug_log names
+                // the file the run logs into, baseline/baseline_out name
+                // files read and overwritten, diff_base becomes argv of a
+                // git call. No subtree config may choose them: the
+                // discovery walk lets any directory plant such a file, so
+                // a future per-dir-aware consumer would inherit
+                // attacker-chosen file targets. Refused loudly (same
+                // posture as the stance family above), and the keys are
+                // absent from shapeOverrides() — the derived per-file
+                // Config copy can no longer receive them at all.
+                foreach (['baseline', 'baseline_out', 'diff_base', 'debug_log'] as $pathKey) {
+                    if (array_key_exists($pathKey, $payload)) {
+                        throw new \RuntimeException(
+                            $pathKey . ' is not a per-directory key (root phpdup.json only): '
+                            . $file->getPathname()
+                        );
+                    }
+                }
+
+                // once-S67 (php-dup-finder-once-077): the ADMISSION
+                // TOTALITY roster. A subtree config may only carry keys
+                // the per-file Config copy truly honors — the middle
+                // state this item closes was keys admitted by the old
+                // shapeOverrides() loop, counted as "consumed" by the
+                // belt's property-move proxy, and then never observed by
+                // any per-file reader (the root-only readers receive the
+                // ROOT config). REFUSED_PER_DIRECTORY is every remaining
+                // KNOWN_KEYS member: neither admitted by shapeOverrides()
+                // nor refused by the dedicated era arms above (the
+                // fingerprint_id_mode / scope / score_mode root-only
+                // stances, the max_ted_size and
+                // max_hole_coverage caps, the ml_pair_allow_private
+                // SSRF door, and the baseline / baseline_out / diff_base
+                // / debug_log write-and-external-reference family). The
+                // keys gathered into the roster over its life ride one
+                // shared law — a subtree value that no per-file reader
+                // observes must not be allowed to pretend to work; it is
+                // refused loudly instead (root-Config-only readers,
+                // whole-run stances inert per-subtree because clusters,
+                // reports and gates span the entire run, run-wide census
+                // knobs, and the suppression registers). lazy_ast
+                // specifically: RefactorStage mints the AST loader from
+                // the ROOT flag alone, so a per-directory true would
+                // unload ASTs the run then could never reload. The full
+                // census — the counts, the admitted/refused/era-arms
+                // partition, and the KNOWN_KEYS = admitted ∪ refused ∪
+                // era-arms equation — lives on the constant's docblock,
+                // pinned doc-vs-code in both directions by
+                // tests/Unit/Cli/AdmissionTotalityDocblockBeltTest.php.
+                // Same loud posture, same message voice as the stance
+                // and path/ref families above.
+                foreach (self::REFUSED_PER_DIRECTORY as $refuseKey) {
+                    if (array_key_exists($refuseKey, $payload)) {
+                        throw new \RuntimeException(
+                            $refuseKey . ' is not a per-directory key (root phpdup.json only): '
+                            . $file->getPathname()
+                        );
+                    }
+                }
+
+                // Item 7.1: a per-directory 'kinds' roster may name PHP
+                // extraction kinds (the worker honors it per subtree), but
+                // it cannot arm the token tier: the scanner's second gate
+                // and the harvest read the ROOT config once — 'text' in a
+                // nested file would silently do nothing. Refuse it loud in
+                // the same voice as the families above; arm the tier in the
+                // root phpdup.json (or with --kinds).
+                $kindNames = $payload['kinds'] ?? $payload['allowed_kinds'] ?? [];
+                if (is_array($kindNames)) {
+                    foreach ($kindNames as $kindName) {
+                        if ($kindName === \Phpdup\Extraction\BlockExtractor::TEXT_KIND) {
+                            throw new \RuntimeException(
+                                "kinds:'text' is not a per-directory key (the token tier arms the scan and the harvest run-wide; root phpdup.json or --kinds only): "
+                                . $file->getPathname()
+                            );
+                        }
+                    }
+                }
+
+                $dir = realpath($file->getPath());
+                if ($dir === false) {
+                    continue;
+                }
+                $dict = $this->shapeOverrides($payload);
+                $out[$dir] = $dict;
+                // sh-06 (php-dup-finder-shell-006): every ACCEPTED layer
+                // announces itself — the file that steers a subtree is
+                // exactly who the "0 files" census needs to name. One
+                // note per accepted layer (path + the admitted key list,
+                // never a per-key spam line), minted on the disclosure
+                // channel: STDERR under warnOnSkip so the default run
+                // sees the why, drained by Command into the run's
+                // scan-notes surface so the census, the JSON summary
+                // and the demanded sinks carry it too. The key list is
+                // the ADMISSION answer (shapeOverrides' emitted keys,
+                // which is what the per-file copy actually carries —
+                // 'kinds' surfaces as its emitted 'allowed_kinds'
+                // spelling, honest to the dict the subtree actually
+                // steers with).
+                $this->addPerDirectoryConfigNote(
+                    'per-directory config active: ' . $file->getPathname()
+                    . ' steers its subtree (admitted keys: '
+                    . ($dict === [] ? 'none' : implode(', ', array_keys($dict)))
+                    . ')'
+                );
             }
         }
         return $out;
@@ -1614,42 +1582,6 @@ final class ConfigLoader
         return $at === false
             ? ' (' . $message . ')'
             : ' (' . substr($message, $at + strlen($needle)) . ')';
-    }
-
-    /**
-     * Whether a walked entry matches the exclude list the scanner will
-     * apply (shell-010). The match string is built exactly like
-     * FileScanner's own filter callback does it — root-relative, a
-     * trailing '/' on directories — and the decision goes through
-     * FileScanner::isExcluded(), so the two walks cannot drift apart:
-     * what the scan will not read, discovery will not read either.
-     */
-    private static function isExcludedUnder(
-        \Phpdup\Scanning\FileScanner $gate,
-        string $root,
-        \SplFileInfo $entry
-    ): bool {
-        $rel = self::relpathUnder($entry->getPathname(), $root);
-        if ($rel === '') {
-            return false;
-        }
-        return $entry->isDir() ? $gate->isExcluded($rel . '/') : $gate->isExcluded($rel);
-    }
-
-    /**
-     * Path of a walked entry relative to its scan root — mirrors the
-     * private FileScanner::relpath() by construction (both walks must
-     * measure "relative" the same way or excludes drift).
-     */
-    private static function relpathUnder(string $abs, string $root): string
-    {
-        if (str_starts_with($abs, $root . '/')) {
-            return substr($abs, strlen($root) + 1);
-        }
-        if ($abs === $root) {
-            return '';
-        }
-        return $abs;
     }
 
     /**
