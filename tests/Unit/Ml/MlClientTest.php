@@ -562,10 +562,38 @@ final class MlClientTest extends TestCase
             [],
             MlClient::curlPinEntries(['host' => '203.0.113.7', 'port' => 80, 'addresses' => ['203.0.113.7']]),
         );
-        // Fail-closed refusals for shapes the gate never emits.
+        // php-dup-finder-engine-005: an IPv6 literal is a canonical
+        // literal too. Its text carries colons — lethal to the label
+        // regex of the header-safety screen — but this arm mints no
+        // header from host bytes, so it must passthrough, never refuse.
+        // Pre-cure the screen ran FIRST and these rows null-pinned,
+        // silently idling every admitted v6 endpoint; they are the
+        // finding's prescribed mutation counter-pin (reorder the guard
+        // back and they refuse again).
+        self::assertSame(
+            [],
+            MlClient::curlPinEntries(['host' => '::1', 'port' => 9123, 'addresses' => ['::1']]),
+            'v6 loopback literal (ml_pair_allow_private shape) takes the passthrough arm',
+        );
+        self::assertSame(
+            [],
+            MlClient::curlPinEntries(['host' => '2001:db8::1', 'port' => 443, 'addresses' => ['2001:db8::1']]),
+            'public v6 literal, the shape gateUrl accepts, takes the passthrough arm',
+        );
+        self::assertSame(
+            [],
+            MlClient::curlPinEntries(['host' => '::ffff:8.8.8.8', 'port' => 80, 'addresses' => ['::ffff:8.8.8.8']]),
+            'v4-mapped v6 literal is still an IPv6 literal — passthrough',
+        );
+        // Fail-closed refusals for shapes the gate never emits. The
+        // engine-005 reorder keeps these refused: bracketed text is
+        // not the canonical host form the gate emits, so it fails
+        // inet_pton (no literal arm) AND the label screen.
         self::assertNull(MlClient::curlPinEntries(['host' => 'ml.example.test', 'port' => 80, 'addresses' => []]));
         self::assertNull(MlClient::curlPinEntries(['host' => "evil\r\nx", 'port' => 80, 'addresses' => ['203.0.113.7']]));
         self::assertNull(MlClient::curlPinEntries(['host' => '', 'port' => 80, 'addresses' => ['203.0.113.7']]));
+        self::assertNull(MlClient::curlPinEntries(['host' => '[::1]', 'port' => 9, 'addresses' => ['::1']]));
+        self::assertNull(MlClient::curlPinEntries(['host' => ':::garbage', 'port' => 9, 'addresses' => ['::1']]));
     }
 
     public function testPinnedStreamRequestMatrix(): void
@@ -603,7 +631,23 @@ final class MlClientTest extends TestCase
         self::assertSame("Content-Type: application/json\r\n", $pin['header']);
         self::assertNull($pin['peer_name']);
 
+        // php-dup-finder-engine-005: same arm for IPv6 literals — the
+        // bracketed authority rides the URL untouched and the header
+        // block stays the fixed Content-Type line (the wrapper derives
+        // Host itself). Pre-cure this row null-pinned: the colon text
+        // died on the label screen before the literal test could claim
+        // it, so a gate-admitted v6 endpoint never dialed.
+        $pin = MlClient::pinnedStreamRequest('https://[2001:db8::1]:8443/score', [
+            'host' => '2001:db8::1', 'port' => 8443, 'addresses' => ['2001:db8::1'],
+        ]);
+        self::assertNotNull($pin, 'v6 literal must take the passthrough arm, not the label refusal');
+        self::assertSame('https://[2001:db8::1]:8443/score', $pin['url']);
+        self::assertSame("Content-Type: application/json\r\n", $pin['header']);
+        self::assertNull($pin['peer_name']);
+
         // Refusals: empty candidate list / header-unsafe host text.
+        // The unsafe shapes stay refused after the engine-005 reorder:
+        // they fail inet_pton (so no literal arm) and the label screen.
         self::assertNull(MlClient::pinnedStreamRequest('http://ml.example.test/score', [
             'host' => 'ml.example.test', 'port' => 80, 'addresses' => [],
         ]));

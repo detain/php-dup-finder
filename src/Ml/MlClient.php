@@ -464,6 +464,14 @@ final class MlClient
      * fail-closed, never handed to a transport that would resolve the
      * name on its own.
      *
+     * The literal arm is tested BEFORE the header-safety screen
+     * (php-dup-finder-engine-005): canonical IPv6 literal text carries
+     * colons, so it is by definition not label-safe, yet this arm never
+     * places host bytes into any header — curl dials the bracketed
+     * authority from the configured URL as-is. Screening first refused
+     * every `http://[::1]:…` / `https://[2001:db8::1]/…` endpoint the
+     * gates had just admitted, silently idling valid v6 sidecars.
+     *
      * @internal Shared transport policy for both Ml clients
      *           (engine-S19b) so the pinning rules cannot drift.
      * @param array{host: string, port: int, addresses: list<string>} $decision
@@ -475,11 +483,11 @@ final class MlClient
             return null;
         }
         $host = $decision['host'];
-        if (self::isHeaderUnsafeHost($host)) {
-            return null;
-        }
         if (inet_pton($host) !== false) {
-            return [];
+            return []; // canonical literal (v4 or v6): dialed directly, no resolver, no header minted from host text
+        }
+        if (self::isHeaderUnsafeHost($host)) {
+            return null; // only named hosts reach the header-minting arm below
         }
         return [$host . ':' . $decision['port'] . ':' . implode(',', $decision['addresses'])];
     }
@@ -494,6 +502,12 @@ final class MlClient
      * wrong-host certificate. Canonical-literal hosts pass through
      * byte-identically (the wrapper numeric-parses them; no lookup).
      * Null is a refusal — same fail-closed rule as curlPinEntries().
+     * As there, the literal arm precedes the header-safety screen
+     * (php-dup-finder-engine-005): the passthrough header block is a
+     * fixed Content-Type line and the wrapper derives Host from the
+     * URL's bracketed authority, so v6 literal text is dialed, not
+     * refused, and the label check binds only the named arm that
+     * embeds the host into the explicit Host header below.
      *
      * @internal Shared transport policy for both Ml clients
      *           (engine-S19b).
@@ -506,15 +520,15 @@ final class MlClient
             return null;
         }
         $host = $decision['host'];
-        if (self::isHeaderUnsafeHost($host)) {
-            return null;
-        }
         if (inet_pton($host) !== false) {
             return [
                 'url'       => $url,
                 'header'    => "Content-Type: application/json\r\n",
                 'peer_name' => null,
             ];
+        }
+        if (self::isHeaderUnsafeHost($host)) {
+            return null; // only named hosts reach the Host-minting rewrite below
         }
         $parts = parse_url($url);
         if (!is_array($parts)) {
@@ -539,10 +553,16 @@ final class MlClient
     }
 
     /**
-     * Defense-in-depth: gateUrl() only ever emits label-safe hosts, but
-     * a host text is about to be placed into a request header — refuse
+     * Defense-in-depth for the NAMED-host arm of the two transports
+     * above: that arm embeds host text into a request header, so refuse
      * anything with control or separator bytes rather than trust the
-     * call site.
+     * call site. The screen never sees a canonical IP literal — both
+     * transports test the literal arm FIRST (php-dup-finder-engine-005),
+     * because IPv6 literal text legitimately contains colons that this
+     * label regex cannot pass, and the literal arm mints no header from
+     * host bytes anyway. gateUrl() therefore does NOT only emit
+     * label-safe hosts (the old wording was false); it emits literals
+     * and labels, and each takes its own arm.
      */
     private static function isHeaderUnsafeHost(string $host): bool
     {
