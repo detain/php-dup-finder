@@ -40,6 +40,7 @@ use Symfony\Component\Console\Output\NullOutput;
  */
 final class PreprocessWorkerPluginNotesTest extends TestCase
 {
+    use PerFileRows;
     private string $tmpDir;
 
     protected function setUp(): void
@@ -105,8 +106,8 @@ final class PreprocessWorkerPluginNotesTest extends TestCase
 
         // Blocks still stream (containment unchanged from once-S69): the
         // thrower is inert-by-shape, so the file's rows are complete.
-        $blockRows = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'block'));
-        $this->assertNotEmpty($blockRows);
+        // sh-27: they now arrive inside per-file envelopes.
+        $this->assertNotEmpty($this->blocksFromRows($rows));
         $errorRows = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'error'));
         $this->assertSame([], $errorRows, 'a contained plugin throw never degrades the file to an error row');
     }

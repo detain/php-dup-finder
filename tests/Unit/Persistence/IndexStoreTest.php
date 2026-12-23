@@ -11,6 +11,7 @@ use Phpdup\Normalization\Normalizer;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Persistence\IndexStore;
 use Phpdup\Pipeline\Stages\PreprocessStage;
+use Phpdup\Util\Framing;
 
 /**
  * IndexStore snapshot round-trip and gate semantics.
@@ -31,7 +32,7 @@ use Phpdup\Pipeline\Stages\PreprocessStage;
 final class IndexStoreTest extends TestCase
 {
     /** Current on-wire parser_version stamp (mirrors IndexStore's private const). */
-    private const LIVE_VERSION = 'parser-v6-namesentinel';
+    private const LIVE_VERSION = 'parser-v7-per-file-frames-framing-nul';
 
     private string $cacheDir;
     private string $sourceFile;
@@ -835,7 +836,12 @@ final class IndexStoreTest extends TestCase
         $colon  = strpos($framed, ':');
         $this->assertIsInt($colon, 'precondition: framed payload carries its length prefix');
         $blob     = substr($framed, $colon + 1, (int) substr($framed, 0, $colon));
-        $payload  = unserialize($blob);
+        // sh-27: the warm body is the per-file envelope; the surgery opens
+        // it, poisons the blocks section, and re-plants (the bare re-plant
+        // under a live header keeps riding the historic screen chain).
+        $inner    = Framing::unwrapBlockFilePayload($blob);
+        $this->assertIsString($inner, 'precondition: sh-27 stores carry the envelope prefix');
+        $payload  = unserialize($inner);
         $this->assertIsArray($payload, 'precondition: the warm payload decodes');
 
         $payload['blocks'] = ['not-a-block', 42];

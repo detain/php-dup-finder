@@ -291,17 +291,19 @@ final class FingerprintIdModeConfigTest extends TestCase
         // sh-09 (shell-009) lean-member-rows epoch, re-bumped at fix round 1 to
         // 'cluster-cache-v7-lean-rows-lineage-framing-nul', folding the same
         // roster era (the deliberate re-pin this docblock always
-        // commanded at the landing); IndexStore provably still rides its
-        // pre-fold stamp, its rider pending. A further un-noticed move
-        // of either flips this RED immediately: re-pin this expectation
-        // deliberately, and let testStoreBumpsMustFoldTheRosterEra()
+        // commanded at the landing); IndexStore folded at the sh-27
+        // (shell-029) per-file-frame epoch, 'parser-v7-per-file-frames-
+        // framing-nul' — the rider this inventory waited for. A further
+        // un-noticed move of either flips this RED immediately: re-pin
+        // this expectation deliberately, and let
+        // testStoreBumpsMustFoldTheRosterEra()
         // hold the folded era honest through each landing
         // (PRE_FOLD_STORE_TOKENS is the frozen anchor — do not touch it
         // here).
         $this->assertSame(
-            'parser-v6-namesentinel',
+            'parser-v7-per-file-frames-framing-nul',
             $this->storeToken(IndexStore::class, 'PARSER_VERSION'),
-            'IndexStore::PARSER_VERSION moved — the once-S64 era-fold rider arrived;'
+            'IndexStore::PARSER_VERSION moved again — the sh-27 per-file-frame epoch is gone;'
             . ' re-pin this inventory and keep the fold law green'
         );
         $this->assertSame(

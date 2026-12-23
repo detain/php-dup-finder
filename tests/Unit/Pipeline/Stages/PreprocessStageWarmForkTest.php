@@ -6,9 +6,11 @@ namespace Phpdup\Tests\Unit\Pipeline\Stages;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Cli\Config;
 use Phpdup\Parallel\WorkerPool;
+use Phpdup\Persistence\IndexStore;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\Stages\PreprocessStage;
 use Phpdup\Pipeline\Stages\ScanningStage;
+use Phpdup\Util\Framing;
 use Symfony\Component\Console\Output\NullOutput;
 
 /**
@@ -492,7 +494,12 @@ final class PreprocessStageWarmForkTest extends TestCase
         $colon  = strpos($framed, ':');
         $this->assertIsInt($colon, 'precondition: framed payload carries its length prefix');
         $blob    = substr($framed, $colon + 1, (int) substr($framed, 0, $colon));
-        $payload = unserialize($blob);
+        // sh-27: the warm body is the per-file envelope; open it for the
+        // surgery (the bare re-plant under a live header keeps riding the
+        // historic screen chain, so the refusal grammar is untouched).
+        $inner   = Framing::unwrapBlockFilePayload($blob);
+        $this->assertIsString($inner, 'precondition: sh-27 stores carry the envelope prefix');
+        $payload = unserialize($inner);
         $this->assertIsArray($payload, 'precondition: the warm payload decodes');
 
         $payload['blocks'] = ['not-a-block', 42];

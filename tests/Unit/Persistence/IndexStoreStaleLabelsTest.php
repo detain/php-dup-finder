@@ -12,6 +12,7 @@ use Phpdup\Parsing\CacheBlob;
 use Phpdup\Persistence\IndexStore;
 use Phpdup\Persistence\SerializedClassAllowList;
 use Phpdup\Scanning\RepoLabels;
+use Phpdup\Util\Framing;
 
 /**
  * Item 5.1 — the stale-cache posture for repo/scope labels.
@@ -80,7 +81,12 @@ final class IndexStoreStaleLabelsTest extends TestCase
         $header = substr($bytes, 0, $sep + 2);
         $blob = CacheBlob::unframe(substr($bytes, $sep + 2));
         $this->assertNotNull($blob, 'the production payload is exactly length-framed');
-        $payload = unserialize($blob, [
+        // sh-27: the production body is the per-file envelope now — the
+        // surgery opens the envelope, splices the Block objects inside it,
+        // and re-wraps, keeping the CONTAINER the current shape.
+        $body = Framing::unwrapBlockFilePayload($blob);
+        $this->assertNotNull($body, 'sh-27: production payloads carry the per-file envelope prefix');
+        $payload = unserialize($body, [
             'allowed_classes' => SerializedClassAllowList::blockCacheClasses(),
         ]);
         $this->assertIsArray($payload);
@@ -92,7 +98,7 @@ final class IndexStoreStaleLabelsTest extends TestCase
             $pre51[] = $block;
         }
         $payload['blocks'] = $pre51;
-        file_put_contents($cacheFile, $header . CacheBlob::frame(serialize($payload)));
+        file_put_contents($cacheFile, $header . CacheBlob::frame(Framing::BLOCK_FILE_PREFIX . serialize($payload)));
         $this->assertStringStartsWith($header, (string) file_get_contents($cacheFile),
             'the rewritten blob keeps the original header bytes untouched');
 

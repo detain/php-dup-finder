@@ -7,6 +7,8 @@ use Phpdup\Cli\Config;
 use Phpdup\Cli\ConfigLoader;
 use Phpdup\Extraction\Block;
 use Phpdup\Parallel\PreprocessWorker;
+use Phpdup\Persistence\IndexStore;
+use Phpdup\Util\Framing;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -1030,7 +1032,7 @@ final class PerDirOverrideBeltTest extends TestCase
     }
 
     /**
-     * @param list<array{type: string, file: string, block?: Block}> $rows
+     * @param list<array{type: string, file: string, block?: Block, payload?: string}> $rows
      * @return list<Block>
      */
     private static function blocksOf(array $rows): array
@@ -1039,6 +1041,14 @@ final class PerDirOverrideBeltTest extends TestCase
         foreach ($rows as $row) {
             if ($row['type'] === 'block' && isset($row['block'])) {
                 $blocks[] = $row['block'];
+            }
+            // sh-27 (php-dup-finder-shell-029): the per-file envelope
+            // row carries the same blocks as screened bytes — decoded
+            // through the ONE store-side screen.
+            if ($row['type'] === Framing::ROW_BLOCK_FILE) {
+                foreach (IndexStore::decodeBlockFileBlob($row['payload'] ?? null, $row['file']) as $block) {
+                    $blocks[] = $block;
+                }
             }
         }
         return $blocks;

@@ -8,6 +8,8 @@ use Phpdup\Cli\Config;
 use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Parallel\PreprocessWorker;
+use Phpdup\Persistence\IndexStore;
+use Phpdup\Util\Framing;
 
 /**
  * Item 2.1 — the §5c mining leg of PreprocessWorker: one per-file walk
@@ -22,6 +24,8 @@ use Phpdup\Parallel\PreprocessWorker;
  */
 final class PreprocessWorkerFragmentTest extends TestCase
 {
+    use PerFileRows;
+
     private string $tmpDir;
 
     protected function setUp(): void
@@ -109,8 +113,8 @@ final class PreprocessWorkerFragmentTest extends TestCase
 
         /** @var list<Block> $frags */
         $frags = array_values(array_filter(
-            array_map(static fn (array $r) => $r['block'] ?? null, $rows),
-            static fn (?Block $b): bool => $b !== null && $b->kind === BlockExtractor::FRAGMENT_KIND,
+            $this->blocksFromRows($rows),
+            static fn (Block $b): bool => $b->kind === BlockExtractor::FRAGMENT_KIND,
         ));
         $this->assertNotEmpty($frags);
         foreach ($frags as $f) {
@@ -161,9 +165,10 @@ final class PreprocessWorkerFragmentTest extends TestCase
     /** @param array<int,array<string,mixed>> $rows */
     private function findFragment(array $rows, int $size, int $pos): ?Block
     {
-        foreach ($rows as $r) {
-            $b = $r['block'] ?? null;
-            if ($b instanceof Block && $b->kind === BlockExtractor::FRAGMENT_KIND
+        // sh-27: fragments ride the file's per-file envelope; flatten via
+        // the shared screen before matching the run witnesses.
+        foreach ($this->blocksFromRows($rows) as $b) {
+            if ($b->kind === BlockExtractor::FRAGMENT_KIND
                 && $b->fragmentSize === $size && $b->fragmentPos === $pos) {
                 return $b;
             }
@@ -178,9 +183,10 @@ final class PreprocessWorkerFragmentTest extends TestCase
         $rows = (new PreprocessWorker($this->config(['function'])))->process([$path]);
         foreach ($rows as $r) {
             $this->assertNotSame('mined', $r['type'], 'the miner is demand-gated: default corpora emit no rows');
-            if (($r['type'] ?? '') === 'block') {
-                $this->assertNotSame(BlockExtractor::FRAGMENT_KIND, $r['block']->kind);
-            }
+        }
+        // sh-27: the block census reads through the envelope too.
+        foreach ($this->blocksFromRows($rows) as $block) {
+            $this->assertNotSame(BlockExtractor::FRAGMENT_KIND, $block->kind);
         }
     }
 
@@ -206,6 +212,15 @@ final class PreprocessWorkerFragmentTest extends TestCase
     {
         if ($row['type'] === 'block') {
             return 'block|' . $this->fragmentTuple($row['block']);
+        }
+        // sh-27: the per-file envelope fingerprints as its ordered block
+        // tuples — stream/array agreement stays observable end to end.
+        if ($row['type'] === Framing::ROW_BLOCK_FILE) {
+            $out = 'blockfile|';
+            foreach (IndexStore::decodeBlockFileBlob($row['payload'] ?? null, (string) ($row['file'] ?? '')) as $block) {
+                $out .= $this->fragmentTuple($block) . ';';
+            }
+            return $out;
         }
         if ($row['type'] === 'mined') {
             return 'mined|' . $row['flavor'] . '|' . $row['payload'];

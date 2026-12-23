@@ -738,8 +738,13 @@ final class SerializedClassAllowListTest extends TestCase
             'Parallel/WorkerPool.php'      => 1,
             'Parsing/CacheBlob.php'        => 1,
             'Persistence/ClusterCache.php' => 1,
-            'Persistence/IndexStore.php'   => 1,
-        ], $sites, 'the unserialize surface is exactly these four sites — a new one is a trust decision, not a refactor detail');
+            // sh-27 registered the second IndexStore site: the wire-side
+            // decodeBlockFileBlob screen (per-file envelopes arriving on
+            // the cold path) — same curated union, same lineage spelling,
+            // the trust decision taken AT this roster per this guard's
+            // own contract ("a new one is a trust decision").
+            'Persistence/IndexStore.php'   => 2,
+        ], $sites, 'the unserialize surface is exactly these five sites — a new one is a trust decision, not a refactor detail');
 
         // Lineage: the sites that pass the list inline spell it from here.
         foreach (['Persistence/IndexStore.php', 'Persistence/ClusterCache.php'] as $rel) {

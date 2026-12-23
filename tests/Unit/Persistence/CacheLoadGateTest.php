@@ -48,7 +48,7 @@ use Phpdup\Util\LineRange;
 final class CacheLoadGateTest extends TestCase
 {
     /** Mirrors IndexStore's private const (per the IndexStoreTest pattern). */
-    private const IDX_VERSION = 'parser-v6-namesentinel';
+    private const IDX_VERSION = 'parser-v7-per-file-frames-framing-nul';
 
     /** Mirrors ClusterCache's private const. */
     private const CC_VERSION = 'cluster-cache-v7-lean-rows-lineage-framing-nul';

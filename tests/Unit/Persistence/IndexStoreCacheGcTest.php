@@ -34,7 +34,7 @@ use Phpdup\Persistence\IndexStore;
 final class IndexStoreCacheGcTest extends TestCase
 {
     /** Mirrors IndexStore's private const — the sweep's supersession arm depends on it. */
-    private const LIVE_VERSION = 'parser-v6-namesentinel';
+    private const LIVE_VERSION = 'parser-v7-per-file-frames-framing-nul';
 
     private const DORMANT = CacheGc::HORIZON_DAYS * 86400 + 3600;
 

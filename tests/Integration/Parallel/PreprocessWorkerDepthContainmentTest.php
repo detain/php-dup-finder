@@ -30,6 +30,7 @@ use Phpdup\Parallel\PreprocessWorker;
  */
 final class PreprocessWorkerDepthContainmentTest extends TestCase
 {
+    use PerFileRows;
     private string $tmpDir;
 
     protected function setUp(): void
@@ -63,12 +64,12 @@ final class PreprocessWorkerDepthContainmentTest extends TestCase
         $errorRows = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'error'));
         $this->assertSame([], $errorRows, 'the depth refusal must never reach the per-file error envelope (eng-07)');
 
-        $blockRows = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'block'));
-        $names     = array_map(static fn (array $r): string => (string) $r['block']->name, $blockRows);
+        $blocks = $this->blocksFromRows($rows);
+        $names  = array_map(static fn (Block $b): string => (string) $b->name, $blocks);
         $this->assertSame(['alpha'], $names, 'only the deep arm block is dropped — the sibling survives');
 
         /** @var Block $alpha */
-        $alpha = $blockRows[0]['block'];
+        $alpha = $blocks[0];
         $this->assertNotSame('', $alpha->structuralHash, 'the surviving sibling carries a live structural hash');
         $this->assertNotEmpty($alpha->ngramBag, 'the surviving sibling carries a live n-gram bag');
 
@@ -115,10 +116,10 @@ final class PreprocessWorkerDepthContainmentTest extends TestCase
             'the depth refusal must never reach the per-file error envelope (eng-07)');
 
         $functionBlocks = array_values(array_filter(
-            $rows,
-            static fn (array $r): bool => $r['type'] === 'block' && $r['block']->kind === 'function',
+            $this->blocksFromRows($rows),
+            static fn (Block $b): bool => $b->kind === 'function',
         ));
-        $names = array_map(static fn (array $r): string => (string) $r['block']->name, $functionBlocks);
+        $names = array_map(static fn (Block $b): string => (string) $b->name, $functionBlocks);
         $this->assertContains('alpha', $names, 'the clean function block survives the fragment posture too');
         $this->assertNotContains('wide', $names, 'the deep block stays contained per block');
 
@@ -169,7 +170,8 @@ final class PreprocessWorkerDepthContainmentTest extends TestCase
 
         $rows = (new PreprocessWorker($this->config(['function']), astDiskCache: false))->process([$path]);
 
-        $this->assertCount(2, array_filter($rows, static fn (array $r): bool => $r['type'] === 'block'), 'non-vacuity: both blocks stream');
+        $this->assertCount(2, $this->blocksFromRows($rows), 'non-vacuity: both blocks stream');
+        $this->assertSame(1, $this->envelopeRowCount($rows), 'sh-27: one frame per file, both blocks inside');
         $this->assertSame([], array_filter($rows, static fn (array $r): bool => $r['type'] === 'oversized'), 'honest input must not touch the note');
         $this->assertSame([], array_filter($rows, static fn (array $r): bool => $r['type'] === 'error'));
     }

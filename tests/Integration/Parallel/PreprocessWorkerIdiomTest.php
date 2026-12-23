@@ -8,6 +8,7 @@ use Phpdup\Census\SubtreeCensus;
 use Phpdup\Cli\Config;
 use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Parallel\PreprocessWorker;
+use Phpdup\Util\Framing;
 
 /**
  * Item 3.1 substrate, worker half: the idiom flavor emits from the
@@ -86,6 +87,11 @@ final class PreprocessWorkerIdiomTest extends TestCase
                 $copy = $r;
                 if (($copy['type'] ?? '') === 'block') {
                     $copy['block'] = 'BLOCK-PROXY'; // Blocks carry state; the row ORDER and scalars are the contract
+                }
+                // sh-27: the per-file envelope is proxied the same way —
+                // additivity is about row ORDER and the mined payload.
+                if (($copy['type'] ?? '') === Framing::ROW_BLOCK_FILE) {
+                    $copy['payload'] = 'ENVELOPE-PROXY';
                 }
                 $out[] = $copy;
             }

@@ -113,6 +113,66 @@ final class Framing
     public const ROW_PLUGIN_NOTES = 'plugin_notes';
 
     /**
+     * sh-27 (php-dup-finder-shell-029): the per-file block row flavor of
+     * the forked worker pool — ONE row carrying ONE serialized envelope
+     * with every comparable block the worker minted for one file, where
+     * the historic wire paid one frame per block. The row itself stays
+     * SCALAR (array{type: 'blockfile', file: string, payload: string}):
+     * the Socketpair law is honoured even harder than by the per-block
+     * stream it replaces, because the Block objects now ride a nested
+     * byte string that the pool never unserializes at the frame layer —
+     * the master-side screen (IndexStore::decodeBlockFileBlob) admits
+     * them through the same SerializedClassAllowList posture as before.
+     */
+    public const ROW_BLOCK_FILE = 'blockfile';
+
+    /**
+     * sh-27: self-identifying prefix of the per-file block envelope —
+     * the ONE shape both the cold-path wire row and the IndexStore disk
+     * payload speak, so the persisted bytes are literally the received
+     * bytes (disk payload = wire payload, wrapped only in the cache
+     * blob framing and the existing hash/config-key/version header).
+     * Bumping the envelope means bumping IndexStore::PARSER_VERSION in
+     * the same commit: old stores refuse through the version gate and
+     * this prefix never has to be parsed twice.
+     */
+    public const BLOCK_FILE_PREFIX = 'PHPDUP-BF1:';
+
+    /**
+     * sh-27: mint the per-file block envelope — the prefix plus the
+     * serialization of the file's block list under its one 'blocks'
+     * key, the same array shape the historic per-file cache payload
+     * carried. Pure byte codec: no policy, no allow-list, no clock.
+     *
+     * @param list<\Phpdup\Extraction\Block> $blocks
+     */
+    public static function encodeBlockFilePayload(array $blocks): string
+    {
+        return self::BLOCK_FILE_PREFIX . serialize(['blocks' => $blocks]);
+    }
+
+    /**
+     * Whether $bytes carry the per-file block envelope prefix.
+     */
+    public static function isBlockFilePayload(string $bytes): bool
+    {
+        return str_starts_with($bytes, self::BLOCK_FILE_PREFIX);
+    }
+
+    /**
+     * Strip the envelope prefix, returning the serialized payload body
+     * for the caller's screened unserialize — or null when $bytes are
+     * not a per-file block envelope at all (foreign shape).
+     */
+    public static function unwrapBlockFilePayload(string $bytes): ?string
+    {
+        if (!self::isBlockFilePayload($bytes)) {
+            return null;
+        }
+        return substr($bytes, strlen(self::BLOCK_FILE_PREFIX));
+    }
+
+    /**
      * Frame one pool record into the unchanged wire shape: the
      * four-byte big-endian payload length followed by the serialized
      * payload.

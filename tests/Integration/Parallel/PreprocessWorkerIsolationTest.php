@@ -13,6 +13,8 @@ use Phpdup\Parsing\AstCache;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\Stages\PreprocessStage;
+use Phpdup\Persistence\IndexStore;
+use Phpdup\Util\Framing;
 use Symfony\Component\Console\Output\NullOutput;
 
 /**
@@ -44,6 +46,8 @@ use Symfony\Component\Console\Output\NullOutput;
  */
 final class PreprocessWorkerIsolationTest extends TestCase
 {
+    use PerFileRows;
+
     private string $tmpDir;
 
     protected function setUp(): void
@@ -83,11 +87,15 @@ final class PreprocessWorkerIsolationTest extends TestCase
 
         $this->assertSame([], array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'error')),
             'a plugin throw must never degrade the file to an error row (once-S69)');
-        $blockRows = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'block'));
-        $this->assertCount(2, $blockRows, 'both blocks of the poison file now stream — degraded, but present');
-        foreach ($blockRows as $row) {
-            $this->assertSame($path, $row['file']);
-            $this->assertNotSame('', $row['block']->structuralHash, 'the degraded block still carries a live hash');
+        // sh-27 (php-dup-finder-shell-029): the file's two blocks ride ONE
+        // per-file envelope row — the degraded blocks are still both there.
+        $fileRows = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === Framing::ROW_BLOCK_FILE));
+        $this->assertCount(1, $fileRows, 'the poison file streams exactly one per-file frame');
+        $blocks = $this->blocksFromRows($rows);
+        $this->assertCount(2, $blocks, 'both blocks of the poison file now stream — degraded, but present');
+        foreach ($blocks as $block) {
+            $this->assertSame($path, $block->file);
+            $this->assertNotSame('', $block->structuralHash, 'the degraded block still carries a live hash');
         }
     }
 
@@ -106,11 +114,15 @@ final class PreprocessWorkerIsolationTest extends TestCase
 
         $rows = (new PreprocessWorker($this->config(poisoned: true)))->process([$clean, $poison]);
 
-        $blockRows  = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'block'));
+        // sh-27: every block still arrives, but the wire leg is one
+        // envelope per file — the flattened decode is the census.
+        $blockRows = $this->blocksFromRows($rows);
         $errorRows  = array_values(array_filter($rows, static fn (array $r): bool => $r['type'] === 'error'));
         $this->assertCount(0, $errorRows, 'the poison file costs nothing once the throw is contained');
         $this->assertCount(4, $blockRows, 'both files keep both of their blocks');
-        $files = array_unique(array_map(static fn (array $r): string => (string) $r['file'], $blockRows));
+        $this->assertCount(2, array_filter($rows, static fn (array $r): bool => $r['type'] === Framing::ROW_BLOCK_FILE),
+            'one frame per file — the row count pins files, not blocks');
+        $files = array_unique(array_map(static fn (Block $b): string => $b->file, $blockRows));
         sort($files);
         $this->assertSame([$clean, $poison], $files, 'neither file is privileged by the poisoned registry');
     }
@@ -125,12 +137,12 @@ final class PreprocessWorkerIsolationTest extends TestCase
 
         $rows = (new PreprocessWorker($this->config(poisoned: false)))->process([$path]);
 
-        $this->assertCount(2, $rows, 'without the poison plugin both blocks flush normally');
-        foreach ($rows as $row) {
-            $this->assertSame('block', $row['type']);
-            $this->assertSame($path, $row['file']);
-            $this->assertArrayHasKey('block', $row);
-        }
+        // sh-27: the file's two blocks flush inside ONE per-file envelope.
+        $this->assertCount(1, $rows, 'without the poison plugin the batch flushes its single frame');
+        $this->assertSame(Framing::ROW_BLOCK_FILE, $rows[0]['type']);
+        $this->assertSame($path, $rows[0]['file']);
+        $this->assertArrayHasKey('payload', $rows[0]);
+        $this->assertCount(2, $this->blocksFromRows($rows), 'both blocks ride the frame');
     }
 
     /**
@@ -158,10 +170,14 @@ final class PreprocessWorkerIsolationTest extends TestCase
      * 0.6 balance by construction: every file lands in exactly one bucket
      * — blocks XOR skipped XOR error — so the stage-side counters can never
      * double-count a file.
+     *
+     * sh-27 counter pin (acceptance): the block bucket holds ONE per-file
+     * envelope even when the file yields three blocks — the row census
+     * counts files, not blocks.
      */
     public function testEachFileLandsInExactlyOneRowBucket(): void
     {
-        $withBlocks = $this->writePhp('blocks.php', "<?php\nfunction a() { x(); }\n");
+        $withBlocks = $this->writePhp('blocks.php', "<?php\nfunction a() { x(); }\nfunction b() { y(); }\nfunction c() { z(); }\n");
         $zeroBlock  = $this->writePhp('nothing.php', "<?php\n\n");
 
         $rows = (new PreprocessWorker($this->config(poisoned: false)))->process([$withBlocks, $zeroBlock]);
@@ -170,8 +186,10 @@ final class PreprocessWorkerIsolationTest extends TestCase
         foreach ($rows as $row) {
             $buckets[$row['file']][$row['type']] = ($buckets[$row['file']][$row['type']] ?? 0) + 1;
         }
-        $this->assertSame(['block' => 1], $buckets[$withBlocks]);
+        $this->assertSame([Framing::ROW_BLOCK_FILE => 1], $buckets[$withBlocks],
+            'three blocks, one file, exactly one frame — the counter pins N_files');
         $this->assertSame(['skipped' => 1], $buckets[$zeroBlock]);
+        $this->assertCount(3, $this->blocksFromRows($rows));
     }
 
     /**
@@ -196,7 +214,7 @@ final class PreprocessWorkerIsolationTest extends TestCase
 
         $row1 = $gen->current();
         $this->assertIsArray($row1);
-        $this->assertSame('block', $row1['type']);
+        $this->assertSame(Framing::ROW_BLOCK_FILE, $row1['type']);
         $this->assertSame($first, $row1['file']);
         $this->assertSame(2, StreamingProbePlugin::$visits, 'first row visible while the chunk last file is still untouched');
 
@@ -209,11 +227,11 @@ final class PreprocessWorkerIsolationTest extends TestCase
             $rest[] = $gen->current();
             $gen->next();
         }
-        $this->assertCount(2, $rest, "file one's second block + file two's single block");
-        $this->assertSame('block', $rest[0]['type']);
-        $this->assertSame($first, $rest[0]['file']);
-        $this->assertSame('block', $rest[1]['type']);
-        $this->assertSame($second, $rest[1]['file']);
+        // sh-27: file one's two blocks share the first row's envelope, so
+        // the rest is exactly file two's frame — still one row per file.
+        $this->assertCount(1, $rest, 'one frame per file — the rest is the second file alone');
+        $this->assertSame(Framing::ROW_BLOCK_FILE, $rest[0]['type']);
+        $this->assertSame($second, $rest[0]['file']);
         $this->assertSame(3, StreamingProbePlugin::$visits);
     }
 
@@ -241,7 +259,15 @@ final class PreprocessWorkerIsolationTest extends TestCase
             // E-05 re-pin: the terminal plugin_notes row carries no 'file'
             // (it is batch-scoped, scalar-JSON) — the '' keeps every other
             // row's proven byte-for-byte while the new arm reads honestly.
-            static fn (array $r): array => [$r['type'], $r['file'] ?? '', array_key_exists('block', $r)],
+            // sh-27: a per-file envelope row carries 'payload' instead of
+            // 'block'; plugin_notes rows ALSO carry a payload, so the flag
+            // asks about the block leg of the row's own type.
+            static fn (array $r): array => [
+                $r['type'],
+                $r['file'] ?? '',
+                array_key_exists('block', $r)
+                    || ($r['type'] === Framing::ROW_BLOCK_FILE && array_key_exists('payload', $r)),
+            ],
             $rows,
         );
 
@@ -250,10 +276,10 @@ final class PreprocessWorkerIsolationTest extends TestCase
 
         $this->assertSame(
             [
-                ['block', $blocks, true],
+                [Framing::ROW_BLOCK_FILE, $blocks, true],
                 ['skipped', $empty, false],
-                ['block', $poison, true],
-                ['block', $poison, true],
+                // sh-27: the poison file's two blocks ride ONE envelope.
+                [Framing::ROW_BLOCK_FILE, $poison, true],
                 // E-05 (php-dup-finder-once-014): the poisoned run mints its
                 // batch-terminal plugin_notes row — this arm is the fix,
                 // pre-fix the documented contract swallowed the skip.
@@ -282,11 +308,12 @@ final class PreprocessWorkerIsolationTest extends TestCase
 
         $rows = (new PreprocessWorker($this->config(poisoned: false), astDiskCache: false))->process([$path]);
 
-        $this->assertCount(2, $rows, 'both blocks still come out — fingerprinting completes from fresh parses');
-        foreach ($rows as $row) {
-            $this->assertSame('block', $row['type']);
-            /** @var Block $block */
-            $block = $row['block'];
+        // sh-27: the fresh-parsed blocks ride the file's single envelope.
+        $this->assertCount(1, $rows, 'the file comes out as one per-file frame');
+        $this->assertSame(Framing::ROW_BLOCK_FILE, $rows[0]['type']);
+        $blocks = $this->blocksFromRows($rows);
+        $this->assertCount(2, $blocks, 'both blocks still come out — fingerprinting completes from fresh parses');
+        foreach ($blocks as $block) {
             $this->assertSame($path, $block->file);
             $this->assertNotSame('', $block->structuralHash, 'block must carry a live structural hash');
             $this->assertNotEmpty($block->ngramBag, 'block must carry a live n-gram bag');
@@ -295,13 +322,13 @@ final class PreprocessWorkerIsolationTest extends TestCase
 
         // Control arm: default (enabled) worker on the same file writes blobs.
         $control = (new PreprocessWorker($this->config(poisoned: false)))->process([$path]);
-        $this->assertCount(2, $control);
+        $this->assertCount(1, $control);
         $this->assertNotSame([], $this->snapshotCacheDir($cacheDir), 'the enabled default must still populate the parser cache');
     }
 
     /**
      * engine-019 acceptance, arm B (SEC-02 mirror, worker level): a forged
-     * parser-v6 blob planted for a real file via the legitimate cache
+     * parser blob planted for a real file via the legitimate cache
      * writer (framing-valid, allow-listed classes — exactly the poisoning
      * shape) IS served to an enabled worker (control: the hazard is real
      * and observable through block names) but never touches a disabled
@@ -326,7 +353,7 @@ final class PreprocessWorkerIsolationTest extends TestCase
         $served = (new PreprocessWorker($this->config(poisoned: false)))->process([$path]);
         $this->assertSame(
             ['forged_beta'],
-            array_map(static fn (array $r): string => (string) $r['block']->name, $served),
+            $this->blockNamesFromRows($served),
             'the enabled run proves the decoy is served (control, not desired behavior)',
         );
 
@@ -334,7 +361,7 @@ final class PreprocessWorkerIsolationTest extends TestCase
         $fresh = (new PreprocessWorker($this->config(poisoned: false), astDiskCache: false))->process([$path]);
         $this->assertSame(
             ['real_alpha'],
-            array_map(static fn (array $r): string => (string) $r['block']->name, $fresh),
+            $this->blockNamesFromRows($fresh),
             'the disabled run must fingerprint the fresh parse, never the planted AST',
         );
         $this->assertSame($planted, $this->snapshotCacheDir($cacheDir), 'decoy blob neither consumed nor rewritten by the disabled run');
@@ -407,12 +434,7 @@ final class PreprocessWorkerIsolationTest extends TestCase
         );
         $rows = (new PreprocessWorker($config))->process([$pathA, $pathB]);
 
-        $blocksByFile = [];
-        foreach ($rows as $row) {
-            if ($row['type'] === 'block') {
-                $blocksByFile[$row['file']][] = $row['block'];
-            }
-        }
+        $blocksByFile = $this->blocksByFileFromRows($rows);
         $this->assertCount(2, $blocksByFile[$pathA] ?? [], 'dir A extracted both functions');
         $this->assertCount(2, $blocksByFile[$pathB] ?? [], 'dir B extracted both functions');
 
@@ -535,12 +557,7 @@ final class PreprocessWorkerIsolationTest extends TestCase
         foreach ([[$a1, $a2, $b1, $b2], [$a1, $b1, $a2, $b2]] as $order) {
             $rows = (new PreprocessWorker($config, astDiskCache: false))->process($order);
 
-            $byFile = [];
-            foreach ($rows as $row) {
-                if ($row['type'] === 'block') {
-                    $byFile[$row['file']][] = $row['block'];
-                }
-            }
+            $byFile = $this->blocksByFileFromRows($rows);
             foreach ([$a1, $a2] as $path) {
                 $this->assertNotEmpty($byFile[$path], 'non-vacuity: ' . $path . ' yielded blocks');
                 foreach ($byFile[$path] as $block) {
@@ -610,16 +627,27 @@ final class PreprocessWorkerIsolationTest extends TestCase
             }
         }
 
-        $shape = static fn (array $rows): array => array_map(
-            static fn (array $r): array => [
-                $r['type'],
-                $r['file'],
-                isset($r['block']) ? (string) $r['block']->name : null,
-                isset($r['block']) ? $r['block']->structuralHash : null,
-                isset($r['block']) ? $r['block']->ngramBag : null,
-            ],
-            $rows,
-        );
+        $shape = static function (array $rows): array {
+            // sh-27: census is per-BLOCK facts across both row shapes —
+            // route equality is about block content, not framing.
+            $out = [];
+            foreach ($rows as $r) {
+                if ($r['type'] === Framing::ROW_BLOCK_FILE) {
+                    foreach (IndexStore::decodeBlockFileBlob($r['payload'] ?? null, (string) $r['file']) as $block) {
+                        $out[] = [$r['type'], $r['file'], (string) $block->name, $block->structuralHash, $block->ngramBag];
+                    }
+                    continue;
+                }
+                $out[] = [
+                    $r['type'],
+                    $r['file'],
+                    isset($r['block']) ? (string) $r['block']->name : null,
+                    isset($r['block']) ? $r['block']->structuralHash : null,
+                    isset($r['block']) ? $r['block']->ngramBag : null,
+                ];
+            }
+            return $out;
+        };
 
         $this->assertNotEmpty($shape($memoRows), 'non-vacuity: the corpus produces rows');
 
@@ -636,10 +664,26 @@ final class PreprocessWorkerIsolationTest extends TestCase
             ))(),
             astDiskCache: false,
         ))->process($corpus);
-        $hashes = static fn (array $rows): array => array_values(array_map(
-            static fn (array $r): string => (string) $r['block']->structuralHash,
-            array_filter($rows, static fn (array $r): bool => $r['type'] === 'block' && $r['file'] === $corpus[2]),
-        ));
+        $hashes = static function (array $rows) use ($corpus): array {
+            // sh-27: gather the structural hashes of every block of the
+            // override-dir file, whichever row shape carried them.
+            $out = [];
+            foreach ($rows as $r) {
+                if ($r['file'] !== $corpus[2]) {
+                    continue;
+                }
+                if ($r['type'] === Framing::ROW_BLOCK_FILE) {
+                    foreach (IndexStore::decodeBlockFileBlob($r['payload'] ?? null, (string) $r['file']) as $block) {
+                        $out[] = (string) $block->structuralHash;
+                    }
+                    continue;
+                }
+                if ($r['type'] === 'block') {
+                    $out[] = (string) $r['block']->structuralHash;
+                }
+            }
+            return $out;
+        };
         $this->assertNotEmpty($hashes($memoRows), 'non-vacuity: the override dir yields blocks');
         $this->assertNotSame($hashes($bareRows), $hashes($memoRows), 'the db_aware group must be observable in the b/ hashes');
 

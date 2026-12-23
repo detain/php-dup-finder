@@ -11,6 +11,7 @@ use Phpdup\Parsing\AstParser;
 use Phpdup\Parsing\CacheBlob;
 use Phpdup\Persistence\CacheGc;
 use Phpdup\Persistence\IndexStore;
+use Phpdup\Util\Framing;
 
 /**
  * shell-S44 (FUZZ-out[indexstore-framing]): the CacheBlob-grade framing
@@ -188,6 +189,10 @@ final class IndexStoreFramingTest extends TestCase
         // applied to the IndexStore leg. The payload is a REAL block list
         // padded through a public string slot, so every downstream gate
         // (byte gate, decode, shape guards) must still serve it warm.
+        // sh-27 re-pin: the stored body is the per-file ENVELOPE now —
+        // the exact-cap boundary law re-anchored on the new shape. The
+        // envelope prefix is constant bytes, so the name-slot padding
+        // still converges one-for-one.
         $target = CacheBlob::MAX_BLOB_BYTES - 9; // '16777207:' announces 16777207 bytes: 9 + target = cap
         $src = $this->makeSource();
         $blocks = $this->extract($src);
@@ -197,10 +202,10 @@ final class IndexStoreFramingTest extends TestCase
         $delta = -1;
         for ($i = 0; $i < 8 && $delta !== 0; $i++) {
             $blocks[0]->name = $base . str_repeat('P', $pad);
-            $delta = $target - strlen(serialize(['blocks' => $blocks]));
+            $delta = $target - strlen(Framing::encodeBlockFilePayload($blocks));
             $pad = max(0, $pad + $delta); // the name slot pads one-for-one
         }
-        $payload = serialize(['blocks' => $blocks]);
+        $payload = Framing::encodeBlockFilePayload($blocks);
         $this->assertSame($target, strlen($payload), 'fixture must hit the exact-cap edge');
         $this->assertSame(CacheBlob::MAX_BLOB_BYTES, strlen(CacheBlob::frame($payload)));
 

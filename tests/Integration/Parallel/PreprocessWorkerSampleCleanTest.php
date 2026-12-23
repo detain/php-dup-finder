@@ -8,6 +8,7 @@ use Phpdup\Cli\Config;
 use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Parallel\PreprocessWorker;
 use Phpdup\Util\ControlText;
+use Phpdup\Util\Framing;
 
 /**
  * roster-S01 (fixes roster-001/-013), worker half: the census miners
@@ -188,7 +189,9 @@ final class PreprocessWorkerSampleCleanTest extends TestCase
             'the refusal rides the JSON_THROW_ON_ERROR payload encode (catch-all still live)');
 
         foreach ($rows as $row) {
-            if (in_array($row['type'], ['mined', 'block', 'skipped', 'oversized'], true)) {
+            // sh-27: the per-file envelope row is subject to the same
+            // no-leak law as every other per-file row type.
+            if (in_array($row['type'], ['mined', 'block', 'skipped', 'oversized', Framing::ROW_BLOCK_FILE], true)) {
                 self::assertNotSame($this->tmpDir . '/garbage.php', $row['file'],
                     'buffer-and-discard: a discarded file leaks NO row');
             }

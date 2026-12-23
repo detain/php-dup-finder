@@ -37,7 +37,7 @@ use Phpdup\Persistence\IndexStore;
 final class IndexStoreZeroBlockTest extends TestCase
 {
     /** Current on-wire parser_version stamp (mirrors IndexStore's private const). */
-    private const LIVE_VERSION = 'parser-v6-namesentinel';
+    private const LIVE_VERSION = 'parser-v7-per-file-frames-framing-nul';
 
     private string $cacheDir;
     private string $sourceFile;

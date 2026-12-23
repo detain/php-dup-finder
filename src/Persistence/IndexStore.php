@@ -6,6 +6,7 @@ namespace Phpdup\Persistence;
 use Phpdup\Extraction\Block;
 use Phpdup\Parsing\CacheBlob;
 use Phpdup\Util\AtomicFileWriter;
+use Phpdup\Util\Framing;
 
 /**
  * Disk-backed snapshot of the per-file block list, used for
@@ -117,6 +118,21 @@ use Phpdup\Util\AtomicFileWriter;
  * like before). No PARSER_VERSION bump: pre-sh-02 warm entries all
  * carry non-empty lists whose verdicts cannot change, so nothing busts.
  *
+ * sh-27 (php-dup-finder-shell-029) moves the cold path to ONE FRAME PER
+ * FILE: the worker's block rows arrive as a single scalar envelope —
+ * {@see \Phpdup\Util\Framing::BLOCK_FILE_PREFIX} plus the serialization
+ * of the file's `['blocks' => list<Block>]` — and the store persists
+ * THOSE RECEIVED BYTES verbatim (disk payload = wire payload, wrapped
+ * only in the blob framing and the header above). saveBlob() is the
+ * accept-validate-persist leg: the shell-S12 byte gate runs on the
+ * received bytes and any doubt walks the caller's decoded twin, so a
+ * poison envelope is refused with the corrupt() grammar BEFORE a single
+ * byte lands, and no serialize or unserialize of the block graph
+ * happens anywhere on the store path. The envelope change is a format
+ * epoch: PARSER_VERSION bumped to v7 means every pre-sh-27 snapshot
+ * fails the version gate and misses cleanly — recomputed once, never
+ * mis-read (the historic one-bust posture of every earlier epoch).
+ *
  * **The directory itself is part of the trust surface (shell-S39,
  * php-dup-finder-shell-052(b)):** a group- or world-writable cache dir
  * lets any co-writer plant `.idx` files this store would otherwise
@@ -184,7 +200,15 @@ final class IndexStore
     // shell-S18 deliberately does NOT re-bump this constant: the format
     // magic line already refuses every pre-S18 blob structurally, and a
     // second invalidation on top of the first is pure cache churn.
-    private const PARSER_VERSION = 'parser-v6-namesentinel';
+    // sh-27 DOES re-bump: the cold path moved to one frame per file and
+    // the persisted payload is now the Framing::BLOCK_FILE_PREFIX
+    // envelope — a pre-sh-27 snapshot carries the BARE body the v7
+    // writer never emits, so it must fail the version gate and miss
+    // (recompute once, never mis-read). The era-fold law of
+    // FingerprintIdModeConfigTest rides this bump: the token folds the
+    // roster era word (cachekey-v1-framing-nul), spelled
+    // floatbytes → namesentinel → per-file-frames like its siblings.
+    private const PARSER_VERSION = 'parser-v7-per-file-frames-framing-nul';
 
     /**
      * Source-hash memo: path => sha1 computed during this store's
@@ -296,6 +320,20 @@ final class IndexStore
         if (!is_string($framed)) return null;
         $blob = CacheBlob::unframe($framed);
         if ($blob === null) return null;               // truncated or appended write → miss
+
+        // sh-27 (php-dup-finder-shell-029): this writer's payload is the
+        // per-file block envelope the cold path framed — unwrap to the
+        // serialized body and run the verbatim screen below. A payload
+        // without the prefix under a live version line is the foreign
+        // shape the shells forge for their pins; it stays on the exact
+        // same chain (gate, decode, section guards, walk), so every
+        // shell-S12/S19 refusal byte and the CacheLoadGate seam census
+        // survive this epoch untouched — one added string step, zero
+        // added gate calls.
+        $inner = Framing::unwrapBlockFilePayload($blob);
+        if ($inner !== null) {
+            $blob = $inner;
+        }
 
         // shell-S12 (php-dup-finder-shell-012): the class-header byte
         // gate — the same envelope WorkerPool::decodeFrame has run on
@@ -518,6 +556,37 @@ final class IndexStore
      */
     public function save(string $filePath, array $blocks, ?string $fileHash = null): void
     {
+        try {
+            $blob = Framing::encodeBlockFilePayload($blocks);
+        } catch (\Throwable) {
+            return;   // unserializable shape → cache nothing, re-process next run
+        }
+        $this->saveBlob($filePath, $blob, $blocks, $fileHash);
+    }
+
+    /**
+     * sh-27 (php-dup-finder-shell-029): accept-validate-persist. The
+     * cold path's received bytes ARE the payload — the store screens
+     * them instead of re-serializing what it already holds, so the
+     * block graph is serialized exactly once per file (in the worker,
+     * or once in save()'s mint leg for legacy callers) and neither
+     * serialized nor unserialized again on the store path.
+     *
+     * The accept screen runs the shell-S12 byte gate on the RECEIVED
+     * bytes; any doubt walks the caller's decoded twin with the
+     * shell-S19 walk, and every refusal speaks the corrupt() grammar
+     * verbatim. A live-graph twin (a legacy save() caller) cannot hold
+     * incomplete markers — the load() re-screen stays the security
+     * boundary for that shape, belt-and-suspenders with byte-identical
+     * text. Envelope bytes the accept screen refuses never reach disk.
+     *
+     * @param list<Block> $blocks  the decoded twin of $blob — same file,
+     *                             same order; only its walk is consulted
+     * @param string|null $fileHash sha1 the caller already holds (same
+     *                              memo posture as save(), shell-009)
+     */
+    public function saveBlob(string $filePath, string $blob, array $blocks, ?string $fileHash = null): void
+    {
         if (!$this->isEnabled() || !is_file($filePath)) return;
 
         if ($fileHash !== null && self::isHex40($fileHash)) {
@@ -529,10 +598,37 @@ final class IndexStore
         $this->hashMemo[$filePath] = $sha;
 
         $cacheFile = $this->cacheFor($filePath);
-        try {
-            $blob = serialize(['blocks' => $blocks]);
-        } catch (\Throwable) {
-            return;   // unserializable shape → cache nothing, re-process next run
+
+        if (!Framing::isBlockFilePayload($blob)) {
+            throw self::corrupt(
+                'a per-file block envelope is the only shape this writer persists — the received bytes carry no prefix',
+                $cacheFile,
+            );
+        }
+        $suspect = SerializedClassAllowList::firstUnallowlistedClassHeader(
+            $blob,
+            SerializedClassAllowList::blockCacheClasses(),
+        );
+        if ($suspect !== null) {
+            $poison = self::findIncompleteClass($blocks);
+            if ($poison === self::SCAN_UNRESOLVED) {
+                // A twin the walk cannot render a verdict on (a cycle
+                // outspending the edge budget). The historic writer
+                // persisted unchecked bytes and the LOAD arm owned the
+                // verdict — that posture is kept: a live twin without
+                // decoded __PHP_Incomplete_Class nodes cannot name a
+                // poison the envelope bytes do not actually carry (the
+                // cyclic-framing pin proves it), and the load-side
+                // gate+walk re-screens these exact bytes on every read.
+                // Only a NAMED poison is refused at the door.
+                $poison = null;
+            }
+            if ($poison !== null) {
+                throw self::corrupt(
+                    sprintf('a "%s" object hides inside the decoded graph — no writer of this format ever serializes it', $poison),
+                    $cacheFile,
+                );
+            }
         }
 
         $header = [
@@ -596,6 +692,78 @@ final class IndexStore
             CacheBlob::noteWriteFailure();
             return;
         }
+    }
+
+    /**
+     * sh-27: the ONE screen for a per-file block envelope arriving on
+     * the fork wire (and for any caller that holds received bytes and
+     * needs the trusted block list). The pool's decodeFrame already
+     * admitted the SCALAR row that carries this payload; the envelope
+     * inside it — Block objects, which never rode the outer frame in
+     * the old per-block regime — is screened HERE with the same chain
+     * the load path runs: byte gate, allow-listed decode, section
+     * guards, shell-S19 walk for any doubt the gate cannot clear.
+     * Every refusal speaks the corrupt() grammar; the wire subject is
+     * named by the source file the row belongs to.
+     *
+     * @return list<Block>
+     */
+    public static function decodeBlockFileBlob(mixed $bytes, string $context): array
+    {
+        $body = is_string($bytes) ? Framing::unwrapBlockFilePayload($bytes) : null;
+        if ($body === null) {
+            throw self::corrupt(
+                'a per-file block envelope is the only shape this row type carries — the received bytes carry no prefix',
+                $context,
+            );
+        }
+
+        $suspect = SerializedClassAllowList::firstUnallowlistedClassHeader(
+            $body,
+            SerializedClassAllowList::blockCacheClasses(),
+        );
+
+        $payload = @unserialize($body, [
+            'allowed_classes' => SerializedClassAllowList::blockCacheClasses(),
+        ]);
+        if (!is_array($payload)) {
+            throw self::corrupt('the per-file block envelope failed to decode', $context);
+        }
+
+        $blocks = $payload['blocks'] ?? null;
+        if ($blocks === null) {
+            throw self::corrupt('the payload carries no "blocks" section', $context);
+        }
+        if (!is_array($blocks)) {
+            throw self::corrupt(sprintf('the "blocks" section is %s, not a list', get_debug_type($blocks)), $context);
+        }
+
+        if ($suspect !== null) {
+            $poison = self::findIncompleteClass($payload);
+            if ($poison === self::SCAN_UNRESOLVED) {
+                throw self::corrupt(
+                    'the class-header byte gate could not clear this envelope AND the decoded graph exceeded the blocked-class scan budget — refusing to yield unchecked data',
+                    $context,
+                );
+            }
+            if ($poison !== null) {
+                throw self::corrupt(
+                    sprintf('a "%s" object hides inside the decoded graph — no writer of this format ever serializes it', $poison),
+                    $context,
+                );
+            }
+        }
+
+        foreach ($blocks as $position => $block) {
+            if (!$block instanceof Block) {
+                throw self::corrupt(
+                    sprintf('block #%d is %s, not a Block snapshot', $position, get_debug_type($block)),
+                    $context,
+                );
+            }
+        }
+
+        return array_values($blocks);
     }
 
     /**

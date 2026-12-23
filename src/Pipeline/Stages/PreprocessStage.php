@@ -458,6 +458,11 @@ final class PreprocessStage implements CooperativeStageInterface
             $processedFilesSet = [];
             $skippedFilesSet   = []; // files that parsed but yielded zero blocks (0.6)
             $errorFiles        = []; // files that emitted an error row — never cache-saved
+            // sh-27 (php-dup-finder-shell-029): the received per-file
+            // envelope bytes, keyed by file — the store persists THESE
+            // (disk payload = wire payload), so a framed file never pays
+            // a second serialize on the store path.
+            $blobsByFile       = [];
             $sinceYield        = 0;
 
             $state->debug($output, sprintf('preprocess: collecting results from workers... [%s]', MemoryDebug::getMemoryUsage()));
@@ -506,6 +511,29 @@ final class PreprocessStage implements CooperativeStageInterface
                     /** @var Block $b */
                     $b = $row['block'];
                     $blocks[] = $b;
+                } elseif ($row['type'] === Framing::ROW_BLOCK_FILE) {
+                    // sh-27 (php-dup-finder-shell-029): the per-file
+                    // envelope row — ONE frame carrying the whole file's
+                    // blocks as scalar bytes. Counter law unchanged (one
+                    // row = one file, like the block/skipped/error legs
+                    // before it); the byte string is kept beside the
+                    // decoded twin so the save pass persists EXACTLY
+                    // what arrived (accept-validate-persist, zero store-
+                    // side re-serialize). decodeBlockFileBlob owns the
+                    // screen: poison inside a foreign envelope detonates
+                    // with the corrupt() grammar HERE, before the store
+                    // ever sees the bytes — the envelope screen the old
+                    // per-block regime ran one layer lower.
+                    $file = (string) $row['file'];
+                    $blob = $row['payload'] ?? null;
+                    $decoded = IndexStore::decodeBlockFileBlob($blob, $file);
+                    $processedFilesSet[$file] = true;
+                    if (is_string($blob)) {
+                        $blobsByFile[$file] = $blob;
+                    }
+                    foreach ($decoded as $b) {
+                        $blocks[] = $b;
+                    }
                 } elseif ($row['type'] === 'skipped') {
                     $skippedFilesSet[$row['file']] = true;
                 } elseif ($row['type'] === 'oversized') {
@@ -597,15 +625,26 @@ final class PreprocessStage implements CooperativeStageInterface
                 // list — a later cache hit on a partial list would hide the
                 // rest of the file forever.
                 foreach ($errorFiles as $erroredFile => $_) {
-                    unset($byFile[$erroredFile]);
+                    unset($byFile[$erroredFile], $blobsByFile[$erroredFile]);
                 }
                 $state->debug($output, sprintf('preprocess: saving %s to cache... [%s]', CountPhrase::files(count($byFile)), MemoryDebug::getMemoryUsage()));
                 foreach ($byFile as $file => $list) {
-                    $store->save($file, $list);
+                    if (isset($blobsByFile[$file])) {
+                        // sh-27: the envelope the worker framed IS the
+                        // payload — accept-validate-persist writes the
+                        // received bytes, no store-side serialize.
+                        $store->saveBlob($file, $blobsByFile[$file], $list);
+                    } else {
+                        // Zero-block files (the skipped set, empty by
+                        // construction → the constant envelope) and the
+                        // monster-file fallback ride the array API,
+                        // which mints the very same envelope once.
+                        $store->save($file, $list);
+                    }
                 }
                 $state->debug($output, sprintf('preprocess: cache save complete [%s]', MemoryDebug::getMemoryUsage()));
             }
-            unset($processedFilesSet, $skippedFilesSet);
+            unset($processedFilesSet, $skippedFilesSet, $blobsByFile);
             $this->listener->onFilePreprocessed(
                 $state->processedFiles, $state->reusedFiles, $state->parseErrors,
             );

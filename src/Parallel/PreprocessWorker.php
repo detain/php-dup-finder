@@ -77,7 +77,21 @@ use Symfony\Component\Console\Output\OutputInterface;
  * construction — the silence this arm closes was the forked child keeping
  * its memoised plugin throws to itself while the run exited 0.
  *
+ * sh-27 (php-dup-finder-shell-029) collapses the cold path to ONE FRAME
+ * PER FILE: a file's comparable blocks now leave the worker inside a
+ * single scalar `blockfile` row ({@see \Phpdup\Util\Framing::ROW_BLOCK_
+ * FILE}), replacing the historic per-block row stream that paid a
+ * serialize in the child, an unserialize per row in the drain, and a
+ * re-serialize per file on the store side. The envelope bytes are the
+ * persisted bytes (IndexStore::saveBlob accept-validate-persists them
+ * unscreened-reserialized), so the graph crosses the fork once and the
+ * store never re-mints what the worker already minted. The historic
+ * per-block shape stays the emission for the one file whose envelope
+ * would breach the frame ceiling ({@see self::ENVELOPE_MAX_BYTES}) —
+ * the monster path behaves exactly as before this step.
+ *
  * @phpstan-type PreprocessedRow array{type: 'block', file: string, block: Block}
+ *   |array{type: 'blockfile', file: string, payload: string}
  *   |array{type: 'error', file: string, message: string}
  *   |array{type: 'skipped', file: string, blocks: 0}
  *   |array{type: 'oversized', file: string, dropped: int}
@@ -86,6 +100,17 @@ use Symfony\Component\Console\Output\OutputInterface;
  */
 final class PreprocessWorker
 {
+    /**
+     * sh-27: largest per-file block envelope this worker will frame.
+     * The pool caps every record at Framing::MAX_FRAME_BYTES after the
+     * row decoration (type/file keys + the 4-byte length header); the
+     * envelope must fit inside that cap with room to spare for the
+     * longest source path a chunk can carry. A file whose blocks
+     * out-grow the envelope falls back to the historic per-block rows
+     * — the same cap law those rows already obeyed one block at a time.
+     */
+    public const ENVELOPE_MAX_BYTES = Framing::MAX_FRAME_BYTES - 65_536;
+
     /**
      * @param bool $astDiskCache The run's cache policy for the on-disk AST
      *        cache (engine-019). PreprocessStage threads its useCache flag
@@ -437,6 +462,7 @@ final class PreprocessWorker
             // file on every later incremental run.
             $fileRows   = [];
             $blockCount = 0;
+            $fileBlocks = [];
             // eng-07: this file's depth-contained units (blocks whose
             // canonical fold or whole-list stmtseq pass failed the
             // engine-017 depth pre-flight), counted onto the 'oversized'
@@ -527,8 +553,15 @@ final class PreprocessWorker
                         continue;
                     }
                     ++$blockCount;
-                    $fileRows[] = ['type' => 'block', 'file' => $path, 'block' => $block];
+                    $fileBlocks[] = $block;
                 }
+                // sh-27 (php-dup-finder-shell-029): ONE FRAME PER FILE —
+                // the envelope is minted BELOW (after the §5c miners and
+                // the fragment decoration have finished mutating the live
+                // blocks; the historic per-block rows reached the wire at
+                // the same end-of-file point, so snapshot-after-decorate
+                // is the byte-faithful position). See the mint block above
+                // the oversized-note section.
                 // Item 2.1 (§5c shared miner, the master-side half of the
                 // ONE-walker contract): for every statement list the
                 // extractor's single traversal collected, normalize the
@@ -659,6 +692,44 @@ final class PreprocessWorker
                         ];
                     }
                 }
+                // sh-27 (php-dup-finder-shell-029): the cold path's frame.
+                // The historic route serialized every block as its own
+                // wire row, the stage re-materialized each, and the store-
+                // side save re-serialized per file — churn ×2 per block.
+                // The blocks of this file now leave the process inside ONE
+                // scalar envelope (Framing::BLOCK_FILE_PREFIX; disk payload
+                // = wire payload), minted AFTER the §5c decoration above so
+                // the bytes snapshot the fully-decorated blocks — exactly
+                // what the per-block rows carried at yield time. IndexStore
+                // ::saveBlob persists the received bytes behind the accept
+                // screen, so the graph serializes once per file, and the
+                // SOCKETPAIR law tightens: the row is scalars only, the
+                // objects ride inside a byte string the pool frame layer
+                // never unserializes.
+                // The one deviation from the cap law stays on the historic
+                // road: a file whose envelope would breach the frame
+                // ceiling (Framing::MAX_FRAME_BYTES minus the record head-
+                // room) falls back to the per-block rows verbatim, so the
+                // monster path behaves EXACTLY as before this step —
+                // disclosed, not silently capped.
+                if ($fileBlocks !== []) {
+                    try {
+                        $blob = Framing::encodeBlockFilePayload($fileBlocks);
+                    } catch (\Throwable) {
+                        $blob = null; // unserializable twin of the old store-side bail
+                    }
+                    if ($blob !== null && strlen($blob) <= self::ENVELOPE_MAX_BYTES) {
+                        $fileRows[] = [
+                            'type'    => Framing::ROW_BLOCK_FILE,
+                            'file'    => $path,
+                            'payload' => $blob,
+                        ];
+                    } else {
+                        foreach ($fileBlocks as $block) {
+                            $fileRows[] = ['type' => 'block', 'file' => $path, 'block' => $block];
+                        }
+                    }
+                }
                 // eng-07 (php-dup-finder-engine-004): depth-contained units
                 // join the oversized count — the run's existing block-level
                 // skip-note surface (the 'oversized' row shape and its
@@ -712,8 +783,11 @@ final class PreprocessWorker
             }
             foreach ($fileRows as $row) {
                 yield $row;
-                if ($debug && $row['type'] === 'block') {
-                    ++$debugBlockRows;
+                if ($debug && ($row['type'] === 'block' || $row['type'] === Framing::ROW_BLOCK_FILE)) {
+                    // sh-27: the blockfile row is one frame for the
+                    // whole file's block count — the debug census keeps
+                    // counting BLOCKS and FILES, never frames.
+                    $debugBlockRows += $row['type'] === Framing::ROW_BLOCK_FILE ? $blockCount : 1;
                     $debugBlockFiles[$row['file']] = true;
                 }
             }

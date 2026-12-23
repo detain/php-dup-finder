@@ -778,8 +778,11 @@ PHP;
         file_put_contents($src, '<?php function s64_empty($x) { return $x; }');
         $idxDir = $this->tmp . '/s64-empty-idx';
         $store = new IndexStore($idxDir, 's64-cfg');
+        // sh-27 re-pin: the forged header carries the CURRENT parser epoch
+        // (v6 would be version-gated to a miss before the content arms,
+        // turning the refusal pin into a tautology on stale bytes).
         $header = "PHPDUP-IDX1\nfile_hash:" . sha1_file($src)
-            . "\nparser_version:parser-v6-namesentinel\nconfig_key:s64-cfg\n\n";
+            . "\nparser_version:parser-v7-per-file-frames-framing-nul\nconfig_key:s64-cfg\n\n";
         $empty = serialize([]);
         file_put_contents($idxDir . '/' . sha1($src) . '.idx', $header . strlen($empty) . ':' . $empty);
         $this->assertNull($store->load($src),
