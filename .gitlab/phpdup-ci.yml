@@ -28,7 +28,9 @@
 # the job — no silent skip. The phar asset route is the action/GitLab sibling
 # (see docs/CI.md); it starts working with the first v* tag through the
 # release workflow. Runners behind GitHub's anonymous API ceilings should set
-# GITHUB_AUTH_TOKEN (masked CI variable; Composer honors it), pin
+# COMPOSER_AUTH (masked CI variable — the JSON auth document Composer reads,
+# e.g. {"github-oauth":{"github.com":"<token>"}}; Composer has no
+# GITHUB_AUTH_TOKEN handling — same correction as docs/CI.md, once-055), pin
 # PHPDUP_VERSION, and/or add a composer GitLab `cache:` — the deps are
 # dev-master#<sha>-frozen, so cached resolutions never drift. Once release
 # assets land, the phar route drops the API dependency to zero.

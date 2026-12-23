@@ -105,12 +105,22 @@ The Psalm leg is green at current master: zero baseline — fix, don't suppress.
 The repo carries no baseline file and `psalm.xml` admits none, so every
 reported finding is real and must be resolved in code. `vendor/bin/psalm
 --no-cache` exits 0 against HEAD (re-verified for this document; 98.68 % type
-inference). Failure tolerance:
-no test leg swallows failures — the matrix runs `fail-fast: false` (a red leg
-does not cancel its siblings but still fails the workflow), and the only
-`continue-on-error` steps are infrastructure: the Codecov upload in ci.yml
-and the SARIF upload inside the consumer composite action
-(`.github/actions/phpdup/action.yml`).
+inference). Failure tolerance: no test leg swallows failures — the matrix
+runs `fail-fast: false` (a red leg does not cancel its siblings but still
+fails the workflow), and the tolerated non-green sites are exactly three.
+Two are infrastructure `continue-on-error` steps: the Codecov upload in
+ci.yml and the SARIF upload inside the consumer composite action
+(`.github/actions/phpdup/action.yml`). The third is the `windows-smoke`
+leg, which carries `continue-on-error` at JOB level by design — its own
+header states the premise "NON-BLOCKING IS THE ACCEPTANCE CORE"
+(once-S74): it is the first CI execution proof for the maintained
+Windows/macOS surface, it runs on a cost-multiplier `windows-latest`
+runner under a 15-minute ceiling, and a red leg there reports
+completed-with-warnings so the workflow green bar stays ungated by
+Windows; no job declares a `needs:` on anything in the file (zero
+needs-keys), so it cannot cascade either. Triage consequence (once-044):
+a green workflow conclusion can still hide a red windows-smoke — read
+the job, not only the bar.
 
 The workflow also carries a `docs-links` leg (once-S13): a fail-loud
 anchor census that resolves every local link in `README.md` against the
@@ -485,11 +495,16 @@ variables:
   `PHPDUP_FAIL_ON_IMPACT` (native CLI gate — canonical per-cluster maximum,
   trip at ≥ N, default `0` = off; a
   trip exits 3 and fails the job). Runners behind GitHub's anonymous API
-  ceilings: set `GITHUB_AUTH_TOKEN` (masked CI variable — Composer honors
-  it), pin `PHPDUP_VERSION`, and add a composer `cache:` to the job;
-  the dependency pins are `dev-master#<sha>`-exact, so cached resolutions
-  never drift. The composite action auto-passes its workflow token the
-  same way (`GITHUB_AUTH_TOKEN: ${{ github.token }}`).
+  ceilings: set `COMPOSER_AUTH` (masked CI variable — the JSON auth
+  document Composer reads, e.g. `{"github-oauth":{"github.com":"<token>"}}`;
+  the `github-oauth` entry is Composer's documented lift for GitHub's
+  IP-based API ceilings), pin `PHPDUP_VERSION`, and add a composer
+  `cache:` to the job; the dependency pins are `dev-master#<sha>`-exact,
+  so cached resolutions never drift. Composer has no `GITHUB_AUTH_TOKEN`
+  handling (once-055, verified against Composer's 03-cli environment
+  documentation and the 2.10 source): the composite's materialize step
+  exports its workflow token under that inert name today, so it lifts no
+  ceiling; the action-side flip to `COMPOSER_AUTH` rides a follow-up row.
 - Emits the GitLab SAST v15 report at `gl-sast-report.json` (registered under
   `artifacts:reports:sast` **and** kept in `paths:`) so findings appear in
   the **MR Security tab → Vulnerability Report**.
