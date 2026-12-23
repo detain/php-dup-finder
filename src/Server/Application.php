@@ -275,6 +275,12 @@ final class Application
         'candidate_mass_filter',
         // Run posture / ordering.
         'parallelism', 'workers', 'incremental', 'lazy_ast', 'sort',
+        // sh-26 (shell-028): the serve cache posture is the SERVER's
+        // stance — armed from the daemon's root config, never from a
+        // client frame. A payload could otherwise flip the operator's
+        // trust decision (cache writes into the daemon's directory) one
+        // job at a time.
+        'serve_use_cache',
         // Demand-armed census/report passives.
         'idiom_mining', 'helper_adoption', 'call_sequence',
         'literal_census', 'drift_flags', 'history',
@@ -553,6 +559,13 @@ final class Application
      * which keeps the route table byte-identical to the historic server.
      */
     private ?ToolServer $toolServer = null;
+
+    /**
+     * sh-26 (shell-028): counter seam — one increment per allocator-reclaim
+     * beat run after a pipeline-entered analysis. Tests pin the cadence;
+     * production never reads it.
+     */
+    public int $analyzeGcBeats = 0;
 
     /** Three-way dispatch verdict for {@see dispatchToWorker()}. */
     private const DISPATCH_ACCEPTED = 'accepted';
@@ -1108,7 +1121,31 @@ final class Application
             error_log('phpdup serve: analysis failure: ' . get_class($e) . ': ' . $e->getMessage()
                 . ' in ' . $e->getFile() . ':' . $e->getLine());
             return $this->json(500, ['error' => 'internal analysis failure: ' . self::redactMessagePaths($e->getMessage())]);
+        } finally {
+            // sh-26 (shell-028): allocator reclamation after every request
+            // that reached the pipeline. The daemon answers request after
+            // request in ONE process; a full analysis cycle mints (and
+            // drops) a corpus-sized tree of AST/normalised-node garbage,
+            // and PHP's cyclic collector only frees it on its own
+            // threshold beats — so without this the daemon's RSS ratchets
+            // toward the biggest corpus it ever served. The beat fires
+            // exactly when the try was entered (a shape/refusal early
+            // return above never pays it); it changes no result byte.
+            $this->reclaimAfterAnalyze();
         }
+    }
+
+    /**
+     * sh-26 (shell-028): one bounded allocator-reclaim beat between
+     * served analyses — full cycle collection plus the gc malloc
+     * cache trim. Public counter seam (production never reads it):
+     * the tests pin the cadence without timing asserts.
+     */
+    public function reclaimAfterAnalyze(): void
+    {
+        $this->analyzeGcBeats++;
+        \gc_collect_cycles();
+        \gc_mem_caches();
     }
 
     /**
@@ -1727,6 +1764,38 @@ final class Application
      */
     public static function buildServeReport(PipelineState $state, Config $config): \Phpdup\Reporting\Report
     {
+        // sh-26 (shell-028): the serve twin of ReportStage's label-restamp
+        // law. Warm serve jobs replay whole Cluster objects from the
+        // sh-09 v7 cluster cache, and lean rows deliberately carry no
+        // run-context labels — on the CLI the restamp in
+        // ReportStage::run() overwrites them from THIS run's roots before
+        // any reader; the serve roster stops BEFORE ReportStage, so
+        // without this leg a replayed member's repo/scope would reach the
+        // payload as the saving run's (or the '' default's) spelling and
+        // warm answers would diverge from cold ones. Same shared venues,
+        // same order as the CLI restamp (labels, then the vendored mark),
+        // idempotent on fresh blocks — PreprocessStage stamped them from
+        // the same roots this run, so fresh legs recompute identical
+        // labels and every byte stays posture-invariant. The fail-open
+        // notes ride the same dedup law: merge only what the run has not
+        // already said (the PreprocessStage stamp speaks first).
+        $vendorMarker = \Phpdup\Scanning\VendorMarker::forRoots($config->paths);
+        $repoLabels   = \Phpdup\Scanning\RepoLabels::forRoots($config->paths);
+        foreach ($state->clusters as $cluster) {
+            $repoLabels->stampAllBlocks($cluster->members);
+            $vendorMarker->stampAll($cluster->members);
+        }
+        foreach ($vendorMarker->notes() as $note) {
+            if (!in_array($note, $state->scanNotes, true)) {
+                $state->scanNotes[] = $note;
+            }
+        }
+        foreach ($repoLabels->notes() as $note) {
+            if (!in_array($note, $state->scanNotes, true)) {
+                $state->scanNotes[] = $note;
+            }
+        }
+
         return new \Phpdup\Reporting\Report(
             files: count($state->files),
             blocks: count($state->blocks),

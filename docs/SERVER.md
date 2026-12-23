@@ -125,6 +125,10 @@ $ curl -s -X POST http://localhost:8080/analyze \
 These are live bytes, measured against the 2026-12-23 master state
 (`b94f6c4e`) by a default-posture daemon (loopback, no token,
 `--serve-cache` off) scanning a small planted-clone fixture — the
+measured lane is the synchronous `POST /analyze`, whose flag-driven
+cacheless default sh-26 did not move (sh-26 warms the async job lane
+behind `serve_use_cache`; warm and cold answer byte-identical, so the
+roster below holds under either posture) — the
 numbers belong to that corpus, the **key roster** is the portable
 fact: the serve summary emits every key of
 `JsonSchemaSpec::summaryShape()` at schema `1.10`, unconditionally and
@@ -588,25 +592,33 @@ pid — the secrecy is carried by the modes, never by obscurity:
   the platform offers no pid-liveness oracle at all the sweep is a
   no-op: it may miss a cleanup, it never misfires a deletion.
 
-### Cache placement (`--serve-cache`)
+### Cache placement (`--serve-cache` / `serve_use_cache`)
 
-The default serve posture is cacheless: every `POST /analyze`
-re-parses its tree from bytes (the historic behavior, kept as the
-default in `src/Cli/ServeCommand.php`). The opt-in is `--serve-cache`
-(documented in the `serve` option table in `docs/CLI.md`), and it
-binds exactly one lane: the synchronous `/analyze` pipeline. The knob
-threads into `PipelineFactory::analysisPipeline(useCache: …)` and
-from there into all three cache-riding stages at once —
-`PreprocessStage` (per-file index results and the AST/token tiers),
-`ClusterStage` (the cluster verdict store), and `RefactorStage` (the
-lazy member-AST reload). The async worker lane has no channel for
-the flag and contracts `useCache: false` on every job
-(`src/Server/AnalysisWorker.php`, its `executeJob()` pipeline build)
-— a dispatched job re-parses fresh no matter how the daemon was
-started.
+The serve tier has two analysis lanes with two cache postures:
 
-What the four disk stores are, and where they put bytes, once the
-flag is on. All four read one `cacheDir` — serve builds its config
+- **Synchronous `POST /analyze` — flag-driven, default cacheless.**
+  Every request re-parses its tree from bytes (the historic behavior,
+  kept as the default in `src/Cli/ServeCommand.php`). The opt-in is
+  `--serve-cache` (documented in the `serve` option table in
+  `docs/CLI.md`), threading into `PipelineFactory::analysisPipeline(useCache: …)`
+  and from there into all three cache-riding stages at once —
+  `PreprocessStage` (per-file index results and the AST/token tiers),
+  `ClusterStage` (the cluster verdict store), and `RefactorStage` (the
+  lazy member-AST reload).
+- **Async job lane — warm by default (`serve_use_cache`).** sh-26
+  (shell-028) retired the worker's historic `useCache: false`
+  by-contract: every dispatched job now runs the same shared pipeline
+  warm, unless the SERVE ROOT's `phpdup.json` sets
+  `"serve_use_cache": false` (root config only — the key is refused in
+  per-directory files and refused on the wire, so neither a scanned
+  subtree nor a client can flip the operator's stance). The worker
+  re-reads the root document per job
+  (`AnalysisWorker::serveCachePosture()`); an unusable or invalid
+  document runs that job cold with a note on the operator channel —
+  doubt never gains cache writes.
+
+The knob binds the stages at once on both lanes. All four disk stores
+read one `cacheDir` — serve builds its config
 through `Config::defaults()`, whose `cacheDir` is the relative
 `.phpdup-cache` (`src/Cli/Config.php`), made absolute against the
 **daemon process CWD** (`src/Util/UserPath.php::toAbsolute`); with
@@ -624,13 +636,13 @@ never scans itself:
 A miss is cheap and a stale entry never bites: every store validates
 its header fingerprints before touching the payload, so a changed
 file, a config flip, or a build upgrade degrades to a cold re-run,
-not a wrong answer. With the flag off, none of the stores is even
+not a wrong answer. Under a cold posture, none of the stores is even
 constructed (`PreprocessStage` builds `IndexStore` only under
 `useCache`; `RefactorStage` passes `''` — the disabled dir — for its
 loader) and no cache directory is minted.
 
-Two trust doors guard what `--serve-cache` may replay, and serve
-walks both:
+Two trust doors guard what either lane may replay, and both legs walk
+them:
 
 - **Private-dir guard.** All four stores share
   `EnforcesPrivateCacheDir` (`src/Persistence/EnforcesPrivateCacheDir.php`,
@@ -648,6 +660,9 @@ walks both:
   per request through the single venue `CacheTrustGate::refuseInRootCacheReads()`
   (`src/Pipeline/CacheTrustGate.php`), arming the process-wide flag
   in both directions so no earlier request's posture survives; the
+  worker writes the same arm unconditionally per job, folding its
+  `serveCachePosture()` bit into the call — no frame can leave the
+  flag armed as ambient state. The
   refusal itself short-circuits the parse-tier reads at
   `AstCache::get()`. Serve always passes `trusted: false` — the
   recovery door `--trust-in-root-cache` is a CLI-only flag, and
@@ -656,6 +671,17 @@ walks both:
   `{"paths":["./src"]}` geometry, where the store sits beside the
   scanned `src/`), the gate does not fire: an out-of-root store is
   the operator's own tree, trusted by construction.
+
+Warm or cold, both lanes also bound their allocator footprint:
+`AnalysisWorker::reclaimAfterJob()` (after every executed job —
+success, ERR and abort alike) and `Application::reclaimAfterAnalyze()`
+(after every request that reached the pipeline) run one
+`gc_collect_cycles()` + `gc_mem_caches()` beat (sh-26, shell-028).
+An analysis cycle mints — and drops — a corpus-sized tree of cyclic
+AST garbage; without a bounded reclaim between runs a long-lived
+daemon's RSS ratchets toward the largest corpus it ever served. The
+beat changes no result byte and is never paid by a request that
+refused at the shape gates before entering the pipeline.
 
 ### Bounded job queue & memory management
 

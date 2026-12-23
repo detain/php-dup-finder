@@ -64,7 +64,7 @@ behavior, pinned by `tests/Unit/Normalization/`):
   `phpdup.json` — the only admitted sub-key of `normalization`
   (`docs/config-schema.json`; `Config::normalizationPlugins`).
 - **Root-only**: a per-directory `.phpdup.json` carrying `normalization` —
-  one of the 46 keys in `ConfigLoader::REFUSED_PER_DIRECTORY` — is REFUSED
+  one of the 47 keys in `ConfigLoader::REFUSED_PER_DIRECTORY` — is REFUSED
   loudly at discovery, together with 10 more root-only keys refused by
   dedicated era arms (`fingerprint_id_mode`, the `scope`/`score_mode`
   stances, the baseline/diff/debug-log write-and-reference family). Belt

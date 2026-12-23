@@ -1817,19 +1817,26 @@ final class ConfigLoader
         // Item 6.4 (THEME): theming demand knob.
         'themes',
         'scope_labels',
+        // sh-26 (shell-028): serve-job cache posture. Read by the async
+        // worker lane directly from the SERVE ROOT's phpdup.json — analyze's
+        // load() never maps it into Config (llm_* precedent: read by its
+        // lane only), so it rides no Config property and no cache-key
+        // roster. A serve-lane posture, never a per-invocation or per-
+        // subtree preference.
+        'serve_use_cache',
     ];
 
     /**
      * once-S67 (php-dup-finder-once-077): the admission-totality roster —
-     * CENSUS: 46 of the 66 KNOWN_KEYS members may NOT be carried by per-
+     * CENSUS: 47 of the 67 KNOWN_KEYS members may NOT be carried by per-
      * directory `.phpdup.json` files; discovery refuses them loudly
      * ({@see discoverPerDirectoryOverrides()}). The equation, pinned doc-
      * vs-code in both directions by
      * tests/Unit/Cli/AdmissionTotalityDocblockBeltTest.php:
-     * KNOWN_KEYS (66) = the 10 parents shapeOverrides() admits [exclude,
+     * KNOWN_KEYS (67) = the 10 parents shapeOverrides() admits [exclude,
      * exclude_reset, min_block_size, max_block_size, normalization_mode,
      * ngram_size, kinds, db_aware, trinity_collapse, low_memory] + these
-     * 46 + the 10 with dedicated era arms above the roster check
+     * 47 + the 10 with dedicated era arms above the roster check
      * [fingerprint_id_mode, scope, score_mode, max_ted_size,
      * max_hole_coverage, ml_pair_allow_private, baseline, baseline_out,
      * diff_base, debug_log]. A new KNOWN_KEYS member that is neither
@@ -1937,6 +1944,14 @@ final class ConfigLoader
         // here; root phpdup.json, profile packs and the override dict stay
         // the live channels (extractDbSymbols()'s three tiers).
         'db_symbols',
+        // sh-26 (shell-028): the serve cache posture is a DAEMON-wide run
+        // stance — the worker reads it once from the root document per job.
+        // A subtree file could not arm it for its own directory (the lane
+        // decision precedes every scan), so admitted-but-inert is the same
+        // crime the whole refused roster exists to prevent. Root
+        // phpdup.json only; never on the wire (Application::
+        // REFUSED_PAYLOAD_KEYS keeps a client from flipping it remotely).
+        'serve_use_cache',
     ];
 
     /**
@@ -2064,6 +2079,10 @@ final class ConfigLoader
         // whether the run pays the ladder census and grows
         // summary.scope_counts / scope_ladder / member package keys.
         'scope_labels'             => ['bool', null, null],
+        // sh-26 (shell-028): same bool voice as corpus_rollups/themes/
+        // scope_labels — a non-boolean must not silently decide whether
+        // the serve worker lane warms its caches or runs cold.
+        'serve_use_cache'          => ['bool', null, null],
         'scorer'                   => ['enum', ['default', 'ir', 'behavioural'], null],
         // 'numbered' keeps every legacy byte stable; 'un-numbered' is
         // the item 1.1 (§5a) drift-tolerant mode. The third planned
@@ -2184,7 +2203,7 @@ final class ConfigLoader
         $this->admitDoors($data, $where, 'normalization_mode', 'lazy_ast');
         $this->admitOptionalBlocks($data, $where);
         $this->admitSort($data, $where);
-        $this->admitDoors($data, $where, 'ted_weights', 'scope_labels');
+        $this->admitDoors($data, $where, 'ted_weights', 'serve_use_cache');
         // Item 8.2: the audit endpoint family. allow_private is asserted
         // BEFORE the URL leg (same once-S54 door order: the key consulted
         // for the address policy must already be known boolean), and the

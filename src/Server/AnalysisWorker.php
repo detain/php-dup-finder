@@ -5,6 +5,7 @@ namespace Phpdup\Server;
 
 use JsonException;
 use Phpdup\Cli\Config;
+use Phpdup\Cli\ConfigLoader;
 use Phpdup\Pipeline\CacheTrustGate;
 use Phpdup\Pipeline\DebugLogger;
 use Phpdup\Pipeline\PipelineFactory;
@@ -361,6 +362,14 @@ final class AnalysisWorker
      * installs it.
      */
     public ?int $clientFirstByteTimeoutMs = null;
+
+    /**
+     * sh-26 (shell-028): counter seam — one increment per allocator-reclaim
+     * beat run after an executed job (success, ERR and abort alike).
+     * Production never reads it; the pins assert the cadence without any
+     * timing asserts. Mirrors the {@see $parentPidProbe} discipline.
+     */
+    public int $interJobGcBeats = 0;
 
     /**
      * Test seam for the IN-JOB parent-death read consulted on every stage
@@ -909,6 +918,15 @@ final class AnalysisWorker
             @fwrite($client, "OK {$jobId}\n");
 
             $result = $this->executeJob($configData);
+
+            // sh-26 (shell-028): one bounded allocator-reclaim beat after
+            // EVERY executed job — success, ERR and abort alike. The worker
+            // is a long-lived background process pumping job after job;
+            // without this its RSS ratchets toward the largest corpus it
+            // ever analyzed (PHP's collector only frees cycles on its own
+            // threshold beats). The beat changes no result byte.
+            $this->reclaimAfterJob();
+
             if ($result['status'] !== 200) {
                 $this->writeErr($client, $jobId, $result['error'] ?? 'job failed');
                 return false;
@@ -1108,32 +1126,37 @@ final class AnalysisWorker
             /** @var list<string> $paths */
             $paths = $configData['paths'];
             $config = Config::defaults($paths);
-            // shell-S47 (SEC-RT-05): arming parity for the async worker leg.
-            // The worker's cache posture is false-by-contract (--serve-cache
-            // has no channel here), so the folded bit below is false and the
-            // gate disarms — but it is written UNCONDITIONALLY every job, so
-            // a previous frame can never leave the process-wide flag armed
-            // as ambient state (the same no-ambient discipline the sync leg
-            // gets per request). If this leg ever gains a disk cache, flip
-            // the useCache bit and the poisoned-in-root case is refused by
-            // the shared venue for free, exactly as analyze/sync-serve do.
+            // sh-26 (shell-028): the worker's cache posture is now warm-by-
+            // default, read per job from the SERVE ROOT's phpdup.json
+            // ({@see serveCachePosture()}) — the shell-S47 comment here used
+            // to call it false-by-contract because this lane had no cache
+            // channel at all. The gate arm is still written UNCONDITIONALLY
+            // every job (no ambient flag survives a previous frame), and the
+            // poisoned-in-root case rides the SAME shared venue as analyze/
+            // sync-serve: a cache dir inside a scan root of the job's paths
+            // is READ-refused here exactly as there (the serve wire carries
+            // no trust channel, so trusted stays false by construction).
+            $warm = $this->serveCachePosture();
             CacheTrustGate::refuseInRootCacheReads(
                 $config,
-                useCache: false,
+                useCache: $warm,
                 trusted: false,
             );
             $state = new PipelineState($config);
             $out = new NullOutput();
 
-            // once-S84 (once-191): one shared driver with the sync lane —
-            // the worker's cache posture stays false-by-contract (the
-            // --serve-cache flag has no channel into this lane).
+            // once-S84 (once-191): one shared driver with the sync lane.
+            // sh-26: the bit is the same $warm the gate above folded —
+            // IndexStore/ClusterCache/AstCache all bind their keys through
+            // the one E-20 Config::cacheFingerprint() venue, so the serve
+            // lane consumes the shared cache-key derivation with zero
+            // second spelling.
             // once-065: no hardcoded force — the frame's (already-gated)
             // `exact_only` posture decides, exactly as in the sync path,
             // so the result file carries the same full-report bytes the
             // HTTP transport would have produced for the same payload.
             $pipeline = PipelineFactory::analysisPipeline(
-                useCache: false,
+                useCache: $warm,
                 exactOnly: Application::exactOnlyPosture($configData),
             );
 
@@ -1176,5 +1199,61 @@ final class AnalysisWorker
         } catch (\Throwable $e) {
             return ['status' => 500, 'error' => $e->getMessage()];
         }
+    }
+
+    /**
+     * sh-26 (shell-028): the worker's cache posture, read PER JOB from the
+     * SERVE ROOT's phpdup.json (never from the wire — `serve_use_cache`
+     * sits in Application::REFUSED_PAYLOAD_KEYS, so a client can never
+     * flip the operator's stance, and in REFUSED_PER_DIRECTORY, so no
+     * subtree file can half-arm it either).
+     *
+     * Default ON, flag-free: every served job re-parsing the whole corpus
+     * (the historic false-by-contract) was the defect shell-028 named.
+     * Doubt runs COLD, loudly on the operator channel: an unreadable,
+     * undecodable or invalid root document never silently gains cache
+     * writes for this job (the roster-S23 malformed-skip voice family —
+     * degrade, note, keep serving). When ON, the posture is still fully
+     * gated: the shared CacheTrustGate venue read-refuses a cache dir
+     * inside a scan root, and EnforcesPrivateCacheDir refuses every
+     * store that cannot be private — result bytes are identical under
+     * either posture (the warm≡cold parity pins prove it on this lane).
+     */
+    private function serveCachePosture(): bool
+    {
+        $root = $this->serveRoot ?? (\getcwd() ?: '');
+        if ($root === '') {
+            return true;
+        }
+        $file = $root . '/phpdup.json';
+        if (!\is_file($file)) {
+            return true; // no root document: the shipped default posture.
+        }
+        $payload = ConfigLoader::decodeConfigFile($file);
+        if (\is_string($payload)) {
+            \error_log('phpdup serve: worker: root config unusable (' . $payload . '): '
+                . $file . '); this job runs cold');
+            return false;
+        }
+        try {
+            (new ConfigLoader())->validate($payload, $file);
+        } catch (\RuntimeException $e) {
+            \error_log('phpdup serve: worker: root config unusable (' . $e->getMessage()
+                . '); this job runs cold');
+            return false;
+        }
+        return (bool) ($payload['serve_use_cache'] ?? true);
+    }
+
+    /**
+     * sh-26 (shell-028): one bounded allocator-reclaim beat between jobs —
+     * full cycle collection plus the gc malloc cache trim, run after every
+     * executed job ({@see handleClient()}).
+     */
+    private function reclaimAfterJob(): void
+    {
+        $this->interJobGcBeats++;
+        \gc_collect_cycles();
+        \gc_mem_caches();
     }
 }

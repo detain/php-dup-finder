@@ -105,8 +105,11 @@ final class PipelineDriverPinTest extends TestCase
         self::assertTrue(self::prop($trueStages, ClusterStage::class, 'exactOnly'));
         self::assertTrue(self::prop($trueStages, RefactorStage::class, 'useCache'));
 
-        // False arms: the same bindings reverse (this is the worker lane's
-        // posture; the sync lane reaches here whenever --serve-cache is off).
+        // False arms: the same bindings reverse (the sync lane reaches here
+        // whenever --serve-cache is off; from sh-26 the worker lane runs
+        // this bit only when its per-job serveCachePosture() read answers
+        // false — an explicit serve_use_cache opt-out or a doubtful root
+        // document, which runs cold).
         $falseStages = self::stagesOf(PipelineFactory::analysisPipeline(useCache: false, exactOnly: false));
         self::assertFalse(self::prop($falseStages, PreprocessStage::class, 'useCache'));
         self::assertFalse(self::prop($falseStages, ClusterStage::class, 'useClusterCache'));
@@ -160,9 +163,11 @@ final class PipelineDriverPinTest extends TestCase
     {
         $corpus = (string) file_get_contents(dirname(__DIR__, 3) . '/tests/Fixtures/notify/Notify.php');
 
-        // Sync lane: full POST /analyze transport (serve root + relative path,
-        // default useCache=false — matching the worker lane's posture so the
-        // bodies are expected byte-equal, per once-065).
+        // Sync lane: full POST /analyze transport (serve root + relative
+        // path, flag-driven default useCache=false). sh-26 note: the
+        // worker lane is now warm-by-default (serve_use_cache), so this
+        // pin doubles as the warm≡cold serve-parity proof — the posture
+        // may never move a result byte (once-065's equality stands).
         $syncRoot = self::scratchRoot('sync');
         file_put_contents($syncRoot . '/dup.php', $corpus);
         $cwd = getcwd();
