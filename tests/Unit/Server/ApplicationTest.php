@@ -3386,4 +3386,67 @@ final class ApplicationTest extends TestCase
             $this->e08CleanResults($resultDir);
         }
     }
+
+    public function testSweepLawDrainsNotedIdsBeltSweepsUnnotedStraysAndBothSpareRetained(): void
+    {
+        // The once-025/once-034 division of labour, pinned ONE beat three
+        // files three claims:
+        //  - LAW (leg 2): an id sitting on the reclaim ledger is unlinked
+        //    by the drain itself — this craft keeps the row PRESENT in the
+        //    queue map (a resurrection/aging state the belt deliberately
+        //    defers to: leg 4 skips ids whose row still answers), so the
+        //    note is the drop authority and only leg 2 can clear the file
+        //    on this beat. Gut leg 2's unlink and this claim reddens while
+        //    the belt claim below stays green.
+        //  - BELT (leg 4): a stray `<id>.json` no queue ever held — the
+        //    late publish after a drained note, the ring-overflow aged-out
+        //    victim — is unlinked by the scan. Gut the scan and THIS claim
+        //    reddens while the law claim above stays green.
+        //  - MERCY: a retained live row's file survives the SAME beat and
+        //    still serves its bytes (the law never eats the present).
+        $now = 16_000_000.0;
+        $app = $this->makeAsyncApp($now);
+        $queue = $this->e08QueueOf($app);
+        $resultDir = (new \ReflectionProperty(Application::class, 'resultDir'))->getValue($app);
+        $app->workerAckProbe = $this->ackProbe('OK');
+
+        try {
+            // (mercy) a real posted job, result landed, row live.
+            $kept = json_decode($app->handle('POST', '/jobs', '{"paths":["src"]}', [])['body'], true)['job_id'];
+            file_put_contents($resultDir . '/' . $kept . '.json', '{"files":1,"blocks":1,"clusters":0,"config":{}}');
+
+            // (law) a row the map still holds while its id already sits on
+            // the reclaim ledger — the seam-fabricated leg2-before-leg4
+            // intermediate that makes the ordering observable.
+            $noted = $queue->enqueue(['paths' => ['noted']]);
+            $queue->markCompleted($noted, ['files' => 0, 'blocks' => 0, 'clusters' => 0]);
+            $ledger = (new \ReflectionClass($queue))->getProperty('droppedRowIds');
+            $ledger->setValue($queue, [$noted => true]);
+            file_put_contents($resultDir . '/' . $noted . '.json', '{"ghost":true}');
+
+            // (belt) a file the queue never held at all.
+            file_put_contents($resultDir . '/deadbeefdeadbeef.json', '{"stray":true}');
+
+            $app->handle('GET', '/e08-clock-beat', '', []); // the one beat
+
+            $this->assertFileDoesNotExist($resultDir . '/' . $noted . '.json', 'the drain (law) unlinks noted ids even where the scan would defer to their surviving row');
+            $this->assertFileDoesNotExist($resultDir . '/deadbeefdeadbeef.json', 'the scan (belt) unlinks the unnoted stray');
+            $this->assertFileExists($resultDir . '/' . $kept . '.json', 'the retained row keeps its file across the same beat');
+            $this->assertSame([], $queue->drainDroppedRowIds(), 'the beat consumed the note — a drain is one-shot');
+            $this->assertNotNull($queue->status($noted), 'the reclaim law takes files and local state, never the queue map itself');
+
+            $refused = $app->handle('GET', '/api/jobs/deadbeefdeadbeef/result', '', []);
+            $this->assertSame(404, $refused['status']);
+            $this->assertSame(
+                'result file not found',
+                json_decode($refused['body'], true)['error'],
+                'the swept stray answers the pre-existing honest refusal'
+            );
+
+            $served = $app->handle('GET', '/api/jobs/' . $kept . '/result', '', []);
+            $this->assertSame(200, $served['status']);
+        } finally {
+            $this->e08CleanResults($resultDir);
+        }
+    }
 }

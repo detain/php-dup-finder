@@ -633,8 +633,11 @@ end of this section. The legs below govern an admitted `202`.
   it does not fire when the worker's death or verdict was already
   observed. Since E-08 the window ticks at the request head
   (`Application::sweepAsyncJobs()`), not only when a client polls the
-  job — a posted-and-abandoned wedge fails on the next request beat
-  whatever route that request takes.
+  job — a posted-and-abandoned wedge fails on the next request beat,
+  for any request that reaches the Application. (A few HTTP-layer
+  refusals are not beats: ServeCommand answers the tokenless
+  unknown-route 404 at its own gate without an `Application::handle()`
+  pass, so such a request neither sweeps nor is swept.)
 - **Reclamation is time-driven, not observation-driven (E-08).** Every
   request entering the Application first sweeps the async state:
   terminal rows past retention are forgotten and their result files
