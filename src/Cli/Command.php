@@ -131,6 +131,25 @@ class Command extends SymfonyCommand
     private const REPLAY_PROVENANCE_LINE = '<comment>phpdup: clusters replayed from the cluster cache — member line ranges are from the saving run, not re-derived from current bytes</comment>';
 
     /**
+     * E-49 (php-dup-finder-once-029): THE accepted truthy spelling roster
+     * for every boolean-shaped CLI value (--optional-blocks, --dry-run).
+     * Admission is membership of the merge of the two halves, the truth
+     * value is membership of this half, and the refusal text prints the
+     * same pair ({@see self::boolFlagRoster()}) — the printed grammar can
+     * never drift from the parsed one. Both halves are lowercase: each
+     * seat normalizes case (the --dry-run seat also trims) before the
+     * membership test.
+     */
+    private const BOOL_FLAG_TRUE_SPELLINGS = ['true', '1', 'yes', 'on'];
+    private const BOOL_FLAG_FALSE_SPELLINGS = ['false', '0', 'no', 'off'];
+
+    /**
+     * E-49 (php-dup-finder-once-029): the closed --scorer value set; the
+     * admission test and the refusal roster are both read from here.
+     */
+    private const SCORERS = ['default', 'ir', 'behavioural'];
+
+    /**
      * shell-S27 TEST SEAM (see {@see self::doorConfigLoader()}): installed
      * by the unit that must drive the admission door with a prepared
      * loader — the ctor-TypeError-as-usage-error pin. Production never
@@ -1441,6 +1460,22 @@ HELP;
     }
 
     /**
+     * E-49 (php-dup-finder-once-029): the refusal-facing spelling roster —
+     * truthy/falsy pairs in help order (true|false|1|0|yes|no|on|off),
+     * zipped from the two parser-side constants so the message a rejected
+     * user reads is always the exact set the parser admits.
+     */
+    private static function boolFlagRoster(): string
+    {
+        $roster = [];
+        foreach (self::BOOL_FLAG_TRUE_SPELLINGS as $i => $truthy) {
+            $roster[] = $truthy;
+            $roster[] = self::BOOL_FLAG_FALSE_SPELLINGS[$i];
+        }
+        return implode('|', $roster);
+    }
+
+    /**
      * Parse all CLI flags into a flat override dict.
      * Returns null on error (after emitting diagnostics); a legitimately
      * bare invocation returns [] — empty NO LONGER means error (NN1 made
@@ -1520,8 +1555,8 @@ HELP;
         $scorerOpt = $input->getOption('scorer');
         if ($scorerOpt !== null) {
             $scorerOpt = strtolower((string)$scorerOpt);
-            if (!in_array($scorerOpt, ['default', 'ir', 'behavioural'], true)) {
-                $output->writeln('<error>phpdup: --scorer must be one of default|ir|behavioural</error>');
+            if (!in_array($scorerOpt, self::SCORERS, true)) {
+                $output->writeln('<error>phpdup: --scorer must be one of ' . implode('|', self::SCORERS) . '</error>');
                 return null;
             }
             $overrides['scorer'] = $scorerOpt;
@@ -1618,11 +1653,11 @@ HELP;
         $obFlag = $input->getOption('optional-blocks');
         if ($obFlag !== null) {
             $obFlag = strtolower((string)$obFlag);
-            if (!in_array($obFlag, ['on', 'off', 'true', 'false', '1', '0', 'yes', 'no'], true)) {
-                $output->writeln('<error>phpdup: --optional-blocks must be on|off</error>');
+            if (!in_array($obFlag, [...self::BOOL_FLAG_TRUE_SPELLINGS, ...self::BOOL_FLAG_FALSE_SPELLINGS], true)) {
+                $output->writeln('<error>phpdup: --optional-blocks must be one of ' . self::boolFlagRoster() . '</error>');
                 return null;
             }
-            $overrides['optional_blocks_enabled'] = in_array($obFlag, ['on', 'true', '1', 'yes'], true);
+            $overrides['optional_blocks_enabled'] = in_array($obFlag, self::BOOL_FLAG_TRUE_SPELLINGS, true);
         }
 
         if ($input->getOption('no-incremental')) $overrides['incremental'] = false;
@@ -2093,28 +2128,17 @@ HELP;
         } elseif (is_bool($dryRunRaw)) {
             $dryRun = $dryRunRaw;
         } elseif (is_string($dryRunRaw)) {
-            switch (strtolower(trim($dryRunRaw))) {
-                case '1':
-                case 'true':
-                case 'yes':
-                case 'on':
-                    $dryRun = true;
-                    break;
-                case '0':
-                case 'false':
-                case 'no':
-                case 'off':
-                    $dryRun = false;
-                    break;
-                default:
-                    $output->writeln(
-                        '<error>phpdup: --dry-run must be a boolean'
-                        . ' (true|false|1|0|yes|no|on|off)</error>'
-                    );
-                    return null; // shell-S24 posture: refuse the run at admission
+            $dryRunFlag = strtolower(trim($dryRunRaw));
+            if (in_array($dryRunFlag, self::BOOL_FLAG_TRUE_SPELLINGS, true)) {
+                $dryRun = true;
+            } elseif (in_array($dryRunFlag, self::BOOL_FLAG_FALSE_SPELLINGS, true)) {
+                $dryRun = false;
+            } else {
+                $output->writeln('<error>phpdup: --dry-run must be one of ' . self::boolFlagRoster() . '</error>');
+                return null; // shell-S24 posture: refuse the run at admission
             }
         } else {
-            $output->writeln('<error>phpdup: --dry-run must be a boolean</error>');
+            $output->writeln('<error>phpdup: --dry-run must be one of ' . self::boolFlagRoster() . '</error>');
             return null;
         }
 
