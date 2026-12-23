@@ -53,6 +53,29 @@ use SebastianBergmann\Diff\Output\UnifiedDiffOutputBuilder;
  * fail-loud for every write, and per-field truncation flags (source,
  * template, diff, holes, adoption helpers) so a capped surface can never
  * masquerade as a complete one.
+ *
+ * php-dup-finder-output-031 (low, cost-only; the pack lane is opt-in, so no
+ * default golden is in play): the member-diff leg used to news a Differ per
+ * member and materialises the FULL unified diff before capping — a maximal
+ * pair transiently builds a multi-hundred-KB diff and pays the quadratic
+ * LCS despite the DIFF_MAX_* caps the result is immediately cut to. Two
+ * arms, mirroring the two precedents the finding names: (1) ONE Differ per
+ * builder (HtmlReporter output-041): the per-member header is pure output
+ * decoration — UnifiedDiffOutputBuilder prepends a non-empty header and
+ * nothing else before the hunks — so the shared instance is built
+ * header-free and each header is prepended by hand, byte-identically to the
+ * baked-header output; (2) cap-before-Differ windowing (JsonReporter
+ * output-S41): when either side exceeds {@see DIFF_WINDOW_LINES} lines it
+ * is sliced to a head window BEFORE the single `diff()` call, the narrowing
+ * discloses itself — a windowed payload always answers `truncated: true`
+ * plus a `# … pack diff window:` marker line naming what was compared.
+ * (JsonReporter's equal-window no-hunk arm cannot arise here: the template
+ * operand is pre-capped under the window.) Sides at or under the window take
+ * the untouched path: identical bytes, truncation as computed by
+ * Util\TextTruncator alone. The counters
+ * {@see differBuilds()}, {@see diffComputations()},
+ * {@see diffWindowSlices()} and {@see diffMaxInputLines()} are the spy
+ * surface for those claims, per the JsonReporter output-S41 precedent.
  */
 final class EvidencePackBuilder
 {
@@ -81,6 +104,16 @@ final class EvidencePackBuilder
     private const HOLE_MAX_ROWS = 64;
 
     /**
+     * output-S41 window (JsonReporter law, adopted by
+     * php-dup-finder-output-031): per-side line budget handed to the Differ
+     * for member diffs. Two times the cap's line budget: a fully-different
+     * window still overflows DIFF_MAX_LINES into the truncation marker, so
+     * the emitted diff always discloses that it is a cut — the window can
+     * never narrow the comparison silently.
+     */
+    private const DIFF_WINDOW_LINES = self::DIFF_MAX_LINES * 2;
+
+    /**
      * Owned-name pattern for the once-074 one-generation-per-dir sweep:
      * exactly the names {@see build()} mints (rank prefix + F-hex finding
      * id); anything else in the directory is not this surface's business.
@@ -97,6 +130,28 @@ final class EvidencePackBuilder
     private const TEMPLATE_FIDELITY = 'template text is printer-normalized AST output, not source bytes';
 
     private ?PrettyPrinter $printer = null;
+
+    /**
+     * php-dup-finder-output-031: one Differ serves every member diff of the
+     * builder (HtmlReporter output-041 precedent). Built lazily with an
+     * empty header — UnifiedDiffOutputBuilder's header is prepended to its
+     * own output verbatim and influences nothing else, so the per-member
+     * header rides in via the prepend at the diff site, byte-identically to
+     * the old baked-header construction. Differ::diff is stateless; the
+     * instance is safe to reuse across runs, so unlike HtmlReporter there is
+     * nothing to reset.
+     */
+    private ?Differ $differ = null;
+
+    private int $differBuilds = 0;
+
+    /** output-031 spy surface (JsonReporter output-S41 precedent). */
+    private int $diffComputations = 0;
+
+    private int $diffWindowSlices = 0;
+
+    /** Max lines fed to the Differ on ANY side, across all diffs this instance ran. */
+    private int $diffMaxInputLines = 0;
 
     /**
      * @param list<HelperCopy>|null $adoptionRows the 3.2 census rows (the
@@ -303,6 +358,15 @@ final class EvidencePackBuilder
      * is unavailable the section states the posture instead of diffing
      * against placeholder bytes (output-016 law).
      *
+     * php-dup-finder-output-031 cost arms: one shared Differ for every
+     * member (header prepended by hand), and operands sliced to the head
+     * window before diffing when either side exceeds DIFF_WINDOW_LINES —
+     * the quadratic LCS can no longer be paid in full just to have most of
+     * the bytes discarded by the caps. Windowed payloads always answer
+     * `truncated: true` with a marker naming the compared prefix (the
+     * template is pre-capped under the window, so a windowed comparison
+     * always carries a hunk — JsonReporter's no-hunk arm cannot arise).
+     *
      * @param array<string,mixed> $template
      * @return list<array<string,mixed>>
      */
@@ -329,14 +393,126 @@ final class EvidencePackBuilder
                 continue;
             }
             $header = "--- a/{$aOperand}\n+++ b/" . PathCanonical::diffOperand($m->file) . "\n";
-            $differ = new Differ(new UnifiedDiffOutputBuilder($header, false));
-            [$diff, $truncated] = TextTruncator::capWithMarker($differ->diff($templateText, $source), self::DIFF_MAX_LINES, self::DIFF_MAX_BYTES);
+
+            // ── output-031 / output-S41 cap-before-Differ ─────────────────
+            $templateLines = self::diffLines($templateText);
+            $sourceLines   = self::diffLines($source);
+            $windowed = count($templateLines) > self::DIFF_WINDOW_LINES
+                || count($sourceLines) > self::DIFF_WINDOW_LINES;
+            if ($windowed) {
+                $this->diffWindowSlices++;
+                // No equal-window arm (the JsonReporter lane has one): the
+                // template operand is pre-capped to TEMPLATE_MAX_LINES plus
+                // its marker — strictly under the window — so a windowed
+                // comparison always holds at least the beyond-template tail
+                // as a hunk and the Differ run is always owed.
+                $left  = implode("\n", array_slice($templateLines, 0, self::DIFF_WINDOW_LINES)) . "\n";
+                $right = implode("\n", array_slice($sourceLines, 0, self::DIFF_WINDOW_LINES)) . "\n";
+            } else {
+                $left  = $templateText;
+                $right = $source;
+            }
+
+            $this->diffComputations++;
+            $this->diffMaxInputLines = max(
+                $this->diffMaxInputLines,
+                $windowed ? self::DIFF_WINDOW_LINES : count($templateLines),
+                $windowed ? self::DIFF_WINDOW_LINES : count($sourceLines),
+            );
+            [$diff, $truncated] = TextTruncator::capWithMarker(
+                $header . $this->differ()->diff($left, $right),
+                self::DIFF_MAX_LINES,
+                self::DIFF_MAX_BYTES,
+            );
             if ($truncated) {
                 $diff .= "\n"; // terminated-marker policy, as the old class-local fork did
+            }
+            if ($windowed) {
+                // The cap marker (when present) counts the WINDOW diff's
+                // bytes; the note below is what tells the truth about the
+                // comparison never having seen the rest of either side.
+                $diff      = self::note($diff, self::windowNote($templateLines, $sourceLines) . ' were diffed.');
+                $truncated = true;
             }
             $diffs[] = ['member' => $m->id, 'diff' => $diff, 'truncated' => $truncated];
         }
         return $diffs;
+    }
+
+    /**
+     * The run-shared Differ (php-dup-finder-output-031, HtmlReporter
+     * output-041 precedent): built lazily with an empty header so the
+     * per-member header can ride the prepend at the diff site — the joined
+     * bytes are exactly what the baked-header instances emitted before.
+     */
+    private function differ(): Differ
+    {
+        if ($this->differ === null) {
+            $this->differ = new Differ(new UnifiedDiffOutputBuilder('', false));
+            $this->differBuilds++;
+        }
+        return $this->differ;
+    }
+
+    /**
+     * Differ instances built so far (cumulative across every build() this
+     * instance served) — output-031's seam: one builder diffing any number
+     * of members builds exactly one. In the spirit of HtmlReporter's
+     * differBuilds() counter.
+     */
+    public function differBuilds(): int
+    {
+        return $this->differBuilds;
+    }
+
+    /**
+     * Real Differ invocations the member-diff leg performed (cumulative) —
+     * the byte-equal members short-circuit at the identical posture above,
+     * so this counts only the pairs the reviewer actually needs diffed.
+     */
+    public function diffComputations(): int
+    {
+        return $this->diffComputations;
+    }
+
+    /** Windowed slice decisions taken (cumulative) — the output-031 gate. */
+    public function diffWindowSlices(): int
+    {
+        return $this->diffWindowSlices;
+    }
+
+    /** Max lines fed to the Differ on ANY side, across all diffs this instance ran. */
+    public function diffMaxInputLines(): int
+    {
+        return $this->diffMaxInputLines;
+    }
+
+    /**
+     * One side's lines in TextTruncator::cap()'s grammar (rtrim the
+     * terminator, then split) — JsonReporter::evidenceLines venue mirrored.
+     *
+     * @return list<string>
+     */
+    private static function diffLines(string $source): array
+    {
+        return explode("\n", rtrim($source, "\n"));
+    }
+
+    /**
+     * @param list<string> $templateLines
+     * @param list<string> $sourceLines
+     */
+    private static function windowNote(array $templateLines, array $sourceLines): string
+    {
+        return '# … pack diff window: first ' . self::DIFF_WINDOW_LINES
+            . ' of ' . count($templateLines) . '/' . count($sourceLines)
+            . ' template/member lines';
+    }
+
+    /** Cap-marker dialect: one honest `# …` line appended to a text blob. */
+    private static function note(string $text, string $note): string
+    {
+        return rtrim($text, "\n") . "\n" . $note;
     }
 
     /**
