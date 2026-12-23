@@ -24,16 +24,27 @@ namespace Phpdup\Util;
  * Slot-safety: the suffix is only ever stripped at the END of a
  * serialized token/label, which is exactly where the renamed
  * identifier sits (`Variable|v:__V1`, `Name|n:__CALL5`,
- * `id:__PROP2`). A string literal whose text happens to end in
- * `__CALL5` would also collapse — a negligible over-strip that is
- * applied identically to bag and labels, so the lockstep invariant
- * (and its monotonicity argument) survives untouched. Aggressive
- * mode rewrites literals to `__STR` long before this runs anyway —
- * which is exactly why the DB synthetics' load-bearing payloads
- * (table/verb/entity, engine-002) ride NAME tokens, never literals:
- * literal erasure must not be counted on to keep anything distinct,
- * and for the `__DB_T_*` / `__DB_V_*` family the distinctness of the
- * name is the whole point.
+ * `id:__PROP2`). Since eng-12 (engine-009) the slot law is enforced
+ * by FRAME, not by hope: a token whose scalar payload is a literal
+ * frame (`s:` string literals, `is:` interpolated segment lists) is
+ * returned verbatim by every fold leg, because its anchored tail is
+ * string TEXT, not a renamed identifier. Before the gate, two
+ * strict-mode blocks identical except for the literals
+ * `"__CALL_save"` vs `"__CALL_delete"` both collapsed to `s:__CALL`,
+ * their n-gram bags went byte-identical, and the near tier scored
+ * genuinely different code at J = 1.000 — a manufactured duplicate
+ * (the finding's collision class; the differential and the corpus
+ * impact census are disclosed in reviews/exec/eng-12.impl.md). The
+ * gate sits inside THIS one shared helper, so bag and TED labels
+ * keep their lockstep invariant untouched. Default and aggressive
+ * modes erase literals to `__STR` long before the fold runs, so the
+ * gate bites only the strict lane — a deliberate, disclosed
+ * detection-semantics move; which is exactly why the DB synthetics'
+ * load-bearing payloads (table/verb/entity, engine-002) ride NAME
+ * tokens, never literals: literal erasure must not be counted on to
+ * keep anything distinct, and for the `__DB_T_*` / `__DB_V_*` family
+ * the distinctness of the name is the whole point (identifier
+ * frames keep folding exactly as before).
  *
  * Deliberate no-ops (suffix-less by construction, so the walker
  * leaves them alone): `__FN`, `__STR`, `__MATCH__`, `__DB_<op>__`
@@ -83,6 +94,18 @@ final class IdentifierIds
      */
     private const STAMP_PREFIXES = ['__CALL_' => '__CALL', '__PROP_' => '__PROP', '__CLASS_' => '__CLASS'];
 
+    /**
+     * Literal payload frames (eng-12 / engine-009): scalar payload
+     * prefixes whose tail is raw string text, not a renamed
+     * identifier — `s:` (string literals; the prefix always stands
+     * OUTSIDE the engine-037 length frame, so framed values are
+     * caught too) and `is:` (interpolated-string segment lists).
+     * foldStamps/strip/isNumbered return such tokens verbatim:
+     * folding stays reserved for the identifier frames
+     * (`v:` / `id:` / `n:`) and separator-less atoms.
+     */
+    private const LITERAL_PAYLOAD_FRAMES = ['s:', 'is:'];
+
     /** Bytes the counter run may hold — identical to the old `\d` (ASCII). */
     private const COUNTER_RUN = '0123456789';
 
@@ -115,7 +138,9 @@ final class IdentifierIds
     /**
      * Remove trailing rename suffixes (counters and name stamps) from
      * one serialized token or label. Value-pure; unstamped input is
-     * returned unchanged. This is the un-numbered KNOB's fold — the
+     * returned unchanged, and literal-frame payloads are unstamped by
+     * law (eng-12: `s:` / `is:` tails are string text, never ordinals).
+     * This is the un-numbered KNOB's fold — the
      * counter branch is mode-gated; the stamp branch is redundant here
      * because every consumer runs {@see foldStamps()} first.
      */
@@ -128,6 +153,12 @@ final class IdentifierIds
      * Collapse the engine-S02a name stamps (`__CALL_send`,
      * `__PROP_total`, `__CLASS_App\Db`) to their bare sentinels in BOTH
      * numbering modes.
+     *
+     * eng-12 (engine-009): a literal payload frame (`s:` / `is:`) is
+     * returned verbatim — its tail is string text, not a rename stamp,
+     * and folding it manufactured J = 1.000 near-dups out of strict-mode
+     * pairs with genuinely different literals. Folding stays reserved
+     * for identifier frames and separator-less atoms.
      *
      * This fold is deliberately mode-independent: the counters it joins
      * in the un-numbered mode are first-occurrence ordinals whose
@@ -147,15 +178,56 @@ final class IdentifierIds
     /**
      * True when the token carries a numbered rename — used by the
      * mode-lock pins to prove the knob actually bites on real ASTs.
+     * eng-12: a literal payload's tail is string text, never a
+     * first-occurrence ordinal, so literal frames answer false.
      */
     public static function isNumbered(string $token): bool
     {
+        if (self::carriesLiteralPayload($token)) {
+            return false;
+        }
+
         return self::trimAnchoredTail($token, self::COUNTER_PREFIXES, self::COUNTER_RUN) !== null;
+    }
+
+    /**
+     * eng-12 (engine-009) frame classifier: true when the token's
+     * scalar payload is a literal frame, so its anchored tail is
+     * string text and every fold leg must keep its hands off.
+     *
+     * Classification reads the frame prefix standing after the FIRST
+     * `|`: a serialized token emits exactly one type/scalar separator
+     * ahead of its payload, so the first one is the frame's own
+     * marker — a literal `|` inside a payload (frame() only length-
+     * frames the engine-037 danger bytes, and `|` is not one) cannot
+     * retro-tag an identifier frame as literal, nor does the walk
+     * need it to: the tail still belongs to whichever frame the
+     * first separator opened. Tokens without any separator (bare
+     * atoms, composite type tags, `#` appends) carry no literal
+     * payload marker and keep the legacy fold, exactly as the
+     * equivalence corpus replays it.
+     */
+    private static function carriesLiteralPayload(string $token): bool
+    {
+        $pipe = strpos($token, '|');
+        if ($pipe === false) {
+            return false;
+        }
+        $payload = substr($token, $pipe + 1);
+        foreach (self::LITERAL_PAYLOAD_FRAMES as $frame) {
+            if (str_starts_with($payload, $frame)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function rememberFold(string $token): string
     {
-        $folded = self::trimAnchoredTail($token, self::STAMP_PREFIXES, self::STAMP_RUN) ?? $token;
+        $folded = self::carriesLiteralPayload($token)
+            ? $token // eng-12: a literal payload's tail is string text — fold nothing
+            : (self::trimAnchoredTail($token, self::STAMP_PREFIXES, self::STAMP_RUN) ?? $token);
         if (count(self::$foldMemo) >= self::MEMO_MAX_ENTRIES || self::$foldMemoBytes >= self::MEMO_MAX_BYTES) {
             self::$foldMemo = [];
             self::$foldMemoBytes = 0;
@@ -167,8 +239,14 @@ final class IdentifierIds
 
     private static function rememberStrip(string $token): string
     {
-        $folded = self::foldStamps($token);
-        $stripped = self::trimAnchoredTail($folded, self::COUNTER_PREFIXES, self::COUNTER_RUN) ?? $folded;
+        if (self::carriesLiteralPayload($token)) {
+            // eng-12: counters are identifier-space ordinals too — a
+            // literal payload stays verbatim across every fold leg.
+            $stripped = $token;
+        } else {
+            $folded = self::foldStamps($token);
+            $stripped = self::trimAnchoredTail($folded, self::COUNTER_PREFIXES, self::COUNTER_RUN) ?? $folded;
+        }
         if (count(self::$stripMemo) >= self::MEMO_MAX_ENTRIES || self::$stripMemoBytes >= self::MEMO_MAX_BYTES) {
             self::$stripMemo = [];
             self::$stripMemoBytes = 0;

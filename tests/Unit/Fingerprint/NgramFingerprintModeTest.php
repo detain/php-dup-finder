@@ -37,13 +37,13 @@ use Phpdup\Util\IdentifierIds;
  */
 final class NgramFingerprintModeTest extends TestCase
 {
-    private static function blockOf(string $code): \PhpParser\Node
+    private static function blockOf(string $code, string $mode = 'aggressive'): \PhpParser\Node
     {
         $stmts = (new AstParser())->parseCode($code);
         self::assertNotNull($stmts, 'fixture code must parse');
         $blocks = (new BlockExtractor(minSize: 1))->extract('t.php', $stmts);
         self::assertNotEmpty($blocks, 'fixture must yield a block');
-        (new Normalizer('aggressive'))->normalize($blocks[0]);
+        (new Normalizer($mode))->normalize($blocks[0]);
         return $blocks[0]->canonical;
     }
 
@@ -165,6 +165,76 @@ final class NgramFingerprintModeTest extends TestCase
             $this->assertNotSame($token, $stripped);
             $this->assertSame($stripped, IdentifierIds::strip($stripped), 'strip must be idempotent');
         }
+    }
+
+    /**
+     * eng-12 (engine-009) strict pin: strict mode keeps string literals
+     * raw, and `"__CALL_save"` vs `"__CALL_delete"` — the same code,
+     * different literals — MUST bag differently. Before the frame gate
+     * the old walk stamped both literal tails to `s:__CALL`, the streams
+     * went byte-identical and Jaccard scored the manufactured pair 1.000
+     * (measured differential in reviews/exec/eng-12.impl.md).
+     */
+    public function testStrictPinLiteralStampTailsGetDifferentBags(): void
+    {
+        $save = self::blockOf('<?php function q($x) { $x->run("__CALL_save"); return $x; }', 'strict');
+        $delete = self::blockOf('<?php function q($x) { $x->run("__CALL_delete"); return $x; }', 'strict');
+        $bagSave = (new NgramFingerprint(5))->fingerprint($save);
+        $bagDelete = (new NgramFingerprint(5))->fingerprint($delete);
+        $this->assertNotSame($bagSave, $bagDelete, 'literal-frame stamp tails must keep distinct bags');
+        $this->assertLessThan(1.0, (new JaccardSimilarity())->similarity($bagSave, $bagDelete),
+            'strict pins: distinct literals ending in stamp shapes must not reach J = 1.000');
+
+        // Same literal, twice-built: still byte-identical bags — the
+        // gate keeps strings honest, not random (non-vacuity the other way).
+        $again = self::blockOf('<?php function q($x) { $x->run("__CALL_save"); return $x; }', 'strict');
+        $this->assertSame($bagSave, (new NgramFingerprint(5))->fingerprint($again));
+    }
+
+    /**
+     * eng-12 positive fold arm: identifier-frame stamps still fold.
+     * The same shape call with different method names is canonical
+     * aggressive-mode family material (`__CALL_save`/`__CALL_delete`
+     * on the `id:` frame collapse to `__CALL`), and the gate must not
+     * disable that — it only exempts literal payloads.
+     */
+    public function testIdentifierFrameFoldingStillCollapsesCallNames(): void
+    {
+        $save = self::blockOf('<?php function q($x) { $x->save(1); return $x; }');
+        $delete = self::blockOf('<?php function q($x) { $x->delete(1); return $x; }');
+        $tokens = \Phpdup\Util\AstSerializer::tokens($save);
+        $this->assertContains('Identifier|id:__CALL_save', $tokens, 'fixture must carry a stamped identifier frame');
+        $jac = (new JaccardSimilarity())->similarity(
+            (new NgramFingerprint(5))->fingerprint($save),
+            (new NgramFingerprint(5))->fingerprint($delete),
+        );
+        $this->assertEqualsWithDelta(1.0, $jac, 0.0001,
+            'identifier-frame call stamps must keep folding into one family token');
+    }
+
+    /**
+     * eng-12 PARITY LAW, pipeline leg: default/aggressive erase
+     * literals to `__STR` long before the fold reads the stream, so
+     * the gate can never bite there — the stamp-shaped pair bags
+     * identically in both modes, provably unmoved by this step (the
+     * exact-tier structural hash never calls the fold at all, and the
+     * goldens run the erasing lanes).
+     */
+    public function testDefaultAndAggressiveEraseStampTailsBeforeTheFold(): void
+    {
+        $codeSave = '<?php function q($x) { $x->run("__CALL_save"); return $x; }';
+        $codeDelete = '<?php function q($x) { $x->run("__CALL_delete"); return $x; }';
+        foreach (['default', 'aggressive'] as $mode) {
+            $a = (new NgramFingerprint(5))->fingerprint(self::blockOf($codeSave, $mode));
+            $b = (new NgramFingerprint(5))->fingerprint(self::blockOf($codeDelete, $mode));
+            $this->assertSame($a, $b, "mode {$mode}: literal erasure keeps the pair byte-identical — fold gate cannot move it");
+        }
+        // Visibility: the strict stream really does carry the raw
+        // literal frame the gate protects (the collision class lives there).
+        $this->assertContains(
+            'Scalar_String_|s:__CALL_save',
+            \Phpdup\Util\AstSerializer::tokens(self::blockOf($codeSave, 'strict')),
+        );
     }
 
     public function testPreprocessCacheKeyCarriesNoNewEraTokenAndStaysSpeciesSeparated(): void

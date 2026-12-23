@@ -13,8 +13,11 @@ use Phpdup\Util\IdentifierIds;
  * redesign — so do the aggressive pass's name stamps on CALL/PROP/
  * CLASS (`__CALL_send`), while the variable branch stays ordinal-only.
  * Every other synthetic name (__FN/__STR/__MATCH__/__DB_*, keep-list,
- * $this) is a deliberate no-op, and literal content is only touched in
- * its rare tail form (documented, symmetric across bag and labels).
+ * $this) is a deliberate no-op. Since eng-12 (engine-009) literal
+ * content is NOT touched at all, tail form or otherwise: the frame
+ * gate returns `s:` / `is:` payload tokens verbatim, and folding is
+ * reserved for identifier frames (`v:` / `id:` / `n:`) and the
+ * separator-less atoms the legacy oracle replays.
  *
  * Engine-S38 (engine-053) adds the equivalence layer: the regex-free
  * anchored-tail walk plus the bounded per-process memo must produce
@@ -23,7 +26,12 @@ use Phpdup\Util\IdentifierIds;
  * here verbatim (legacyFoldStamps/legacyStrip) as the oracle over a
  * seeded random + adversarial corpus (N9N9 shapes, digits-only,
  * unicode, newline-anchored tails, embedded literals proving the
- * leftmost rule, and raw high-byte fuzz).
+ * leftmost rule, and raw high-byte fuzz). eng-12 splits that contract
+ * by frame: NON-literal corpus rows keep byte-equality with the
+ * legacy PCRE pair; literal payload frames assert the new verbatim
+ * law instead (the old over-fold is the defect, not the oracle).
+ * The bulk statement of the split is
+ * {@see testParityLawLiteralPayloadIsTheOnlyDivergenceClass()}.
  */
 final class IdentifierIdsTest extends TestCase
 {
@@ -64,6 +72,13 @@ final class IdentifierIdsTest extends TestCase
             // looks stamped must not fold (stamps exist for names only)
             'var-shaped user name'   => ['Variable|v:__V_foo', 'Variable|v:__V_foo'],
             'stamped synthetic folds' => ['Name|n:__CALL___MATCH__', 'Name|n:__CALL'],
+            // eng-12 (engine-009): literal payload frames are verbatim
+            // across EVERY fold leg — the old walk stamped their tails
+            'literal stamp tail verbatim' => ['Scalar_String_|s:total__CALL_save', 'Scalar_String_|s:total__CALL_save'],
+            'literal counter tail verbatim' => ['String_|s:seq__CALL5', 'String_|s:seq__CALL5'],
+            'literal ordinal verbatim' => ['String_|s:__V12', 'String_|s:__V12'],
+            'literal class stamp verbatim' => ['String_|s:made__CLASS_App\\Db', 'String_|s:made__CLASS_App\\Db'],
+            'literal eng-02 synth poison' => ['Scalar_String_|s:__DB_X_1#__CALL_save', 'Scalar_String_|s:__DB_X_1#__CALL_save'],
         ];
     }
 
@@ -110,6 +125,142 @@ final class IdentifierIdsTest extends TestCase
             $once = IdentifierIds::strip($token);
             $this->assertSame($once, IdentifierIds::strip($once));
         }
+    }
+
+    /**
+     * eng-12 (engine-009), two arms in one door.
+     *
+     * POISON ARMS: string literals whose text ends in a stamp/counter
+     * shape must survive every fold leg verbatim. The old walk stamped
+     * them, so `"__CALL_save"` and `"__CALL_delete"` — distinct literals
+     * of identical strict-mode code — collapsed to one stream token and
+     * the near tier scored the pair 1.000 (the finding's manufactured
+     * duplicate class; reviews/exec/eng-12.impl.md carries the measured
+     * old-vs-new collision differential).
+     *
+     * POSITIVE ARMS: identifier frames keep folding — the gate must not
+     * disable the feature the engine-S02a contract was built for.
+     */
+    public function testLiteralPayloadFramesNeverFold(): void
+    {
+        $save = 'Scalar_String_|s:__CALL_save';
+        $delete = 'Scalar_String_|s:__CALL_delete';
+        $this->assertSame($save, IdentifierIds::foldStamps($save));
+        $this->assertSame($delete, IdentifierIds::foldStamps($delete));
+        $this->assertNotSame(
+            IdentifierIds::foldStamps($save),
+            IdentifierIds::foldStamps($delete),
+            'the finding pair must stay distinct — literal tails never fold into a shared sentinel',
+        );
+
+        foreach ([
+            'Scalar_String_|s:__DB_X_1#',                    // survives by frame law even where the tail class misses
+            'Scalar_String_|s:__DB_X_1#__CALL_save',         // eng-02 synthetics embedded in literal text
+            'String_|s:total__CALL_save',
+            'String_|s:row__PROP_count',
+            'String_|s:made__CLASS_App\\Db',
+            'String_|s:seq__CALL5',                          // legacy counter tail (old strip collapsed it)
+            'String_|s:__V12',                               // ordinal in literal text (old strip AND isNumbered bit)
+            'Scalar_InterpolatedString|is:L:go__CALL_a;X;', // interpolated segment list
+        ] as $literal) {
+            $this->assertSame($literal, IdentifierIds::foldStamps($literal), 'stamp fold must skip literal payload');
+            $this->assertSame($literal, IdentifierIds::strip($literal), 'counter strip must skip literal payload');
+            $this->assertFalse(IdentifierIds::isNumbered($literal), 'a literal tail is never a numbered rename');
+        }
+
+        // Positive fold arms: identifier frames fold exactly as before.
+        $this->assertSame('MethodCall|id:__CALL', IdentifierIds::foldStamps('MethodCall|id:__CALL_send'));
+        $this->assertSame('New_|n:__CLASS', IdentifierIds::foldStamps('New_|n:__CLASS_App\\Db'));
+        $this->assertSame('Name|n:__CALL', IdentifierIds::strip('Name|n:__CALL_go'));
+        $this->assertSame('Variable|v:__V', IdentifierIds::strip('Variable|v:__V12'));
+        $this->assertTrue(IdentifierIds::isNumbered('Variable|v:__V12'));
+        // Separator-less atoms carry no literal frame: legacy fold holds.
+        $this->assertSame('__CALL', IdentifierIds::foldStamps('__CALL_save'));
+        // '#' append channel keeps the legacy walk (no literal payload
+        // marker exists on that channel; disclosed residual of eng-12 —
+        // pinning it keeps the parity law honest if this ever moves).
+        $this->assertSame(
+            'Stmt_InlineHTML#text__CALL',
+            IdentifierIds::foldStamps('Stmt_InlineHTML#text__CALL_save'),
+        );
+    }
+
+    /**
+     * eng-12 PARITY LAW: the literal payload frame is the ONLY
+     * divergence class from the legacy PCRE oracle. Minted corpus of
+     * every frame shape wearing the same foldable tails — identifier
+     * frames (`v:`/`id:`/`n:`), separator-less atoms and `#` appends
+     * must answer byte-identical to the legacy pair; `s:`/`is:` frames
+     * must answer verbatim. Divergences are counted and every one of
+     * them must sit in the literal class (non-vacuity in both
+     * directions: the corpus must actually contain tails the old walk
+     * folded, and they must all be literals).
+     */
+    public function testParityLawLiteralPayloadIsTheOnlyDivergenceClass(): void
+    {
+        $gate = self::literalFrameGate();
+        $tails = ['__CALL_save', '__CALL5', '__V12', '__PROP_total', '__CLASS_App\\Db', '__DB_X_1#__CALL_save'];
+        $legacyFoldableLiterals = 0;
+        $legacyFoldableIdentifiers = 0;
+
+        foreach ($tails as $tail) {
+            $corpus = [
+                'Variable|v:' . $tail,
+                'MethodCall|id:' . $tail,
+                'Name|n:' . $tail,
+                'Scalar_String_|s:' . $tail,
+                'String_|s:' . $tail,
+                'Scalar_InterpolatedString|is:L:' . $tail . ';',
+                'Scalar_InterpolatedString|is:' . $tail,
+                '__' . substr($tail, 2),
+                'Stmt_InlineHTML#text' . $tail,
+                'If_(',
+                'Arg#true#false',
+                'N9N9',
+            ];
+            foreach ($corpus as $token) {
+                $fold = IdentifierIds::foldStamps($token);
+                $strip = IdentifierIds::strip($token);
+                if ($gate($token)) {
+                    $this->assertSame($token, $fold, "literal frame must stay verbatim: {$token}");
+                    $this->assertSame($token, $strip, "literal frame must stay verbatim: {$token}");
+                    $this->assertFalse(IdentifierIds::isNumbered($token), "literal tail is never numbered: {$token}");
+                    if (self::legacyFoldStamps($token) !== $token || self::legacyStrip($token) !== $token) {
+                        $legacyFoldableLiterals++;
+                    }
+                } else {
+                    $this->assertSame(self::legacyFoldStamps($token), $fold, "legacy parity for non-literal token: {$token}");
+                    $this->assertSame(self::legacyStrip($token), $strip, "legacy parity for non-literal token: {$token}");
+                    $this->assertSame(self::legacyIsNumbered($token), IdentifierIds::isNumbered($token), "isNumbered parity for non-literal token: {$token}");
+                    if (self::legacyFoldStamps($token) !== $token || self::legacyStrip($token) !== $token) {
+                        // The SAME tail folded by the old walk on a
+                        // NON-literal class still folds today — byte
+                        // equality with the legacy oracle above is the
+                        // feature-hold proof; this tallies its coverage.
+                        $legacyFoldableIdentifiers++;
+                    }
+                }
+                $this->assertSame($fold, IdentifierIds::foldStamps($fold), 'fold stays idempotent');
+                $this->assertSame($strip, IdentifierIds::strip($strip), 'strip stays idempotent');
+                $this->assertSame($strip, IdentifierIds::strip($fold), 'fold-then-strip stays strip');
+            }
+        }
+
+        $this->assertGreaterThan(0, $legacyFoldableLiterals, 'parity corpus must actually contain literal tails the old walk folded (non-vacuity of the gate)');
+        $this->assertGreaterThan(0, $legacyFoldableIdentifiers, 'parity corpus must actually contain identifier tails the old walk folded (non-vacuity of the feature-hold)');
+    }
+
+    /** Reflection door onto the frame gate — the test oracle for the eng-12 split. */
+    private static function literalFrameGate(): \Closure
+    {
+        static $gate = null;
+        if ($gate === null) {
+            $method = new \ReflectionMethod(IdentifierIds::class, 'carriesLiteralPayload');
+            $method->setAccessible(true);
+            $gate = static fn(string $token): bool => (bool) $method->invoke(null, $token);
+        }
+
+        return $gate;
     }
 
     /**
@@ -215,15 +366,33 @@ final class IdentifierIdsTest extends TestCase
     /** @dataProvider equivalenceProvider */
     public function testWalkAndMemoAreByteEqualToLegacyPcre(string $token, string $legacyFold, string $legacyStrip, bool $legacyNumbered): void
     {
-        $fold = IdentifierIds::foldStamps($token);
-        $this->assertSame($legacyFold, $fold, "foldStamps diverged from legacy PCRE for " . addcslashes($token, "\0..\37\177..\377"));
-        $this->assertSame($legacyFold, IdentifierIds::foldStamps($token), 'memo-hit fold must equal first-sight fold');
+        // eng-12 (engine-009) split: the legacy pair over-stamped
+        // literal payload tails — the defect this step closes. NON-
+        // literal rows keep byte-equality with the oracle; literal-
+        // frame rows assert the verbatim law (the old expected values
+        // would PIN the bug).
+        if ((self::literalFrameGate())($token)) {
+            $this->assertSame($token, IdentifierIds::foldStamps($token), 'literal payload frame must fold verbatim (eng-12)');
+            $this->assertSame($token, IdentifierIds::foldStamps($token), 'memo-hit fold must equal first-sight fold');
 
-        $strip = IdentifierIds::strip($token);
-        $this->assertSame($legacyStrip, $strip, "strip diverged from legacy PCRE for " . addcslashes($token, "\0..\37\177..\377"));
-        $this->assertSame($legacyStrip, IdentifierIds::strip($token), 'memo-hit strip must equal first-sight strip');
+            $this->assertSame($token, IdentifierIds::strip($token), 'literal payload frame must strip verbatim (eng-12)');
+            $this->assertSame($token, IdentifierIds::strip($token), 'memo-hit strip must equal first-sight strip');
 
-        $this->assertSame($legacyNumbered, IdentifierIds::isNumbered($token), 'isNumbered diverged for ' . addcslashes($token, "\0..\37\177..\377"));
+            $this->assertFalse(IdentifierIds::isNumbered($token), 'a literal tail is never a numbered rename (eng-12)');
+
+            $fold = $token;
+            $strip = $token;
+        } else {
+            $fold = IdentifierIds::foldStamps($token);
+            $this->assertSame($legacyFold, $fold, "foldStamps diverged from legacy PCRE for " . addcslashes($token, "\0..\37\177..\377"));
+            $this->assertSame($legacyFold, IdentifierIds::foldStamps($token), 'memo-hit fold must equal first-sight fold');
+
+            $strip = IdentifierIds::strip($token);
+            $this->assertSame($legacyStrip, $strip, "strip diverged from legacy PCRE for " . addcslashes($token, "\0..\37\177..\377"));
+            $this->assertSame($legacyStrip, IdentifierIds::strip($token), 'memo-hit strip must equal first-sight strip');
+
+            $this->assertSame($legacyNumbered, IdentifierIds::isNumbered($token), 'isNumbered diverged for ' . addcslashes($token, "\0..\37\177..\377"));
+        }
 
         // Invariants that keep fingerprints stable across repeated folds.
         $this->assertSame($fold, IdentifierIds::foldStamps($fold), 'foldStamps must be idempotent');
