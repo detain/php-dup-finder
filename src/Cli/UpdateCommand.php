@@ -33,7 +33,9 @@ use Phar;
  *      decoded reply is then shape-parsed at the read (once-S80,
  *      php-dup-finder-once-186): a tag_name/published_at that is present
  *      but not a string is a malformed-metadata refusal, never a string
- *      operation downstream.
+ *      operation downstream — and since E-21 (php-dup-finder-once-060)
+ *      the same refusal voice catches a wrong-shaped assets list, asset
+ *      entry, or browser_download_url slot ahead of the trust door.
  *   2. Every `browser_download_url` on the release must pass the asset
  *      trust door BEFORE anything is fetched or written (once-S44,
  *      php-dup-finder-once-112): scheme https and host exactly one of
@@ -570,18 +572,48 @@ HELP
         // -----------------------------------------------------------------
         // 2. Resolve asset URLs
         // -----------------------------------------------------------------
+        // once-060 (E-21), the INTEG-01 family: the once-S80 parse-at-the-
+        // read doctrine now covers the whole asset roster. GitHub's real
+        // shape is a list of asset objects carrying a string
+        // `browser_download_url`, but a proxy or mirror lying about the
+        // body can poison every layer of it — and each poison had a
+        // downstream crash voice, not the honest refusal one: a non-array
+        // `assets` made the foreach emit a raw PHP Warning and degrade
+        // silently into the "asset not found" text, and an array/int/
+        // object `browser_download_url` reached
+        // assetUrlRefusal(string $url) under strict_types as an uncaught
+        // TypeError (exit 255 + stack trace, OUTSIDE the 0/1/2 ladder,
+        // never rendering the door's "Nothing was fetched or written."
+        // promise). Every wrong shape now refuses the reply whole through
+        // the shared malformed-metadata voice, ahead of the door and
+        // ahead of any dial; the ABSENT/null arms keep their pre-existing
+        // null-means-absent policy (the missing-asset and missing-pair
+        // refusals are unchanged), and a scalar asset ENTRY — inert under
+        // ?? today — is refused too rather than silently skipped: a
+        // poisoned list is the same anomaly as a poisoned slot.
+        $assets = $release['assets'] ?? [];
+        if (!is_array($assets)) {
+            return $this->failed($io, self::malformedMetadataMessage('assets', $assets, 'array', 'Nothing was fetched or written.'));
+        }
         $pharUrl      = null;
         $manifestUrl  = null;
         $signatureUrl = null;
-        foreach (($release['assets'] ?? []) as $asset) {
+        foreach ($assets as $asset) {
+            if (!is_array($asset)) {
+                return $this->failed($io, self::malformedMetadataMessage('assets[]', $asset, 'array', 'Nothing was fetched or written.'));
+            }
+            $downloadUrl = $asset['browser_download_url'] ?? null;
+            if ($downloadUrl !== null && !is_string($downloadUrl)) {
+                return $this->failed($io, self::malformedMetadataMessage('browser_download_url', $downloadUrl, 'string', 'Nothing was fetched or written.'));
+            }
             if (($asset['name'] ?? '') === self::PHAR_ASSET_NAME) {
-                $pharUrl = $asset['browser_download_url'] ?? null;
+                $pharUrl = $downloadUrl;
             }
             if (($asset['name'] ?? '') === self::MANIFEST_ASSET_NAME) {
-                $manifestUrl = $asset['browser_download_url'] ?? null;
+                $manifestUrl = $downloadUrl;
             }
             if (($asset['name'] ?? '') === self::MANIFEST_SIG_ASSET_NAME) {
-                $signatureUrl = $asset['browser_download_url'] ?? null;
+                $signatureUrl = $downloadUrl;
             }
         }
 
@@ -1451,18 +1483,31 @@ HELP
 
     /**
      * The one refusal sentence for a release-metadata field that arrives
-     * in a non-string shape (php-dup-finder-once-186, landed by once-S80):
-     * names the field, names the observed type honestly, and states that
-     * nothing was installed — the reply is refused whole at the read,
-     * never coerced downstream into a string operation.
+     * in a shape the payload contract never promises (php-dup-finder-
+     * once-186, landed by once-S80): names the field, names the observed
+     * type honestly, and states that nothing landed — the reply is refused
+     * whole at the read, never coerced downstream into a string operation.
+     *
+     * E-21 (php-dup-finder-once-060) widened the venue from the two
+     * string slots to the whole shape family: the expected-shape word and
+     * the closing guarantee are now named at each call site (article
+     * grammar folded in), while the two original call sites keep their
+     * byte-identical defaults.
      */
-    private static function malformedMetadataMessage(string $field, mixed $observed): string
-    {
+    private static function malformedMetadataMessage(
+        string $field,
+        mixed $observed,
+        string $expectedShape = 'string',
+        string $guarantee = 'Nothing was downloaded or installed.'
+    ): string {
+        $article = preg_match('/^[aeiou]/i', $expectedShape) === 1 ? 'an' : 'a';
         return sprintf(
-            'The release API reply is malformed metadata: field "%s" must be a string (%s given).'
-            . ' Nothing was downloaded or installed.',
+            'The release API reply is malformed metadata: field "%s" must be %s %s (%s given). %s',
             $field,
+            $article,
+            $expectedShape,
             get_debug_type($observed),
+            $guarantee,
         );
     }
 
