@@ -75,6 +75,20 @@ use Symfony\Component\Console\Output\OutputInterface;
  *   empty body. An explicit `Content-Length: 0` stays a framed empty
  *   body and dispatches; the body-less verbs above keep their no-wait
  *   arm.
+ * - Duplicate `Host` lines refuse as a pair (shell-032): an anchored
+ *   scan — the same exact-name law the Content-Length collectors above
+ *   follow, extended to count `Host:` spellings that arrive as obs-fold
+ *   continuations, because that fold is the same last-wins overwrite
+ *   wearing whitespace — answers 400 `conflicting Host headers` as soon
+ *   as the block carries more than one DISTINCT authority value, before
+ *   header extraction and before the once-046 trust verdict reads the
+ *   field. A silent last-wins merge there is the DNS-rebinding bypass:
+ *   `Host: evil.test` + `Host: 127.0.0.1` would be adjudicated on
+ *   whichever value was written last while an upstream reader of the
+ *   same wire voted on the other. Agreeing repeats act as one field
+ *   (the shell-033 Content-Length posture) and a lone field — folds
+ *   included — keeps its verdict untouched; the pair-refusal itself is
+ *   unconditional: every bind answers it, enforced gate or not.
  * - The method+path pair is matched against an allow-list before the
  *   body is read, so unknown routes do not consume request bytes.
  * - Request framing is HTTP/1.1 without chunked bodies (shell-047): a
@@ -1114,6 +1128,34 @@ final class ServeCommand extends SymfonyCommand
             return;
         }
 
+        // shell-032 (sh-30): duplicate Host authorities refuse as a pair,
+        // never adjudicated by last-wins. extractHeaders() overwrites
+        // earlier occurrences, so `Host: evil.test` + `Host: 127.0.0.1`
+        // used to hand the once-046 allow-list verdict whichever value
+        // arrived LAST — the DNS-rebinding request sailing through on
+        // the authority that happens to trail while any upstream reader
+        // of the same wire saw the other. RFC 9110 7.3 lets a recipient
+        // answer a message carrying a non-repeatable field more than
+        // once with 400; for Host this daemon does, HERE — before
+        // extraction, before the trust verdict, and before the bind
+        // posture (enforced or public) can make the duplicate someone
+        // else's problem. The anchored scan counts `Host:` lines that
+        // arrive as obs-fold continuations: extractHeaders() trims the
+        // field name before keying, so the folded pair IS a second
+        // field under this daemon's own reader. Agreeing repeats act as
+        // one field (the shell-033 Content-Length posture) and a lone
+        // field — benign folds included — keeps today's verdict whole.
+        $hosts = self::hostValues($headerBlock);
+        if (count(array_unique($hosts)) > 1) {
+            $this->writeStatus(
+                $client,
+                400,
+                'Bad Request',
+                '{"error":"conflicting Host headers"}'
+            );
+            return;
+        }
+
         // Extract request headers into a lowercase-keyed array for
         // case-insensitive lookup (required for Authorization) — done on
         // the header section alone, before any body byte is awaited.
@@ -1510,6 +1552,38 @@ final class ServeCommand extends SymfonyCommand
     }
 
     /**
+     * Every Host field value the last-wins reader of this block would
+     * see, in line order (shell-032). The scan is anchored and pinned
+     * to the exact field name like {@see self::contentLengths()} —
+     * `X-Host:` and `Hostings:` decoys never count — and the value is
+     * captured trimmed the way extractHeaders() reads it.
+     *
+     * The name character class mirrors extractHeaders()'s own field-
+     * name law rather than RFC 7230's grammar: that reader trims the
+     * name with the default whitespace set before keying, so `Host :`,
+     * ` host:`, a tab-folded ` Host:` — even one carrying an exotic
+     * NUL/VTAB space — all overwrite the `host` key. Every spelling
+     * that overwrites is an occurrence this census counts; the
+     * divergence between census and consumer is exactly the seam a
+     * smuggled authority slips through. A fold line that does NOT
+     * spell a Host field stays the unrelated bytes today's verdicts
+     * already ignore.
+     *
+     * @return list<string>
+     */
+    private static function hostValues(string $headerBlock): array
+    {
+        $values = [];
+        foreach (explode("\n", $headerBlock) as $line) {
+            if (preg_match('/^[ \t\x00\x0B]*host[ \t\x00\x0B]*:[ \t]*(.*)$/i', $line, $m) === 1) {
+                $values[] = trim($m[1]);
+            }
+        }
+
+        return $values;
+    }
+
+    /**
      * Extract HTTP headers from the CR-stripped, LF-separated header
      * block (shell-047 normalisation) and return them as a lowercase-
      * keyed array for case-insensitive lookup.
@@ -1518,7 +1592,13 @@ final class ServeCommand extends SymfonyCommand
      * for every header, including `content-length` as it is handed to
      * the application. `Content-Length` conflicts never get here —
      * handleClient refuses them with 400 before the size gate and this
-     * extraction both see a header block with at most one distinct value.
+     * extraction both see a header block with at most one distinct
+     * value. `Host` is refused for a reason of its own (shell-032):
+     * the trust verdict consumes it and a last-wins overwrite there is
+     * the rebinding bypass once-046 locks the door against, so
+     * handleClient answers a distinct-valued pair (fold-spelled ones
+     * included) 400 before this method is ever called — no consumer
+     * below sees a merged authority it did not see alone.
      *
      * @return array<string,string>
      */
