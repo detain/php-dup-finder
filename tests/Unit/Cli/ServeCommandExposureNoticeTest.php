@@ -124,7 +124,7 @@ final class ServeCommandExposureNoticeTest extends TestCase
             . 'server unauthenticated (loopback confines the network, not the other users), '
             . 'and reach is read: GET /api/jobs enumerates every retained job id, and each '
             . 'listed id opens GET /api/jobs/{id}/result — the full result bytes this uid '
-            . 'produced. scans are confined to serve root /srv/app. Pass --token to require '
+            . 'produced; scans are confined to serve root /srv/app. Pass --token to require '
             . 'a bearer header on every route, or run behind a proxy that authenticates. '
             . 'See docs/SERVER.md, "Security".',
             ServeCommand::tokenlessExposureNotice(null, '/srv/app'),
@@ -148,7 +148,7 @@ final class ServeCommandExposureNoticeTest extends TestCase
             . 'server unauthenticated (loopback confines the network, not the other users), '
             . 'and reach is read: GET /api/jobs enumerates every retained job id, and each '
             . 'listed id opens GET /api/jobs/{id}/result — the full result bytes this uid '
-            . 'produced. scans are NOT confined (--serve-root is empty: any path this uid '
+            . 'produced; scans are NOT confined (--serve-root is empty: any path this uid '
             . 'can read is scannable). Pass --token to require a bearer header on every '
             . 'route, or run behind a proxy that authenticates. See docs/SERVER.md, "Security".',
             ServeCommand::tokenlessExposureNotice(null, '')

@@ -2700,7 +2700,7 @@ final class ServeCommand extends SymfonyCommand
             . 'server unauthenticated (loopback confines the network, not the other users), '
             . 'and reach is read: GET /api/jobs enumerates every retained job id, and each '
             . 'listed id opens GET /api/jobs/{id}/result — the full result bytes this uid '
-            . 'produced. ' . $confine . '. Pass --token to require a bearer header on every '
+            . 'produced; ' . $confine . '. Pass --token to require a bearer header on every '
             . 'route, or run behind a proxy that authenticates. See docs/SERVER.md, "Security".';
     }
 

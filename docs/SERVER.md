@@ -260,7 +260,7 @@ What follows is the shipped honesty for that choice, three parts:
    before serving its first request (verbatim from `ServeCommand`):
 
    ```text
-   phpdup serve: SECURITY: serving without --token — every user on this machine can reach this server unauthenticated (loopback confines the network, not the other users), and reach is read: GET /api/jobs enumerates every retained job id, and each listed id opens GET /api/jobs/{id}/result — the full result bytes this uid produced. scans are confined to serve root <the --serve-root value>. Pass --token to require a bearer header on every route, or run behind a proxy that authenticates. See docs/SERVER.md, "Security".
+   phpdup serve: SECURITY: serving without --token — every user on this machine can reach this server unauthenticated (loopback confines the network, not the other users), and reach is read: GET /api/jobs enumerates every retained job id, and each listed id opens GET /api/jobs/{id}/result — the full result bytes this uid produced; scans are confined to serve root <the --serve-root value>. Pass --token to require a bearer header on every route, or run behind a proxy that authenticates. See docs/SERVER.md, "Security".
    ```
 
    An empty `--serve-root` disables path confinement, and the notice
