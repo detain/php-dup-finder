@@ -372,6 +372,134 @@ final class RefactorStage implements CooperativeStageInterface
         }
     }
 
+    /**
+     * sh-03 option (a) (php-dup-finder-shell-003): the locality-batch seam —
+     * the ONE place the fork lane decides which clusters share a child.
+     *
+     * Before this step the dispatch handed raw clusters to
+     * {@see WorkerPool::runStreaming()} and the LPT scheduler dealt them by
+     * count: a Cluster is not a path, so chunkWeight() floored every one of
+     * them to one unit and equal-weight LPT degenerates to round-robin —
+     * adjacent clusters that share a member file landed on different
+     * children, each child's batch spanned (near-)every file in the corpus,
+     * and every forked child re-paid the per-file AST load
+     * ({@see BlockAstLoader} indexFor: one whole-file parse+walk per distinct
+     * file per process). N children × full-corpus load was the bill.
+     *
+     * The seam groups clusters by member-file locality: clusters that share
+     * any member file join one connected component (union-find over the
+     * file→batch index), and each component is dispatched as a single
+     * {@see WorkerPool::weightedBatch()} carrying its file-span cost — the
+     * bytes of its distinct member files (unreadable/zero-byte files floor
+     * to one unit, the pool's honest-cost law verbatim). Because the pool
+     * deals every item to exactly one child, each member file's AST load
+     * now partitions to (ideally — the batch is its only home) ONE child,
+     * and the LPT weights balance the REAL loads across children.
+     *
+     * Determinism: components are keyed by their first cluster position and
+     * emitted in ascending key order, clusters inside a batch are re-sorted
+     * by position, and the file span is a sum — same cluster list in, the
+     * same batch plan out, byte for byte, whatever usort/array internals.
+     *
+     * Output identity: batches are a PARTITION of the input clusters (each
+     * cluster in exactly one batch) and the enrichment merge keys by the
+     * content-derived cluster id, so a re-chunk moves which process
+     * computes a cluster — never what it computes. Serial and fork payloads
+     * stay byte-identical (the once-S102 parity law); the per-cluster
+     * member windows cannot reorder ACROSS the merge because the merge is
+     * positional-by-id, not arrival-ordered.
+     *
+     * Mode consequence, disclosed (option (c)'s cap rides the pool's own
+     * floor): the item count the pool sees is now the COMPONENT count, so a
+     * corpus whose clusters all inter-share files collapses toward one
+     * batch and {@see WorkerPool::MIN_PARALLEL_ITEMS} then keeps the work in
+     * the parent — the documented serial arm, results untouched. The
+     * warm-path wall guard in bench/refactor-locality-guard.php asserts
+     * fork ≥ serial at W=2 and, where the measurement says otherwise on the
+     * box at hand, proves that same fallback arm fires.
+     *
+     * @param list<Cluster> $clusters
+     * @return list<array{weight:int, items:list<Cluster>}>
+     */
+    public static function localityBatches(array $clusters): array
+    {
+        /** @var array<string, int> file → component key (its first cluster position) */
+        $fileKey = [];
+        /** @var array<int, int> component key → parent key (union-find links) */
+        $parent = [];
+        /** @var array<int, list<int>> component key → member cluster positions (appended in input order) */
+        $positions = [];
+
+        // find(): walk the link chain to the component root. The root is
+        // always the smallest surviving key (union targets the min), so no
+        // rank bookkeeping is needed; paths are short (one link per merge).
+        $find = static function (int $key) use (&$parent): int {
+            while (($parent[$key] ?? $key) !== $key) {
+                $key = $parent[$key];
+            }
+            return $key;
+        };
+
+        foreach ($clusters as $pos => $cluster) {
+            $files = [];
+            foreach ($cluster->members as $member) {
+                $files[(string) $member->file] = true;
+            }
+
+            // Which components does this cluster bridge? (deduped roots)
+            $roots = [];
+            foreach (array_keys($files) as $file) {
+                if (isset($fileKey[$file])) {
+                    $roots[$find($fileKey[$file])] = true;
+                }
+            }
+
+            $key = $roots === [] ? $pos : min(array_keys($roots));
+            if ($roots === []) {
+                $positions[$key] = [];
+            }
+            foreach (array_keys($roots) as $root) {
+                if ($root === $key) {
+                    continue;
+                }
+                $parent[$root] = $key;
+                foreach ($positions[$root] as $memberPos) {
+                    $positions[$key][] = $memberPos;
+                }
+                unset($positions[$root]);
+            }
+            $positions[$key][] = $pos;
+            foreach (array_keys($files) as $file) {
+                $fileKey[$file] = $key;
+            }
+        }
+
+        // Per-component distinct file sets: replay the file index through
+        // the final root map — one pass, order-insensitive by construction.
+        /** @var array<int, array<string, true>> $spanFiles */
+        $spanFiles = [];
+        foreach ($fileKey as $file => $key) {
+            $spanFiles[$find($key)][$file] = true;
+        }
+
+        ksort($positions); // ascending first-position key — deterministic emit order
+        $batches = [];
+        foreach ($positions as $key => $memberPositions) {
+            sort($memberPositions); // input order inside the batch
+            $items = [];
+            foreach ($memberPositions as $memberPos) {
+                $items[] = $clusters[$memberPos];
+            }
+            $weight = 0;
+            foreach (array_keys($spanFiles[$key] ?? []) as $file) {
+                $size = @filesize($file);
+                $weight += $size === false || $size < 1 ? 1 : $size;
+            }
+            $batches[] = WorkerPool::weightedBatch($weight, $items);
+        }
+        return $batches;
+    }
+
     private function iterParallel(PipelineState $state, ?BlockAstLoader $loader, int $workers, int $total): \Generator
     {
         $config = $state->config;
@@ -415,10 +543,22 @@ final class RefactorStage implements CooperativeStageInterface
             $config->optionalBlocksMinSegmentLength,
         );
 
-        $task = static function (array $clusters) use ($worker): \Generator {
-            foreach (array_chunk($clusters, 4) as $chunk) {
-                foreach ($worker->process($chunk) as $enrichment) {
-                    yield $enrichment;
+        // sh-03 (php-dup-finder-shell-003): dispatch locality batches, not
+        // raw clusters — one batch (a connected component of clusters that
+        // share member files; see localityBatches()) is the unit the pool
+        // deals to a child, so a file's AST load stays in one process and
+        // the LPT weights carry the real per-child file span. The batch
+        // never crosses the wire: items reach children through the forked
+        // memory exactly as before, and the child re-flattens its batches
+        // into the historical 4-at-a-time process() rhythm.
+        $batches = self::localityBatches($state->clusters);
+
+        $task = static function (array $batches) use ($worker): \Generator {
+            foreach ($batches as $batch) {
+                foreach (array_chunk($batch['items'], 4) as $chunk) {
+                    foreach ($worker->process($chunk) as $enrichment) {
+                        yield $enrichment;
+                    }
                 }
             }
         };
@@ -431,7 +571,25 @@ final class RefactorStage implements CooperativeStageInterface
         $cancel = static function () use ($state): bool {
             return $state->isCancelled();
         };
-        foreach ($pool->runStreaming($state->clusters, $task, $cancel) as $enrichment) {
+
+        // sh-03 (option (c)'s cap, landed safe): when locality batching
+        // collapses the schedule below the pool's fork floor, runStreaming
+        // keeps the WORK IN THE PARENT — and the parent's clusters are the
+        // very objects the merge loop releases into. A live interleave
+        // (task yields per chunk, consumer unloads a co-id twin's members
+        // before the task reaches that twin) is unconditionally safe for a
+        // forking child — the child unifies its copy, the parent's release
+        // cannot reach it — but in the parent the eager profile has no
+        // loader to re-serve a prematurely-detached AST. So the fallback
+        // arm drains the full schedule BEFORE the first merge: every
+        // cluster is unified by the task before any release touches it,
+        // the same order-of-touch law iterSerial keeps positionally.
+        // The streaming merge is byte-for-byte unchanged on the fork arm.
+        $stream = WorkerPool::runsSerially($workers, count($batches))
+            ? iterator_to_array($task($batches), false)
+            : $pool->runStreaming($batches, $task, $cancel);
+
+        foreach ($stream as $enrichment) {
             $cid = $enrichment['id'] ?? null;
             if ($cid !== null && isset($twinsById[$cid])) {
                 // twinsById and positionsById are built in lockstep over

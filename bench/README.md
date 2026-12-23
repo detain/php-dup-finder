@@ -10,6 +10,7 @@ bench/
 ├── corpora.php              # download / regenerate corpora
 ├── run.php                  # execute every tool on every corpus
 ├── text-tier-acceptance.php # keyed native text-tier gate + interim jscpd comparator
+├── refactor-locality-guard.php # sh-03 warm fork-vs-serial wall guard for the locality-chunked refactor dispatch
 ├── score.php                # precision/recall/F1 vs ground truth
 ├── comparative.php          # one-shot quick comparison
 ├── run-all.sh               # one-liner: corpora → tools → results

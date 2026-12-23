@@ -23,7 +23,10 @@ use SugarCraft\Core\Util\Proc\BoundedShutdown;
  *
  * The schedule is STATIC: {@see chunkInto()} hands every child its fixed
  * item list up front, cost-weighted by filesize with greedy LPT (shell-S28
- * / php-dup-finder-shell-029). The finding's dynamic alternative — feed
+ * / php-dup-finder-shell-029), or by the item's own declared cost when it is
+ * a {@see weightedBatch()} (sh-03 / php-dup-finder-shell-003: the refactor
+ * lane's locality batches, whose weight is the member-file span, not a path
+ * the pool could stat). The finding's dynamic alternative — feed
  * the next chunk to whichever child goes idle first — is DEFERRED: it
  * needs a parent→child task-pump (new wire frames in both directions)
  * while the fixed-chunk protocol exists precisely so children never ask
@@ -1865,9 +1868,25 @@ final class WorkerPool
      * zero-byte file parses empty, so weighing any of them as one unit
      * keeps the fat files off the straggler's pile without pretending to
      * know a size the filesystem will not give.
+     *
+     * sh-03 (php-dup-finder-shell-003): the DECLARED-WEIGHT arm. A dispatch
+     * batch minted through {@see self::weightedBatch()} carries its own cost
+     * (the refactor lane's member-file span) through this same channel, so
+     * the LPT schedule balances the real per-child load instead of dealing
+     * cluster-counts. The pool stays payload-agnostic — it reads an int the
+     * producer vouched for, never a shape-specific guess — and no other
+     * lane is touched: path strings, integers and plain arrays carry no
+     * 'weight' key and floor exactly as before. The wire stays byte-for-byte
+     * the old dialect: batch items reach children through the forked memory
+     * like every other item list, and the floor law binds the declared cost
+     * the same way it binds a measured one.
      */
     private static function chunkWeight(mixed $item): int
     {
+        $declared = self::declaredBatchWeight($item);
+        if ($declared !== null) {
+            return max(self::UNMEASURABLE_ITEM_WEIGHT, $declared);
+        }
         if (!is_string($item)) {
             return self::UNMEASURABLE_ITEM_WEIGHT;
         }
@@ -1876,5 +1895,52 @@ final class WorkerPool
             return self::UNMEASURABLE_ITEM_WEIGHT;
         }
         return max(self::UNMEASURABLE_ITEM_WEIGHT, $size);
+    }
+
+    /**
+     * sh-03: the one batch-shape reading — shared by {@see self::chunkWeight()}
+     * (its consume arm) and the mint-side signature of
+     * {@see self::weightedBatch()} — a batch is exactly a declared int cost
+     * over a payload list in that key order, so the producer cannot mint a
+     * mis-shaped one and the scheduler cannot half-parse a foreign array that
+     * merely happens to carry the keys. Answers the declared cost or null
+     * (never a batch), which keeps every non-batch item on the old floors.
+     */
+    private static function declaredBatchWeight(mixed $item): ?int
+    {
+        if (!is_array($item)) {
+            return null;
+        }
+        $weight = $item['weight'] ?? null;
+        $items  = $item['items'] ?? null;
+        if (array_keys($item) !== ['weight', 'items'] || !is_int($weight) || !is_array($items)) {
+            return null;
+        }
+        return $weight;
+    }
+
+    /**
+     * sh-03 (php-dup-finder-shell-003): mint one cost-carrying dispatch
+     * batch — the funded locality unit for lanes whose items are not
+     * single stat-able paths. The refactor lane groups clusters by shared
+     * member file and hands each group here, so one file's AST load stays
+     * inside one child (RefactorStage::localityBatches()).
+     *
+     * This is a DISPATCH-side shape only: batch items are dealt to children
+     * through the forked memory exactly like bare items were, no frame of
+     * the streaming dialect names or carries them, and {@see self::chunkInto()}
+     * still guarantees the conservation law (every batch to exactly one
+     * child; the multiset union of the chunks is the input).
+     *
+     * @template T
+     * @param list<T> $items
+     * @return array{weight:int, items:list<T>}
+     */
+    public static function weightedBatch(int $weight, array $items): array
+    {
+        if ($weight < 0) {
+            throw new \InvalidArgumentException('weightedBatch cost must be a non-negative int (the floor law caps it at 1 downstream).');
+        }
+        return ['weight' => $weight, 'items' => $items];
     }
 }
