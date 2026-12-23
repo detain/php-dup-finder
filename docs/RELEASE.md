@@ -92,10 +92,12 @@ answer instead of trusting this prose.
   signed legs means publishing the next release through the full chain,
   not hand-attaching the remaining four files.
 - **`composer require --dev detain/php-dup-finder` does not resolve** from a
-  fresh stable project: the package's 16 `sugarcraft/*` dependencies are
+  fresh stable project: the package's `sugarcraft/*` dependencies are
   pinned to `dev-master#<sha>` (once-S11), and pinned dev-version VCS
   requirements are not resolvable transitively. Install from source until
-  upstream tags land (README "Composer — not supported yet").
+  upstream tags land (README "Composer — not yet a one-line route"; the
+  measured pin count lives in that README section, not here — counts
+  re-stale, the mechanism does not).
 
 ### Re-check recipe (run it; paste the echo into the commit that re-dates this section)
 
