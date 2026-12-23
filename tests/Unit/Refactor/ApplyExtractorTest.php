@@ -2887,7 +2887,8 @@ final class ApplyExtractorTest extends TestCase
         // `return $this;` is a plain read of nothing the artifact binds,
         // and `$this = …` is already an engine-level fatal inside a
         // method — either way the hoist refuses it as the same context
-        // leg, frame independently and role independently.
+        // leg, role independently (the token records ahead of the
+        // bind/read dispatch) yet frame-dependently per the M1 ladder.
         $dirA = $this->makeScratchDir();
         $cluster = $this->s03DoorCluster($dirA, 'return $this;', 'function s03($u, $s): mixed');
         try {
