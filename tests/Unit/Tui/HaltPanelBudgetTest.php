@@ -5,6 +5,7 @@ namespace Phpdup\Tests\Unit\Tui;
 
 use PHPUnit\Framework\TestCase;
 use Phpdup\Cli\Config;
+use Phpdup\Clustering\CandidateBudgetException;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Tui\PhpdupModel;
 use Phpdup\Tui\TuiRunner;
@@ -191,6 +192,46 @@ final class HaltPanelBudgetTest extends TestCase
         $recollapsed = self::lines($model->view()->body);
         $this->assertNotContains('  r25', $recollapsed, 'tapping again collapses back into the budget');
         $this->assertContains('  +9 more (h to see)', $recollapsed);
+    }
+
+    /**
+     * The S07 wrap law (word-level: no remedy WORD is ever laundered into
+     * invisibility) migrates from ViewStateTest's 60×12 viewport — where it
+     * could only hold via the off-screen scroll once-080 cured — to here:
+     * at the tight height the collapsed panel clips honestly, and the FULL
+     * real CandidateBudgetException message survives behind 'h'.
+     */
+    public function testExpandedPanelRestoresTheWholeRealHaltMessageAtATightViewport(): void
+    {
+        $state = new PipelineState(Config::defaults([__DIR__]));
+        $view  = new ViewState();
+        $view->cols             = 60;
+        $view->rows             = 12;
+        $view->analysisComplete = true;
+        $model                  = new PhpdupModel($state, $view, TuiRunner::resolveTheme('plain'));
+        $model->pipelineError   = CandidateBudgetException::exceeded(1_000, 500, 10_000)->getMessage();
+
+        $collapse = static fn(string $t): string => (string) preg_replace('/\s+/u', ' ', $t);
+
+        $body = $model->view()->body;
+        $this->assertMatchesRegularExpression('/more \\(h to see\\)/', $body, '12 rows cannot host the whole remedy tail');
+        $this->assertStringNotContainsString('MAX_CANDIDATE_PAIRS', $body, 'the tail sits behind the marker at this height');
+        $this->assertStringContainsString(
+            $collapse('✗ phpdup: Candidate generation exceeded its safety budget'),
+            $collapse($body),
+            'the headline stays on screen while the tail waits behind the marker',
+        );
+
+        $model->update(new KeyMsg(KeyType::Char, rune: 'h'));
+        $expanded = $model->view()->body;
+        $this->assertStringContainsString(
+            $collapse('Ways forward: lower --max-df'),
+            $collapse($expanded),
+            'the remedy opening survives wrapping intact once expanded',
+        );
+        foreach (['lower', '--max-df', 'raise', '--candidate-budget', 'MAX_CANDIDATE_PAIRS'] as $token) {
+            $this->assertStringContainsString($token, $expanded, "remedy word {$token} visible once expanded");
+        }
     }
 
     public function testHOnALiveRunStillTogglesTheHelpOverlay(): void

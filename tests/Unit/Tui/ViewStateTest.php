@@ -802,11 +802,19 @@ final class ViewStateTest extends TestCase
      * of the real CandidateBudgetException remedy text is shorter than the
      * wrap line, so the FULL message must survive whitespace-normalised.
      * A truncation-to-invisibility of a halt is the failure class this pins.
+     *
+     * E-38 (once-080) rider: the viewport moved 12 → 24 rows. At 12 rows the
+     * "full message visible" premise only held BECAUSE of the defect the
+     * once-080 budget cured — an unbounded panel scrolling the ✗-headline
+     * off-screen. The S07 wrap law is word-level (never launder a WORD into
+     * invisibility) and still pins at a height the panel budget can honor;
+     * the row-level clip/marker/expand law HaltPanelBudgetTest pins at both
+     * heights, including the full real message surviving the 'h' expansion.
      */
     public function testHaltMessageSurvivesNarrowViewportAsVisibleWrappedText(): void
     {
         $model = $this->buildThrowingModel(CandidateBudgetException::exceeded(1_000, 500, 10_000));
-        $model->update(new WindowSizeMsg(60, 12));
+        $model->update(new WindowSizeMsg(60, 24));
         $model->init();
         $model->update(new StagePumpedMsg());
         $model->update(new StagePumpedMsg());
