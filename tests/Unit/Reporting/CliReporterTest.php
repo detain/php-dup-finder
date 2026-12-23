@@ -217,6 +217,47 @@ final class CliReporterTest extends TestCase
     }
 
     /**
+     * E-03 (once-067): the scan-note census rides the trailer at normal
+     * verbosity and is muted by --quiet exactly like every other report
+     * line — the gate is the OutputInterface verbosity, not a CliReporter
+     * mode, so the serve tier (four-stage, no ReportStage) never prints it
+     * and the plain CLI run with notes prints ONE census line. This pins
+     * the --quiet leg that the pager E-01 raw-write path shares (a quiet
+     * BufferedOutput renders nothing, and ReportStage buffers at the
+     * parent's verbosity, so --quiet suppresses the census on BOTH the
+     * inline and paged legs).
+     */
+    public function testScanNoteCensusIsMutedUnderQuietVerbosity(): void
+    {
+        $cluster = new Cluster('PAIR', [
+            new Block($this->tmp . '/A.php', new LineRange(1, 3), 'method', 'Acme', 'A', 'run', new Nop()),
+            new Block($this->tmp . '/B.php', new LineRange(1, 3), 'method', 'Acme', 'B', 'run', new Nop()),
+        ], 0.9, false);
+        $cluster->impact = 2;
+        $report = new Report(
+            files: 2, blocks: 2, parseErrors: 0, clusters: [$cluster],
+            config: new Config(paths: [$this->tmp], exclude: []),
+            scanNotes: ['skipped unreadable path /x (permission denied)'],
+        );
+
+        $normal = new BufferedOutput(OutputInterface::VERBOSITY_NORMAL, decorated: false);
+        (new CliReporter())->render($report, $normal);
+        $this->assertStringContainsString(
+            '1 scan note — pass --json to read them',
+            $normal->fetch(),
+            'default verbosity says the notes exist',
+        );
+
+        $quiet = new BufferedOutput(OutputInterface::VERBOSITY_QUIET, decorated: false);
+        (new CliReporter())->render($report, $quiet);
+        $this->assertStringNotContainsString(
+            'scan note',
+            $quiet->fetch(),
+            '--quiet suppresses the census line (the once-067 acceptance leg)',
+        );
+    }
+
+    /**
      * once-S62 (php-dup-finder-once-131): scrub() is now the TWO-LAYER
      * composition venue — control substitution first, markup escape last.
      * A member name forged with both an ESC byte and a formatter tag must

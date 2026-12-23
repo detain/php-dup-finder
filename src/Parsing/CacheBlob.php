@@ -334,8 +334,13 @@ final class CacheBlob
      * failed", never "1 cache writes failed". The clause names both
      * failure shapes the one counter mixes (once-S89): entries that
      * did not persist, and entries that persisted WITHOUT locking down
-     * to owner-only mode. Report layers drain this into the scan-note
-     * channel; {@see self::resetWriteFailures()} draws the run
+     * to owner-only mode. Since E-03 the promise is kept: ReportStage
+     * drains this into the run's scan-note channel (one aggregate row
+     * on summary.scan_notes + the console census line) at the head of
+     * the report tail, where every counted writer in the pipeline has
+     * already run. The serve tier's four-stage analysisPipeline has no
+     * ReportStage, so that lane never drains here (named rider).
+     * {@see self::resetWriteFailures()} draws the run
      * boundary in long-lived processes.
      */
     public static function failureNote(): ?string
@@ -353,10 +358,14 @@ final class CacheBlob
     /**
      * Draw the run boundary for the failure counter.
      *
-     * @internal Pipeline/serve-watch venues open a fresh run with this;
-     *           tests isolate the process-wide static with it too. A
-     *           one-shot CLI process never needs it — the counter dies
-     *           with the process.
+     * @internal ReportStage's E-03 drain calls this right after the
+     *           aggregate note lands on the channel, so a long-lived
+     *           process that re-enters the report tail counts each
+     *           cycle's failures once (never a stale aggregate re-spoken
+     *           with a grown number). Tests isolate the process-wide
+     *           static with it too. A one-shot CLI process never needs
+     *           it beyond that drain — the counter dies with the
+     *           process.
      */
     public static function resetWriteFailures(): void
     {

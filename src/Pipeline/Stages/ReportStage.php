@@ -13,6 +13,7 @@ use Phpdup\Extraction\BlockAstLoader;
 use Phpdup\Parallel\WorkerPool;
 use Phpdup\Parsing\AstCache;
 use Phpdup\Parsing\AstParser;
+use Phpdup\Parsing\CacheBlob;
 use Phpdup\Pipeline\CooperativeStageInterface;
 use Phpdup\Pipeline\NullProgressListener;
 use Phpdup\Pipeline\PipelineState;
@@ -274,6 +275,33 @@ final class ReportStage implements CooperativeStageInterface
             if (!in_array($note, $state->scanNotes, true)) {
                 $state->scanNotes[] = $note;
             }
+        }
+        // E-03 (once-012): the counted cache-write failures (once-S52/S89)
+        // finally reach the channel their own docblock always promised —
+        // ONE aggregate note per run, drained at this single checkpoint.
+        // The verb is DRAIN, not read: after the note lands, the process
+        // tally is reset, so a Watch/Server re-entry that re-runs this
+        // stage over a shared process counts only the failures its own
+        // cycle minted — never a stale aggregate repeated with a grown
+        // number. The in_array guard keeps idempotence for a library
+        // caller that runs this stage twice over one state while the
+        // counter was reset in between (the note is already on the
+        // channel; it must not double).
+        //
+        // SERVE-TIER ASYMMETRY, stated honestly (the asymmetry is by
+        // scope, not by accident): the serve lane runs the FOUR-stage
+        // PipelineFactory::analysisPipeline — no ReportStage here — so a
+        // serve worker's tally is never drained or reset and its payload
+        // (built straight from $state->scanNotes) carries no cache-failure
+        // note. Wiring that lane is a named rider; this step claims only
+        // the five-stage report surface, and does not make the serve path
+        // speak of a drain that never happens there.
+        $cacheFailure = CacheBlob::failureNote();
+        if ($cacheFailure !== null) {
+            if (!in_array($cacheFailure, $state->scanNotes, true)) {
+                $state->scanNotes[] = $cacheFailure;
+            }
+            CacheBlob::resetWriteFailures();
         }
 
         if ($this->showStats) {

@@ -240,6 +240,47 @@ final class CliReporterVerbosityTest extends TestCase
         return $clusters;
     }
 
+    /**
+     * E-03 (once-067): the scan-note census rides the trailer, and the
+     * trailer law keeps it IDENTICAL across the three CliReporter modes
+     * (the modes trim the BODY; trailer siblings like rollups/vendored/
+     * scope-counts — and now the census — say the same bytes in full,
+     * clusters and summary-only alike). One line, never per-mode forks.
+     */
+    public function testScanNoteCensusIsOneIdenticalLineAcrossTheThreeModes(): void
+    {
+        $config = new Config(paths: [__DIR__], exclude: []);
+        $report = new Report(
+            files: 2, blocks: 2, parseErrors: 0,
+            clusters: $this->syntheticClusters(2),
+            config: $config,
+            scanNotes: ['note alpha', '2 cache writes failed — the disk cache is not persisting'],
+        );
+
+        $lines = [];
+        foreach ([
+            CliReporter::VERBOSITY_FULL,
+            CliReporter::VERBOSITY_CLUSTERS,
+            CliReporter::VERBOSITY_SUMMARY_ONLY,
+        ] as $mode) {
+            $out = $this->buffered();
+            (new CliReporter($mode))->render($report, $out);
+            $rendered = $out->fetch();
+            $hits     = array_values(array_filter(
+                explode("\n", $rendered),
+                static fn (string $l): bool => str_contains($l, 'scan note'),
+            ));
+            $this->assertCount(1, $hits, "{$mode}: exactly one census line");
+            $this->assertStringContainsString('2 scan notes — pass --json to read them', $hits[0], "{$mode}: identical census bytes");
+            $lines[$mode] = $hits[0];
+        }
+        $this->assertSame(
+            $lines[CliReporter::VERBOSITY_FULL],
+            $lines[CliReporter::VERBOSITY_SUMMARY_ONLY],
+            'the trailer law: mode cannot fork the census',
+        );
+    }
+
     private function syntheticReport(int $count): Report
     {
         $config = new Config(paths: [__DIR__], exclude: []);

@@ -14,6 +14,7 @@ use Phpdup\Refactor\AntiUnifier;
 use Phpdup\Refactor\Hole;
 use Phpdup\Refactor\HoleCoverage;
 use Phpdup\Reporting\CliReporter;
+use Phpdup\Reporting\JsonSchemaSpec;
 use Phpdup\Reporting\Report;
 use Phpdup\Util\LineRange;
 use Symfony\Component\Console\Output\BufferedOutput;
@@ -389,6 +390,67 @@ final class CliReporterHonestyTest extends TestCase
             $out,
         );
         return $out->fetch();
+    }
+
+    /**
+     * E-03 (once-067 + the engine-FUZZ MAX_FILE_BYTES cross-ref): the
+     * census line is a COUNT, never a rendering. Note bodies are corpus-
+     * derived and unbounded (the scanner's oversized-skip note interpolates
+     * a scanned path; the cache aggregate spells failure detail) — the
+     * terminal gets the headline and the pointer, the JSON payload owns
+     * the verbatim roster. Pins:
+     *  - the canonical FileScanner::refuseOversized wording is COUNTED by
+     *    the census (that is the "wording surfaces to users" check the FUZZ
+     *    leg flagged: it now rides the console census + summary.scan_notes
+     *    instead of vanishing);
+     *  - no note body reaches the console;
+     *  - the shape law: notes ride the EXISTING summary.scan_notes key —
+     *    no new summary key, no SCHEMA_VERSION event (the E-03 acceptance
+     *    assert that summaryShape() is unchanged).
+     */
+    public function testScanNoteCensusCountsWithoutRenderingNoteBodies(): void
+    {
+        $oversized = 'skipped oversized path ' . $this->tmp . '/huge.php (99999999 bytes exceeds the max_file_size ceiling of 2097152 bytes)';
+        $cache     = '1 cache write failed — the disk cache is not persisting, or a blob landed without its owner-only 0600 lockdown (check cache dir writability, filesystem permission support and free disk space)';
+
+        $cluster = new Cluster('PAIR', [
+            new Block($this->tmp . '/A.php', new LineRange(1, 3), 'method', 'Acme', 'A', 'run', new Nop()),
+        ], 0.9, false);
+        $cluster->impact    = 1;
+        $cluster->signature = 'function extracted($v): mixed';
+
+        $report = new Report(
+            files: 1, blocks: 1, parseErrors: 0, clusters: [$cluster],
+            config: new Config(paths: [$this->tmp], exclude: []),
+            scanNotes: [$oversized, $cache],
+        );
+        $out = new BufferedOutput(OutputInterface::VERBOSITY_NORMAL, decorated: false);
+        (new CliReporter(CliReporter::VERBOSITY_SUMMARY_ONLY))->render($report, $out);
+        $text = $out->fetch();
+
+        $this->assertStringContainsString(
+            '2 scan notes — pass --json to read them',
+            $text,
+            'the census counts the scanner skip note and the cache aggregate together',
+        );
+        $this->assertStringNotContainsString('huge.php', $text, 'note bodies never reach the console');
+        $this->assertStringNotContainsString(
+            'max_file_size ceiling of',
+            $text,
+            'the oversized wording is JSON-carried and console-COUNTED, never re-printed raw',
+        );
+
+        $summary = JsonSchemaSpec::summaryShape();
+        $this->assertArrayHasKey('scan_notes', $summary, 'the notes ride the existing carrier key');
+        $noteKeys = array_values(array_filter(
+            array_keys($summary),
+            static fn (string $k): bool => str_contains($k, 'note') || str_contains($k, 'census'),
+        ));
+        $this->assertSame(
+            ['scan_notes'],
+            $noteKeys,
+            'E-03 opened no new summary key — the census is a console line, so this is no schema event',
+        );
     }
 
     private function render(Cluster $cluster, float $maxHoleCoverage): string

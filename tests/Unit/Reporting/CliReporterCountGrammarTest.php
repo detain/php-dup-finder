@@ -56,6 +56,7 @@ final class CliReporterCountGrammarTest extends TestCase
         array $baselineAppendix = [],
         ?int $skippedFiles = null,
         int $parseErrors = 0,
+        array $scanNotes = [],
     ): string {
         $out = new BufferedOutput(
             OutputInterface::VERBOSITY_NORMAL,
@@ -75,6 +76,7 @@ final class CliReporterCountGrammarTest extends TestCase
             vendoredDuplicates: $vendored,
             rollups: $rollups,
             scopeCounts: $scopeCounts,
+            scanNotes: $scanNotes,
         ), $out);
         return $out->fetch();
     }
@@ -318,6 +320,45 @@ final class CliReporterCountGrammarTest extends TestCase
         self::assertStringNotContainsString('<info>', $text, 'Markup tags never leak into styled output');
     }
 
+    // ── scan-note census (E-03, once-067) ──────────────────────────────
+
+    /**
+     * E-03 (once-067): the console census of the scan-note channel routes
+     * its count phrase through the seam — "1 scan note", never the lazy
+     * "1 scan note(s)" family the plan text's shorthand might tempt.
+     */
+    public function testScanNoteCensusSingularizes(): void
+    {
+        $text = $this->render(
+            [], files: 1, blocks: 1,
+            verbosity: CliReporter::VERBOSITY_SUMMARY_ONLY,
+            scanNotes: ['skipped unreadable path /x (permission denied)'],
+        );
+        self::assertStringContainsString('1 scan note — pass --json to read them', $text);
+        self::assertStringNotContainsString('1 scan notes', $text);
+    }
+
+    public function testScanNoteCensusPluralControl(): void
+    {
+        $text = $this->render(
+            [], files: 1, blocks: 1,
+            verbosity: CliReporter::VERBOSITY_SUMMARY_ONLY,
+            scanNotes: ['note one', 'note two', 'note three'],
+        );
+        self::assertStringContainsString('3 scan notes — pass --json to read them', $text);
+    }
+
+    /**
+     * S87 conditional-only posture: an empty channel prints no census
+     * line at all — the zero case stays silent (the count never reaches
+     * the phrase, so the zero-stays-plural law does not apply here).
+     */
+    public function testEmptyScanNoteChannelPrintsNoCensus(): void
+    {
+        $text = $this->render([], files: 1, blocks: 1, verbosity: CliReporter::VERBOSITY_SUMMARY_ONLY);
+        self::assertStringNotContainsString('scan note', $text, 'a run with no notes says nothing about notes');
+    }
+
     // ── source-shape guard: retired formats gone, seam wired ───────────
 
     public function testReporterSourceCarriesNoRetiredInlineGrammars(): void
@@ -333,6 +374,10 @@ final class CliReporterCountGrammarTest extends TestCase
             '%d clusters · %d lines demoted',
             '(of %d reported clusters)',
             '%d hole(s) had members',
+            // E-03 extends the law to its own venue: the census prose in the
+            // plan reads "N scan note(s)" — the lazy -(s) spelling is the
+            // retired family, the seam is the one legal composer.
+            '%d scan note(s)',
         ] as $retired) {
             self::assertStringNotContainsString(
                 $retired,
@@ -341,9 +386,10 @@ final class CliReporterCountGrammarTest extends TestCase
             );
         }
         self::assertSame(
-            21,
+            // E-03 (once-067) adds the census seam call — the tenth venue.
+            22,
             substr_count($src, 'CountPhrase::'),
-            '19 swept seam calls (the nine venues) + the two legacy files() announcers',
+            '19 swept seam calls (the nine venues) + the two legacy files() announcers + the E-03 census',
         );
     }
 }

@@ -163,6 +163,11 @@ final class CliReporter
             // Item 5.1: the scope-labels census rides the clean path with
             // its trailer siblings.
             $this->renderScopeCounts($report, $theme, $out);
+            // E-03 (once-067): the clean path is exactly where invisible
+            // scan notes would otherwise lie — "clean." with unreadable
+            // roots or degraded caches underneath. Rides its trailer
+            // siblings here too.
+            $this->renderScanNotes($report, $theme, $out);
             return;
         }
 
@@ -238,6 +243,38 @@ final class CliReporter
         $this->renderVendored($report, $theme, $out);
         // Item 5.1: the scope-labels census line, same trailer posture.
         $this->renderScopeCounts($report, $theme, $out);
+        // E-03 (once-067): the scan-note census, same trailer posture.
+        $this->renderScanNotes($report, $theme, $out);
+    }
+
+    /**
+     * E-03 (once-067): the default-verbosity census of the run's honest-
+     * scan channel. Before this step, notes minted AFTER the Scanning
+     * stage (cache-write aggregates, relocation degrades, plugin throws,
+     * token-tier skips, manifest notes) reached only JSON/audit-md/serve
+     * consumers — the help text promised "counted in the scan notes" and
+     * the console never said they existed. One line names the total and
+     * points at the payload that carries the detail; the per-note text
+     * is deliberately NOT printed (a hostile corpus could mint unbounded
+     * note lines at the terminal — the JSON sink owns the full roster).
+     * It rides the trailer, so the line is identical across the three
+     * CliReporter verbosity modes (the trailer law); Symfony's --quiet
+     * suppresses it at the OutputInterface level like every other
+     * normal-verbosity writeln here. Conditional-only, S87 posture: a
+     * run whose channel is empty prints nothing, so default bytes never
+     * move. The count phrase routes through the shared CountPhrase seam
+     * — "1 scan note", never "1 scan notes" (the once-043 grammar law).
+     */
+    private function renderScanNotes(Report $report, Theme $theme, OutputInterface $out): void
+    {
+        $notes = $report->scanNotes;
+        if ($notes === []) {
+            return;
+        }
+        $out->writeln(StatusLine::warn(sprintf(
+            '%s — pass --json to read them',
+            CountPhrase::phrase(count($notes), 'scan note'),
+        ), $theme, width: null));
     }
 
     /**

@@ -5,10 +5,14 @@ declare(strict_types=1);
 namespace Phpdup\Tests\Unit\Parsing;
 
 use PhpParser\Node;
+use Phpdup\Cli\Config;
 use Phpdup\Persistence\SerializedClassAllowList;
 use Phpdup\Parsing\CacheBlob;
+use Phpdup\Pipeline\PipelineState;
+use Phpdup\Pipeline\Stages\ReportStage;
 use Phpdup\Util\AstSerializer;
 use Phpdup\Util\Framing;
+use Symfony\Component\Console\Output\NullOutput;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -638,6 +642,95 @@ final class CacheBlobTest extends TestCase
             CacheBlob::exceedsDepth(self::nestedChain(CacheBlob::MAX_DEPTH)),
             'one level past the shared budget is refused',
         );
+    }
+
+    /**
+     * E-03 (once-012): the DRAIN side of the family counter. The aggregate
+     * note {@see CacheBlob::failureNote()} renders had ZERO production
+     * consumers until ReportStage homed the drain — counted write failures
+     * now land on the run's scan-note channel EXACTLY ONCE per run, and
+     * the drain CONSUMES the process-wide tally (resetWriteFailures), so a
+     * Watch/Server re-entry into the report tail counts only the failures
+     * its own cycle minted, never a stale aggregate re-spoken with a grown
+     * number. The drain neither reads nor writes a blob — eng-10's gate-
+     * then-walk order inside decode() is untouched by this step.
+     */
+    public function testReportStageDrainsTheAggregateNoteExactlyOnceAndConsumesTheTally(): void
+    {
+        CacheBlob::resetWriteFailures();
+        try {
+            CacheBlob::noteWriteFailure();
+            CacheBlob::noteWriteFailure();
+            self::assertSame(2, CacheBlob::writeFailures(), 'two counted failures before the run');
+
+            $state  = new PipelineState(new Config(
+                paths:    [sys_get_temp_dir()],
+                exclude:  [],
+                cacheDir: sys_get_temp_dir() . '/phpdup-e03-drain-' . uniqid('', true) . '/never-created',
+            ));
+            $state->files = [sys_get_temp_dir() . '/phpdup-e03-drain-probe.php'];
+
+            (new ReportStage(limit: 50, showStats: false))->run($state, new NullOutput());
+
+            $drained = array_values(array_filter(
+                $state->scanNotes,
+                static fn (string $n): bool => str_starts_with($n, '2 cache writes failed'),
+            ));
+            self::assertCount(1, $drained, 'the aggregate arrives as ONE row on the scan-note channel');
+            self::assertStringContainsString(
+                'owner-only 0600 lockdown',
+                $drained[0],
+                'the once-S89 clause still names both failure shapes at the consumer',
+            );
+            self::assertSame(
+                0,
+                CacheBlob::writeFailures(),
+                'the drain consumes the tally — a re-entered cycle counts only its own failures',
+            );
+
+            // Idempotence under a repeated report over the SAME state: the
+            // second run drains a zeroed counter and must neither re-mint
+            // a row nor drop the one the first run already disclosed.
+            (new ReportStage(limit: 50, showStats: false))->run($state, new NullOutput());
+            $afterRepeat = array_values(array_filter(
+                $state->scanNotes,
+                static fn (string $n): bool => str_contains($n, 'cache write'),
+            ));
+            self::assertCount(1, $afterRepeat, 'the note survives exactly once — the repeated pump adds no duplicate and drains nothing new');
+        } finally {
+            CacheBlob::resetWriteFailures();
+        }
+    }
+
+    /**
+     * E-03: a run whose every cache write landed must not speak — the
+     * drain is conditional, exactly like every other skip-with-note merge
+     * on the channel. This guards the S87 posture the Golden zero-diff
+     * relies on: honest fixtures never mint counted failures, so the note
+     * channel (and the console census riding it) stays byte-identical.
+     */
+    public function testReportStageDrainIsSilentWhenEveryCacheWriteLanded(): void
+    {
+        CacheBlob::resetWriteFailures();
+        try {
+            $state  = new PipelineState(new Config(
+                paths:    [sys_get_temp_dir()],
+                exclude:  [],
+                cacheDir: sys_get_temp_dir() . '/phpdup-e03-clean-' . uniqid('', true) . '/never-created',
+            ));
+            $state->files = [sys_get_temp_dir() . '/phpdup-e03-clean-probe.php'];
+
+            (new ReportStage(limit: 50, showStats: false))->run($state, new NullOutput());
+
+            self::assertNotNull($state->report, 'the clean run still reaches the report tail');
+            self::assertStringNotContainsString(
+                'cache write',
+                implode("\n", $state->scanNotes),
+                'an uncounted run mints no aggregate — conditional-only channel',
+            );
+        } finally {
+            CacheBlob::resetWriteFailures();
+        }
     }
 
     /**
