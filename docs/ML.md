@@ -69,12 +69,13 @@ high anomaly score on a cluster with high `safety` is a strong
   dedicated shape-only door `MlPairClient::pairUrlAdmissionError()`
   (once-S54, below); `MlClient` owns the shared transport
   policy both clients ride (`gateUrl()`, `coerceUnitFloat()`,
-  `MAX_RESPONSE_BYTES`, the address-pin helpers). Whether the cluster
-  tier gets wired to it or the client gets deleted is the per-class
-  wire-or-delete ledger adjudication of plan step **once-S89** (shared
-  with once-S32 / engine-S31) — until that step lands, the `/score`
-  contract above is the reserved shape and this sentence is the honest
-  status.
+  `MAX_RESPONSE_BYTES`, the address-pin helpers). The per-class
+  wire-or-delete ledger adjudication of plan step **once-S89** (era
+  12d837b, shared with once-S32 / engine-S31) has landed: the delete
+  arm was not taken, `MlClient` is kept, and the cluster tier stays
+  unwired by adjudication rather than by pending work. The `/score`
+  contract above is the reserved shape — wiring that tier is new
+  design work, not a deferred queue item.
 
 The old narrative "wiring is a small change in `Ranker::rank()`"
 predated the pair tier and contradicted itself; it is retired here.
@@ -152,8 +153,8 @@ predated the pair tier and contradicted itself; it is retired here.
   its `User-Agent: PHP/x` only when the supplied headers carry none
   (probe-verified: exactly one User-Agent line arrives). The cluster
   tier `MlClient`'s `/score` dialer is deliberately outside this
-  policy for now (it is the unwired class of the once-S89 ledger
-  above — when its tier ships, it threads the same builder).
+  policy (it is the unwired class of the landed once-S89 ledger
+  above — should that tier ever ship, it threads the same builder).
 - **Verdict fence** (engine-S20): every verdict number —
   `similarity`, `confidence`, `safety`, `anomaly`, named or positional
   — must clear `MlClient::coerceUnitFloat()`: numeric, finite, in
@@ -247,6 +248,17 @@ Runnable reference server for both routes (stdlib PHP, no composer):
 ```bash
 php tools/ml-sidecar-example.php --port 8090
 ```
+
+The sidecar takes `--host` beside `--port` and defaults to binding
+`127.0.0.1` — and it enforces NO authentication, so the loopback
+default is the safe posture: pointing `--host` at `0.0.0.0` or any
+routable address publishes an open scorer to everyone who can reach
+the port. The client half of the pairing follows the URL gate above:
+a loopback (or any private-family) `--ml-pair-url` is refused unless
+the `ml_pair_allow_private` opt-in admits those families (root config
+key; see Transport posture), while a gate-allowed public address
+needs no opt-in — reserved non-private spaces stay refused either
+way.
 
 ## Training data
 
