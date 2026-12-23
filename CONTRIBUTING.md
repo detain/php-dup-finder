@@ -16,11 +16,15 @@ single page. Where the two overlap, `AGENTS.md` governs.
 ## Tests
 
 Four PHPUnit suites, as defined in [`phpunit.xml`](phpunit.xml): `Unit`
-(`tests/Unit/`, mirrors `src/`), `Integration`, `Golden`, `Fuzz`.
+(`tests/Unit/`, mirrors `src/`), `Integration` (`tests/Integration/`),
+`Golden`, `Fuzz`. The process-spawning legs (git-CLI children, the
+forking worker pools, the watch-command child) live under `Integration`
+(E-82), so `Unit` stays in-process and fast.
 
 ```bash
 vendor/bin/phpunit                                       # all suites
 vendor/bin/phpunit --testsuite Unit                      # fast edit loop
+vendor/bin/phpunit --testsuite Integration               # process-spawning legs
 UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --testsuite Golden # refresh tests/Golden/*.json
 ```
 
