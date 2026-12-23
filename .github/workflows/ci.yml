@@ -116,12 +116,15 @@ jobs:
           echo "extension preflight OK: inotify gmp loaded"
 
       - name: Validate composer.json
-        # once-S11 (php-dup-finder-once-015) pins the 16 direct SugarCraft
-        # deps to recorded commit SHAs (`dev-master#<sha>`) so a lock-free
+        # once-S11 (php-dup-finder-once-015) pins every direct SugarCraft
+        # dep to a recorded commit SHA (`dev-master#<sha>`) so a lock-free
         # `composer install` resolves reproducibly instead of tracking the
-        # drifting upstream master HEAD. Lock-free installs remain the
-        # audit job's deliberate posture (S127-m2: that leg deletes the
-        # tracked lock before its canary solve); the merge-gate jobs —
+        # drifting upstream master HEAD. The pin census — direct pins,
+        # registered repositories, resolved lock graph — is derived from the
+        # manifest itself and pinned by tests/Unit/Build/PinCensusBeltTest.php
+        # (E-80). Lock-free installs remain the audit job's deliberate
+        # posture (S127-m2: that leg deletes the tracked lock before its
+        # canary solve); the merge-gate jobs —
         # this one included — install from the tracked lock (once-S127).
         # That pin style is schema-valid but makes
         # `composer validate --strict` emit one intentional

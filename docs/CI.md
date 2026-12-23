@@ -346,9 +346,12 @@ The job fires on every push/PR **and** on the weekly cron declared in
 repo.
 
 **Reproducibility posture, stated honestly (once-S105, SUPPLY-07's class).**
-The sixteen direct `sugarcraft/*` deps are pinned `dev-master#<sha>` in the
-root manifest, and the audit census above prints every resolved source ref
-against those pins — so a resolve that *ignores a root pin* turns visible.
+Every direct `sugarcraft/*` dep is pinned `dev-master#<sha>` in the root
+manifest (the pin census — direct pins, registered VCS repos and the lock's
+resolved sugarcraft set — is derived and pinned by
+`tests/Unit/Build/PinCensusBeltTest.php`, E-80), and the audit census above
+prints every resolved source ref against those pins — so a resolve that
+*ignores a root pin* turns visible.
 The lock is tracked now (once-S127, owner ruling #7b); while it
 stayed gitignored no CI leg could prove an *installed tree* matches a
 chart record, because no committed lock existed to compare against

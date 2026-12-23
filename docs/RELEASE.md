@@ -96,8 +96,10 @@ answer instead of trusting this prose.
   pinned to `dev-master#<sha>` (once-S11), and pinned dev-version VCS
   requirements are not resolvable transitively. Install from source until
   upstream tags land (README "Composer — not yet a one-line route"; the
-  measured pin count lives in that README section, not here — counts
-  re-stale, the mechanism does not).
+  measured pin count lives in that README section, not here, and the belt
+  `tests/Unit/Build/PinCensusBeltTest.php` derives the census from
+  `composer.json` and asserts both agree (E-80) — counts re-stale, the
+  mechanism does not).
 
 ### Re-check recipe (run it; paste the echo into the commit that re-dates this section)
 
