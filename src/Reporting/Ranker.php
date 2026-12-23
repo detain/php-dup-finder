@@ -78,12 +78,22 @@ final class Ranker
      * cannot move a payload; tests open a fresh window with
      * {@see resetSeamCounters()} and read {@see seamCounters()}.
      *
+     * {@see declarativeDemotion()} counts TWO ways since O-28: 'demotion'
+     * is the public call count (unchanged meaning), 'demotionCompute' is
+     * the tree walks actually paid — the pair is the memo's honest witness
+     * (calls > compute with compute == one pass per distinct Cluster).
+     * The member-shape legs (propertyShuffle/routeTable/entropy/
+     * distinctCallees) ride the compute side, so a memo hit adds nothing
+     * to them — a single-instance run (every pre-O-28 pin) counts exactly
+     * what it always did.
+     *
      * @var array<string,int>
      */
     private static array $seamCounters = [
         'composite'       => 0,
         'spread'          => 0,
         'demotion'        => 0,
+        'demotionCompute' => 0,
         'propertyShuffle' => 0,
         'routeTable'      => 0,
         'entropy'         => 0,
@@ -247,6 +257,63 @@ final class Ranker
     public const SPREAD_MAX = 2.75;
 
     /**
+     * O-28 (output-032): run-scoped memo of the declarative-demotion
+     * factor, keyed by the Cluster OBJECT — shared across every Ranker
+     * instance in the process.
+     *
+     * Why it exists: with rollups armed, ReportStage::iter() ranks through
+     * one Ranker (composite pays the factor per survivor) and the
+     * RollupAnalyzer's own default-constructed Ranker re-asks every
+     * reported cluster for the same factor — re-walking member canonical
+     * trees for a value that is deterministic per cluster. One pass per
+     * Cluster object, however many instances ask.
+     *
+     * Why a WeakMap and not spl_object_id + values (the repo's own O-22 /
+     * output-S13 law, spelled in PatternRecognizer::$factsMemo): ids are
+     * recycled by the garbage collector, so an id-keyed store could serve
+     * a dropped cluster's factor to a freshly built one that inherits the
+     * number. WeakMap keys are WEAK — the memo never keeps a Cluster
+     * alive — and it is an ephemeron table, so even a value that pointed
+     * back at its key could not retain it; here the values are plain
+     * floats, trivially ephemeron-safe, and each entry dies with its
+     * cluster.
+     *
+     * Reset semantics: there is deliberately NO beginRun() swap. A
+     * constructor reset is wrong for a cross-instance memo (the rollup's
+     * Ranker is constructed AFTER the primary has computed — resetting
+     * there would erase the evidence the rollup re-asks for, and nowhere
+     * else is a safe run boundary without editing ReportStage). Across
+     * sequential Pipeline runs in one process the Cluster objects are
+     * per-run: when a run's state is dropped its entries age out of the
+     * ephemeron table on their own, so entries cannot cross a run
+     * boundary in any way that matters — a next-run cluster is a new key
+     * that computes fresh.
+     *
+     * Mutable-state adjudication (the correctness question the memo
+     * raises): the factor reads only the cluster's member list and each
+     * member's canonical tree (falling back to $ast when canonical is
+     * unset). Those fields are public-mutable, but on every production
+     * lane they are fixed by the time ANY declarativeDemotion call runs:
+     * Normalizer writes canonical in preprocess (pre-clustering), Cluster
+     * finalises members in its constructor (ClusterCache assigns them
+     * only while deserialising a fresh object, before rank ever sees it),
+     * and SubsumptionFolder — the last list-shaping pass — runs BEFORE
+     * the ReportStage rank. The shell-S49 report leg attaches/detaches
+     * member $ast symmetrically, and that leg cannot move a verdict the
+     * memo caches: production members always carry canonical at rank time
+     * (the fact E3RankingParityTest pins serial-vs-parallel), so $ast is
+     * never the read. What stays true by construction is that between
+     * the primary pass and the rollup pass no writer touches the inputs;
+     * a LIBRARY caller that mutates a cluster's members or trees AFTER a
+     * demotion read must treat the cached factor as stale-by-contract and
+     * work on a fresh Cluster object (the WeakMap then simply keys it on
+     * its own — recomputed, ids are content-derived and trees are new).
+     *
+     * @var \WeakMap<Cluster, float>|null
+     */
+    private static ?\WeakMap $demotionMemo = null;
+
+    /**
      * Declarative-shape demotion, geometric mean over members so a
      * partially-declarative cluster fades smoothly instead of vanishing.
      *
@@ -258,10 +325,25 @@ final class Ranker
      * demotion may only fire on evidence, never on absence, and absent
      * trees cannot bias serial-vs-parallel (both modes have canonical at
      * rank time, verified by the parity belt).
+     *
+     * Pure and deterministic, so the O-28 memo across {@see
+     * $demotionMemo} can serve every repeat read of the same object —
+     * including the RollupAnalyzer's second Ranker instance — with the
+     * byte-identical factor while the walk is paid once.
      */
     public function declarativeDemotion(Cluster $c): float
     {
         ++self::$seamCounters['demotion'];
+        $memo = self::$demotionMemo ??= new \WeakMap();
+        if (isset($memo[$c])) {
+            return $memo[$c];
+        }
+        ++self::$seamCounters['demotionCompute'];
+        return $memo[$c] = $this->computeDeclarativeDemotion($c);
+    }
+
+    private function computeDeclarativeDemotion(Cluster $c): float
+    {
         $logSum = 0.0;
         $n      = 0;
         foreach ($c->members as $m) {

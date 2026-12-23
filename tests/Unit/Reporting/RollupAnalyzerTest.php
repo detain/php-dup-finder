@@ -394,6 +394,35 @@ final class RollupAnalyzerTest extends TestCase
         $this->assertFalse($logic['twin_pairs'][0]['seed_direct']);
     }
 
+    public function testRollupsArmedRunPaysOneDemotionPassPerClusterAcrossBothRankers(): void
+    {
+        // O-28 (output-032) corpus pin: pipelineFor ranks through the
+        // run's PRIMARY Ranker (composite pays the demotion walk per
+        // survivor) and analyze() re-asks every reported cluster through
+        // the RollupAnalyzer's own default-constructed SECOND Ranker —
+        // two instances over the SAME Cluster objects, exactly the
+        // rollups-armed production shape. The call counter must double,
+        // the compute counter must not move. Delete the memo in Ranker
+        // and demotionCompute climbs to 2n: this pin reddens by
+        // construction (mutation-proved at the lane's closeout).
+        Ranker::resetSeamCounters();
+        $dir = realpath(__DIR__ . '/../../Fixtures/dto');
+        $this->assertIsString($dir);
+        [$clusters, $blocks, $files] = $this->pipelineFor($dir);
+        $n = count($clusters);
+        $this->assertGreaterThan(0, $n, 'the dto corpus must produce survivors (non-vacuous pin)');
+        $afterRank = Ranker::seamCounters();
+        $this->assertSame($n, $afterRank['demotion'], 'primary pass: one call per survivor');
+        $this->assertSame($n, $afterRank['demotionCompute'], 'primary pass: one walk per survivor');
+
+        (new RollupAnalyzer(relRoots: [$dir]))->analyze($clusters, $blocks, $files);
+        $afterRollup = Ranker::seamCounters();
+        $this->assertSame(2 * $n, $afterRollup['demotion'],
+            'the second Ranker asked every reported cluster (the finding: calls really double)');
+        $this->assertSame($n, $afterRollup['demotionCompute'],
+            'the shared WeakMap memo absorbed every second ask: ONE demotion pass per Cluster object across both instances');
+    }
+
     public function testFileRowIdSurvivesLineShiftAndUnrelatedFile(): void
     {
         $dir1 = $this->tmpDir('id1');

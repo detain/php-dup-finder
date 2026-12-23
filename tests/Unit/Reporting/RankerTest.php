@@ -487,6 +487,97 @@ final class RankerTest extends TestCase
     }
 
     // ---------------------------------------------------------------
+    // O-28 (output-032) — the demotion memo is shared across instances
+    // ---------------------------------------------------------------
+
+    public function testDemotionMemoIsSharedAcrossRankerInstances(): void
+    {
+        // The rollup-armed shape in miniature: the run's primary Ranker
+        // pays the tree walk via composite during rank(), and a SECOND
+        // instance (exactly what RollupAnalyzer::__construct builds) asks
+        // for the same cluster. Two calls, one compute, one value.
+        Ranker::resetSeamCounters();
+        $wall = new Cluster('Memo-Wall', [
+            $this->wallBlock('m/M1.php', 1, 20),
+            $this->wallBlock('m/M2.php', 21, 40),
+            $this->wallBlock('m/M3.php', 41, 60),
+        ], 1.0, true);
+        $ranked = (new Ranker(minImpact: 20))->rank([$wall]);
+        $this->assertCount(1, $ranked, 'fixture must survive the gate to have paid composite');
+        $afterRank = Ranker::seamCounters();
+        $this->assertSame(1, $afterRank['demotion']);
+        $this->assertSame(1, $afterRank['demotionCompute'], 'primary pass computes once');
+
+        $second = new Ranker(minImpact: 0);
+        $this->assertSame(Ranker::DEMOTION_SOFT, $second->declarativeDemotion($wall));
+        $afterSecond = Ranker::seamCounters();
+        $this->assertSame(2, $afterSecond['demotion'], 'the second instance asked — the call counter saw it');
+        $this->assertSame(1, $afterSecond['demotionCompute'],
+            'the shared WeakMap memo must absorb the second ask: ONE tree walk per Cluster object however many Rankers call');
+    }
+
+    /**
+     * WeakMap keys are objects, never recycled ids: a content-twin Cluster
+     * built after the original was dropped is a NEW key and pays its own
+     * walk — the disclosed lifetime law of the O-28 memo. An id-keyed
+     * store (spl_object_id + arrays) could have served the stale entry
+     * here because the GC recycles numbers; the compute counter pinning
+     * 2 after a forced collect is exactly the anti-id-keying witness.
+     */
+    public function testDroppedRecreatedClusterRecomputesIntentionally(): void
+    {
+        Ranker::resetSeamCounters();
+        $make = fn(): Cluster => new Cluster('Recreated', [
+            $this->wallBlock('r/R1.php', 1, 20),
+            $this->wallBlock('r/R2.php', 21, 40),
+        ], 1.0, true);
+        $ranker = new Ranker(minImpact: 0);
+
+        $first = $make();
+        $v1 = $ranker->declarativeDemotion($first);
+        unset($first);
+        gc_collect_cycles();
+
+        $second = $make();
+        $v2 = $ranker->declarativeDemotion($second);
+        $seams = Ranker::seamCounters();
+        $this->assertSame($v1, $v2, 'recompute must reproduce the verdict bit-for-bit — ids are content-derived, trees are fresh');
+        $this->assertSame(2, $seams['demotion']);
+        $this->assertSame(2, $seams['demotionCompute'], 'a recreated object recomputes by design (no id-recycling reuse)');
+    }
+
+    /**
+     * Memo reset semantics across sequential Pipeline runs IN THE SAME
+     * PROCESS (acceptance 5): the static WeakMap itself survives run
+     * boundaries — nothing resets it — but every run builds fresh Cluster
+     * objects, so a next-run cluster is a new key that computes fresh,
+     * and an old key asked again still gets its own value. Entries age
+     * out with their objects; no cross-run interference exists to guard.
+     */
+    public function testSequentialRunsInOneProcessNeverShareStaleEntries(): void
+    {
+        Ranker::resetSeamCounters();
+        $ranker = new Ranker(minImpact: 0);
+        $runA = new Cluster('RunA-Dto', [
+            $this->dtoBlock('a/A1.php', 1, 8, ['x', 'y']),
+            $this->dtoBlock('a/A2.php', 1, 8, ['z', 'w']),
+        ], 1.0, true);
+        $this->assertSame(Ranker::DEMOTION_HARD, $ranker->declarativeDemotion($runA));
+
+        $runB = new Cluster('RunB-Logic', [
+            $this->logicBlock('b/B1.php', 1, 8),
+            $this->logicBlock('b/B2.php', 9, 16),
+        ], 1.0, true);
+        $this->assertSame(1.0, $ranker->declarativeDemotion($runB), 'run B computes its own verdict, never run A\'s');
+
+        $this->assertSame(Ranker::DEMOTION_HARD, $ranker->declarativeDemotion($runA),
+            'the run-A object re-asked after run B started is still served its own entry');
+        $seams = Ranker::seamCounters();
+        $this->assertSame(3, $seams['demotion']);
+        $this->assertSame(2, $seams['demotionCompute'], 'two objects, two passes — per-object keys, absorbed re-asks');
+    }
+
+    // ---------------------------------------------------------------
     // helpers
     // ---------------------------------------------------------------
 

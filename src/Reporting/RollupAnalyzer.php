@@ -163,7 +163,11 @@ final class RollupAnalyzer
         $this->containment = new ContainmentSimilarity();
         // Only the PUBLIC item-6.2 verdict method is used; the ranking
         // dials are irrelevant to it, so the default-constructed instance
-        // is the whole contract.
+        // is the whole contract. Since O-28 this second Ranker is also
+        // memo-cheap: declarativeDemotion rides a WeakMap keyed by the
+        // Cluster object and shared across instances, so clusters the
+        // run's primary Ranker already scored pay zero extra tree walks
+        // here (RollupAnalyzerTest pins the one-pass-per-cluster law).
         $this->ranker = new Ranker();
     }
 
