@@ -44,6 +44,35 @@ use Symfony\Component\Console\Output\OutputInterface;
  * {@see Config::defaults()}, so the facade can never drift from the
  * CLI's truth. {@see \Phpdup\Tests\Unit\PhpdupFacadeDefaultsBeltTest}
  * pins that contract field-by-field.
+ *
+ * ONE PIPELINE PER PROCESS (shell-020): the pipeline is single-flight
+ * per PHP process — exactly one run() may be in flight at any moment.
+ * The stages below keep run-scoped state in process-wide statics that
+ * open (reset) a fresh window at each run boundary, so two interleaved
+ * runs in one process would let run A read run B's freshly reset
+ * windows. Callers who need concurrency fork a child process and run
+ * one pipeline there (the WorkerPool legs already do exactly this).
+ * The run-scoped static inventory this contract covers:
+ *
+ *   - RefactorStage::$releasedAsts — the shell-S49 AST-release ledger
+ *     window; reset to a fresh list at the top of every refactor iter().
+ *   - ClusterScope::$spreadMemo and ClusterScope::$memberWalkCount —
+ *     the scope-spread memo; opened by ClusterScope::beginRun() (called
+ *     from ReportStage), which chain-resets HoleCoverage::beginRun()'s
+ *     coverage memo so both run memos always open together.
+ *   - PlacementAdvisor::$adoptionRows — the 3.2 adoption ledger;
+ *     armed (or disarmed with null) by armAdoptionProbe() on every
+ *     pipeline run through ReportStage.
+ *   - SignalHandler::$applyInterrupted — the once-S67 apply-interrupt
+ *     record; cleared when a fresh apply scope opens in install().
+ *
+ * The SerializedClassAllowList memos are NOT part of the window set:
+ * they are per-process class-table derivations (immutable value, same
+ * answer every run) plus pure-observability seam counters — they never
+ * race between runs. Moving the run-scoped statics above onto
+ * PipelineState is a separate multi-file refactor (escalated to the
+ * program's Deferred list); until then this contract stays document,
+ * not enforcement: one Phpdup::run() per process at a time.
  */
 final class Phpdup
 {
