@@ -119,14 +119,17 @@ use Phpdup\Util\PathCanonical;
  * received identical arguments because no member index reached the
  * builder. The call is now built from the canonical parameter order:
  * for each required hole, the re-parsed observedValues[member] row
- * (php-parser reads a bare name row back as a constant fetch, so such
- * rows bind as string literals — a fetch of a missing constant is a
- * fatal); for each optional hole,
+ * (a row that reads back as a constant fetch of anything other than
+ * true/false/null REFUSES the cluster: such a name is either a defined
+ * constant — whose VALUE a rewrite to its name string would silently
+ * corrupt — or a class/registry name that fatals if fetched; neither
+ * can be carried honestly); for each optional hole,
  * `true`/`false` keyed on whether this member actually carried the
  * segment (Hole::MISSING, the S27 canonical absence row). A required
- * hole whose row for THIS member is missing, or does not re-parse to
- * one expression, refuses the cluster in the loud zero-write taxonomy
- * — an argument is never invented.
+ * hole whose row for THIS member is missing, does not re-parse to
+ * one expression, or reads as an unresolvable constant fetch, refuses
+ * the cluster in the loud zero-write taxonomy — an argument is never
+ * invented and a defined constant is never passed as its own name.
  *
  * output-S01 (php-dup-finder-output-001, the body half — S45 fixed the
  * call-site half): the optional_block hole now GATES its segment instead
@@ -3282,14 +3285,23 @@ final class ApplyExtractor
 
         if ($expr instanceof Node\Expr\ConstFetch) {
             // php-parser reads a bare `Alpha\Thing` row back as a constant
-            // fetch. true/false/null ARE constants and ride as fetched;
-            // anything else is a name the member USED (a class, a registry
-            // key) — passed as a fetch it would fatal at the call site on
-            // the missing constant, so it binds as the string it printed
-            // to, which is what the hole was gathered from.
+            // fetch. true/false/null ARE constants and ride as fetched.
+            // Anything else REFUSES the cluster (O-02): the name is either
+            // a DEFINED constant — where the old rewrite to the name string
+            // silently swapped the constant's VALUE for its own text — or a
+            // class/registry name that would fatal as a fetch at the call
+            // site. Neither can be carried honestly as an argument, so the
+            // row refuses in the same loud zero-write voice as the missing
+            // row and the not-a-single-expression row above.
             $name = $expr->name->toString();
             if (!in_array(strtolower($name), ['true', 'false', 'null'], true)) {
-                return new Node\Scalar\String_($name);
+                throw new \RuntimeException(sprintf(
+                    'ApplyExtractor: refusing cluster %s — hole %s observed value for member %s reads as the constant %s; a defined constant is never rewritten to its own name and an undefined one would fatal at the call site; no files were written.',
+                    $cluster->id,
+                    $hole->placeholder,
+                    self::describeMember($member),
+                    $name,
+                ));
             }
 
             return $expr;

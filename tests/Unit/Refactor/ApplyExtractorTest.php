@@ -1901,6 +1901,100 @@ final class ApplyExtractorTest extends TestCase
         $this->assertSame("6,14\n", $out);
     }
 
+    public function testBareConstantOrClassNameRowsRefuseTheClusterInsteadOfBindingAsTheirOwnName(): void
+    {
+        // O-02 (output-002, HH 120): the ConstFetch arm used to hand back
+        // String_($name) for any non-tri-state name, so a `mark(SOME_CONST)`
+        // member landed `helper('SOME_CONST')` — the constant's VALUE
+        // silently replaced by its own NAME, lint-green. The arm now
+        // refuses in the extractor's own voice, like the missing-row and
+        // not-a-single-expression arms beside it; the plan's class-name
+        // half (`Alpha\Thing`, a fetch that would fatal at the call site)
+        // refuses on the same arm, each member's own row carrying its own
+        // diagnostic.
+        $dir = $this->makeScratchDir();
+        [$file, $blocks] = $this->twoMemberFile($dir);
+
+        $cluster = new Cluster('O02REF', $blocks, 0.9, false);
+        $cluster->generalizedAst = $blocks[0]->ast;
+        $cluster->holes = [
+            new Hole('__P0', 'name', ['SOME_CONST', 'Alpha\Thing']),
+        ];
+        (new SignatureBuilder())->buildSignature($cluster);
+        $cluster->holePaths = ['__P0' => ['stmts', 0, 'stmts', 0, 'expr', 'args', 0, 'value']];
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('expected a loud refusal for the defined-constant hole row');
+        } catch (\RuntimeException $e) {
+            $msg = $e->getMessage();
+            $this->assertStringContainsString('refusing cluster O02REF', $msg);
+            $this->assertStringContainsString('hole __P0', $msg);
+            $this->assertStringContainsString('reads as the constant SOME_CONST', $msg,
+                'the refusal names the offending constant the row reads as');
+            $this->assertStringContainsString('never rewritten to its own name', $msg);
+            $this->assertStringContainsString('no files were written', $msg);
+        }
+
+        $this->assertFileDoesNotExist($dir . '/out/Refactored/O02REF.php',
+            'the refusal is zero-write: no artifact lands');
+        $this->assertStringNotContainsString('Refactored\\', (string) file_get_contents($file),
+            'the member file keeps its original bytes — no corrupted call landed');
+
+        // The class-name half: with member A's row made honest (a quoted
+        // literal — the plan's `mark('literal string')` contrast rides),
+        // member B's bare `Alpha\Thing` row refuses on the same arm.
+        $clusterB = new Cluster('O02CL', $blocks, 0.9, false);
+        $clusterB->generalizedAst = $blocks[0]->ast;
+        $clusterB->holes = [
+            new Hole('__P0', 'name', ["'literal string'", 'Alpha\Thing']),
+        ];
+        (new SignatureBuilder())->buildSignature($clusterB);
+        $clusterB->holePaths = ['__P0' => ['stmts', 0, 'stmts', 0, 'expr', 'args', 0, 'value']];
+
+        try {
+            (new ApplyExtractor())->apply($clusterB, $dir . '/out2');
+            $this->fail('expected a loud refusal for the class-name hole row');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('refusing cluster O02CL', $e->getMessage());
+            $this->assertStringContainsString('reads as the constant Alpha\Thing', $e->getMessage());
+            $this->assertStringContainsString('no files were written', $e->getMessage());
+        }
+        $this->assertFileDoesNotExist($dir . '/out2/Refactored/O02CL.php');
+    }
+
+    public function testTriStateRowsStillRideTheApplyPathAsFetchedConstants(): void
+    {
+        // O-02 carved the refusal at the NON-tri-state branch only:
+        // true/false/null ARE constants, and the honest argument is the
+        // fetch itself. A bare `true` row must land as ConstFetch, never as
+        // the string 'true' (the coercion this step removes) and never as a
+        // refusal (the tri-state ride is untouched).
+        $dir = $this->makeScratchDir();
+        [$file, $blocks] = $this->twoMemberFile($dir);
+
+        $cluster = new Cluster('O02TRI', $blocks, 0.9, false);
+        $cluster->generalizedAst = $blocks[0]->ast;
+        $cluster->holes = [
+            new Hole('__P0', 'name', ['true', 'false']),
+        ];
+        (new SignatureBuilder())->buildSignature($cluster);
+        $cluster->holePaths = ['__P0' => ['stmts', 0, 'stmts', 0, 'expr', 'args', 0, 'value']];
+
+        (new ApplyExtractor())->apply($cluster, $dir . '/out');
+        $this->assertFileExists($dir . '/out/Refactored/O02TRI.php');
+
+        foreach (['notifyA' => 'true', 'notifyB' => 'false'] as $fn => $const) {
+            $fetches = array_values(array_filter(
+                $this->s45CallOf($file, $fn)->args,
+                static fn ($arg): bool => $arg->value instanceof Node\Expr\ConstFetch,
+            ));
+            $this->assertCount(1, $fetches, "{$fn}: the row rides as the fetch it parsed to");
+            $this->assertSame($const, $fetches[0]->value->name->toLowerString());
+        }
+        $this->assertPhpLints($file);
+    }
+
     public function testArgumentsFollowTheEmittedSignatureEvenWhenHolesWereCreatedOutOfOrder(): void
     {
         // SignatureBuilder declares required parameters first and appends
@@ -1908,9 +2002,10 @@ final class ApplyExtractorTest extends TestCase
         // order would bind each value to the wrong parameter whenever the
         // holes were not created required-first — the finding's silent data
         // corruption. This cluster is primed in exactly that worst order
-        // (knob hole first), and its required rows are NAMES: a bare name
-        // row reads back as a constant fetch, which would fatal at the call
-        // site, so it must bind as the string it printed to.
+        // (knob hole first). The required rows are quoted string literals;
+        // a BARE name row would refuse the cluster outright as an
+        // unresolvable constant fetch (O-02 — see
+        // testBareNameRowsRefuseTheClusterInsteadOfBindingAsTheirOwnName).
         $dir = $this->makeScratchDir();
         [$file, $blocks] = $this->twoMemberFile($dir);
 
@@ -1918,7 +2013,7 @@ final class ApplyExtractorTest extends TestCase
         $cluster->generalizedAst = $blocks[0]->ast;
         $cluster->holes = [
             new Hole('__O0', 'optional_block', ['send("admin", $u);', '']),
-            new Hole('__P0', 'name', ['Alpha\Thing', 'Beta\Thing']),
+            new Hole('__P0', 'name', ["'Alpha\\Thing'", "'Beta\\Thing'"]),
         ];
         (new SignatureBuilder())->buildSignature($cluster);
         $cluster->holePaths = ['__P0' => ['stmts', 0, 'stmts', 0, 'expr', 'args', 0, 'value']];
@@ -1942,7 +2037,7 @@ final class ApplyExtractorTest extends TestCase
             $this->assertSame(['u', 's'], [$call->args[0]->value->name, $call->args[1]->value->name],
                 'the promoted shared formals ride the member\'s own locals, in declaration order');
             $this->assertInstanceOf(Node\Scalar\String_::class, $call->args[2]->value,
-                'a name row binds as a string, never as a constant fetch');
+                'a string-literal row lands as the literal, never as a constant fetch');
             $this->assertSame($row, $call->args[2]->value->value);
             $this->assertInstanceOf(Node\Expr\ConstFetch::class, $call->args[3]->value);
             $this->assertSame($knob, $call->args[3]->value->name->toLowerString(),
@@ -2234,7 +2329,7 @@ final class ApplyExtractorTest extends TestCase
         $clusterB->generalizedAst = $blocksB[0]->ast;
         $clusterB->holes = [
             new Hole('__O0', 'optional_block', ['send("admin", $u);', '']),
-            new Hole('__P0', 'name', ['Alpha\Thing', 'Beta\Thing']),
+            new Hole('__P0', 'name', ["'Alpha\\Thing'", "'Beta\\Thing'"]),
         ];
         (new SignatureBuilder())->buildSignature($clusterB);
         $clusterB->holePaths = ['__P0' => ['stmts', 0, 'stmts', 0, 'expr', 'args', 0, 'value']];
