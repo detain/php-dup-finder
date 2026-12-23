@@ -314,16 +314,15 @@ final class ApplyEndToEndTest extends TestCase
         // Runtime, part one: the delegation FIRES — the artifact's shared
         // statements run, and since output-S01 the seed's knob=true carries
         // the gated stamper() through the body too (the short row would skip
-        // it — LedgerB's knob is false). Calling a `: void` member still
-        // finishes the artifact's body, whose last statement is the gated
-        // segment, so the `: mixed` function falls
-        // off its own end and PHP fatals (pre-S46 landmine disclosed by
-        // ApplyExtractionTest's docblock; the return-shape owners output-S49/
-        // S54 inherit it). src/** is out of this lane's locks, so the suite
-        // pins the CURRENT truth exactly: the shared-statement output first,
-        // then the single fatal line — and nothing after (the uncaught error
-        // kills the child before LedgerB's call). Flip this pin to a clean
-        // combined bar the day the return shape lands.
+        // it — LedgerB's knob is false). HISTORICAL (O-01, output-001): the
+        // member body here has no return, so the `: mixed` artifact used to
+        // fall off its own end and the FIRST post() call fatals "none
+        // returned" at EXEC under the shipped strict_types — the pre-S46
+        // landmine ApplyExtractionTest's old prose disclosed. The return-
+        // shape cure LANDED: extractBodyLines now tails every statement-
+        // reading arm with `return null;`, so this leg now pins the clean
+        // combined bar the stale CURRENT TRUTH comment demanded — both
+        // delegations run, the child completes, zero fatal.
         $first = strtr(<<<'PHP'
             <?php
             error_reporting(E_ALL);
@@ -341,13 +340,12 @@ final class ApplyEndToEndTest extends TestCase
         $ran = $this->runChildPhp($this->writeDriver($dir, 'kit', $first));
         $this->assertStringStartsWith("LOG\nSEAL:x\nSTAMP\n", $ran,
             'the delegation resolves, the shared template statements run, and the seed knob carries the gated stamper()');
-        $this->assertMatchesRegularExpression(
-            '/^PHP Fatal error:  Uncaught TypeError: Refactored\\\\post\(\): Return value must be of type mixed, '
-            . 'none returned in \S*\/out\/Refactored\/F[0-9a-f]{16}\.php:19\n/s',
-            substr($ran, strlen("LOG\nSEAL:x\nSTAMP\n")),
-            'CURRENT TRUTH: the gate-terminated `: mixed` artifact falls off its end (S49/S54 return-shape landmine)');
-        $this->assertStringNotContainsString('SEAL:y', $ran,
-            'the uncaught fatal stops the child — the second call never runs');
+        $this->assertSame("LOG\nSEAL:x\nSTAMP\nLOG\nSEAL:y\n", $ran,
+            'O-01 CURE — the self-declared clean combined bar: the tail return null; keeps the '
+            . 'gate-terminated `: mixed` artifact on its feet and the child runs through LedgerB '
+            . '(pre-cure this same driver died on the "none returned" fatal at the first call)');
+        $this->assertStringContainsString('SEAL:y', $ran,
+            'the second call ran to completion — the old uncaught fatal is gone');
 
         // Runtime, part two: never touching the fatal path, the untouched
         // siblings answer through the rewritten file — the class body still
