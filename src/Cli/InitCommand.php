@@ -16,6 +16,9 @@ use Symfony\Component\Console\Output\OutputInterface;
  * Auto-detects the framework via ProjectProfileDetector and bakes the
  * profile's exclude/kinds/min_block_size/min_cluster_impact into the
  * generated file. No `profile` key is written — settings are inline.
+ * The detected profile prints in registry-canonical casing (once-099) and
+ * the success leg ends with the `-c phpdup.json` binding hint (once-056):
+ * a root config is never auto-discovered.
  */
 final class InitCommand extends Command
 {
@@ -91,7 +94,13 @@ HELP
             // escape AT the sink, so the values keep their raw bytes for the
             // logic that consumes them. Roster names pass through unchanged —
             // the wrap is the invariant, not a reaction to a known payload.
-            $output->writeln("<info>phpdup</info> auto-detected profile: " . OutputFormatter::escape(strtoupper($profileName)));
+            //
+            // once-099 (E-24): the name rides out in registry-canonical
+            // casing — the same spelling analyze's --profile roster prints
+            // and both admission doors compare with ===. The old strtoupper
+            // made init the one venue minting a casing every command then
+            // rejected, init's own :98 check included: copy-paste poison.
+            $output->writeln("<info>phpdup</info> auto-detected profile: " . OutputFormatter::escape($profileName));
         }
 
         $registry = ProfileRegistry::bundled();
@@ -112,6 +121,14 @@ HELP
         }
 
         $output->writeln("<info>phpdup</info> config written: " . OutputFormatter::escape($configFile));
+
+        // once-056 (E-24): first-run guidance. A root phpdup.json is never
+        // auto-discovered — settings reach a run only through -c/--config
+        // (README "Project config" is the law text, ConfigLoader the
+        // evidence: the config layer runs only when --config names a file).
+        // Stopping at the write notice left the scaffold silently inert, so
+        // the success leg closes with the binding flag instead.
+        $output->writeln('<comment>phpdup init: this file is not auto-discovered — pass it with -c phpdup.json (e.g. bin/phpdup analyze src/ -c phpdup.json)</comment>');
         return Command::SUCCESS;
     }
 

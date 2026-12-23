@@ -58,6 +58,8 @@ final class InitCommandTest extends TestCase
         self::assertSame(0, $exit, 'nothing-to-do init is an honest no-op, not a failure');
         self::assertStringContainsString('nothing written', $display);
         self::assertStringNotContainsString('config written', $display);
+        // once-056 (E-24): the binding hint rides the write-success leg only.
+        self::assertStringNotContainsString('-c phpdup.json', $display);
         self::assertSame($seed, file_get_contents($dir . '/phpdup.json'), 'bytes untouched');
     }
 
@@ -83,6 +85,50 @@ final class InitCommandTest extends TestCase
         self::assertSame(1, $exit, 'a bad profile is a genuine failure, not the cured no-op');
         self::assertStringContainsString('unknown profile', $display);
         self::assertStringContainsString('generic', $display, 'the door names what is available');
+        // once-056 (E-24): the binding hint belongs to the write-success leg
+        // only — a refused profile wrote nothing to bind.
+        self::assertStringNotContainsString('-c phpdup.json', $display);
+    }
+
+    public function testAutoDetectedProfilePrintsRegistryCanonicalCasingAndRoundTrips(): void
+    {
+        // once-099 (E-24): the old strtoupper made init print 'GENERIC' — the
+        // one casing its own admission door (and analyze's --profile) would
+        // reject if pasted back. The printed name must be the registry-
+        // canonical spelling, and the copy-paste loop must close.
+        $dir = $this->makeScratchDir();
+        [$exit, $display] = $this->runInit($dir);
+
+        self::assertSame(0, $exit, $display);
+        self::assertStringContainsString('auto-detected profile: generic', $display);
+        self::assertStringNotContainsString('GENERIC', $display, 'init must not mint a casing the registry rejects');
+
+        self::assertMatchesRegularExpression('/auto-detected profile: (\S+)/', $display);
+        $printed = (string) preg_replace('/.*auto-detected profile: (\S+).*/s', '$1', $display);
+
+        $roundTrip = $this->makeScratchDir();
+        [$replayExit, $replayDisplay] = $this->runInit($roundTrip, ['--profile' => $printed]);
+        self::assertSame(0, $replayExit, 'the name init prints must be the name init admits: ' . $replayDisplay);
+    }
+
+    public function testSuccessLegEndsWithTheConfigBindingHint(): void
+    {
+        // once-056 (E-24): a root phpdup.json is never auto-discovered —
+        // settings reach a run only through -c/--config — so the scaffold is
+        // inert until the flag carries it. The write-success leg must close
+        // with that law, not stop at the write notice.
+        $dir = $this->makeScratchDir();
+        [$exit, $display] = $this->runInit($dir);
+
+        self::assertSame(0, $exit, $display);
+        $lines = array_values(array_filter(
+            explode("\n", $display),
+            static fn (string $line): bool => trim($line) !== '',
+        ));
+        self::assertNotEmpty($lines);
+        $final = (string) end($lines);
+        self::assertStringContainsString('-c phpdup.json', $final, 'the final line names the binding flag');
+        self::assertStringContainsString('not auto-discovered', $final, 'the hint states the discovery rule');
     }
 
     /**
