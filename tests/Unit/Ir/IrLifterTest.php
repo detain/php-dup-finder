@@ -6,6 +6,7 @@ namespace Phpdup\Tests\Unit\Ir;
 use PhpParser\Node;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Ir\IrLifter;
+use Phpdup\Ir\IrNode;
 use Phpdup\Ir\IrPrinter;
 use Phpdup\Ir\IrTreeSimilarity;
 use Phpdup\Ir\Nodes\AssignIr;
@@ -89,6 +90,87 @@ final class IrLifterTest extends TestCase
         $this->assertInstanceOf(BlockIr::class, $ir->else->else);
         $this->assertNotEmpty($ir->else->else->stmts,
             'the trailing else body (r()) must survive the three-arm fold');
+    }
+
+    public function testIterativeChainWalkMatchesTheRecursiveConstruction(): void
+    {
+        // engine-015: the tail-first iterative walk must emit EXACTLY
+        // the chain the old head-first recursion emitted. The oracle
+        // below mirrors the pre-fix construction shape (arms nested
+        // forward, trailing else as terminal) while lifting every
+        // piece through the public entry — independent of the method
+        // under test. A mix of arm shapes (vars, binary conditions,
+        // assignment bodies, a nested if/else) exercises the fold.
+        $stmts = (new AstParser())->parseCode(
+            '<?php if ($a) { p(); }'
+            . ' elseif ($b > 1) { $v = q(); if ($w) { t(); } else { u(); } }'
+            . ' elseif ($c) { r(); $o->m = 1; }'
+            . ' elseif (true) { $k++; }'
+            . ' elseif ($d) { w(); }'
+            . ' else { z(); }'
+        );
+        $this->assertNotEmpty($stmts);
+        $if = $stmts[0];
+        $this->assertInstanceOf(Node\Stmt\If_::class, $if);
+
+        $actual = (new IrLifter())->lift($if);
+        $expected = self::recursiveChainOracle($if, new IrLifter());
+
+        $this->assertSame(serialize($expected), serialize($actual),
+            'the iterative walk must build the byte-identical nested BranchIr chain');
+        $printer = new IrPrinter();
+        $this->assertSame($printer->tokens($expected), $printer->tokens($actual),
+            'the iterative walk must emit the identical IR token stream');
+
+        // No-trailing-else terminal: an empty-chain if keeps lifting
+        // a null else exactly like the old base case did.
+        $bare = (new AstParser())->parseCode('<?php if ($a) { p(); } else { q(); }');
+        $bareIr = (new IrLifter())->lift($bare[0]);
+        $this->assertInstanceOf(BranchIr::class, $bareIr);
+        $this->assertInstanceOf(BlockIr::class, $bareIr->else);
+        $noElse = (new AstParser())->parseCode('<?php if ($a) { p(); } elseif ($b) { q(); }');
+        $noElseIr = (new IrLifter())->lift($noElse[0]);
+        $this->assertInstanceOf(BranchIr::class, $noElseIr->else);
+        $this->assertNull($noElseIr->else->else,
+            'a chain without a trailing else must still terminate in null');
+    }
+
+    public function testFiftyThousandArmElseIfChainLiftsIteratively(): void
+    {
+        // engine-015 stress: 50k elseif arms sit as a flat sibling
+        // LIST on one Stmt\If_ (the depth pre-flight never sees them
+        // as nesting), so the old per-arm recursion is the only thing
+        // deep here. The iterative walk must lift the whole chain;
+        // re-introducing the recursion fails the stress outright.
+        // The result is validated with an iterative else-chain walk —
+        // neither IrPrinter nor serialize may run on 50k-deep output
+        // (both recurse, and that is out of scope here).
+        $arms = 50_000;
+        $code = '<?php if ($x) { a0(); }';
+        for ($i = 1; $i <= $arms; $i++) {
+            $code .= " elseif (\$c$i) { s$i(); }";
+        }
+        $code .= ' else { z(); }';
+
+        $stmts = (new AstParser())->parseCode($code);
+        $this->assertNotEmpty($stmts);
+        $ir = (new IrLifter())->lift($stmts[0]);
+
+        $this->assertInstanceOf(BranchIr::class, $ir);
+        $this->assertInstanceOf(VarIr::class, $ir->condition);
+        $chainArms = 0;
+        $node = $ir->else;
+        while ($node instanceof BranchIr) {
+            $this->assertInstanceOf(VarIr::class, $node->condition);
+            $this->assertInstanceOf(BlockIr::class, $node->then);
+            $chainArms++;
+            $node = $node->else;
+        }
+        $this->assertSame($arms, $chainArms,
+            'every elseif arm must survive as one nested BranchIr');
+        $this->assertInstanceOf(BlockIr::class, $node,
+            'the trailing else must stay the chain terminal');
+        $this->assertCount(1, $node->stmts);
     }
 
     public function testForeachAndForLiftToLoopIr(): void
@@ -513,6 +595,49 @@ final class IrLifterTest extends TestCase
             return $stmts;
         }
         return array_merge($stmts, $this->naiveFoldReference($bodies, $i + 1));
+    }
+
+    /**
+     * Reference oracle for engine-015: verbatim shape of the pre-fix
+     * recursive liftElseIfChain (head arm first, recursion towards the
+     * terminal else), with every piece lifted through the public
+     * IrLifter entry so the oracle never touches the private method
+     * under test.
+     */
+    private static function recursiveChainOracle(Node\Stmt\If_ $if, IrLifter $lifter): IrNode
+    {
+        return new BranchIr(
+            $lifter->lift(new Node\Stmt\Expression($if->cond)),
+            self::oracleBlock($if->stmts, $lifter),
+            self::oracleChain($if->elseifs, 0, $if->else, $lifter),
+        );
+    }
+
+    /** @param list<Node\Stmt\ElseIf_> $elseifs */
+    private static function oracleChain(array $elseifs, int $i, ?Node\Stmt\Else_ $else, IrLifter $lifter): ?IrNode
+    {
+        if ($i >= count($elseifs)) {
+            return $else === null ? null : self::oracleBlock($else->stmts, $lifter);
+        }
+        return new BranchIr(
+            $lifter->lift(new Node\Stmt\Expression($elseifs[$i]->cond)),
+            self::oracleBlock($elseifs[$i]->stmts, $lifter),
+            self::oracleChain($elseifs, $i + 1, $else, $lifter),
+        );
+    }
+
+    /** @param list<Node\Stmt> $stmts */
+    private static function oracleBlock(array $stmts, IrLifter $lifter): BlockIr
+    {
+        $out = [];
+        foreach ($stmts as $stmt) {
+            $lifted = $lifter->lift($stmt);
+            // The oracle only runs over shapes lift() is contracted to
+            // return; a null here means the fixture asked for a refusal.
+            self::assertNotNull($lifted, 'oracle arm statements must lift');
+            $out[] = $lifted;
+        }
+        return new BlockIr($out);
     }
 
     private function parseFunction(string $code): \PhpParser\Node

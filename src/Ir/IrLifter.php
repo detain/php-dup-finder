@@ -170,19 +170,30 @@ final class IrLifter
      * `else` is the trailing else block (null when the chain simply
      * ends). Empty chain with no trailing else lifts to null.
      *
+     * engine-015: the walk is iterative and tail-first — modelled on
+     * {@see buildSwitchChain()}, the two chain builders now share one
+     * shape. The old recursion spent one PHP frame per arm (and one
+     * `array_shift` copy of the shrinking list), so a 50k-elseif if
+     * exhausted the C stack. Wrapping from the terminal arm upwards
+     * emits the identical nested BranchIr chain: the per-arm lift
+     * passes are pure, so arm order of evaluation cannot move a byte.
+     *
      * @param list<Node\Stmt\ElseIf_> $elseifs
      */
     private function liftElseIfChain(array $elseifs, ?Node\Stmt\Else_ $trailingElse): ?IrNode
     {
-        $head = array_shift($elseifs);
-        if ($head === null) {
-            return $trailingElse === null
-                ? null
-                : new BlockIr($this->liftStmtList($trailingElse->stmts));
+        $chain = $trailingElse === null
+            ? null
+            : new BlockIr($this->liftStmtList($trailingElse->stmts));
+        for ($i = count($elseifs) - 1; $i >= 0; $i--) {
+            $arm = $elseifs[$i];
+            $chain = new BranchIr(
+                $this->liftExpr($arm->cond),
+                new BlockIr($this->liftStmtList($arm->stmts)),
+                $chain,
+            );
         }
-        $cond = $this->liftExpr($head->cond);
-        $then = new BlockIr($this->liftStmtList($head->stmts));
-        return new BranchIr($cond, $then, $this->liftElseIfChain($elseifs, $trailingElse));
+        return $chain;
     }
 
     private function liftSwitch(Node\Stmt\Switch_ $node): IrNode
