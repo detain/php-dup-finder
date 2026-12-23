@@ -879,8 +879,17 @@ final class ConfigLoader
      * Extract a DB-symbol equivalence map (option 4 of the retired
      * ORM/DB-semantic-dedup plan — retirement note in
      * {@see Config::$dbAware}) from a parsed config and
-     * the override dict, lower-casing keys and discarding entries
-     * whose op-tag is not one of the recognised `db.*` constants.
+     * the override dict, lower-casing keys. Entries outside the
+     * admitted shape REFUSE naming the offender — the SAME sentence
+     * {@see self::admitDbSymbols()} speaks for the config-file lane,
+     * re-voiced through the provenance dialect extractDriftVocabulary()
+     * established for this method's three tiers (' (from overrides)',
+     * ' (from config file)', ' (from profile)'). Nothing vanishes in
+     * silence (shell-012: the two bare `continue`s used to swallow a
+     * typo'd op like 'delet' while the file lane refused loudly); the
+     * programmatic lanes raise InvalidArgumentException, the fail-fast
+     * idiom, which the CLI's shared catch arms still render as the
+     * conventional friendly exit 2.
      *
      * The override path accepts a single composite key
      * (`db_symbols_methods` / `db_symbols_functions`) so callers
@@ -900,12 +909,20 @@ final class ConfigLoader
         // that names only the other bucket leaves this one's profile pack
         // live.
         $direct = $overrides['db_symbols_' . $bucket] ?? null;
+        $where  = ' (from overrides)';
         if (!is_array($direct)) {
-            $section = $data['db_symbols'] ?? null;
+            $section  = $data['db_symbols'] ?? null;
             $fromFile = is_array($section) && is_array($section[$bucket] ?? null) ? $section[$bucket] : null;
-            $direct   = $fromFile ?? (is_array($profileOverrides['db_symbols_' . $bucket] ?? null)
-                ? $profileOverrides['db_symbols_' . $bucket]
-                : []);
+            if ($fromFile !== null) {
+                $direct = $fromFile;
+                $where  = ' (from config file)';
+            } elseif (is_array($profileOverrides['db_symbols_' . $bucket] ?? null)) {
+                $direct = $profileOverrides['db_symbols_' . $bucket];
+                $where  = ' (from profile)';
+            } else {
+                $direct = [];
+                $where  = '';
+            }
         }
         $allowed = [
             \Phpdup\Normalization\DbOpRegistry::OP_READ,
@@ -916,11 +933,13 @@ final class ConfigLoader
         ];
         $out = [];
         foreach ($direct as $name => $op) {
-            if (!is_string($name) || $name === '' || !is_string($op)) {
-                continue;
+            if (!is_string($name) || $name === '') {
+                throw new \InvalidArgumentException("db_symbols.$bucket keys must be non-empty strings$where");
             }
-            if (!in_array($op, $allowed, true)) {
-                continue;
+            if (!is_string($op) || !in_array($op, $allowed, true)) {
+                throw new \InvalidArgumentException(
+                    "db_symbols.$bucket.$name must be one of " . implode('|', $allowed) . "$where",
+                );
             }
             $out[strtolower($name)] = $op;
         }
