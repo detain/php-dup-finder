@@ -869,6 +869,11 @@ final class ReportStage implements CooperativeStageInterface
             // identity with count($mainClusters) is structural (ClusterScope
             // ::counts buckets every cluster into exactly one rung).
             scopeCounts: $scopeCounts,
+            // E-25 (once-058): the scanned-lines denominator crosses the
+            // same state→Report seam as every carrier above — a committed
+            // int when ScanningStage finished, null on a cancelled run
+            // (the E-07 tails never assign it), never invented here.
+            scannedLines: $state->scannedLines,
         );
         $state->report   = $report;
         $state->clusters = $clusters;

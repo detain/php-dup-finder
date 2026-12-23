@@ -222,6 +222,20 @@ final class JsonReporter
                 // counter — pair rows this payload carries at matchTier
                 // 'exact-hash' (JsonSchemaSpec::summaryShape()).
                 'type_1_pairs_minted'  => $type1Pairs,
+                // 1.10 trailing (E-25, once-058): the scanned-LINES
+                // denominator — every line FileScanner admitted and the
+                // walk committed (deduped survivors; the same ledger the
+                // file counts above describe, in lines). Density becomes
+                // client-derivable: summary.duplicated_lines /
+                // summary.total_lines, no server-side rounding choice to
+                // argue with. int|null like the accounting buckets above:
+                // null = the producer never committed a denominator
+                // (cancelled scan, library/server hand-built Reports),
+                // 0 = measured empty corpus. Not counted: oversized
+                // refusals and every excluded/unreadable/gitignored path
+                // — the denominator is ADMITTED bytes, the same population
+                // `files` counts.
+                'total_lines'          => $report->scannedLines,
             ],
             // Echo of the run config — key set governed by
             // JsonSchemaSpec::configShape() (once-S55); the three knobs

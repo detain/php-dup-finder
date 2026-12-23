@@ -176,6 +176,25 @@ final class Report
         // SCHEMA_VERSION event (demand-armed conditional key, MINE-D §4,
         // the idiom_census/vendored_duplicates family).
         public readonly ?array $scopeCounts = null,
+        // E-25 (once-058): the scanned-LINES denominator for the summary's
+        // unconditional `total_lines` key — committed by ScanningStage over
+        // its deduped survivors (see PipelineState::$scannedLines). null on
+        // producers that never committed a completed scan — cancelled runs,
+        // whose partial walk must not masquerade as a full denominator —
+        // and on hand-built library/serve Reports (the Phpdup facade,
+        // Application::buildServeReport, worker surfaces) that leave the
+        // carrier UNTHREADED per the once-S37 staged-carrier family: the
+        // state may hold a measured figure, the producer declines to vouch
+        // for it at its own seam (wiring those venues is named follow-up,
+        // not this key's silence — same posture as clusters_replayed/
+        // parse_failures there). Pipeline report sites — ReportStage for
+        // the CLI, the golden harness — thread the int; 0 is a measured
+        // empty corpus. Unlike the conditional-key family, this carrier
+        // crosses the seam on EVERY CLI/golden run — the key emits
+        // unconditionally, so the ride is a SCHEMA_VERSION event (1.10),
+        // the §5f trailing-param seam only keeping legacy hand-built
+        // producers honestly untracked.
+        public readonly ?int $scannedLines = null,
     ) {
     }
 

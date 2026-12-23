@@ -238,7 +238,7 @@ final class ExactPairsMintTest extends TestCase
         );
         $this->assertSame(4, $payload['summary']['type_1_pairs_minted'],
             'Counter = every exact-hash row on the payload, minted or score-stamped alike');
-        $this->assertSame('1.9', $payload['schema_version']);
+        $this->assertSame('1.10', $payload['schema_version']);
 
         $empty = (new JsonReporter())->build(new Report(0, 0, 0, [], Config::defaults([])));
         $this->assertSame(0, $empty['summary']['type_1_pairs_minted']);

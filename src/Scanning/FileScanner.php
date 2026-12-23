@@ -709,6 +709,28 @@ final class FileScanner
     private int $gitignoreSkipped = 0;
 
     /**
+     * E-25 (once-058): the scanned-lines denominator. One entry per
+     * ADMITTED path (every yield site, both the named-file-root leg and
+     * the walk leaf loop), counting lines with the fleet's newline law —
+     * one line per "\n" plus one for a non-empty unterminated tail
+     * (mirrors RollupAnalyzer::countLines, so a file's census here equals
+     * the line arithmetic every report-side consumer already does). The
+     * read is chunked (LINE_CENSUS_CHUNK) so even a configured-ceiling
+     * giant stays bounded in memory; a census that cannot read a single
+     * byte leaves NO entry and one honest skip note (the path then
+     * contributes 0 lines, visibly). ScanningStage sums this map over the
+     * DEDUPED survivors — nested/overlapping roots yielding the same disk
+     * file count once, exactly like the file ledger they feed.
+     *
+     * @var array<string, int>
+     */
+    private array $scannedLineCounts = [];
+
+    /** Chunk size for the line census read (E-25); memory, not syscall,
+     *  bound is what the scan stream must keep. */
+    private const LINE_CENSUS_CHUNK = 8192;
+
+    /**
      * @param list<string> $excludeGlobs
      * @param bool         $warnOnSkip emit a stderr warning line per skipped
      *                                 path recorded in skipNotes() (in
@@ -827,6 +849,18 @@ final class FileScanner
     public function skipNotes(): array
     {
         return $this->skipNotes;
+    }
+
+    /**
+     * E-25 (once-058): the line census recorded for an admitted path at
+     * admission time. null = never admitted, or its census read failed
+     * before the first byte (the skip-note leg) — callers summing the
+     * denominator must treat null as 0, which is what the accompanying
+     * note discloses.
+     */
+    public function linesFor(string $path): ?int
+    {
+        return $this->scannedLineCounts[$path] ?? null;
     }
 
     /**
@@ -960,6 +994,7 @@ final class FileScanner
             // no-op — nothing was ever going to lex it).
             if (is_file($root) && ($this->looksLikePhp($root) || $this->looksLikeText($root))) {
                 if (!$this->refuseOversized($root)) {
+                    $this->countAdmittedLines($root); // E-25 denominator census
                     yield $root;
                 }
             } elseif (!is_file($root)) {
@@ -1124,6 +1159,7 @@ final class FileScanner
                 if ($this->refuseOversized($info->getPathname())) {
                     continue;
                 }
+                $this->countAdmittedLines($info->getPathname()); // E-25 denominator census
                 yield $info->getPathname();
             }
         } catch (\UnexpectedValueException $e) {
@@ -1323,6 +1359,62 @@ final class FileScanner
      *
      * @return bool true when the file must not be delivered (note recorded)
      */
+    /**
+     * E-25 (once-058): count the lines of a freshly ADMITTED path (the
+     * admission gates — regular file, extension, readable, under the size
+     * ceiling — have all passed; `isFile` regularity means no blocking
+     * device waits). Newline law per the property docblock. The read is
+     * deliberately chunked: the ceiling is a CONFIG knob, so the census
+     * must not buffer a user-raised giant whole.
+     */
+    private function countAdmittedLines(string $path): void
+    {
+        // '@' is the repo's stat/read idiom (refuseOversized above): the
+        // census failure legs below own the disclosure, not stderr.
+        $handle = @fopen($path, 'rb');
+        if ($handle === false) {
+            $this->addSkipNote(
+                'line census: ' . $path . ' could not be read; it contributes 0 lines to summary.total_lines'
+            );
+            return;
+        }
+        $newlines = 0;
+        $bytes = 0;
+        $lastWasNewline = true;
+        $stoppedEarly = false;
+        while (true) {
+            $chunk = fread($handle, self::LINE_CENSUS_CHUNK);
+            if ($chunk === false) {
+                $stoppedEarly = true;
+                break;
+            }
+            if ($chunk === '') {
+                break; // EOF (or a race-truncated file: snapshot semantics)
+            }
+            $bytes += strlen($chunk);
+            $newlines += substr_count($chunk, "\n");
+            $lastWasNewline = substr($chunk, -1) === "\n";
+        }
+        fclose($handle);
+        if ($stoppedEarly && $bytes === 0) {
+            // No byte of truth available — same honest posture as the
+            // fopen failure above: no entry, one visible note.
+            $this->addSkipNote(
+                'line census: ' . $path . ' could not be read; it contributes 0 lines to summary.total_lines'
+            );
+            return;
+        }
+        if ($stoppedEarly) {
+            // Mid-read failure on a regular file: the partial snapshot is
+            // real data (every newline in it was there), and the note says
+            // the count is a lower bound rather than silently shrinking.
+            $this->addSkipNote(
+                'line census: read of ' . $path . ' stopped early; its total_lines contribution is a lower bound'
+            );
+        }
+        $this->scannedLineCounts[$path] = $newlines + ($lastWasNewline || $bytes === 0 ? 0 : 1);
+    }
+
     private function refuseOversized(string $path): bool
     {
         // '@' is the repo's stat-gate idiom (FileWatcher:639,

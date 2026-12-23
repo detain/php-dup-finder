@@ -32,6 +32,20 @@ final class PipelineState
     public int $scannedFiles = 0;
 
     /**
+     * E-25 (once-058): the scanned-LINES denominator for summary
+     * `total_lines` — the sum of FileScanner's per-file line census over
+     * the DEDUPED survivor set, committed only when the walk completed
+     * (nested/overlapping roots count each disk file once, the same
+     * ledger the file counts ride). null = no committed denominator: a
+     * cancelled or errored scan (the E-07 cancel path never reaches the
+     * commit tail) or a producer that never ran ScanningStage at all
+     * (library API, server workers, hand-built Reports) — honestly
+     * untracked, never a fabricated zero. 0 is a measured empty corpus,
+     * tracked-not-fabricated like every counter above.
+     */
+    public ?int $scannedLines = null;
+
+    /**
      * Files changed in the git diff range (set by ScanningStage when
      * --diff-base is provided). Used by ClusterStage to compute the
      * "clone cohort" — files sharing n-gram fingerprints with these.

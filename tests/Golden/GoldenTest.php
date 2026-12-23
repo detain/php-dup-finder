@@ -188,6 +188,11 @@ final class GoldenTest extends TestCase
             parseFailures: $state->parseFailures,
             clustersReplayed: $state->clustersReplayed,
             mlStatus: $state->mlConnectionStatus,
+            // E-25 (once-058): the goldens drive a completed ScanningStage,
+            // so the scanned-lines denominator is a measured int — the
+            // snapshots pin the fixture corpora's true line census next
+            // to the duplicated_lines numerator (density, client-side).
+            scannedLines: $state->scannedLines,
         );
         return (new JsonReporter())->build($report);
     }

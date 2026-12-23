@@ -256,6 +256,21 @@ final class ScanningStage implements CooperativeStageInterface
         $state->files = $files;
         $state->totalFiles = count($files);
         $state->scannedFiles = count($files);
+        // E-25 (once-058): the scanned-lines denominator commits in the
+        // same ledger as the file counts, summed over the SAME deduped
+        // survivors (overlap counted once). The walk-through-to-the-tail
+        // condition is the truthfulness gate: the E-07 cancel paths above
+        // return before this line, so an abandoned scan leaves
+        // $state->scannedLines null — summary.total_lines reports the
+        // honest absence instead of a partial-scan figure presented as a
+        // denominator. Paths whose census read failed contribute 0 and
+        // are disclosed through the scanner's own skipNotes channel
+        // (drained into scan_notes below).
+        $lineDenominator = 0;
+        foreach ($files as $path) {
+            $lineDenominator += $scanner->linesFor($path) ?? 0;
+        }
+        $state->scannedLines = $lineDenominator;
 
         // When --diff-base is set, hand ClusterStage the changed-file list
         // so it can expand the processing scope to the clone cohort (all

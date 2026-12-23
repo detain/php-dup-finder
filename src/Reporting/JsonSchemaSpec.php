@@ -81,6 +81,25 @@ namespace Phpdup\Reporting;
 final class JsonSchemaSpec
 {
     /**
+     * 1.10 (minor, additive — E-25, once-058): `summary.total_lines`
+     * joins as a TRAILING unconditional int|null — the scanned-LINES
+     * denominator (FileScanner counts lines at admission; ScanningStage
+     * commits the sum over its deduped survivor set, so the population is
+     * exactly the files `summary.files` counts, measured in lines).
+     * duplicate DENSITY becomes client-derivable:
+     * `summary.duplicated_lines / summary.total_lines` — previously the
+     * payload carried only the numerator, so no consumer could tell
+     * whether 200 duplicated lines meant 2 % of a monorepo or 60 % of a
+     * scaffold. int|null posture like the accounting buckets: null when
+     * the producer never committed a denominator (library/server
+     * hand-built Reports; a cancelled run — a partial walk is never
+     * presented as a full denominator), 0 when an empty corpus was
+     * measured. An ALWAYS-emitted key, so this is a version event (the
+     * §22-36 conditional-key carve-out does not apply). No key removed,
+     * retyped or moved: 1.10 consumers parse 1.9 payloads untouched,
+     * 1.9 consumers ignore the extra trailing key per the standing
+     * trailing-additive law.
+     *
      * 1.9 (minor, additive — owner ruling 2026-12-03 row 4b, output-S30,
      * PDD-PD-DETECT-09): `summary.type_1_pairs_minted` joins as a TRAILING
      * unconditional int (count of pair rows across `clusters[]` carrying
@@ -195,7 +214,7 @@ final class JsonSchemaSpec
      * files_without_blocks). Every 1.1 field keeps its name and type, so
      * 1.1 consumers parse 1.2 payloads untouched.
      */
-    public const SCHEMA_VERSION = '1.9';
+    public const SCHEMA_VERSION = '1.10';
 
     /**
      * Top-level shape of {@see JsonReporter::build()} output. This is
@@ -341,6 +360,7 @@ final class JsonSchemaSpec
             // (0 when no exact bucket exists), so consumers never parse a
             // presence-dependent shape.
             'type_1_pairs_minted'  => 'int  // pair rows at matchTier exact-hash across all clusters (output-S30 mint)',
+            'total_lines'          => 'int|null  // scanned-LINES denominator over the admitted, deduped file set (E-25/once-058; density = duplicated_lines/total_lines client-side; null = producer never committed a denominator, 0 = measured empty)',
         ];
         if ($armed) {
             $shape['idiom_census'] = 'object  // item 3.1 ingestion: the census block (see censusBlockShape()); present ONLY on idiom_mining-armed runs — an unarmed payload never grows this key (frozen goldens, 2.3 class_shape posture)';
