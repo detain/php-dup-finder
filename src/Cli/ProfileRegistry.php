@@ -38,7 +38,9 @@ final class ProfileRegistry
 
     /**
      * @return array<string, mixed>
-     * @throws \RuntimeException when the profile JSON is missing or invalid
+     * @throws \RuntimeException when the profile document is missing,
+     *         unreadable, oversized (past the shared config-file size cap —
+     *         E-29 / once-174), or not valid JSON
      */
     public function load(string $name): array
     {
@@ -46,10 +48,21 @@ final class ProfileRegistry
         if (!is_file($file)) {
             throw new \RuntimeException("Unknown profile '$name' (looked at $file)");
         }
-        $data = json_decode((string)file_get_contents($file), true);
-        if (!is_array($data)) {
-            throw new \RuntimeException("Profile '$name' is not valid JSON: $file");
+        // E-29 (once-174): the ONE bounded, loud config-file decode, shared
+        // with every sibling document door — ConfigLoader::load()'s root leg,
+        // the --validate-config probe (shell-S06) and per-directory discovery
+        // (shell-029). The old unbounded file_get_contents + json_decode
+        // slurped a project-owned pack whole, so a gigabyte-sized profile
+        // hung the run before any cap could speak. Riding the seam means the
+        // same MAX_CONFIG_FILE_BYTES ceiling and the same refusal grammar
+        // (size cap / real JSON reason / OS read reason) answer here too,
+        // composed into the profile voice on the sibling shape
+        // "<subject> <reason>: <path>".
+        $decoded = ConfigLoader::decodeConfigFile($file);
+        if (is_string($decoded)) {
+            throw new \RuntimeException("Profile '$name' $decoded: $file");
         }
+        $data = $decoded;
         // Drop the human-readable description so it doesn't leak into
         // the validator (which rejects unknown keys). once-S54: this
         // metadata tier is DOCUMENTED, not lost — a profile document may
