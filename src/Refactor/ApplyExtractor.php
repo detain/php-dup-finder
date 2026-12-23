@@ -2329,6 +2329,36 @@ final class ApplyExtractor
             if ($hazard !== null) {
                 throw RegionKindApplyRefusal::forHazard($cluster, $member, $hazard);
             }
+            // O-03 (php-dup-finder-output-003): the write-back door leg,
+            // composed BEHIND the return/by-ref hazards above (control-flow
+            // and reference losses own those shapes first). A region that
+            // re-binds a slot strands the write on hoist: the assignment
+            // lands in the artifact-local copy and the caller-side variable
+            // never sees the update. Two faces, one refusal — the member
+            // scope touches the name outside the region, or the region's
+            // first touch of it is a READ of the value the surrounding
+            // scope holds (a read that survives as the artifact's own
+            // never-seeded local). Refused at collection, named, zero
+            // writes, the same voice as the constant-row leg below.
+            if (in_array($member->kind, self::REGION_STATEMENT_KINDS, true)) {
+                $strand = self::regionWriteBackStrand($stmts, $targetNode);
+                if ($strand !== null) {
+                    throw new \RuntimeException(sprintf(
+                        'ApplyExtractor: refusing cluster %s — the %s region at lines %d-%d in %s re-binds %s, %s; '
+                        . 'the hoist moves that write into the artifact-local copy and the caller-side variable '
+                        . 'never sees the update; no files were written.',
+                        $cluster->id,
+                        $member->kind,
+                        $member->range->start,
+                        $member->range->end,
+                        $file,
+                        self::variableText($strand[0]),
+                        'cold' === $strand[1]
+                            ? 'whose value the region first reads from the scope around it'
+                            : 'which the member scope touches outside the region',
+                    ));
+                }
+            }
             $located[] = [$member, $targetNode];
         }
 
@@ -3307,6 +3337,31 @@ final class ApplyExtractor
             return $expr;
         }
 
+        if ($member->ast instanceof Node && in_array($member->kind, self::REGION_STATEMENT_KINDS, true)) {
+            // O-03 (php-dup-finder-output-003): the hole-row leg. Rows are
+            // re-evaluated at the CALL SITE — the argument side of the
+            // hoist — so a row naming a slot the region re-binds is a
+            // double lie: the artifact reads its own local copy of $total
+            // and the interpolated argument reads the caller-side slot the
+            // moved write never reaches (`"A:{$total}\n"` for a region that
+            // assigns $total is the plan's shape). A `$$k` row against a
+            // region that writes through a dynamic slot refuses the same
+            // way — the row's target is unresolvable, so honesty refuses.
+            // Same loud zero-write voice as the constant fetch above.
+            $rebound = self::regionBoundVariableNames($member->ast);
+            $hits = array_intersect($rebound, array_keys(self::referencedVariableNames($expr)));
+            sort($hits);
+            if ($hits !== []) {
+                throw new \RuntimeException(sprintf(
+                    'ApplyExtractor: refusing cluster %s — hole %s observed value for member %s references %s, a name the hoisted region re-binds; the argument is evaluated at the call site against the caller-side slot the moved write never reaches; no files were written.',
+                    $cluster->id,
+                    $hole->placeholder,
+                    self::describeMember($member),
+                    self::variableText((string) $hits[0]),
+                ));
+            }
+        }
+
         return $expr;
     }
 
@@ -3390,6 +3445,404 @@ final class ApplyExtractor
             }
         }
         return null;
+    }
+
+    /**
+     * O-03 (php-dup-finder-output-003): the write-back venues. Evaluation
+     * positions the region walk distinguishes: a plain READ, a BIND into the
+     * region's own local copy, and a TOUCH — the compound shapes (`+=`,
+     * `++`, `{$a[0]}` list leaves written through a reference) that read and
+     * write the same slot.
+     */
+    private const WREAD = 0;
+    private const WBIND = 1;
+    private const WTOUCH = 2;
+
+    /**
+     * The first (sorted) name one region re-binds from the scope around it,
+     * or null. The gate-floor probe: the RefactorPatchReporter calls it on
+     * a region member's root node and the write-back door calls it through
+     * {@see regionWriteBackStrand()} — two floors, one venue, and the
+     * refused name is deterministic across member order and platform.
+     */
+    public static function regionColdRebindName(Node $region): ?string
+    {
+        $cold = array_keys(self::regionWriteFacts($region)['cold']);
+        sort($cold);
+
+        return $cold === [] ? null : $cold[0];
+    }
+
+    /**
+     * Every name (sorted) one region writes through — the slot roster the
+     * write-back door and the hole-row leg ask about. A name reached only
+     * through a dynamic `$$k` slot rides as the `${dynamic}` spelling
+     * collectFreeVariableReads already speaks.
+     *
+     * @return list<string>
+     */
+    public static function regionBoundVariableNames(Node $region): array
+    {
+        $bound = array_keys(self::regionWriteFacts($region)['bound']);
+        sort($bound);
+
+        return $bound;
+    }
+
+    /**
+     * Write facts for one region: the names it binds, and the subset that
+     * re-binds an enclosing value — a name whose first contact inside the
+     * region (in EVALUATION order) is a READ, and which the region binds
+     * afterwards. `$total = $total + 50` opening the region is the plan's
+     * shape: the read sees the artifact's never-seeded local copy and the
+     * write evaporates there, while the value the region meant to update
+     * lives in the scope the hoist never reaches. Region-local by design —
+     * that is what lets the gate and the door share one verdict.
+     *
+     * @return array{bound: array<string,true>, cold: array<string,true>}
+     */
+    private static function regionWriteFacts(Node $region): array
+    {
+        $bound = [];
+        $cold = [];
+        $pending = [];
+        self::scanRegionWrites($region, $bound, $cold, $pending, self::WREAD);
+
+        return ['bound' => $bound, 'cold' => $cold];
+    }
+
+    /**
+     * Evaluation-order walk for {@see regionWriteFacts()}: an assignment
+     * evaluates its right side before storing, a compound assignment or an
+     * increment reads and writes the same slot, `foreach` binds its key and
+     * value after stepping the source, destructuring binds its leaves after
+     * the source row, and `catch` binds its variable before its body runs.
+     * Nested declarations seal their own scopes (their locals are not the
+     * region's); a Closure's `use` imports read the enclosing value, and an
+     * arrow-function capture is left to the pre-existing free-variable door
+     * rather than guessed at here.
+     *
+     * @param array<string,true> $bound
+     * @param array<string,true> $cold
+     * @param array<string,true> $pending
+     */
+    private static function scanRegionWrites(Node $node, array &$bound, array &$cold, array &$pending, int $mode): void
+    {
+        if ($node instanceof Node\Stmt\Function_ || $node instanceof Node\Stmt\ClassMethod
+            || $node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Interface_
+            || $node instanceof Node\Stmt\Trait_ || $node instanceof Node\Stmt\Enum_
+            || $node instanceof Node\Expr\ArrowFunction
+        ) {
+            return;
+        }
+
+        if ($node instanceof Node\Expr\Variable) {
+            if (is_string($node->name)) {
+                self::noteRegionSlot($node->name, $mode, $bound, $cold, $pending);
+            } else {
+                self::noteRegionSlot('${dynamic}', $mode, $bound, $cold, $pending);
+                self::scanRegionWrites($node->name, $bound, $cold, $pending, self::WREAD);
+            }
+
+            return;
+        }
+
+        if ($node instanceof Node\Expr\Assign) {
+            self::scanRegionWrites($node->expr, $bound, $cold, $pending, self::WREAD);
+            self::scanRegionWrites($node->var, $bound, $cold, $pending, self::WBIND);
+
+            return;
+        }
+        if ($node instanceof Node\Expr\AssignRef) {
+            self::scanRegionWrites($node->expr, $bound, $cold, $pending, self::WTOUCH);
+            self::scanRegionWrites($node->var, $bound, $cold, $pending, self::WBIND);
+
+            return;
+        }
+        if ($node instanceof Node\Expr\AssignOp || $node instanceof Node\Expr\PreInc
+            || $node instanceof Node\Expr\PreDec || $node instanceof Node\Expr\PostInc
+            || $node instanceof Node\Expr\PostDec
+        ) {
+            self::scanRegionWrites($node->var, $bound, $cold, $pending, self::WTOUCH);
+
+            return;
+        }
+        if ($node instanceof Node\Stmt\Foreach_) {
+            self::scanRegionWrites($node->expr, $bound, $cold, $pending, self::WREAD);
+            if ($node->keyVar instanceof Node) {
+                self::scanRegionWrites($node->keyVar, $bound, $cold, $pending, self::WBIND);
+            }
+            self::scanRegionWrites($node->valueVar, $bound, $cold, $pending,
+                $node->byRef ? self::WTOUCH : self::WBIND);
+            foreach ($node->stmts as $stmt) {
+                self::scanRegionWrites($stmt, $bound, $cold, $pending, self::WREAD);
+            }
+
+            return;
+        }
+        if ($node instanceof Node\Expr\ArrayDimFetch && $mode !== self::WREAD) {
+            if ($node->dim instanceof Node) {
+                self::scanRegionWrites($node->dim, $bound, $cold, $pending, self::WREAD);
+            }
+            self::scanRegionWrites($node->var, $bound, $cold, $pending,
+                $mode === self::WTOUCH ? self::WTOUCH : self::WBIND);
+
+            return;
+        }
+        if (($node instanceof Node\Expr\Array_ || $node instanceof Node\Expr\List_) && $mode !== self::WREAD) {
+            foreach ($node->items as $item) {
+                if ($item instanceof Node\ArrayItem) {
+                    self::scanRegionWrites($item, $bound, $cold, $pending, $mode);
+                }
+            }
+
+            return;
+        }
+        if ($node instanceof Node\ArrayItem && $mode !== self::WREAD) {
+            if ($node->key instanceof Node) {
+                self::scanRegionWrites($node->key, $bound, $cold, $pending, self::WREAD);
+            }
+            self::scanRegionWrites($node->value, $bound, $cold, $pending, $mode);
+
+            return;
+        }
+        if ($node instanceof Node\Expr\Closure) {
+            foreach ($node->uses as $use) {
+                self::scanRegionWrites($use->var, $bound, $cold, $pending, self::WREAD);
+            }
+
+            return;
+        }
+        if ($node instanceof Node\Stmt\Catch_) {
+            self::scanRegionWrites($node->var, $bound, $cold, $pending, self::WBIND);
+            foreach ($node->stmts as $stmt) {
+                self::scanRegionWrites($stmt, $bound, $cold, $pending, self::WREAD);
+            }
+
+            return;
+        }
+        if ($node instanceof Node\Stmt\Global_) {
+            foreach ($node->vars as $var) {
+                self::scanRegionWrites($var, $bound, $cold, $pending, self::WBIND);
+            }
+
+            return;
+        }
+        if ($node instanceof Node\Stmt\Static_) {
+            foreach ($node->vars as $staticVar) {
+                if ($staticVar->default instanceof Node) {
+                    self::scanRegionWrites($staticVar->default, $bound, $cold, $pending, self::WREAD);
+                }
+                self::scanRegionWrites($staticVar->var, $bound, $cold, $pending, self::WBIND);
+            }
+
+            return;
+        }
+
+        foreach ($node->getSubNodeNames() as $name) {
+            $sub = $node->{$name};
+            if ($sub instanceof Node) {
+                self::scanRegionWrites($sub, $bound, $cold, $pending, self::WREAD);
+                continue;
+            }
+            if (is_array($sub)) {
+                foreach ($sub as $item) {
+                    if ($item instanceof Node) {
+                        self::scanRegionWrites($item, $bound, $cold, $pending, self::WREAD);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * One slot's transition in evaluation order: a read while unbound marks
+     * the name pending (cold — the value arrives from above); a bind settles
+     * the pending mark into a cold re-bind or a clean fresh write.
+     *
+     * @param array<string,true> $bound
+     * @param array<string,true> $cold
+     * @param array<string,true> $pending
+     */
+    private static function noteRegionSlot(string $slot, int $mode, array &$bound, array &$cold, array &$pending): void
+    {
+        if ($mode !== self::WBIND && !isset($bound[$slot])) {
+            $pending[$slot] = true;
+        }
+        if ($mode !== self::WREAD) {
+            if (isset($pending[$slot]) && !isset($bound[$slot])) {
+                $cold[$slot] = true;
+            }
+            unset($pending[$slot]);
+            $bound[$slot] = true;
+        }
+    }
+
+    /**
+     * The first name one located region member strands, as [name, face]:
+     * 'cold' when the region's first touch of the name is a read of the
+     * value the scope above holds, 'outside' when the member's own scope
+     * touches the name beyond the region. Null means the hoist is honest —
+     * every write lands in a slot no one above the region reads. Cold is
+     * weighed first: it corrupts even when nothing outside reads the name
+     * (the region's opening read already changed meaning), and it is the
+     * plan's own example.
+     *
+     * @param list<Node\Stmt> $fileStmts
+     * @return array{0:string,1:string}|null
+     */
+    private static function regionWriteBackStrand(array $fileStmts, Node $region): ?array
+    {
+        $cold = self::regionColdRebindName($region);
+        if ($cold !== null) {
+            return [$cold, 'cold'];
+        }
+        $stranded = array_values(array_intersect(
+            self::regionBoundVariableNames($region),
+            array_keys(self::outsideRegionNames($fileStmts, $region)),
+        ));
+        sort($stranded);
+
+        return $stranded === [] ? null : [$stranded[0], 'outside'];
+    }
+
+    /**
+     * Names the scope AROUND one region touches: every variable slot in the
+     * file's statements outside the region's own subtree, sealed at nested
+     * declarations that do not house the region (another function's locals
+     * are not the caller's slot), descended through the declaration that
+     * does (its formals shadow: they are the enclosing names the region's
+     * writes would strand). A Closure's `use` imports read the enclosing
+     * value at every pass. A dynamic `$$k` reference is recorded under the
+     * `${dynamic}` spelling.
+     *
+     * @param list<Node\Stmt> $fileStmts
+     * @return array<string,true>
+     */
+    private static function outsideRegionNames(array $fileStmts, Node $region): array
+    {
+        $names = [];
+        foreach ($fileStmts as $stmt) {
+            self::collectOutsideScope($stmt, $region, $names, []);
+        }
+
+        return $names;
+    }
+
+    /**
+     * Slot names an expression references at the enclosing level — the hole
+     * row's $-vocabulary. The absent sentinel makes every declaration the
+     * row mounts seal its body (a row cannot host a statement region),
+     * exactly as the file-level walk treats scopes.
+     *
+     * @return array<string,true>
+     */
+    private static function referencedVariableNames(Node $expr): array
+    {
+        $names = [];
+        self::collectOutsideScope($expr, new Node\Stmt\Nop(), $names, []);
+
+        return $names;
+    }
+
+    /**
+     * @param array<string,true> $names
+     * @param array<string,true> $shadow
+     */
+    private static function collectOutsideScope(Node $node, Node $region, array &$names, array $shadow): void
+    {
+        if ($node === $region) {
+            return;
+        }
+        if ($node instanceof Node\Expr\Variable) {
+            if (is_string($node->name)) {
+                if (!isset($shadow[$node->name])) {
+                    $names[$node->name] = true;
+                }
+            } else {
+                $names['${dynamic}'] = true;
+                self::collectOutsideScope($node->name, $region, $names, $shadow);
+            }
+
+            return;
+        }
+        if ($node instanceof Node\Stmt\Function_ || $node instanceof Node\Stmt\ClassMethod
+            || $node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction
+        ) {
+            if ($node instanceof Node\Expr\Closure) {
+                foreach ($node->uses as $use) {
+                    self::collectOutsideScope($use->var, $region, $names, $shadow);
+                }
+            }
+            if (!$node instanceof Node\Expr\ArrowFunction
+                && !self::nodeSubtreeContains($node, $region)
+            ) {
+                return;
+            }
+            $inner = $shadow;
+            foreach ($node->getParams() as $param) {
+                if ($param->var instanceof Node\Expr\Variable && is_string($param->var->name)) {
+                    $inner[$param->var->name] = true;
+                }
+            }
+            $body = $node instanceof Node\Expr\ArrowFunction
+                ? [$node->expr]
+                : ($node->stmts ?? []);
+            foreach ($body as $child) {
+                if ($child instanceof Node) {
+                    self::collectOutsideScope($child, $region, $names, $inner);
+                }
+            }
+
+            return;
+        }
+        foreach ($node->getSubNodeNames() as $name) {
+            $sub = $node->{$name};
+            if ($sub instanceof Node) {
+                self::collectOutsideScope($sub, $region, $names, $shadow);
+                continue;
+            }
+            if (is_array($sub)) {
+                foreach ($sub as $item) {
+                    if ($item instanceof Node) {
+                        self::collectOutsideScope($item, $region, $names, $shadow);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Identity search: does this subtree house this exact node? */
+    private static function nodeSubtreeContains(Node $node, Node $needle): bool
+    {
+        if ($node === $needle) {
+            return true;
+        }
+        foreach ($node->getSubNodeNames() as $name) {
+            $sub = $node->{$name};
+            if ($sub instanceof Node && self::nodeSubtreeContains($sub, $needle)) {
+                return true;
+            }
+            if (is_array($sub)) {
+                foreach ($sub as $item) {
+                    if ($item instanceof Node && self::nodeSubtreeContains($item, $needle)) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Owner-visible slot spelling: `$total` for a static name, the
+     * `${dynamic}` marking — which carries its own sigil — for a slot the
+     * region reaches through a variable name.
+     */
+    private static function variableText(string $name): string
+    {
+        return '${dynamic}' === $name ? $name : '$' . $name;
     }
 
     /**

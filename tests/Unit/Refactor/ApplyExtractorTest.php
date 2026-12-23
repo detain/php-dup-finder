@@ -2955,6 +2955,257 @@ final class ApplyExtractorTest extends TestCase
         $this->assertStringEqualsFile(ApplyExtractor::backupPath($outDir, $fileLf), $srcLf);
         $this->assertStringEqualsFile(ApplyExtractor::backupPath($outDir, $fileMixed), $srcMixed);
     }
+
+    // =================================================================== O-03
+
+    public function testTheRegionWriteFactsVenuesSeparateColdRebindsFromFreshWrites(): void
+    {
+        // O-03 (php-dup-finder-output-003): the single venue behind BOTH
+        // floors of the write-back guard. A cold re-bind is a name whose
+        // first contact inside the region is a READ and which the region
+        // binds afterwards (`$total = $total + 50` opening the region: the
+        // value arrives from the scope around the hoist, the write lands
+        // in the artifact's local copy). A fresh local, a loop counter, a
+        // foreach binding, a destructuring row and a pure read stay SILENT
+        // — the precision this arm must earn, or every hoist dies with it.
+        $cold = static fn (string $body): ?string
+            => ApplyExtractor::regionColdRebindName(self::regionFixture($body));
+
+        $this->assertSame('total', $cold('$total = $total + 50;'));
+        $this->assertSame('x', $cold('$x += 1;'));
+        $this->assertSame('i', $cold('$i++;'));
+        $this->assertSame('s', $cold('$s .= "tail";'));
+        $this->assertSame('cfg', $cold('$cfg = strtoupper($cfg);'));
+        $this->assertSame('alpha', $cold('$zed = $zed + 1; $alpha = $alpha + 1;'),
+            'the refused name is sorted-first: deterministic across member order and platform');
+
+        $this->assertNull($cold('$total = 100; $total = $total + 50;'),
+            'a region that seeds its own copy fresh does not re-bind an enclosing value');
+        $this->assertNull($cold('echo $label;'), 'a pure read never re-binds');
+        $this->assertNull($cold('for ($i = 0; $i < 9; $i++) { echo $i; }'),
+            'a loop counter binds before its first read');
+        $this->assertNull($cold('foreach ($rows as $row) { echo $row; }'),
+            'foreach binds its value from the source, not from the enclosing slot');
+        $this->assertNull($cold('[$a, $b] = [1, 2];'));
+        $this->assertNull($cold('$t = $seed * 2; echo $t;'),
+            'fresh local seeded from an outer read: $t binds first, $seed is never written');
+
+        $this->assertSame(['t'], ApplyExtractor::regionBoundVariableNames(self::regionFixture('$t = 2; echo $t;')));
+        $this->assertSame(['${dynamic}'], ApplyExtractor::regionBoundVariableNames(self::regionFixture('$$k = 5;')),
+            'a slot written through a dynamic name rides the ${dynamic} marking');
+    }
+
+    public function testTheWriteBackDoorRefusesARegionRebindingItsEnclosingRead(): void
+    {
+        // The plan's scenD class: `$total = $total + 50;` OPENS the region,
+        // so the value it re-binds arrives from the scope around the hoist
+        // and the trailing `echo $total` can only ever read the caller slot
+        // the moved write never reaches. The door catches the cold face at
+        // collection — named, zero writes.
+        $dir = $this->makeScratchDir();
+        [$file, $blocks] = $this->regionPairFile($dir, '',
+            '$total = $total + 50; $half = intdiv($total, 2); audit(@ROW@);',
+            'echo $total;');
+        $cluster = $this->regionCluster('O03COLD', $blocks, ['"A"', '"B"'],
+            ['stmts', 2, 'expr', 'args', 0, 'value']);
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('expected the write-back door to refuse the cold re-bind');
+        } catch (\RuntimeException $e) {
+            $msg = $e->getMessage();
+            $this->assertStringContainsString('refusing cluster O03COLD', $msg);
+            $this->assertStringContainsString('re-binds $total, whose value the region first reads', $msg,
+                'the cold face names the region as the reader of the enclosing value');
+            $this->assertStringContainsString('caller-side variable never sees the update', $msg);
+            $this->assertStringContainsString('no files were written', $msg);
+        }
+        $this->assertFileDoesNotExist($dir . '/out/Refactored/O03COLD.php');
+        $this->assertStringNotContainsString('\\Refactored\\', (string) file_get_contents($file),
+            'the member file keeps its original bytes');
+    }
+
+    public function testTheWriteBackDoorRefusesARegionRebindingASlotTouchedOutsideIt(): void
+    {
+        // The 'outside' face: the region SEEDS $total itself (no cold read
+        // — first contact is a bind), but the member scope reaches for it
+        // beyond the region (`return $total` answers the caller copy while
+        // the region's update evaporates artifact-local). $half binds and
+        // reads only inside the region and must not be the named strand.
+        $dir = $this->makeScratchDir();
+        [$file, $blocks] = $this->regionPairFile($dir, '',
+            '$total = 100; $total = $total + 50; $half = $total / 2; audit(@ROW@);',
+            'return $total;');
+        $cluster = $this->regionCluster('O03OUT', $blocks, ['"A"', '"B"'],
+            ['stmts', 3, 'expr', 'args', 0, 'value']);
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('expected the write-back door to refuse the outside strand');
+        } catch (\RuntimeException $e) {
+            $msg = $e->getMessage();
+            $this->assertStringContainsString('refusing cluster O03OUT', $msg);
+            $this->assertStringContainsString('re-binds $total, which the member scope touches outside the region', $msg);
+            $this->assertStringNotContainsString('$half', $msg,
+                'a name the region writes and never reads outside is NOT a strand');
+            $this->assertStringContainsString('no files were written', $msg);
+        }
+        $this->assertFileDoesNotExist($dir . '/out/Refactored/O03OUT.php');
+    }
+
+    public function testTheHoleRowLegRefusesRowsNamingARegionRebind(): void
+    {
+        // The complementary leg: here $total is born INSIDE the region and
+        // never touched outside it — leg A is honest and silent. But the
+        // hole rows interpolate $total, and rows are re-evaluated at the
+        // CALL SITE against the caller-side slot the moved write never
+        // reaches. The row leg catches exactly the case the member leg
+        // cannot see (and the member leg above catches the case a clean
+        // row cannot — the two legs are complementary, not redundant).
+        $dir = $this->makeScratchDir();
+        [$file, $blocks] = $this->regionPairFile($dir, '',
+            '$total = 100; $total = $total + 50; echo @ROW@;',
+            '');
+        $cluster = $this->regionCluster('O03ROW', $blocks,
+            ['"A:{$total}\n"', '"B:{$total}\n"'], ['stmts', 2, 'exprs', 0]);
+
+        try {
+            (new ApplyExtractor())->apply($cluster, $dir . '/out');
+            $this->fail('expected the hole-row leg to refuse the interpolated region rebind');
+        } catch (\RuntimeException $e) {
+            $msg = $e->getMessage();
+            $this->assertStringContainsString('refusing cluster O03ROW', $msg);
+            $this->assertStringContainsString('hole __P0', $msg);
+            $this->assertStringContainsString('references $total, a name the hoisted region re-binds', $msg);
+            $this->assertStringContainsString('no files were written', $msg);
+        }
+        $this->assertFileDoesNotExist($dir . '/out/Refactored/O03ROW.php');
+        $this->assertStringNotContainsString('\\Refactored\\', (string) file_get_contents($file));
+    }
+
+    public function testAFreshLocalRegionStillAppliesThroughTheWriteBackLegs(): void
+    {
+        // False-refusal guard, value-carrying: $t is BORN inside the
+        // region (first contact a bind, all later reads warm), no outside
+        // scope names it, and the hole rows are pure literals. Nothing is
+        // stranded — the hoist MUST land, and land honestly. The runtime
+        // pin proves the fresh local keeps its value inside the artifact
+        // and the caller never met an Undefined-variable warning.
+        $dir = $this->makeScratchDir();
+        [$file, $blocks] = $this->regionPairFile($dir, '',
+            '$t = strlen("xyz") + 2; $t = $t + 1; audit(@ROW@, $t);',
+            'return 0;');
+        $cluster = $this->regionCluster('O03FRESH', $blocks, ['"A"', '"B"'],
+            ['stmts', 2, 'expr', 'args', 0, 'value']);
+
+        (new ApplyExtractor())->apply($cluster, $dir . '/out');
+
+        $this->assertFileExists($dir . '/out/Refactored/O03FRESH.php',
+            'a region writing only its own fresh locals is not the write-back class');
+        $bytes = (string) file_get_contents($file);
+        $this->assertStringContainsString('\\Refactored\\', $bytes);
+        // The call site passes only the row literal; $t is artifact-local.
+        $this->assertPhpLints($file);
+
+        $run = $dir . '/run.php';
+        file_put_contents($run, "<?php\nfunction audit(string \$row, int \$t): void { echo \$row . ':' . \$t . PHP_EOL; }\n"
+            . 'require ' . var_export($dir . '/out/Refactored/' . ApplyExtractor::BOOTSTRAP_FILE, true) . ";\n"
+            . 'require ' . var_export($file, true) . ";\n"
+            . "runAlpha(); runBeta();\n");
+        $out = (string) shell_exec('php ' . escapeshellarg($run) . ' 2>&1');
+        // strlen("xyz") = 3, +2 then +1: the fresh local computes the same
+        // inside the artifact as it did at the member site.
+        $this->assertSame("A:6\nB:6\n", $out,
+            'exact stdout: the hoisted fresh local keeps its value, warnings included');
+    }
+
+    public function testAWriteNothingRegionStillAppliesThroughTheWriteBackLegs(): void
+    {
+        // Second guard face: a region that writes NOTHING (a pure call
+        // through a pure function) is neither a cold re-bind nor an
+        // outside strand — both legs are silent by definition and the
+        // hoist lands. Reads of promoted formals applying unchanged is
+        // already pinned green by the ApplyExtractionTest region legs,
+        // which this arm must not touch.
+        $dir = $this->makeScratchDir();
+        [$file, $blocks] = $this->regionPairFile($dir, '',
+            'audit(@ROW@, strtoupper("x"));',
+            '');
+        $cluster = $this->regionCluster('O03READ', $blocks, ['"A"', '"B"'],
+            ['stmts', 0, 'expr', 'args', 0, 'value']);
+
+        (new ApplyExtractor())->apply($cluster, $dir . '/out');
+
+        $this->assertFileExists($dir . '/out/Refactored/O03READ.php');
+        $this->assertStringContainsString('\\Refactored\\', (string) file_get_contents($file));
+        $this->assertPhpLints($file);
+    }
+
+    /**
+     * One file, two same-shape if-region members (the pair a real cluster
+     * would carry: two Block rows addressed by span), bodies identical
+     * except the @ROW@ marker. Extracted from the REAL disk path so each
+     * Block carries the span the rewrite must locate — the twoMemberFile
+     * idiom, statement-region edition. The pair-formals are identical, so
+     * ParamIntersection promotes them at the door.
+     *
+     * @return array{0: string, 1: list<Block>}
+     */
+    private function regionPairFile(string $dir, string $formals, string $regionBody, string $postlude): array
+    {
+        $mk = static fn (string $name, string $row): string => sprintf(
+            "function %s(%s): mixed {\n    if (1 > 0) { %s }\n    %s\n}\n",
+            $name,
+            $formals,
+            str_replace('@ROW@', $row, $regionBody),
+            $postlude,
+        );
+        $src = "<?php\n" . $mk('runAlpha', '"A"') . "\n" . $mk('runBeta', '"B"');
+        $file = $dir . '/region.php';
+        file_put_contents($file, $src);
+
+        $stmts = (new AstParser())->parseCode($src);
+        $this->assertNotNull($stmts);
+        $blocks = [];
+        foreach ((new BlockExtractor(minSize: 1))->extract($file, $stmts) as $block) {
+            if ($block->kind === 'if') {
+                $blocks[] = $block;
+            }
+        }
+        $this->assertCount(2, $blocks, 'the pair must expose two if-region members');
+        return [$file, $blocks];
+    }
+
+    /**
+     * Region-member cluster primed to reach the rewrite phase (the
+     * applyReadyCluster posture, hole edition): signature set by hand,
+     * rows as printed-code strings the observedArgument leg re-parses,
+     * and the real hole PATH into member A's region body.
+     *
+     * @param list<Block> $blocks
+     * @param list<string> $rows
+     * @param list<int|string> $path
+     */
+    private function regionCluster(string $id, array $blocks, array $rows, array $path): Cluster
+    {
+        $cluster = new Cluster($id, $blocks, 0.9, false);
+        $cluster->generalizedAst = $blocks[0]->ast;
+        $cluster->signature = 'function extractedRegion($__P0): mixed';
+        $cluster->holes = [new Hole('__P0', 'name', $rows)];
+        $cluster->holePaths = ['__P0' => $path];
+        return $cluster;
+    }
+
+    /** Parse one statement region wrapping the body snippet. */
+    private static function regionFixture(string $body): Node
+    {
+        $stmts = (new AstParser())->parseCode("<?php\nif (1 > 0) {\n    {$body}\n}\n");
+        self::assertNotNull($stmts);
+        $root = $stmts[0] ?? null;
+        self::assertInstanceOf(Node\Stmt\If_::class, $root);
+
+        return $root;
+    }
 }
 
 /**

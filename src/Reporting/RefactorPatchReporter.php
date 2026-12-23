@@ -31,7 +31,8 @@ use Phpdup\Util\ControlText;
  *     `parent::`, `yield`, a nested closure/arrow fn, by-ref bindings,
  *     static locals, `global`, or a `break`/`continue` that outruns its
  *     enclosing construct (mechanical replacement is unsafe — the
- *     abstraction would lose context), or
+ *     abstraction would lose context), or a statement region that
+ *     reassigns a caller variable the hoist would strand (O-03), or
  *   - a member cannot be verified at all (unreadable, unparseable, or absent
  *     from its recorded span) — output-008: verification failure fails
  *     CLOSED with an explicit unverified reason, never silently safe.
@@ -157,7 +158,16 @@ final class RefactorPatchReporter
      * return inside a hoisted statement region is swallowed by the wrapped
      * call — the applied tree keeps running while the summary counted it
      * applied) and extends the byref legs to AssignRef/ArrayItem, gaps the
-     * once-008 roster left open for every family since.
+     * once-008 roster left open for every family since. O-03
+     * (php-dup-finder-output-003) appends the 'writeback' leg LAST with the
+     * same reasoning: a statement region that first READS a slot and then
+     * WRITES it (`$total = $total + 50` opening the region) re-binds a
+     * value the surrounding scope holds, and the hoist strands that write
+     * in the artifact's local copy — the caller-side variable never sees
+     * the update. The probe is the extractor's own
+     * {@see ApplyExtractor::regionColdRebindName()} venue: two floors, one
+     * verdict; the door adds the precise scope-aware legs the reporter
+     * cannot see, so the gate never skips a cluster the door would apply.
      */
     private const UNSAFE_REASONS = [
         'this' => 'member uses $this — needs context-aware extraction',
@@ -169,6 +179,7 @@ final class RefactorPatchReporter
         'global' => 'member touches global state (hoisting re-scopes it)',
         'escape' => 'member jumps out of the hoisted block (break/continue retargets on extraction)',
         'return' => 'member hoists a return (the wrapped call cannot exit the enclosing scope)',
+        'writeback' => 'member region reassigns a caller variable the hoist strands in its local copy',
     ];
 
     /** output-038 memo: one detectUnsafe verdict per Cluster object. */
@@ -808,6 +819,14 @@ final class RefactorPatchReporter
             || $root instanceof Node\Stmt\Do_ || $root instanceof Node\Stmt\TryCatch
             || $root instanceof Node\Stmt\Switch_;
         $this->scanMember($root, $risks, 0, 0, true, $returnCounts);
+        // O-03 (php-dup-finder-output-003): the gate floor of the write-back
+        // leg — the same venue the extractor's door calls (two floors, one
+        // verdict). Region-local by necessity: the reporter verifies one
+        // member node at a time and never walks the enclosing scope; the
+        // outside-reference face is refused at the door instead.
+        if ($returnCounts && ApplyExtractor::regionColdRebindName($root) !== null) {
+            $risks['writeback'] = true;
+        }
         foreach (self::UNSAFE_REASONS as $key => $reason) {
             if (isset($risks[$key])) {
                 return $reason;

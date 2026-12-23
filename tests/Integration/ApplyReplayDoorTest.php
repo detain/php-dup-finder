@@ -167,6 +167,210 @@ final class ApplyReplayDoorTest extends TestCase
         self::assertSame($corpusBefore, $this->corpusBytes(), 'the fallback legs wrote zero corpus bytes');
     }
 
+    // ============================================== O-03 write-back refusals
+
+    public function testTheWriteBackGateSkipsARegionThatRebindsItsEnclosingSlot(): void
+    {
+        // O-03 acceptance (php-dup-finder-output-003): the scenD class used
+        // to LAND corrupted — `$total = $total + 50` inside the hoisted
+        // region wrote the artifact's local copy while the caller-side
+        // $total stayed 100 and the interpolated argument read a stale (or
+        // undefined) slot. On the CLI surface the RefactorPatchReporter
+        // gate now names it BEFORE ApplyExtractor ever runs: the summary's
+        // Skipped section carries the new roster reason verbatim, and the
+        // region stays intact in the tree.
+        $this->writeTree('wb-cold', self::coldCorpus());
+        $run = $this->analyze([
+            '--kinds', 'if', '--min-impact', '1',
+            '--apply', '--dry-run=false', '--apply-dir', $this->tmp . '/out-cold',
+        ], 'wb-cold');
+        self::assertSame(0, $run['rc'], 'a gated skip is a normal apply outcome' . $this->tail($run['out']));
+
+        $summary = (string) file_get_contents($this->tmp . '/out-cold/' . RefactorPatchReporter::APPLY_SUMMARY_FILE);
+        self::assertStringContainsString(
+            'member region reassigns a caller variable the hoist strands in its local copy',
+            $summary,
+            'the gate speaks the new named reason' . $this->tail($run['out']),
+        );
+        self::assertStringContainsString('$total = $total + 50;',
+            (string) file_get_contents($this->tmp . '/wb-cold/a.php'),
+            'the region kept its bytes: the cold re-bind never landed');
+    }
+
+    public function testTheWriteBackDoorRefusesTheOutsideStrandEndToEnd(): void
+    {
+        // The 'outside' face at the CLI: the region seeds $total itself,
+        // so the gate (region-local probe) stays silent and the door
+        // refuses — the reporter's catch spine prints the extractor's
+        // inline voice under Skipped, zero writes, named variable.
+        $this->writeTree('wb-out', self::outsideCorpus());
+        $run = $this->analyze([
+            '--kinds', 'if', '--min-impact', '1',
+            '--apply', '--dry-run=false', '--apply-dir', $this->tmp . '/out-outside',
+        ], 'wb-out');
+        self::assertSame(0, $run['rc'], $this->tail($run['out']));
+
+        $summary = (string) file_get_contents($this->tmp . '/out-outside/' . RefactorPatchReporter::APPLY_SUMMARY_FILE);
+        self::assertStringContainsString('re-binds $total, which the member scope touches outside the region',
+            $summary, 'the door names the stranded caller slot' . $this->tail($run['out']));
+        self::assertStringContainsString('the caller-side variable never sees the update', $summary);
+        self::assertStringContainsString('$total = 100;',
+            (string) file_get_contents($this->tmp . '/wb-out/a.php'),
+            'the refused region stayed in the tree byte-intact');
+    }
+
+    public function testTheHoleRowLegRefusesInterpolatedRegionRebindsEndToEnd(): void
+    {
+        // The complementary face: $total is born inside the region and no
+        // outside scope names it, but the hole ROWS interpolate it — the
+        // argument rides to the call site against a slot the moved write
+        // never reaches. Only the row leg can see this, and its sentence
+        // (the O-02 voice beside it) must surface through the catch spine.
+        $this->writeTree('wb-row', self::rowCorpus());
+        $run = $this->analyze([
+            '--kinds', 'if', '--min-impact', '1',
+            '--apply', '--dry-run=false', '--apply-dir', $this->tmp . '/out-row',
+        ], 'wb-row');
+        self::assertSame(0, $run['rc'], $this->tail($run['out']));
+
+        $summary = (string) file_get_contents($this->tmp . '/out-row/' . RefactorPatchReporter::APPLY_SUMMARY_FILE);
+        self::assertStringContainsString('references $total, a name the hoisted region re-binds',
+            $summary, 'the row leg names the interpolated variable' . $this->tail($run['out']));
+        self::assertStringContainsString('echo "A:{$total}',
+            (string) file_get_contents($this->tmp . '/wb-row/a.php'),
+            'the region kept its bytes: the row refusal never landed');
+    }
+
+    public function testAFreshLocalRegionStillAppliesThroughTheFullCliStack(): void
+    {
+        // False-refusal guard at the widest surface: a region that owns
+        // its local end-to-end ($t bound first, referenced only inside,
+        // literal hole rows) sails through gate, door, both new legs and
+        // the legacy free-variable door — the CLI applies it. A refusal
+        // broad enough to catch THIS would be the regression the plan
+        // forbids.
+        $this->writeTree('wb-fresh', self::freshCorpus());
+        $run = $this->analyze([
+            '--kinds', 'if', '--min-impact', '1',
+            '--apply', '--dry-run=false', '--apply-dir', $this->tmp . '/out-fresh',
+        ], 'wb-fresh');
+        self::assertSame(0, $run['rc'], $this->tail($run['out']));
+
+        $summary = (string) file_get_contents($this->tmp . '/out-fresh/' . RefactorPatchReporter::APPLY_SUMMARY_FILE);
+        self::assertStringNotContainsString('writeback', $summary,
+            'the fresh-local region meets no write-back verdict' . $this->tail($run['out']));
+        self::assertStringNotContainsString('re-binds', $summary,
+            'no door refusal speaks for this corpus' . $this->tail($run['out']));
+        $aBytes = (string) file_get_contents($this->tmp . '/wb-fresh/a.php');
+        self::assertStringContainsString('\\Refactored\\', $aBytes,
+            'the hoist landed: the member file carries the delegating call' . $this->tail($run['out']));
+        $artifacts = glob($this->tmp . '/out-fresh/Refactored/*.php') ?: [];
+        self::assertNotEmpty($artifacts, 'the artifact tree landed');
+    }
+
+    /** @return array<string,string> the plan's scenD pair, cold-opening region */
+    private static function coldCorpus(): array
+    {
+        $pair = static fn (string $name, string $row): string => <<<PHP
+            <?php
+
+            namespace O03\\Cold;
+
+            function {$name}(): void
+            {
+                \$total = 100;
+                if (1 > 0) {
+                    \$total = \$total + 50;
+                    \$half = intdiv(\$total, 2);
+                    audit("{$row}:{\$total}\n", \$half);
+                }
+                echo \$total;
+            }
+
+            PHP;
+
+        return [
+            'a.php' => $pair('run_alpha', 'A'),
+            'b.php' => $pair('run_beta', 'B'),
+        ];
+    }
+
+    /** @return array<string,string> ScenG: region seeds $total, `return $total` outside */
+    private static function outsideCorpus(): array
+    {
+        $pair = static fn (string $name, string $row): string => <<<PHP
+            <?php
+
+            namespace O03\\Out;
+
+            function {$name}(): int
+            {
+                if (1 > 0) {
+                    \$total = 100;
+                    \$total = \$total + 50;
+                    audit("{$row}");
+                }
+                return \$total;
+            }
+
+            PHP;
+
+        return [
+            'a.php' => $pair('runAlpha', 'A'),
+            'b.php' => $pair('runBeta', 'B'),
+        ];
+    }
+
+    /** @return array<string,string> ScenE: $total local to the region, rows interpolate it */
+    private static function rowCorpus(): array
+    {
+        $pair = static fn (string $name, string $row): string => <<<PHP
+            <?php
+
+            namespace O03\\Row;
+
+            function {$name}(): void
+            {
+                if (1 > 0) {
+                    \$total = 100;
+                    \$total = \$total + 50;
+                    echo "{$row}:{\$total}\n";
+                }
+            }
+
+            PHP;
+
+        return [
+            'a.php' => $pair('runAlpha', 'A'),
+            'b.php' => $pair('runBeta', 'B'),
+        ];
+    }
+
+    /** @return array<string,string> honest hoist: fresh local, literal rows */
+    private static function freshCorpus(): array
+    {
+        $pair = static fn (string $name, string $row): string => <<<PHP
+            <?php
+
+            namespace O03\\Fresh;
+
+            function {$name}(): void
+            {
+                if (1 > 0) {
+                    \$t = strlen("xyz");
+                    \$t = \$t + 2;
+                    audit("{$row}", \$t);
+                }
+            }
+
+            PHP;
+
+        return [
+            'a.php' => $pair('runAlpha', 'A'),
+            'b.php' => $pair('runBeta', 'B'),
+        ];
+    }
+
     // =================================================================== harness
 
     /**
@@ -177,26 +381,37 @@ final class ApplyReplayDoorTest extends TestCase
      * a two-file tree; the shipped default strips them all).
      *
      * @param list<string> $extra
+     * @param string $tree corpus subtree to scan (O-03 legs keep their own)
      * @return array{rc:int,out:string}
      */
-    private function analyze(array $extra): array
+    private function analyze(array $extra, string $tree = 'corpus'): array
     {
-        $config = $this->tmp . '/cfg.json';
+        $config = $this->tmp . '/cfg-' . $tree . '.json';
         if (!is_file($config)) {
-            file_put_contents($config, (string) json_encode(['cache_dir' => $this->tmp . '/cache']));
-            mkdir($this->tmp . '/cache', 0o775, true);
+            file_put_contents($config, (string) json_encode(['cache_dir' => $this->tmp . '/cache-' . $tree]));
+            mkdir($this->tmp . '/cache-' . $tree, 0o775, true);
         }
         $cmd = sprintf(
             '%s %s analyze %s --workers 1 --min-impact 5 --min-block-size 3 --max-df 1.0 --config %s %s 2>&1',
             escapeshellarg(PHP_BINARY),
             escapeshellarg(dirname(__DIR__, 2) . '/bin/phpdup'),
-            escapeshellarg($this->tmp . '/corpus'),
+            escapeshellarg($this->tmp . '/' . $tree),
             escapeshellarg($config),
             implode(' ', array_map('escapeshellarg', $extra)),
         );
         $lines = [];
         exec($cmd, $lines, $rc);
         return ['rc' => $rc, 'out' => implode("\n", $lines)];
+    }
+
+    /** @param array<string,string> $files rel => contents under the given subtree */
+    private function writeTree(string $tree, array $files): void
+    {
+        foreach ($files as $rel => $bytes) {
+            $path = $this->tmp . '/' . $tree . '/' . $rel;
+            @mkdir(dirname($path), 0o775, true);
+            file_put_contents($path, $bytes);
+        }
     }
 
     /** @return array<string,string> corpus-relative path => contents */

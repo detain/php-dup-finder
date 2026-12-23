@@ -81,6 +81,40 @@ final class RegionKindApplyRefusalTest extends TestCase
         RegionKindApplyRefusal::forHazard($this->cluster(), $this->block('if'), 'goto');
     }
 
+    public function testTheWriteBackLegDoesNotExtendTheFamilyRoster(): void
+    {
+        // O-03 (php-dup-finder-output-003): the write-back refusals speak
+        // in the extractor's OWN inline voice (the O-02 constant-row
+        // precedent), not through this family — forHazard's roster stays
+        // 'return'/'byref', and any caller that tried to route the new
+        // class here fails fast exactly like an invented hazard. The two
+        // byte-pinned sentences above are the family's whole statement-
+        // region vocabulary and an arm added here would silently re-home
+        // the door's text, which is a disclosed re-pin decision, never a
+        // side effect.
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('RegionKindApplyRefusal: unknown region hazard writeback');
+        RegionKindApplyRefusal::forHazard($this->cluster(), $this->block('if'), 'writeback');
+    }
+
+    public function testTheWriteBackGateSentenceIsTheReportersRosterEntry(): void
+    {
+        // The owner-visible CLI text for the cold face is the reporter's
+        // UNSAFE_REASONS row (the '# Skipped:' spine prints it verbatim);
+        // pin the seat the integration legs assert against, so a wording
+        // drift here fails the belt before the CLI test silently re-hunts
+        // for a moved substring.
+        $reflection = new \ReflectionClass(\Phpdup\Reporting\RefactorPatchReporter::class);
+        $reasons = $reflection->getConstant('UNSAFE_REASONS');
+        $this->assertIsArray($reasons);
+        $this->assertSame(
+            'member region reassigns a caller variable the hoist strands in its local copy',
+            $reasons['writeback'] ?? null,
+        );
+        $this->assertSame('writeback', array_key_last($reasons),
+            'the new reason sits LAST in the roster: first-match order keeps every existing verdict byte-identical');
+    }
+
     private function cluster(): Cluster
     {
         return new Cluster('R-f1', [$this->block('if')], 1.0, false);
