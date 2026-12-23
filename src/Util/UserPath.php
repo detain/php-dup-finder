@@ -23,8 +23,12 @@ namespace Phpdup\Util;
  *  - the empty string passes through byte-identical — it is the DISABLED
  *    sentinel (cache off), not a relative path, and no join may revive it;
  *  - an already-absolute value (POSIX leading `/`, Windows drive or UNC, or
- *    a stream wrapper URI like `phar://`/`file://`) passes through
- *    byte-identical, so non-phar semantics are preserved exactly;
+ *    a stream wrapper URI whose scheme is LEAD-ANCHORED like `phar://`/
+ *    `file://`) passes through byte-identical, so non-phar semantics are
+ *    preserved exactly; a `://` sitting MID-string (engine-012: relative
+ *    spellings such as `src/http://x/y.json`) is part of the path, not a
+ *    scheme witness, and absolutizes against the cwd like any relative
+ *    value;
  *  - a relative value is joined to `getcwd()`; the raw spelling is what the
  *    CALLER keeps for refusal and echo surfaces (once-S09 rule: the sink
  *    prints what the user typed), so this helper only ever feeds stat/open;
@@ -69,6 +73,9 @@ final class UserPath
             return true;
         }
 
-        return \str_contains($raw, '://');
+        // A stream-wrapper witness is a scheme at the START of the value
+        // (engine-012): `src/http://x/y.json` merely CONTAINS `://` and is a
+        // plain relative path that must join the cwd, never escape it.
+        return \preg_match('#^[a-z0-9.\-+]+://#i', $raw) === 1;
     }
 }
