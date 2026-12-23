@@ -336,10 +336,15 @@ final class CacheBlob
      * did not persist, and entries that persisted WITHOUT locking down
      * to owner-only mode. Since E-03 the promise is kept: ReportStage
      * drains this into the run's scan-note channel (one aggregate row
-     * on summary.scan_notes + the console census line) at the head of
-     * the report tail, where every counted writer in the pipeline has
-     * already run. The serve tier's four-stage analysisPipeline has no
-     * ReportStage, so that lane never drains here (named rider).
+     * on summary.scan_notes + the console census line) at the report-
+     * tail JOIN — immediately before the Report carrier is built, AFTER
+     * the opt-in --history sidecar arm (whose HistoryCache publishes
+     * count into this tally and must speak in the SAME cycle, E-03 r1).
+     * Two lanes are named NON-drainers rather than silently claimed:
+     * the serve tier's four-stage PipelineFactory::analysisPipeline has
+     * no ReportStage at all, and `phpdup audit` mints counted
+     * LlmPackCache failures through AuditCommand AFTER the pipeline
+     * returned — each a named rider, never a false "already drained".
      * {@see self::resetWriteFailures()} draws the run
      * boundary in long-lived processes.
      */

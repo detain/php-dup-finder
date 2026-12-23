@@ -6,12 +6,15 @@ namespace Phpdup\Tests\Unit\Parsing;
 
 use PhpParser\Node;
 use Phpdup\Cli\Config;
+use Phpdup\Clustering\Cluster;
+use Phpdup\Extraction\Block;
 use Phpdup\Persistence\SerializedClassAllowList;
 use Phpdup\Parsing\CacheBlob;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\Stages\ReportStage;
 use Phpdup\Util\AstSerializer;
 use Phpdup\Util\Framing;
+use Phpdup\Util\LineRange;
 use Symfony\Component\Console\Output\NullOutput;
 use PHPUnit\Framework\TestCase;
 
@@ -731,6 +734,196 @@ final class CacheBlobTest extends TestCase
         } finally {
             CacheBlob::resetWriteFailures();
         }
+    }
+
+    /**
+     * E-03 fix round 1 (reviewer M1): the drain POSITION pin, behavioral.
+     * The opt-in --history sidecar publishes through HistoryCache, whose
+     * refused-0600 chmod counts into this family's tally (HistoryCache
+     * :727 → CacheBlob::lockMode) and runs INSIDE ReportStage — below the
+     * r1-era drain site. Pin: with a real (tiny) git repo, history armed
+     * and the deterministic $chmodSeam refusing every lock, the cycle's
+     * history-leg failures must be spoken by the SAME run's aggregate row
+     * (row count == seam bills, tally consumed). With the drain before
+     * the history arm this row is missing and the counter survives the
+     * run — the cp -a mutation in the impl report redds this pin.
+     */
+    public function testHistoryLegFailuresAreSpokenByTheSameCycleDrain(): void
+    {
+        if (!self::gitAvailable()) {
+            self::markTestSkipped('git binary unavailable');
+        }
+        $scratch = '/dev/shm/phpdup-e03r1-' . uniqid('t', true);
+        $repo    = $scratch . '/repo';
+        $cache   = $scratch . '/cache';
+        mkdir($repo, 0o700, true);
+        mkdir($cache, 0o775, true);
+        $this->gitIn($repo, ['-c', 'init.defaultBranch=main', 'init', '-q']);
+        $this->gitIn($repo, ['config', 'user.name', 'E03 R1']);
+        $this->gitIn($repo, ['config', 'user.email', 'e03@t']);
+        $write = static function (string $name, array $overrides) use ($repo): void {
+            $lines = ['<?php'];
+            for ($i = 2; $i <= 30; $i++) {
+                $lines[] = $overrides[$i] ?? ('$pad' . $i . ' = ' . $i . ';');
+            }
+            file_put_contents($repo . '/' . $name, implode("\n", $lines) . "\n");
+        };
+        $shared = ['$shared = sqrt(5);', '$shared = sqrt(6);', '$shared = sqrt(7);', '$shared = sqrt(8);'];
+        $write('a.php', array_combine(range(5, 8), $shared));
+        $write('b.php', array_combine(range(5, 8), $shared));
+        $this->gitIn($repo, ['add', '-A']);
+        $this->gitIn($repo, ['commit', '-q', '-m', 'E03 r1 seed']);
+
+        $members = [];
+        foreach (['a.php', 'b.php'] as $n => $file) {
+            $block         = new Block(
+                file: $repo . '/' . $file, range: new LineRange(5, 8), kind: 'function',
+                namespace: null, class: null, name: 'e03r1_m' . $n, ast: new Node\Stmt\Nop(),
+            );
+            $block->id     = 'e03r1-b' . $n;
+            $members[]     = $block;
+        }
+        $cluster        = new Cluster('e03r1-hist', $members, 1.0, false);
+        $cluster->impact = 25;
+
+        $chmodCalls = 0;
+        CacheBlob::resetWriteFailures();
+        CacheBlob::$chmodSeam = static function (string $f) use (&$chmodCalls): bool {
+            $chmodCalls++; // the publish leg ran; refuse the lock like a hostile-mount FS
+            return false;
+        };
+        try {
+            $state  = new PipelineState(new Config(
+                paths: [$repo], exclude: [], cacheDir: $cache, history: true, minClusterImpact: 1,
+            ));
+            $state->files    = [$repo . '/a.php', $repo . '/b.php'];
+            $state->blocks   = $members;
+            $state->clusters = [$cluster];
+
+            (new ReportStage(limit: 50, showStats: false))->run($state, new NullOutput());
+
+            self::assertGreaterThan(0, $chmodCalls, 'the history sidecar really published (cold-cache stores ran) — the pin is not vacuous');
+            $rows = array_values(array_filter(
+                $state->scanNotes,
+                static fn (string $n): bool => (bool) preg_match('/^\d+ cache writes? failed/', $n),
+            ));
+            self::assertCount(1, $rows, 'the cycle speaks ONE aggregate row for its history-leg failures');
+            self::assertSame(
+                $chmodCalls,
+                (int) explode(' ', $rows[0])[0],
+                'the row counts EVERY chmod the cycle refused — an early drain would drop these bills',
+            );
+            self::assertStringContainsString('owner-only 0600 lockdown', $rows[0]);
+            self::assertSame(0, CacheBlob::writeFailures(), 'the drain consumed the tally');
+        } finally {
+            CacheBlob::$chmodSeam = null;
+            CacheBlob::resetWriteFailures();
+            self::removeTree($scratch);
+        }
+    }
+
+    /**
+     * E-03 r1 control leg: with history UNARMED the seam never fires, the
+     * tally stays at zero and the census has nothing to say — the drain
+     * is conditional on both ends (no history leg ⇒ no counted refusals
+     * ⇒ no row), so the default posture stays byte-identical.
+     */
+    public function testHistoryControlArmNothingRefusedNothingSpoken(): void
+    {
+        $chmodCalls = 0;
+        CacheBlob::resetWriteFailures();
+        CacheBlob::$chmodSeam = static function (string $f) use (&$chmodCalls): bool {
+            $chmodCalls++;
+            return false;
+        };
+        try {
+            $cacheDir = sys_get_temp_dir() . '/phpdup-e03r1-ctl-' . uniqid('', true);
+            $state    = new PipelineState(new Config(
+                paths: [sys_get_temp_dir()], exclude: [], cacheDir: $cacheDir,
+            ));
+            $state->files = [sys_get_temp_dir() . '/phpdup-e03r1-ctl-probe.php'];
+
+            (new ReportStage(limit: 50, showStats: false))->run($state, new NullOutput());
+
+            self::assertSame(0, $chmodCalls, 'unarmed cycle publishes nothing through the seam');
+            self::assertSame(0, CacheBlob::writeFailures(), 'nothing counted');
+            foreach ($state->scanNotes as $note) {
+                self::assertStringNotContainsString('cache write', $note);
+            }
+        } finally {
+            CacheBlob::$chmodSeam = null;
+            CacheBlob::resetWriteFailures();
+        }
+    }
+
+    /**
+     * E-03 r1 position shape-guard: the drain statement sits AFTER the
+     * history arm's correlate call in the stage source. Cheap textual
+     * companion to the behavioral seam pin above (the mutation that moves
+     * the drain back up reddens the seam pin; this one reddens directly
+     * if the ORDER in the file ever inverts).
+     */
+    public function testDrainSitsAfterTheHistoryArmInStageSource(): void
+    {
+        $src     = (string) file_get_contents(dirname(__DIR__, 3) . '/src/Pipeline/Stages/ReportStage.php');
+        $history = strpos($src, '$historyAnalyzer->correlate($mainClusters)');
+        $drain   = strpos($src, 'CacheBlob::failureNote()');
+        self::assertIsInt($history, 'the history arm is present');
+        self::assertIsInt($drain, 'the drain call is present');
+        self::assertGreaterThan($history, $drain, 'E-03 r1 position law: drain after the history arm');
+    }
+
+    // ── E-03 r1 git craft (ported from ClusterHistoryMemberWalkTest) ───
+
+    /** @param list<string> $argv */
+    private function gitIn(string $dir, array $argv): void
+    {
+        $proc = proc_open(
+            array_merge(['git', '-C', $dir], $argv),
+            [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+            $dir,
+            getenv(),
+        );
+        self::assertIsResource($proc);
+        if (isset($pipes[1])) {
+            stream_get_contents($pipes[1]); // drain BEFORE close: a full unread pipe SIGPIPEs git
+            fclose($pipes[1]);
+        }
+        if (isset($pipes[2])) {
+            stream_get_contents($pipes[2]);
+            fclose($pipes[2]);
+        }
+        self::assertSame(0, proc_close($proc), 'git ' . implode(' ', $argv) . ' in ' . $dir);
+    }
+
+    private static function gitAvailable(): bool
+    {
+        $proc = @proc_open(['git', '--version'], [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        if (!is_resource($proc)) {
+            return false;
+        }
+        stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        return proc_close($proc) === 0;
+    }
+
+    private static function removeTree(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        foreach (new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::CURRENT_AS_PATHNAME),
+            \RecursiveIteratorIterator::CHILD_FIRST,
+        ) as $entry) {
+            if (is_link($entry) || is_file($entry)) {
+                @unlink($entry);
+            } elseif (is_dir($entry)) {
+                @rmdir($entry);
+            }
+        }
+        @rmdir($dir);
     }
 
     /**

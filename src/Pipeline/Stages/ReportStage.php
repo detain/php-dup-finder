@@ -277,32 +277,10 @@ final class ReportStage implements CooperativeStageInterface
             }
         }
         // E-03 (once-012): the counted cache-write failures (once-S52/S89)
-        // finally reach the channel their own docblock always promised —
-        // ONE aggregate note per run, drained at this single checkpoint.
-        // The verb is DRAIN, not read: after the note lands, the process
-        // tally is reset, so a Watch/Server re-entry that re-runs this
-        // stage over a shared process counts only the failures its own
-        // cycle minted — never a stale aggregate repeated with a grown
-        // number. The in_array guard keeps idempotence for a library
-        // caller that runs this stage twice over one state while the
-        // counter was reset in between (the note is already on the
-        // channel; it must not double).
-        //
-        // SERVE-TIER ASYMMETRY, stated honestly (the asymmetry is by
-        // scope, not by accident): the serve lane runs the FOUR-stage
-        // PipelineFactory::analysisPipeline — no ReportStage here — so a
-        // serve worker's tally is never drained or reset and its payload
-        // (built straight from $state->scanNotes) carries no cache-failure
-        // note. Wiring that lane is a named rider; this step claims only
-        // the five-stage report surface, and does not make the serve path
-        // speak of a drain that never happens there.
-        $cacheFailure = CacheBlob::failureNote();
-        if ($cacheFailure !== null) {
-            if (!in_array($cacheFailure, $state->scanNotes, true)) {
-                $state->scanNotes[] = $cacheFailure;
-            }
-            CacheBlob::resetWriteFailures();
-        }
+        // reach the channel here — see the drain block at the report-tail
+        // join, immediately above the Report construction, for WHY the
+        // position is late (the --history arm below counts into the SAME
+        // tally and must speak in the SAME cycle).
 
         if ($this->showStats) {
             $output->writeln('  timings (s):');
@@ -822,6 +800,48 @@ final class ReportStage implements CooperativeStageInterface
                 endedAt:   microtime(true),
             )
             : null;
+
+        // E-03 (once-012): the counted cache-write failures drain onto the
+        // run's scan-note channel HERE — ONE aggregate row per cycle — at
+        // the report-tail join, immediately before the Report carrier is
+        // built. The position is load-bearing (E-03 fix round 1): the
+        // --history sidecar arm above publishes through HistoryCache,
+        // whose refused-0600 chmods count into this very tally, so an
+        // earlier drain would silently drop the cycle's history-leg
+        // failures (the once-012 crime on a new leg). Every counted
+        // writer INSIDE this stage's body — index/cluster stores upstream,
+        // the history sidecar here — has now run; the report sinks below
+        // ride the loud WritesReportFile venue (they throw, they are not
+        // counted). The verb is DRAIN, not read: after the note lands the
+        // process tally is reset, so a Watch/Server re-entry that re-runs
+        // this stage over a shared process counts only the failures its
+        // own cycle minted — never a stale aggregate repeated with a
+        // grown number. The in_array guard keeps idempotence for a
+        // library caller that runs this stage twice over one state while
+        // the counter was reset in between (the note is already on the
+        // channel; it must not double).
+        //
+        // TWO NAMED OUT-OF-DRAIN LANES, stated honestly:
+        //  - SERVE: the lane runs the FOUR-stage PipelineFactory::
+        //    analysisPipeline — no ReportStage — so a serve worker's
+        //    tally is never drained or reset and its payload (built
+        //    straight from $state->scanNotes) carries no cache-failure
+        //    note. Wiring that lane is a named rider.
+        //  - AUDIT: `phpdup audit` mints counted failures through
+        //    LlmPackCache::put()'s lockMode leg AFTER the pipeline (and
+        //    this drain) has returned; AuditCommand owns a separate
+        //    output contract (--audit=FILE) and is outside this step's
+        //    scope, so the audit lane is a second named rider — proposed
+        //    future step: drain-or-appendix at the AuditCommand tail.
+        // This step claims only the five-stage report surface; nothing
+        // on either rider lane silently speaks a drain it never runs.
+        $cacheFailure = CacheBlob::failureNote();
+        if ($cacheFailure !== null) {
+            if (!in_array($cacheFailure, $state->scanNotes, true)) {
+                $state->scanNotes[] = $cacheFailure;
+            }
+            CacheBlob::resetWriteFailures();
+        }
 
         $report = new Report(
             files: count($state->files),
