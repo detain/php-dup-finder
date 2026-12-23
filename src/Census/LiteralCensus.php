@@ -25,7 +25,10 @@ use Phpdup\Util\ControlText;
  * `sampleCap` with canonical ascending eviction of the HIGHEST key —
  * ascending means the one canonical LocationOrder law (roster-S15):
  * file, then the line NUMERICALLY — rows render byte-identical under
- * permuted ingest. Location lines
+ * permuted ingest. The role tally is canonicalised at the same mint
+ * (E-06/once-003): rows() hands out every role table ksort'ed by role
+ * spelling, because the cross-file merge otherwise appends roles in
+ * arrival order and forked ingest permuted the rendered list. Location lines
  * ride the wire's ≤ROW_CAP per-file samples, so the per-(file,entry)
  * line set is a sufficient witness, not an exhaustive list (same
  * caveat the idiom census documents).
@@ -302,11 +305,25 @@ final class LiteralCensus
             if ($b['kind'] === self::BUCKET_NUMBER && $files < self::NUMBER_MIN_FILES) {
                 continue;
             }
+            // E-06 (once-003): the role table is canonicalised AT MINT.
+            // The miner ksorts its OWN per-file accumulator, but across
+            // files $rolesByKey inserts roles in arrival order, so a
+            // forked worker-pool ingest permuted the emitted role list
+            // (use-first vs decl-first) while the counters themselves
+            // stayed order-free. Sorting by the role spelling byte-wise
+            // (SORT_STRING keeps numeric-looking role keys on the same
+            // total order strcmp gives the arg_diff tokens) makes the
+            // rendered table a pure function of corpus content — the
+            // census family's survivor-invariance law, applied where
+            // the roster-S15 note about "rows render byte-identical
+            // under permuted ingest" had only ever covered locations.
+            $roles = $this->rolesByKey[$key];
+            ksort($roles, SORT_STRING);
             $rows[] = new LiteralEntryRow(
                 kind:      $b['kind'],
                 hash:      $b['hash'],
                 sample:    $b['sample'],
-                roles:     $this->rolesByKey[$key],
+                roles:     $roles,
                 sites:     $b['sites'],
                 files:     $files,
                 locations: $this->locations[$key]

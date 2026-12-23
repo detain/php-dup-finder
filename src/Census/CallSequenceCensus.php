@@ -41,6 +41,11 @@ use Phpdup\Util\ControlText;
  * Rows are ordered sites desc, files desc, then key asc (the
  * FindingId-law tie-break); keys join names with NUL — a byte no
  * qualified PHP name can contain — so the sort is pure content order.
+ * The per-slot arg_diff value list rides the same law (E-06): count
+ * desc, then the token spelling compared with strcmp — a total order,
+ * because PHP array-key normalisation makes numeric-looking tokens int
+ * keys and the census accepts several spellings of one value ("10" vs
+ * "10.0" tie under <=> smart comparison but never under strcmp).
  * The claim is ENFORCED at admission (roster-S06): recordList refuses
  * NUL-bearing (indeed any forge-byte) names, lines below 1, and
  * non-positional fields, so no wire record can join a key family it
@@ -717,9 +722,26 @@ final class CallSequenceCensus
             if (count($counts) < 2 && $none === 0) {
                 continue; // one universal constant across all sites: no difference to table
             }
-            $order = array_keys($counts);
+            // E-06 (once-035): total-order tie-break on the value list.
+            // array_keys returns a MIXED int|string list — PHP normalises
+            // canonical-decimal tokens (the miner's Int_ spelling, e.g.
+            // "10") into int keys — and the old array-spaceship's string
+            // leg used PHP's smart comparison: two distinct spellings of
+            // equal numeric value ("10" vs "10.0", or a forged "01" vs
+            // "1") compared 0, so the tied pair kept its $counts
+            // insertion order and forked worker-pool ingest permuted the
+            // rendered table. strval + strcmp is byte-lexicographic and
+            // never returns 0 for distinct spellings (key normalisation
+            // makes the serialised spellings distinct — a canonical "10"
+            // cannot also live as a string key), so the value list is a
+            // pure function of corpus content, exactly the census
+            // family's survivor-invariance law. The strval'd spellings
+            // now also honour the row contract's token:string shape:
+            // an int-keyed token could previously reach the JSON block
+            // as a NUMBER where the schema says string.
+            $order = array_map('strval', array_keys($counts));
             usort($order, static fn(string $a, string $b): int =>
-                [$counts[$b], $a] <=> [$counts[$a], $b]);
+                ($counts[$b] <=> $counts[$a]) ?: strcmp($a, $b));
             $values = [];
             foreach (array_slice($order, 0, CallProtocolRow::ARG_VALUES_PER_SLOT) as $token) {
                 $values[] = ['token' => $token, 'sites' => $counts[$token]];
