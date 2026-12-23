@@ -154,6 +154,8 @@ final class PhpdupModelTest extends TestCase
      * ui-grammar: the header banner and the Scanning pane both read
      * "1 file" on a lone-file run — the model has no other 'files'
      * surface, so the whole render must be free of the plural word.
+     * once-002 (E-40): the path cell joins the law — a one-path run (the
+     * default first frame) reads '1 path', never the old '1 paths'.
      */
     public function testBannerAndScanningPaneSingularizeOneFile(): void
     {
@@ -163,7 +165,8 @@ final class PhpdupModelTest extends TestCase
 
         $body = $model->view()->body;
         $this->assertStringContainsString('phpdup — 1 file ·', $body);
-        $this->assertStringContainsString('1 paths', $body);
+        $this->assertStringContainsString('1 path', $body);
+        $this->assertStringNotContainsString('1 paths', $body, 'once-002: no plural-s on the lone path cell');
         $this->assertStringNotContainsString('files', $body);
     }
 
@@ -1131,10 +1134,10 @@ final class PhpdupModelTest extends TestCase
      * result sentence with CountPhrase law ("1 cluster found", never
      * "1 clusters"), and the same headline grammar on the banner. Red under
      * the old code twice over: no verdict row existed, and the banner wrote
-     * '%d clusters' / '%d blocks' raw. Scope law: the headline surfaces
-     * (banner + verdict) carry prose grammar; the pane cells are labelled
-     * columnar stats, which the CountPhrase doctrine (and the existing
-     * '1 paths' pin) keeps as fixed plural nouns.
+     * '%d clusters' / '%d blocks' raw. Scope law: every count cell on the
+     * face — the headline surfaces AND the pane cells — now carry prose
+     * grammar (once-002/E-40 routed the six pane count cells through
+     * CountPhrase too; see testPaneCountCellsRouteThroughCountPhrase).
      */
     public function testCompletionCarriesVerdictSentenceWithSingularGrammar(): void
     {
@@ -1242,5 +1245,96 @@ final class PhpdupModelTest extends TestCase
         $this->assertTrue($model->viewState->analysisComplete, 'helper reaches completion');
 
         return $model;
+    }
+
+    /**
+     * once-002 (E-40): the six TUI count cells route through CountPhrase —
+     * each arm pinned singular-at-one / plural-above-one / the zero arm per
+     * CountPhrase's rule. [1] paths, [2] blocks, [3] parse errors,
+     * [4] clusters (+candidate-pairs denominator), [5] members, [6] hidden rows.
+     */
+    public function testPaneCountCellsRouteThroughCountPhrase(): void
+    {
+        // cells [1][2][3]: a one-path, one-block, one-parse-error run.
+        $model = $this->buildModel();
+        $model->state->totalFiles  = 1;
+        $model->state->blocks      = [new \stdClass()];
+        $model->state->parseErrors = 1;
+        $body = $model->view()->body;
+        $this->assertStringContainsString('1 path', $body);
+        $this->assertStringNotContainsString('1 paths', $body, 'path cell singularizes at one');
+        $this->assertStringContainsString('1 block', $body);
+        $this->assertStringNotContainsString('1 blocks', $body, 'block cell singularizes at one');
+        $this->assertStringContainsString('1 parse error', $body);
+        $this->assertStringNotContainsString('1 parse errors', $body, 'parse-error cell singularizes at one');
+
+        // cell [3] zero arm: CountPhrase keeps zero plural ("0 parse errors").
+        $zero = $this->buildModel();
+        $zero->state->parseErrors = 0;
+        $this->assertStringContainsString('0 parse errors', $zero->view()->body);
+
+        // multi-path / multi-cell run stays plural.
+        $many = new PhpdupModel(
+            new PipelineState(Config::defaults([__DIR__, '/tmp/b', '/tmp/c'])),
+            new ViewState(),
+            TuiRunner::resolveTheme('plain'),
+        );
+        $many->state->totalFiles  = 2;
+        $many->state->blocks      = [new \stdClass(), new \stdClass()];
+        $many->state->parseErrors = 3;
+        $manyBody = $many->view()->body;
+        $this->assertStringContainsString('3 paths', $manyBody);
+        $this->assertStringContainsString('2 blocks', $manyBody);
+        $this->assertStringContainsString('3 parse errors', $manyBody);
+
+        // cell [4] clusters arm (candidatePairs > 0) — singular at one cluster,
+        // and the candidate-pairs denominator rides the same CountPhrase rule.
+        $clustOne = $this->buildModel();
+        $clustOne->state->clusters      = [$this->fakeCluster('C1')];
+        $clustOne->state->scoredPairs   = 0;
+        $clustOne->state->candidatePairs = 1;
+        $this->assertStringContainsString('1 cluster', $clustOne->view()->body);
+        $this->assertStringContainsString('0 / 1 pair', $clustOne->view()->body, 'pairs denominator singularizes at one');
+
+        $clustMany = $this->buildModel();
+        $clustMany->state->clusters      = [$this->fakeCluster('C1'), $this->fakeCluster('C2')];
+        $clustMany->state->scoredPairs   = 2;
+        $clustMany->state->candidatePairs = 4;
+        $this->assertStringContainsString('2 clusters', $clustMany->view()->body);
+        $this->assertStringContainsString('2 / 4 pairs', $clustMany->view()->body);
+
+        // cell [4] clusters arm (else branch, candidatePairs == 0) also singularizes.
+        $clusterElse = $this->buildModel();
+        $clusterElse->state->clusters = [$this->fakeCluster('C1')];
+        $this->assertStringContainsString('1 cluster', $clusterElse->view()->body);
+        $this->assertStringNotContainsString('1 clusters', $clusterElse->view()->body);
+
+        // cell [5] members — the detail head singularizes at one member.
+        $detailOne = $this->buildModel();
+        $c1 = $this->fakeCluster('C1');
+        $c1->members   = [new \stdClass()];
+        $c1->signature = "function f(): void";
+        $detailOne->state->clusters = [$c1];
+        $detailOne->viewState->detailClusterId = 'C1';
+        $this->assertStringContainsString('1 member', $detailOne->view()->body);
+        $this->assertStringNotContainsString('1 members', $detailOne->view()->body, 'member cell singularizes at one');
+
+        $cMany = $this->fakeCluster('C2');
+        $cMany->members   = [new \stdClass(), new \stdClass(), new \stdClass()];
+        $cMany->signature = "function g(): void";
+        $detailMany = $this->buildModel();
+        $detailMany->state->clusters = [$cMany];
+        $detailMany->viewState->detailClusterId = 'C2';
+        $this->assertStringContainsString('3 members', $detailMany->view()->body);
+
+        // cell [6] hidden rows — the overflow fold singularizes at one row.
+        $ref = new \ReflectionMethod(PhpdupModel::class, 'composeDetail');
+        $ref->setAccessible(true);
+        $headOnly = $ref->invoke($model, 'HEAD', ['a', 'b'], 80, 1);
+        $this->assertStringContainsString('+2 rows hidden', $headOnly);
+
+        $fold = $this->buildModel();
+        $foldOne = $ref->invoke($fold, 'HEAD', ['a'], 80, 1);
+        $this->assertStringContainsString('+1 row hidden', $foldOne, 'fold singularizes at one hidden row');
     }
 }

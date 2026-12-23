@@ -1281,30 +1281,35 @@ final class PhpdupModel implements Model, ProgressListener
             ));
 
         $body = match ($stage) {
+            // once-002 (E-40): the pane count cells join the headline banner
+            // under CountPhrase law — a one-path first frame reads '1 path',
+            // never '1 paths'. cells: [1] paths, [2] blocks, [3] parse errors,
+            // [4] clusters (+ the candidate-pairs denominator, same line).
             Stage::Scanning => sprintf(
-                "%s\n%d paths%s",
+                "%s\n%s%s",
                 CountPhrase::files($this->state->totalFiles),
-                count($this->state->config->paths),
+                CountPhrase::phrase(count($this->state->config->paths), 'path'),
                 $kindFilter,
             ),
             Stage::Preprocessing => sprintf(
-                "%d blocks\n%d reused · %d processed\n%d parse errors",
-                count($this->state->blocks),
+                "%s\n%d reused · %d processed\n%s",
+                CountPhrase::phrase(count($this->state->blocks), 'block'),
                 $this->state->reusedFiles,
                 $this->state->processedFiles,
-                $this->state->parseErrors,
+                CountPhrase::phrase($this->state->parseErrors, 'parse error'),
             ),
             Stage::Clustering => $this->state->candidatePairs > 0
                 ? sprintf(
-                    "%d clusters\n%d / %d pairs\n%.2fs",
-                    count($this->state->clusters),
+                    "%s\n%d / %d %s\n%.2fs",
+                    CountPhrase::phrase(count($this->state->clusters), 'cluster'),
                     $this->state->scoredPairs,
                     $this->state->candidatePairs,
+                    CountPhrase::noun($this->state->candidatePairs, 'pair'),
                     $this->state->timings['cluster'] ?? 0.0,
                 )
                 : sprintf(
-                    "%d clusters\n%.2fs",
-                    count($this->state->clusters),
+                    "%s\n%.2fs",
+                    CountPhrase::phrase(count($this->state->clusters), 'cluster'),
                     $this->state->timings['cluster'] ?? 0.0,
                 ),
             Stage::Refactoring => $this->refactorPaneBody(),
@@ -1406,10 +1411,12 @@ final class PhpdupModel implements Model, ProgressListener
             // first, then measure (php-dup-finder-once-070,
             // once-024's boundary contract).
             $sig  = $c->signature ?? '<no signature>';
+            // once-002 (E-40): cell [5] members — the detail head singularizes
+            // at one member like every other count on the face.
             $head = ViewState::displaySafe(sprintf(
-                '  Cluster %s — %d members, similarity %.2f, impact %d',
+                '  Cluster %s — %s, similarity %.2f, impact %d',
                 $c->id,
-                count($c->members),
+                CountPhrase::phrase(count($c->members), 'member'),
                 $c->similarity,
                 $c->impact,
             ));
@@ -1458,7 +1465,9 @@ final class PhpdupModel implements Model, ProgressListener
             // one screen row, still never a silent truncation.
             $this->detailWindow = null;
             $this->detailPage   = 0;
-            return ViewState::clipToCells($head . ' · +' . $total . ' rows hidden', $cols);
+            // once-002 (E-40): cell [6] hidden rows — the overflow fold
+            // singularizes at one row like every other count on the face.
+            return ViewState::clipToCells($head . ' · +' . $total . ' ' . CountPhrase::noun($total, 'row') . ' hidden', $cols);
         }
 
         if (!$this->detailExpanded || $bodyRows <= 0) {
@@ -1466,7 +1475,7 @@ final class PhpdupModel implements Model, ProgressListener
             // cursor is not even consulted): first rows + a fold disclosure.
             $shown   = $bodyRows > 0 ? array_slice($sigLines, 0, $bodyRows) : [];
             $hidden  = $total - count($shown);
-            $fold    = '  … +' . $hidden . ' rows' . ($bodyRows > 0 ? ' · Enter expand' : ' hidden');
+            $fold    = '  … +' . $hidden . ' ' . CountPhrase::noun($hidden, 'row') . ($bodyRows > 0 ? ' · Enter expand' : ' hidden');
             $this->detailWindow = null;
             $this->detailPage   = 0;
             $out = $headClip;
