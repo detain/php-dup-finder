@@ -75,7 +75,7 @@ php -d phar.readonly=0 build-phar.php                       # build phpdup.phar 
 - **Strict types everywhere** — `declare(strict_types=1);` first line. Final classes by default.
 - **Constructor promotion + readonly** — see `src/Cli/Config.php`, `src/Reporting/CliReporter.php`. Range-validate in the constructor body and throw `\InvalidArgumentException`.
 - **Enums** — `src/Pipeline/Stage.php` is canonical: cases + `label()` + `index()` + `ordered()`.
-- **Static analysis** — keep `psalm-baseline.xml` clean; new errors must be **fixed**, not baselined. Both tools scoped to `src/` only via `psalm.xml` / `phpstan.neon`; do NOT widen to `tests/Fixtures/` (intentionally malformed).
+- **Static analysis** — zero baseline — fix, don't suppress: no baseline file exists and neither config admits one; new errors must be **fixed**. Both tools scoped to `src/` only via `psalm.xml` / `phpstan.neon`; do NOT widen to `tests/Fixtures/` (intentionally malformed).
 - **SugarCraft styling** — gate `Style::new()->foreground(...)` behind `$output->isDecorated()` (`Theme::plain()` doesn't neutralize raw `Style`; see `CliReporter::renderTags`).
 - **Per-directory overrides** — `.phpdup.json` discovered via `ConfigLoader::discoverPerDirectoryOverrides()`; merged longest-prefix-wins, except `exclude`, which appends down the chain (`"exclude_reset": true` opts out). Keys admitted by `ConfigLoader::shapeOverrides()` must be consumed in `Config::withOverrides()` — enforced by `tests/Unit/Cli/PerDirOverrideBeltTest.php`.
 - **PSR-4** — `Phpdup\` → `src/`, `Phpdup\Tests\` → `tests/` (`composer.json` `autoload` / `autoload-dev`).

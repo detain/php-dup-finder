@@ -101,12 +101,11 @@ emitted as JSON ints (`Num::json`), so snapshot bytes are box- and
 version-independent; finding ids hash member paths relative to the configured
 scan roots, so the same cluster mints the same id on any machine.
 
-The Psalm leg is green at current master: `psalm-baseline.xml` was re-derived
-against the pinned 6.20.9 by the sanctioned re-baseline lane (output-S01,
-14 → 5 suppressed occurrences) and `vendor/bin/psalm --no-cache` exits 0
-against HEAD (re-verified for this document; 98.63 % type inference). The
-earlier "9 InvalidArgument errors, red leg awaiting an owner ruling" state
-described the pre-re-baseline era and no longer applies. Failure tolerance:
+The Psalm leg is green at current master: zero baseline — fix, don't suppress.
+The repo carries no baseline file and `psalm.xml` admits none, so every
+reported finding is real and must be resolved in code. `vendor/bin/psalm
+--no-cache` exits 0 against HEAD (re-verified for this document; 98.68 % type
+inference). Failure tolerance:
 no test leg swallows failures — the matrix runs `fail-fast: false` (a red leg
 does not cancel its siblings but still fails the workflow), and the only
 `continue-on-error` steps are infrastructure: the Codecov upload in ci.yml
