@@ -136,6 +136,12 @@ use Symfony\Component\Console\Output\NullOutput;
  *   read ONLY for a declared peer — the same request from any other
  *   origin keeps the existing 400/403 refusals verbatim, and with the
  *   list empty (the default) nothing about the gate's behaviour moves.
+ * - Every request-gate refusal writes exactly one audit line to
+ *   `error_log` (once-066): `phpdup serve: refusal: <verdict> peer=<peer>`
+ *   covering the 401 bearer door and the 400/403/415 trust verdicts
+ *   alike. The line carries the verdict token and the TCP peer only —
+ *   attempted bearer bytes are never logged — and accepted traffic stays
+ *   silent ({@see self::logRefusal()}).
  * - Error sentences never map the filesystem (once-S97,
  *   php-dup-finder-once-122 / NET-11): the 400/500 wire bodies and the
  *   CHANNEL_FAIL job reason carry their sentence with absolute paths
@@ -591,6 +597,9 @@ final class Application
         if ($this->token !== null) {
             $authHeader = $this->findAuthorizationHeader($headers);
             if (!$this->isValidBearerToken($authHeader)) {
+                // once-066: the answer rides the wire, the trace rides the
+                // operator channel — and the attempted header NEVER does.
+                $this->logRefusal('401 unauthorized', $peerAddress);
                 return $this->plain(401, 'Unauthorized');
             }
         }
@@ -613,6 +622,9 @@ final class Application
             $peerAddress
         );
         if ($trust !== null) {
+            // once-066: one audit line per trust refusal, verdict + peer
+            // only — the gate never saw a credential worth the name.
+            $this->logRefusal(self::trustRefusalVerdict($trust['status']), $peerAddress);
             return $this->json($trust['status'], ['error' => $trust['error']]);
         }
 
@@ -1573,6 +1585,43 @@ final class Application
     {
         error_log('phpdup serve: dispatch-refusal: ' . $reason
             . ' job=' . $jobId . ' at=' . $written . '/' . $total);
+    }
+
+    /**
+     * The one audit line of a request-gate refusal (once-066): the 401
+     * bearer door and the three trust verdicts (400 Host, 403 Origin,
+     * 415 Content-Type) answered the client but left the server with no
+     * trace a refusal ever happened — {@see self::logDispatchRefusal()}
+     * owned the only refusal voice, and it speaks for dispatch only. The
+     * line carries the verdict token and the TCP peer and NOTHING else:
+     * attempted bearer bytes are never logged — a refused credential is by
+     * definition an unverified claim, and a trail of guessed tokens would
+     * hand the operator channel both a secret leak and a live attack
+     * dictionary. Same channel as every other operator surface (`error_log`,
+     * never the socket); accepted traffic and route-level answers (404,
+     * readiness verdicts) stay silent — one line per REFUSAL, and the
+     * bearer gate precedes the trust gate, so a request failing both
+     * mints only the 401.
+     */
+    private function logRefusal(string $verdict, ?string $peerAddress): void
+    {
+        error_log('phpdup serve: refusal: ' . $verdict
+            . ' peer=' . ($peerAddress ?? 'unknown'));
+    }
+
+    /**
+     * The verdict token of a trust-gate refusal: the status plus the gate
+     * that spoke, so an operator tells a rebound Host from a cross-site
+     * Origin from a simple-form POST without reading a single client byte.
+     */
+    private static function trustRefusalVerdict(int $status): string
+    {
+        return match ($status) {
+            400     => '400 host',
+            403     => '403 origin',
+            415     => '415 content-type',
+            default => (string) $status,
+        };
     }
 
     /**
