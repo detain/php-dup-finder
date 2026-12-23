@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace Phpdup\Tests\Unit\Server;
 
 use Phpdup\Cli\ServeCommand;
+use Phpdup\Pipeline\PipelineState;
+use Phpdup\Pipeline\Stage;
 use Phpdup\Server\AnalysisWorker;
 use PHPUnit\Framework\TestCase;
 
@@ -617,5 +619,219 @@ final class AnalysisWorkerTest extends TestCase
         $this->assertLessThan($gracePos, $armPos, 'the inter-chunk budget is armed BEFORE the grace selects');
         $this->assertSame(2, substr_count($src, '$this->applyReadDeadline($client);'),
             'the once-S30 belt survives the mirror: accept site + frame reader, unchanged');
+    }
+
+    // ------------------------------------------------------------------
+    // E-34 (php-dup-finder-once-093): the daemon-death watchdog rides
+    // INSIDE the job body — every stage pulse consults the verdict, the
+    // first flipped pulse cancels through the fleet's once-S166
+    // vocabulary, and a cancelled run never publishes.
+    // ------------------------------------------------------------------
+
+    /**
+     * Build a one-cluster scratch corpus (the once-S84 parity fixture:
+     * exactly one clone family) with its own results dir.
+     *
+     * @return array{root: string, results: string, corpus: string}
+     */
+    private function e34Scratch(string $tag): array
+    {
+        $corpus = (string) file_get_contents(dirname(__DIR__, 3) . '/tests/Fixtures/notify/Notify.php');
+        $root = sys_get_temp_dir() . '/phpdup-e34-' . $tag . '-' . uniqid();
+        mkdir($root);
+        file_put_contents($root . '/dup.php', $corpus);
+        $results = $root . '/results';
+        mkdir($results, 0700);
+        return ['root' => $root, 'results' => $results, 'corpus' => $corpus];
+    }
+
+    public function testParentDeathMidJobAbortsWithinOneStagePulseAndNeverPublishes(): void
+    {
+        // The finding's shape verbatim: the scan, preprocess and CLUSTER
+        // legs have all landed their work (a long Cluster stage is exactly
+        // where the historic worker kept burning after the socket died);
+        // the daemon-death flag flips on the first pulse of the Refactor
+        // stage. The job must abort there — and the finished-looking
+        // partial result must still NEVER publish: completion is the
+        // result file's atomic appearance (once-S46), and an aborted job
+        // produces no file, no temp litter, only the advisory ERR frame.
+        $s = $this->e34Scratch('abort');
+
+        $probeCalls     = 0;
+        $callsAtFlip    = null;
+        $flipStage      = null;
+        $blocksAtFlip   = null;
+        $clustersAtFlip = null;
+
+        $cwd = getcwd();
+        chdir($s['root']);
+        try {
+            [$client, $controller] = $this->makePair();
+            $worker = new AnalysisWorker(self::UNUSED_SOCK, $s['results'], $s['root']);
+            $worker->jobDeathProbe =
+                static function (PipelineState $state) use (&$probeCalls, &$callsAtFlip, &$flipStage, &$blocksAtFlip, &$clustersAtFlip): bool {
+                    $probeCalls++;
+                    if ($state->stage === Stage::Refactoring) {
+                        $flipStage      = $state->stage;
+                        $blocksAtFlip   = $state->blocks;
+                        $clustersAtFlip = $state->clusters;
+                        $callsAtFlip    = $probeCalls;
+
+                        return true; // the daemon died on THIS pulse
+                    }
+
+                    return false;
+                };
+
+            $handleClient = new \ReflectionMethod(AnalysisWorker::class, 'handleClient');
+            fwrite($controller, 'RUN ' . self::HEX_ID . ' {"paths":["dup.php"]}' . "\n");
+            $stalled = $handleClient->invoke($worker, $client);
+
+            $accept = rtrim((string) fgets($controller), "\r\n");
+            $second = rtrim((string) fgets($controller), "\r\n");
+
+            $this->assertSame('OK ' . self::HEX_ID, $accept,
+                'admission still acks (shell-032 contract unchanged); the abort is a post-accept death');
+            $this->assertStringStartsWith('ERR ' . self::HEX_ID . ' job aborted: worker parent died mid-run', $second);
+            $this->assertFalse($stalled, 'an aborted job is a completed dispatch, never a stall the reaper counts');
+
+            // Mid-job proof (not a pre-work skip): at the flip the run had
+            // ALREADY produced blocks and the one-cluster family — the
+            // window the historic bug burned through.
+            $this->assertSame(Stage::Refactoring, $flipStage, 'the flip lands inside the job, at the Refactor pulse');
+            $this->assertIsArray($blocksAtFlip);
+            $this->assertNotEmpty($blocksAtFlip, 'premise: PreprocessStage had already delivered its blocks');
+            $this->assertIsArray($clustersAtFlip);
+            $this->assertNotEmpty($clustersAtFlip, 'premise: ClusterStage had already delivered its families');
+
+            // Within-one-pulse proof: the watchdog never spoke again after
+            // the abort fired (the isCancelled guard) — flag and abort
+            // share exactly one stage pulse.
+            $this->assertNotNull($callsAtFlip);
+            $this->assertSame($callsAtFlip, $probeCalls,
+                'no watchdog consult after the cancel — the abort took effect on the pulse that saw the flip');
+
+            // Atomicity: the partial run publishes NOTHING at all.
+            $this->assertSame([], glob($s['results'] . '/*') ?: [],
+                'no result file, no temp litter — the reconcile fails on absence, never on half a body');
+        } finally {
+            chdir($cwd);
+            exec('rm -rf ' . escapeshellarg($s['root']));
+        }
+    }
+
+    public function testLiveWatchdogOnEveryPulseLeavesTheJobPathUntouched(): void
+    {
+        // The un-flipped arm: a watchdog that answers "alive" on every
+        // pulse must not change the historic success shape by one byte
+        // (the sealed once-S84 parity pin holds the sync/async agreement;
+        // this pin guards the seam itself). The consult rides MULTIPLE
+        // pulses — one per generator pause point, not a single poll.
+        $s = $this->e34Scratch('alive');
+
+        $probeCalls = 0;
+
+        $cwd = getcwd();
+        chdir($s['root']);
+        try {
+            [$client, $controller] = $this->makePair();
+            $worker = new AnalysisWorker(self::UNUSED_SOCK, $s['results'], $s['root']);
+            $worker->jobDeathProbe = static function (PipelineState $state) use (&$probeCalls): bool {
+                $probeCalls++;
+
+                return false; // the daemon lives: never abort
+            };
+
+            $handleClient = new \ReflectionMethod(AnalysisWorker::class, 'handleClient');
+            fwrite($controller, 'RUN ' . self::HEX_ID . ' {"paths":["dup.php"]}' . "\n");
+            $stalled = $handleClient->invoke($worker, $client);
+
+            $accept = rtrim((string) fgets($controller), "\r\n");
+            fclose($client); // run()'s finally arm, reproduced for the inline drive
+            $second = fgets($controller);
+
+            $this->assertFalse($stalled);
+            $this->assertSame('OK ' . self::HEX_ID, $accept);
+            $this->assertFalse($second, 'a live-watchdog job emits no second frame — no ERR on the success path');
+
+            $landed = $s['results'] . '/' . self::HEX_ID . '.json';
+            $this->assertFileExists($landed);
+            $body = (string) file_get_contents($landed);
+            $this->assertIsArray(json_decode($body, true));
+            // Non-vacuity: the watchdog that never fired must not have
+            // cost the run a single result — the one-cluster family of the
+            // parity corpus answers exactly as it did before the pump.
+            $this->assertStringContainsString('"clusters":1', $body,
+                'a live-watchdog job must still deliver the full report the historic drain produced');
+
+            // Pipeline::iter yields a pre- and post-stage frame for each of
+            // the four roster stages — the seam saw at least that many.
+            $this->assertGreaterThanOrEqual(8, $probeCalls,
+                'the watchdog rides every stage pulse, not one opportunistic poll');
+        } finally {
+            chdir($cwd);
+            exec('rm -rf ' . escapeshellarg($s['root']));
+        }
+    }
+
+    public function testRealDaemonDeathAbortsTheJobWithoutTheSeam(): void
+    {
+        // The production-posture arm of the acceptance: NO seam. The
+        // worker carries a servePid no kernel can name (4194305 is above
+        // the hard PID_MAX_LIMIT, so it can never exist — this needs no
+        // fork), the unseamed parentHasDied() watchdog therefore reads
+        // DEATH on the job very first pulse, and the run aborts before a
+        // byte of analysis matters. The accept-ack already fired (async
+        // contract); what must never happen is a publish.
+        if (!function_exists('posix_kill')) {
+            $this->markTestSkipped('ext-posix required for the daemon-pid leg');
+        }
+        $deadPid = 4194305;
+        $this->assertFalse(@posix_kill($deadPid, 0), 'premise: the chosen pid can never be live');
+
+        $s = $this->e34Scratch('real');
+
+        $cwd = getcwd();
+        chdir($s['root']);
+        try {
+            [$client, $controller] = $this->makePair();
+            $worker = new AnalysisWorker(self::UNUSED_SOCK, $s['results'], $s['root'], servePid: $deadPid);
+
+            $handleClient = new \ReflectionMethod(AnalysisWorker::class, 'handleClient');
+            fwrite($controller, 'RUN ' . self::HEX_ID . ' {"paths":["dup.php"]}' . "\n");
+            $stalled = $handleClient->invoke($worker, $client);
+
+            $accept = rtrim((string) fgets($controller), "\r\n");
+            $second = rtrim((string) fgets($controller), "\r\n");
+
+            $this->assertFalse($stalled);
+            $this->assertSame('OK ' . self::HEX_ID, $accept);
+            $this->assertStringStartsWith('ERR ' . self::HEX_ID . ' job aborted: worker parent died mid-run', $second);
+            $this->assertSame([], glob($s['results'] . '/*') ?: []);
+        } finally {
+            chdir($cwd);
+            exec('rm -rf ' . escapeshellarg($s['root']));
+        }
+    }
+
+    public function testMidJobWatchdogRidesTheFleetCancelVocabularyBelt(): void
+    {
+        // Structural belt (same idiom as the two-bound posture pin): the
+        // abort fires through the ONE fleet cancellation vocabulary
+        // exactly once, the consult is a single guarded site, and the job
+        // body drives the cooperative generator — the old synchronous
+        // drain must not return.
+        $worker = new AnalysisWorker(self::UNUSED_SOCK, $this->resultDir, null);
+        $this->assertNull($worker->jobDeathProbe, 'production never installs the death seam');
+
+        $src = (string) file_get_contents((string) (new \ReflectionClass(AnalysisWorker::class))->getFileName());
+        $this->assertSame(1, substr_count($src, '$state->cancellation->cancel();'),
+            'the mid-job abort fires through PipelineState::cancellation exactly once — no second cancel vocabulary');
+        $this->assertSame(1, substr_count($src, '$this->jobIsDead($state)'),
+            'one guarded consult site: the pump asks the watchdog once per pulse, nowhere else');
+        $this->assertStringNotContainsString('->run($state, $out)', $src,
+            'the job body no longer drains the pipeline synchronously — the per-pulse pump replaces it (once-093)');
+        $this->assertSame(1, substr_count($src, '$pipeline->iter($state, $out)'),
+            'the cooperative generator is the single drive shape');
     }
 }

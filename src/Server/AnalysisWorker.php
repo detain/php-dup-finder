@@ -6,6 +6,7 @@ namespace Phpdup\Server;
 use JsonException;
 use Phpdup\Cli\Config;
 use Phpdup\Pipeline\CacheTrustGate;
+use Phpdup\Pipeline\DebugLogger;
 use Phpdup\Pipeline\PipelineFactory;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Reporting\JsonReporter;
@@ -127,7 +128,16 @@ use Symfony\Component\Console\Output\NullOutput;
  * dead parent must not leave it looping forever. The kernel reparents a
  * child the instant its parent dies, so one poll per loop iteration
  * (bound by the 5 s accept timeout) comparing the current parent pid to
- * the spawn-time one is one detection leg. It is not the only one: the
+ * the spawn-time one is one detection leg. Since E-34
+ * (php-dup-finder-once-093) the SAME verdict is consulted INSIDE the job:
+ * {@see self::executeJob()} pumps the cooperative generator and reads
+ * {@see self::parentHasDied()} on every stage pulse, so a long-running
+ * stage no longer burns past the daemon's death — the first pulse that
+ * sees the flip cancels the run's {@see \Phpdup\Pipeline\PipelineState}
+ * (the fleet's once-S166 cancellation vocabulary), the stages wind down
+ * at their own poll sites and skip ahead, and the partial run NEVER
+ * publishes (advisory ERR frame; the result file's absence is the
+ * server-side failure signal, once-S46). It is not the only one: the
  * spawn runs through an `sh -c` wrapper, so the worker's direct parent
  * is that shell — a hard-killed daemon reparents the SHELL, not the
  * worker. ServeCommand therefore hands its own pid to the child
@@ -352,6 +362,21 @@ final class AnalysisWorker
      */
     public ?int $clientFirstByteTimeoutMs = null;
 
+    /**
+     * Test seam for the IN-JOB parent-death read consulted on every stage
+     * pulse while a job runs (E-34, php-dup-finder-once-093): null rides
+     * the real watchdog {@see self::parentHasDied()}; a callable owns the
+     * "is this job dead?" read so pins can flip the verdict MID-JOB and
+     * inspect the live state at the flip site (the seam receives the
+     * run's PipelineState). Mirrors the {@see $parentPidProbe}
+     * discipline: the seam overrides the READ only — the cancel call, the
+     * stages' cooperative wind-down, and the publish refusal stay
+     * unseamed. Production never installs it.
+     *
+     * @var (callable(PipelineState): bool)|null
+     */
+    public $jobDeathProbe = null;
+
     /** Parent pid captured at run() start; null = unresolvable (check disabled). */
     private ?int $spawnParentPid = null;
 
@@ -539,6 +564,25 @@ final class AnalysisWorker
         $current = $this->currentParentPid();
 
         return $current !== null && $current !== $spawn;
+    }
+
+    /**
+     * One stage pulse's verdict: has the job's owning daemon died? The
+     * production posture IS the loop watchdog — the exact same
+     * un-seamed {@see parentHasDied()} legs (daemon-pid liveness, then
+     * the reparent belt). The {@see $jobDeathProbe} seam overrides only
+     * this READ (mirroring the parentPidProbe pattern) so pins can flip
+     * the verdict mid-job; the cancel call and the publish refusal that
+     * consume the verdict are never routed through the seam.
+     */
+    private function jobIsDead(PipelineState $state): bool
+    {
+        $probe = $this->jobDeathProbe;
+        if ($probe !== null) {
+            return $probe($state);
+        }
+
+        return $this->parentHasDied();
     }
 
     /**
@@ -1046,6 +1090,15 @@ final class AnalysisWorker
      * here, countable at the report layer, with the JSON body
      * otherwise unchanged (`summary.scan_notes` rides the shipped 1.8 emit, E2).
      *
+     * E-34 (php-dup-finder-once-093): the run is pumped stage-pulse by
+     * stage-pulse, and a parent-death verdict that flips mid-run cancels
+     * the state through the cooperative vocabulary and returns an abort
+     * status WITHOUT publishing (the once-S46 absence contract stands
+     * behind the advisory ERR frame). A live daemon drains the same
+     * generator to the same final state the historic synchronous
+     * {@see \Phpdup\Pipeline\Pipeline::run()} produced, so the sealed
+     * once-S84 sync/async byte-parity pin is untouched by this leg.
+     *
      * @param array<string,mixed> $configData
      * @return array{status:int, body?:array<string,mixed>, error?:string}
      */
@@ -1079,10 +1132,42 @@ final class AnalysisWorker
             // `exact_only` posture decides, exactly as in the sync path,
             // so the result file carries the same full-report bytes the
             // HTTP transport would have produced for the same payload.
-            PipelineFactory::analysisPipeline(
+            $pipeline = PipelineFactory::analysisPipeline(
                 useCache: false,
                 exactOnly: Application::exactOnlyPosture($configData),
-            )->run($state, $out);
+            );
+
+            // E-34 (php-dup-finder-once-093): the job body pumps the
+            // cooperative generator instead of draining it synchronously,
+            // so the daemon-death watchdog lands WITHIN the run, not only
+            // between complete jobs. Every stage pulse consults the same
+            // verdict the idle accept loop rides ({@see jobIsDead()} — the
+            // un-seamed parentHasDied() in production); the first pulse
+            // that sees it flip cancels the run through the fleet's
+            // once-S166 vocabulary, cooperative stages wind down at their
+            // own poll sites, and not-yet-started stages skip at the
+            // generator's soft-cancel checkpoint. Once cancelled the
+            // watchdog falls silent (the isCancelled guard): the abort
+            // has fired and the pump is only unwinding. The DebugLogger
+            // wiring mirrors Pipeline::run() 1:1 (the shell-S23 driver
+            // shape in Command.php) — inert on serve configs, which carry
+            // no debug-log path, kept for driver honesty.
+            $state->setDebugLogger(new DebugLogger($config->debugLog));
+            foreach ($pipeline->iter($state, $out) as $pulse) {
+                if (!$state->isCancelled() && $this->jobIsDead($state)) {
+                    $state->cancellation->cancel();
+                }
+            }
+            if ($state->isCancelled()) {
+                // A cancelled job NEVER publishes: whatever the partial
+                // run produced is discarded, so the server-side reconcile
+                // fails the job on the result file's absence (the once-S46
+                // contract), never on half a body. The advisory ERR frame
+                // names the abort for a reader that kept the socket open
+                // (the unit harness); the production dispatcher has
+                // already left on the accept-ack.
+                return ['status' => 500, 'error' => 'job aborted: worker parent died mid-run'];
+            }
 
             $report = Application::buildServeReport($state, $config);
 
