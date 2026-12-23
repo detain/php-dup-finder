@@ -24,7 +24,12 @@ use Symfony\Component\Console\Output\OutputInterface;
  *
  * Routes mirror docs/SERVER.md — exactly the seven method+path pairs of
  * {@see self::ROUTE_ALLOW_LIST}; anything else is 404 before the body
- * is read:
+ * is read, and since once-160 (E-47) only after the trust verdicts have
+ * run: a hostile Host on an unknown path reads the same 400-class
+ * refusal as a known one — never a route-existence oracle — and behind
+ * a bearer token the unknown path rides the single 401 door inside
+ * {@see Application::handle()} (header-only, no body byte awaited)
+ * before any 404 may answer:
  *
  *   GET  /healthz               → 200, plain "ok"
  *   POST /analyze               → run phpdup synchronously on a posted
@@ -98,8 +103,19 @@ use Symfony\Component\Console\Output\OutputInterface;
  *   piped LF-only client (`printf 'GET /x HTTP/1.1\n\n' | nc …`) is
  *   served immediately instead of hanging until it closes.
  * - When a token is set, all requests require `Authorization: Bearer <token>`.
+ *   A `--bind-public` riding a token shorter than
+ *   {@see self::PUBLIC_TOKEN_MIN_LENGTH} characters prints a loud
+ *   SECURITY notice at startup — the mandate was token presence, and a
+ *   presence that brute-forces is not the authentication story the
+ *   public bind believes it bought (once-161,
+ *   {@see self::weakPublicTokenNotice()}).
  * - A loopback bind wires the Application with the bound Host authorities
- *   (once-046): {@see Application::requestTrustViolation()} refuses a Host
+ *   (once-046, re-grounded by once-162: the loopback/public verdict reads
+ *   the address the listening socket ACTUALLY reports through
+ *   {@see self::trustGateFor()}, fail-closed — a configured-loopback
+ *   intent is never loosened by a surprise bound name, and a physically
+ *   loopback socket arms the gate even behind a public spelling):
+ *   {@see Application::requestTrustViolation()} refuses a Host
  *   outside them (400 — the DNS-rebinding defence), a cross-site `Origin`
  *   (403 — only same-origin fetch semantics exist, the daemon never sends
  *   CORS), and a POST whose Content-Type is not exactly `application/json`
@@ -492,6 +508,30 @@ final class ServeCommand extends SymfonyCommand
      */
     public ?string $pharRunningOverride = null;
 
+    /**
+     * E-47 (once-160): true when this run's Application was handed a bearer
+     * token (execute() sets it from the same `$token ?: null` value the
+     * constructor receives). The unknown-path 404 then rides the single
+     * bearer door inside {@see Application::handle()} on a header-only
+     * request — the verdicts ahead of dispatch never read a body — so an
+     * unauthenticated path probe reads 401, never a route-revealing 404.
+     * The token COMPARISON lives only in Application; this flag is a
+     * routing decision, never a second verdict. Direct-driven HTTP-layer
+     * tests (handleClient through a socketpair) pin either posture.
+     */
+    public bool $bearerAuthRequired = false;
+
+    /**
+     * E-47 (once-162) seam (the {@see $ownerProbe} pattern): reads the
+     * LOCAL name of the bound listening socket — null runs the real
+     * {@see stream_socket_get_name()}; a test injects a mock to pin the
+     * bound-address verdict deterministically without ever binding a
+     * public interface.
+     *
+     * @var (callable(resource): string|false)|null
+     */
+    public $boundAddressResolver = null;
+
     /** Why the last {@see prepareResultsDir()} refused startup ('' = none). */
     private string $resultsDirRefusal = '';
 
@@ -752,6 +792,13 @@ final class ServeCommand extends SymfonyCommand
         // echoing the typed value (shell-035).
         $port = (int)$portRaw;
 
+        // E-47 (once-160): mirror the bearer posture handed to Application
+        // below (`$token ?: null` — the empty string is "no token", the
+        // same reading validateConfig and the exposure notices use) so
+        // the HTTP-layer route decision can send unknown paths through
+        // that one door before anything answers 404.
+        $this->bearerAuthRequired = ($token ?: null) !== null;
+
         // Prepare the private results directory before the worker can spawn
         // or any bind happens: a foreign-owned path of the same name is a
         // hard startup refusal (exit 1, runtime posture) — never a silent
@@ -783,6 +830,19 @@ final class ServeCommand extends SymfonyCommand
         if ($notice !== '') {
             // shell-S09: the notice embeds the argv --serve-root path bytes.
             $output->writeln("<comment>phpdup serve:</comment> " . OutputFormatter::escape($notice));
+        }
+
+        // once-161 (E-47): the public bind's token mandate is a presence
+        // rule, not a strength rule — a short bearer token on a
+        // network-reachable socket is a guess-rate problem wearing an
+        // authentication story. Name the weakness and the remedy loudly,
+        // in the same pre-bind SECURITY family as the exposure notice
+        // above (same voice, same default verbosity, once).
+        $weakNotice = self::weakPublicTokenNotice($token, $bindPublic);
+        if ($weakNotice !== '') {
+            // shell-S09 doctrine: the notice embeds only the token LENGTH,
+            // never the token bytes; escape still rides the sink.
+            $output->writeln('<comment>phpdup serve:</comment> ' . OutputFormatter::escape($weakNotice));
         }
 
         // Register shutdown handler to clean up worker process, socket and
@@ -822,6 +882,41 @@ final class ServeCommand extends SymfonyCommand
             $output->writeln('<comment>phpdup serve:</comment> ' . self::serialFallbackNotice($serveWorkers));
         }
 
+        // E-47 (once-162): THE BIND MOVED AHEAD OF THE TRUST VERDICT AND
+        // THE WORKER SPAWN. The loopback/public posture is now decided
+        // from the address the listener actually owns ({@see
+        // self::trustGateFor()} below), and that name exists only once
+        // bind() has answered. A failed bind still dies at the same
+        // exit-1 refusal — now before a worker could be spawned into a
+        // startup that can never serve; the success-path startup lines
+        // (spawn/MCP/proxy notices, then `listening on`) keep their
+        // historic order byte-for-byte.
+        $address = self::bindAddress($host, $port);
+
+        $errno = 0;
+        $errstr = '';
+        // once-S43: explicit listen() backlog via the socket context — the
+        // queue that absorbs fresh connections while the serial loop is
+        // busy with one client. Passing it makes the depth a documented
+        // decision (self::LISTEN_BACKLOG) instead of PHP's ambient default;
+        // posture + sizing live in docs/SERVER.md.
+        $serverContext = stream_context_create(['socket' => ['backlog' => self::LISTEN_BACKLOG]]);
+        $server = @stream_socket_server(
+            $address,
+            $errno,
+            $errstr,
+            STREAM_SERVER_BIND | STREAM_SERVER_LISTEN,
+            $serverContext
+        );
+        if ($server === false) {
+            // shell-S09 (php-dup-finder-shell-038): $errstr echoes the
+            // --host/--port argv bytes on getaddrinfo failure (proven:
+            // 'php_network_getaddresses: getaddrinfo for <host> failed')
+            // — untrusted markup escapes here, so it rides the escape.
+            $output->writeln("<error>phpdup: bind failed: " . OutputFormatter::escape($errstr) . "</error>");
+            return 1;
+        }
+
         // once-046: a loopback bind carries the request-trust gate — the
         // daemon answers ONLY its own bound authorities, so a DNS-rebound
         // Host (evil.test resolving to 127.0.0.1) and cross-site Origin
@@ -829,8 +924,10 @@ final class ServeCommand extends SymfonyCommand
         // public bind always mandates --token (validateConfig above): the
         // bearer header is exactly the custom shape browsers cannot forge,
         // so the gate stays unenforced there rather than guessing which
-        // Host names a reverse proxy in front of it presents.
-        $trusted = $this->isLoopback($host) ? Application::loopbackAuthorities($host, $port) : [];
+        // Host names a reverse proxy in front of it presents. once-162
+        // grounds WHICH BIND THAT IS in the socket: the bound name below
+        // decides alongside the configured string, never underneath it.
+        $trusted = $this->boundTrustVerdict($server, $host, $port);
 
         // once-S164 (NET-02): --trusted-proxy extends the gate above to a
         // named TLS-terminating proxy on a LOOPBACK bind — the forwarded
@@ -898,31 +995,9 @@ final class ServeCommand extends SymfonyCommand
                 . self::trustedProxyNotice($trustedProxies, $trusted !== []));
         }
 
-        $address = self::bindAddress($host, $port);
-
-        $errno = 0;
-        $errstr = '';
-        // once-S43: explicit listen() backlog via the socket context — the
-        // queue that absorbs fresh connections while the serial loop is
-        // busy with one client. Passing it makes the depth a documented
-        // decision (self::LISTEN_BACKLOG) instead of PHP's ambient default;
-        // posture + sizing live in docs/SERVER.md.
-        $serverContext = stream_context_create(['socket' => ['backlog' => self::LISTEN_BACKLOG]]);
-        $server = @stream_socket_server(
-            $address,
-            $errno,
-            $errstr,
-            STREAM_SERVER_BIND | STREAM_SERVER_LISTEN,
-            $serverContext
-        );
-        if ($server === false) {
-            // shell-S09 (php-dup-finder-shell-038): $errstr echoes the
-            // --host/--port argv bytes on getaddrinfo failure (proven:
-            // 'php_network_getaddresses: getaddrinfo for <host> failed')
-            // — untrusted markup escapes here, so it rides the escape.
-            $output->writeln("<error>phpdup: bind failed: " . OutputFormatter::escape($errstr) . "</error>");
-            return 1;
-        }
+        // once-162: the listener already exists (the bind leg moved ahead
+        // of the verdict above); this is the historic `listening on` line,
+        // still the last startup sentence before the accept loop.
         $output->writeln("<info>phpdup serve</info> listening on " . OutputFormatter::escape($address));
 
         // Accept until the underlying socket goes away (the loop condition
@@ -1056,10 +1131,11 @@ final class ServeCommand extends SymfonyCommand
         $method = $m[1];
         $path   = $m[2];
 
-        if (!$this->isAllowedRoute($method, $path)) {
-            $this->writeStatus($client, 404, 'Not Found');
-            return;
-        }
+        // once-160 (E-47): the route 404 that used to answer HERE — before
+        // the Host gate and before the daemon's one bearer door — made the
+        // socket a free path-probing oracle. The verdict now sits BELOW
+        // the trust gate (after its block), and behind a bearer token it
+        // rides that token's single door inside Application first.
 
         // shell-047: this parser never decodes chunked bodies. Presence of
         // the framing header (anchored exact name — an `X-Transfer-
@@ -1196,6 +1272,31 @@ final class ServeCommand extends SymfonyCommand
             return;
         }
 
+        // once-160 (E-47): the route verdict, now BELOW the trust gate.
+        // A hostile Host on an unknown path answered 404 here pre-step —
+        // an unauthenticated route-existence oracle riding the one door
+        // that is supposed to decide everything before any answer is.
+        // Post-step: the trust verdict above has already refused (400
+        // class) every request the bind does not own; a bearer-token
+        // daemon routes the unknown path through $app->handle() with a
+        // HEADER-ONLY request (the verdicts inside route() ahead of
+        // dispatch never read the body, so this awaits zero body bytes —
+        // the 411 framing law and the sh-29 no-wait posture stay whole),
+        // and the single bearer door there answers 401 before any 404
+        // may reveal the route. Tokenless, the gate verdict above IS the
+        // trust story and the bare 404 keeps its historic shape for
+        // callers already presenting a bound Host.
+        if (!$this->isAllowedRoute($method, $path)) {
+            if ($this->bearerAuthRequired) {
+                $this->writeResponse($client, $this->respond(
+                    fn(): array => $app->handle($method, $path, '', $headers, $peerAddress)
+                ));
+                return;
+            }
+            $this->writeStatus($client, 404, 'Not Found');
+            return;
+        }
+
         $body = $end === null ? '' : substr($raw, $end[0] + $end[1]);
         // Read the claimed body, still capped by MAX_BODY_BYTES at the
         // stream level so a lying header can never buffer unbounded.
@@ -1249,9 +1350,23 @@ final class ServeCommand extends SymfonyCommand
 
         // respond() is crash-proof by contract (see its docblock): a throw
         // inside the application fails this request with 500 only.
-        $response = $this->respond(
+        $this->writeResponse($client, $this->respond(
             fn(): array => $app->handle($method, $path, $body, $headers, $peerAddress)
-        );
+        ));
+    }
+
+    /**
+     * Serialize one Application response onto the client socket — the
+     * single wire shape (status line, response headers, Content-Length,
+     * `Connection: close`, body). Shared by the dispatched-request road
+     * and the once-160 header-only unknown-path ride through the bearer
+     * door, so the two can never drift apart in framing.
+     *
+     * @param resource $client
+     * @param array{status: int, headers: array<string, string>, body: string} $response
+     */
+    private function writeResponse($client, array $response): void
+    {
         $reason = self::HTTP_REASON[$response['status']] ?? 'Unknown';
         $payload  = "HTTP/1.1 {$response['status']} {$reason}\r\n";
         foreach ($response['headers'] as $h => $v) {
@@ -1323,6 +1438,123 @@ final class ServeCommand extends SymfonyCommand
             return str_starts_with($host, '127.');
         }
         return false;
+    }
+
+    /**
+     * The once-162 gate, composed fail-closed from BOTH bind readings: the
+     * configured `--host` string and the name the bound socket actually
+     * reports ({@see stream_socket_get_name()} in LOCAL posture, reduced
+     * to a bare address by the shared {@see Application::normalizeAddress()}
+     * venue). execute() runs this leg with the real listener; the sweep
+     * test pins it by injecting the {@see $boundAddressResolver} mock over
+     * a live socketpair — the configured-vs-bound mismatch then decides
+     * deterministically without ever binding a public interface.
+     *
+     * The finding: the loopback/public verdict used to read the typed
+     * `--host` string alone. `/etc/hosts`, DNS or a resolution surprise
+     * can move WHAT a spelling binds, and the posture the gate enforces
+     * must describe the socket that answers, not the token the operator
+     * typed.
+     *
+     * The composition is deliberately one-directional (never a silent
+     * loosening):
+     * - configured loopback, bound loopback → gate enforced on the fixed
+     *   loopback authorities — today's posture, byte-identical set;
+     * - configured loopback, bound elsewhere → the gate STAYS enforced on
+     *   the configured authorities — a daemon meant to be local keeps its
+     *   DNS-rebinding defence after a surprise bind, fail-closed;
+     * - configured public, bound loopback → the gate ARMS on the bound
+     *   authorities — a physically-local socket stops trusting Host
+     *   headers to strangers even behind a public spelling;
+     * - configured public, bound public → unenforced (the bearer token is
+     *   the whole story), today's posture;
+     * - unreadable bound name (false/'') → the configured string decides
+     *   alone — the historic verdict, never a widening from a failure to
+     *   observe.
+     *
+     * @param resource $server         the live listening socket
+     * @param string   $configuredHost the typed `--host` value
+     * @param int      $port           the validated `--port`
+     * @return list<string> trusted authorities; empty = gate unenforced
+     */
+    public function boundTrustVerdict($server, string $configuredHost, int $port): array
+    {
+        return $this->trustGateFor($configuredHost, $port, $this->resolveBoundAddress($server));
+    }
+
+    /**
+     * E-47 (once-162) seam leg: read the local name of the listening
+     * socket through {@see $boundAddressResolver} — null runs the real
+     * {@see stream_socket_get_name()}; a test injects a mock to pin the
+     * bound-address verdict without ever binding a public interface.
+     *
+     * @param resource $server
+     */
+    private function resolveBoundAddress($server): string|false
+    {
+        $resolver = $this->boundAddressResolver;
+
+        return $resolver === null ? @stream_socket_get_name($server, false) : $resolver($server);
+    }
+
+    /**
+     * The once-162 verdict split out of the socket leg so the composition
+     * law is unit-pinnable on any (configured, bound) pair — the test seam
+     * ({@see $boundAddressResolver}) feeds the mock through
+     * {@see self::boundTrustVerdict()} instead of a live listener.
+     *
+     * @param string|false $boundName the LOCAL socket name as reported
+     *                                (`127.0.0.1:8080`, `[::1]:8080`) or
+     *                                false when the socket cannot name
+     *                                itself
+     * @return list<string> trusted authorities; empty = gate unenforced
+     */
+    public function trustGateFor(string $configuredHost, int $port, string|false $boundName): array
+    {
+        $boundHost = $boundName === false || $boundName === ''
+            ? ''
+            : Application::normalizeAddress($boundName);
+        $boundIsLoopback = $boundHost !== '' && $this->isLoopback($boundHost);
+
+        if (!$this->isLoopback($configuredHost) && !$boundIsLoopback) {
+            return [];
+        }
+
+        return Application::loopbackAuthorities($boundIsLoopback ? $boundHost : $configuredHost, $port);
+    }
+
+    /**
+     * The shortest `--token` a public bind rides without a startup shout
+     * (once-161): a LABEL for the notice, not a startup validator — the
+     * bind never refuses on length, it warns. 16 characters is the
+     * customary floor for "not guessable by hand"; every shorter token
+     * on a network-reachable bind gets {@see self::weakPublicTokenNotice()}.
+     */
+    public const PUBLIC_TOKEN_MIN_LENGTH = 16;
+
+    /**
+     * The startup notice for a `--bind-public` behind a short token
+     * (once-161) — pure, so the exact sentences are unit-pinned and docs
+     * can quote them verbatim (the {@see tokenlessExposureNotice()}
+     * pattern). Silent UNLESS the bind is public AND a token is set (the
+     * empty/null token is validateConfig's startup refusal, not this
+     * notice's story) AND it is shorter than
+     * {@see PUBLIC_TOKEN_MIN_LENGTH}. The token bytes never ride the
+     * sentence — only its LENGTH.
+     */
+    public static function weakPublicTokenNotice(?string $token, bool $bindPublic): string
+    {
+        if (!$bindPublic || $token === null || $token === ''
+            || strlen($token) >= self::PUBLIC_TOKEN_MIN_LENGTH) {
+            return '';
+        }
+
+        return 'SECURITY: --bind-public with a bearer token only ' . strlen($token)
+            . ' characters long — under ' . self::PUBLIC_TOKEN_MIN_LENGTH
+            . ' it is a guess-rate problem, not an authentication story: the public bind is'
+            . ' exactly where the guessers can reach. Restart with a long random token'
+            . ' (for example `openssl rand -hex 32`), or bind loopback and front it with a'
+            . ' proxy that authenticates. See docs/SERVER.md, "Security".';
     }
 
     /**
