@@ -15,7 +15,9 @@
 #       is placed; digest mismatch aborts the whole run)
 #   2. ensure bench/tools/node_modules/.bin/jscpd at the pinned EXACT
 #      version (npm --ignore-scripts, so a bench-only tool install can
-#      never execute upstream package lifecycle scripts — once-S11)
+#      never execute upstream package lifecycle scripts — once-S11;
+#      npm advisories are SURFACED as a bench NOTE, never suppressed
+#      and never a bench failure — once-190)
 #   3. materialize corpora — bench/corpora.php ENFORCES bench/corpus-pins.txt
 #      (digest mismatch = hard fail of this script via set -e)
 #   4. run all tools across all corpora
@@ -131,8 +133,19 @@ if command -v npm >/dev/null; then
 			rm -rf "${TOOLS}/node_modules"
 		fi
 		echo "[bench] installing pinned jscpd ${JSCPD_VERSION} (--ignore-scripts)"
-		if ! (cd "${TOOLS}" && timeout 120 npm install --silent --no-fund --no-audit --ignore-scripts "jscpd@${JSCPD_VERSION}" 2>&1 | tail -5); then
+		# once-190: audit suppression dropped — advisories surface as a bench
+		# NOTE (below) instead of being silenced. They never gate the run:
+		# npm install exits 0 even with findings, and the audit capture is
+		# ||-guarded because npm audit exits non-zero on any advisory while
+		# set -e would otherwise abort the whole bench over advisory text.
+		if ! (cd "${TOOLS}" && timeout 120 npm install --no-fund --ignore-scripts "jscpd@${JSCPD_VERSION}" 2>&1 | tail -5); then
 			echo "[bench] jscpd install failed — competitor will be skipped (optional tool)" >&2
+		else
+			audit_note="$(cd "${TOOLS}" && timeout 60 npm audit 2>&1 | grep -iE 'vulnerab|advis' | grep -vE 'found 0 vulnerabilit' || true)"
+			if [ -n "${audit_note}" ]; then
+				echo "[bench] NOTE: npm audit advisories (informational — never gates the bench):"
+				echo "${audit_note}"
+			fi
 		fi
 	fi
 fi

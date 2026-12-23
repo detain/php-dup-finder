@@ -183,7 +183,9 @@ $phpdupSha = trim((string) @shell_exec('git -C ' . escapeshellarg($root) . ' rev
 file_put_contents($jsonOut, json_encode([
     'generated_at' => gmdate('c'),
     'phpdup_sha'   => $phpdupSha !== '' ? $phpdupSha : 'unknown (non-git runner tree)',
-    'host'         => php_uname('n'),
+    // once-168: the host is recorded as a sha256[:8] token, never the raw
+    // machine name — committed artifacts must not fingerprint their box.
+    'host'         => substr(hash('sha256', php_uname('n')), 0, 8),
     'php_version'  => PHP_VERSION,
     'rows'         => $rows,
 ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");

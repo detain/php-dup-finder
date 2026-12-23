@@ -186,7 +186,9 @@ if ($jsonOut !== null) {
         'corpus'         => basename($corpus),
         'corpus_arg'     => $corpus,   // as invoked — run from the repo root with a relative path and this artifact stays portable (PD-BENCH-13 lesson)
         'corpus_php_files' => $corpusFiles,
-        'host'           => php_uname('n'),
+        // once-168: sha256[:8] token, never the raw machine name — a
+        // committed artifact must not fingerprint the box that produced it.
+        'host'           => substr(hash('sha256', php_uname('n')), 0, 8),
         'php_version'    => PHP_VERSION,
         'phpdup_sha'     => $phpdupSha !== '' ? $phpdupSha : 'unknown (non-git runner tree)',
         'timeout_s'      => $cap,

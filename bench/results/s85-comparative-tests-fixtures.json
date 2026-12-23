@@ -2,7 +2,7 @@
     "corpus": "Fixtures",
     "corpus_arg": "tests/Fixtures",
     "corpus_php_files": 20,
-    "host": "myadmin1.interserver.net",
+    "host": "2dc0399c",
     "php_version": "8.3.37",
     "phpdup_sha": "6ac5809c9b51fca7e06a862f705553743dcb4a93",
     "timeout_s": 120,
