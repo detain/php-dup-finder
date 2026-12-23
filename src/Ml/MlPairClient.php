@@ -787,6 +787,20 @@ final class MlPairClient implements BatchPairScorer
      * features with another pair's verdict.
      *
      * Falls back to null on any error so callers can retry individually.
+     * E-22 (php-dup-finder-once-061) excepts one shape: an answer whose
+     * SIZE is what failed — a body the transport refused at the response
+     * ceiling (curl legs end in the 2xx range, the stream leg aborts
+     * over-cap bodies after their status line) or a 413 the sidecar
+     * itself returns for an oversized request — is PAGED by halving: the
+     * batch splits in two and both halves dial again, their aligned
+     * lists merged back in positional order (one dial per node, a fixed
+     * 256-dial allowance for the whole paging tree). That keeps the fork
+     * lane — whose chunk sizes this class cannot influence — off the
+     * per-pair storm without ever voiding a page mid-tree: a half that
+     * still cannot answer returns the whole call null, exactly the old
+     * contract. Non-size failures (connect death under the once-S70
+     * latch, 429 throttles, junk-200 decodes, misaligned lists) are NOT
+     * paged — they keep their established one-dial-then-null shapes.
      *
      * @param list<array{0: Block, 1: Block}> $pairs
      * @return list<array{similarity: float, confidence: float}|null>|null
@@ -810,17 +824,111 @@ final class MlPairClient implements BatchPairScorer
             return null;
         }
 
+        // E-22: the allowance is shared by the whole paging tree (each
+        // dialled node spends one), so a pathological sidecar can slow
+        // the paging but never out-dial the per-pair storm it replaces.
+        $dialsLeft = 256;
+
+        return $this->dialBatchPage($pairs, $url, $decision, $dialsLeft);
+    }
+
+    /**
+     * Dial one /score-batch page and, when the answer failed on SIZE,
+     * split the request and dial both halves (E-22,
+     * php-dup-finder-once-061).
+     *
+     * Positional alignment is preserved by construction: the split takes
+     * the first intdiv(n, 2) pairs and the merge re-concatenates left
+     * before right, so the returned list answers $pairs in request order
+     * exactly like a single un-split dial would. A half that answers
+     * null voids the whole call null — the engine-S20 all-or-nothing
+     * alignment contract, so consumers keep a single honest degradation
+     * lane (per-pair retry) rather than merging a silent hole.
+     *
+     * @param list<array{0: Block, 1: Block}> $pairs
+     * @param array{host: string, port: int, addresses: list<string>} $decision
+     * @param int $dialsLeft shared paging allowance, decremented per dialled node
+     * @return list<array{similarity: float, confidence: float}|null>|null
+     */
+    private function dialBatchPage(array $pairs, string $url, array $decision, int &$dialsLeft): ?array
+    {
         $body = $this->encodeBatchBody($pairs);
         if ($body === null) {
             return null;
         }
 
         $resp = $this->transportPost($url, $body, $decision);
-        if ($resp === null) {
+        $dialsLeft--;
+
+        $verdicts = $resp === null ? null : $this->parseBatchVerdicts($resp, count($pairs));
+        if ($verdicts !== null) {
+            return $verdicts;
+        }
+
+        if (count($pairs) < 2 || $dialsLeft <= 0 || !$this->batchAnswerWasCapped($resp)) {
             return null;
         }
 
-        return $this->parseBatchVerdicts($resp, count($pairs));
+        $mid = intdiv(count($pairs), 2);
+        $left = $this->dialBatchPage(array_slice($pairs, 0, $mid), $url, $decision, $dialsLeft);
+        if ($left === null) {
+            return null;
+        }
+        $right = $this->dialBatchPage(array_slice($pairs, $mid), $url, $decision, $dialsLeft);
+        if ($right === null) {
+            return null;
+        }
+
+        return array_merge($left, $right);
+    }
+
+    /**
+     * Did the just-returned /score-batch answer fail because of SIZE?
+     *
+     * E-22 (php-dup-finder-once-061). Only these two shapes page:
+     *
+     * - a refused body under an HTTP status in the 2xx range — the
+     *   transports thread the status even when the body was too big to
+     *   accept (curl legs: an over-cap abort after headers; stream legs:
+     *   over-cap or length-mismatch refusal after a 2xx status line);
+     * - a 413 from the sidecar itself — the reference server's body
+     *   bound refusing an oversized REQUEST.
+     *
+     * A body IN HAND never pages: the decode fence owns that verdict
+     * (engine-S20's junk tolerance, pinned live by
+     * testMalformedLiveSidecarKeepsPerPairToleranceNeverLatches). 429
+     * (throttle — the consumer's backoff lane), other 4xx/5xx and
+     * status 0 (connect death — the once-S70 latch lane) keep their
+     * one-dial-then-null shapes.
+     */
+    private function batchAnswerWasCapped(?string $resp): bool
+    {
+        if ($resp !== null) {
+            return false;
+        }
+        $status = $this->lastStatus;
+
+        return $status === 413 || ($status >= 200 && $status < 300);
+    }
+
+    /**
+     * The wire cost of scoring ONE pair: the byte length of the exact
+     * combined feature vector {@see self::encodeBatchBody()} would carry
+     * for this pair, envelope excluded. E-22 (php-dup-finder-once-061)
+     * exists so {@see \Phpdup\Clustering\Clusterer} can size its serial
+     * batch flushes in bytes against the response ceiling — PairFeatures
+     * memoises per block pair, so the estimate and the real batch encode
+     * share one extraction. Returns 0 when the vector cannot be encoded
+     * (the batch request would fail its own encode the same way; 0 keeps
+     * the count lane in charge of that pathological pair).
+     */
+    public function estimateEntryBytes(Block $a, Block $b): int
+    {
+        try {
+            return strlen(Json::encode($this->features->extract($a, $b)));
+        } catch (JsonException) {
+            return 0;
+        }
     }
 
     /**

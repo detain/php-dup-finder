@@ -11,6 +11,8 @@ use Phpdup\Index\LshIndex;
 use Phpdup\Index\NgramInvertedIndex;
 use Phpdup\Index\SymbolIndex;
 use Phpdup\Ml\BatchPairScorer;
+use Phpdup\Ml\MlClient;
+use Phpdup\Ml\MlPairClient;
 use Phpdup\Ml\PairScorer;
 use Phpdup\Reporting\FindingId;
 use Phpdup\Semantic\ControlFlowGraph;
@@ -210,6 +212,25 @@ final class Clusterer
         // construction untouched).
         private readonly bool $behaviouralScoring = false,
         private readonly float $behaviouralThreshold = self::DEFAULT_BEHAVIOURAL_THRESHOLD,
+        // E-22 (php-dup-finder-once-061): byte ceiling for one serial-lane
+        // ML batch flush. The count cap (mlBatchChunk) sizes chunks by
+        // ENTRIES while the transport caps RESPONSE bytes at
+        // {@see MlClient::MAX_RESPONSE_BYTES} — one oversized chunk's
+        // answer is refused whole and every pair in it fell back to
+        // per-pair dialling (the storm once-S70's latch cannot catch:
+        // the endpoint answers, too big). A real MlPairClient's chunks are
+        // now additionally flushed when the measured per-pair vector
+        // bytes (estimateEntryBytes — same encoding the batch body rides)
+        // would push the projected request over this budget, so the
+        // response stays under the same ceiling the transport enforces:
+        // the floor(cap / min-entry-bytes) page, computed per pair
+        // instead of from a corpus-wide minimum. The count cap stays as
+        // the ceiling-lane bound and the sizing lane for scorers without
+        // a measurable encoding (bare test doubles — their byte estimate
+        // is inert 0, keeping engine-S05's chunk-shape pins intact).
+        // Trailing param (§5f posture): every existing construction is
+        // untouched.
+        private readonly int $mlBatchBytes = self::ML_BATCH_BYTE_BUDGET,
     ) {
         if ($this->minSplitSize < 2) {
             throw new \InvalidArgumentException(sprintf(
@@ -233,6 +254,12 @@ final class Clusterer
             throw new \InvalidArgumentException(sprintf(
                 'mlBatchChunk must be >= 1 (0 or negative would never fill a batch chunk, starving the flush); got %d.',
                 $this->mlBatchChunk,
+            ));
+        }
+        if ($this->mlBatchBytes < 1) {
+            throw new \InvalidArgumentException(sprintf(
+                'mlBatchBytes must be >= 1 (a zero or negative byte budget would flush every ML chunk before it could hold a pair); got %d.',
+                $this->mlBatchBytes,
             ));
         }
         // Fail-loud only when armed: the parameter is dead weight in an
@@ -413,8 +440,40 @@ final class Clusterer
      * is the one window number, and a pinned test keeps the two values
      * equal (drift trap: this const cannot reference ClusterStage without
      * inverting the Pipeline→Clustering dependency edge).
+     *
+     * E-22 (php-dup-finder-once-061): this count cap alone let a full
+     * chunk mint a sidecar answer larger than the transport's response
+     * ceiling, and that refusal degraded every pair in the chunk to a
+     * per-pair dial. It now bounds only the ceiling-lane entry count;
+     * {@see self::ML_BATCH_BYTE_BUDGET} bounds the same flush in bytes.
      */
     public const DEFAULT_ML_BATCH_CHUNK = 262_144;
+
+    /**
+     * E-22 (php-dup-finder-once-061): byte budget for one serial-lane ML
+     * batch flush — the request the chunk encodes must keep its answer
+     * under the transport ceiling, so this is that very constant:
+     * {@see MlClient::MAX_RESPONSE_BYTES}. The chunking rule is
+     * floor(cap / min-entry-bytes) made per-pair exact: every buffered
+     * pair pays its measured vector bytes, so no flush projects a
+     * request whose named-form response can exceed the cap (the sidecar
+     * answers one verdict entry per requested pair — request and
+     * response grow in the same pair count, and the client-side entry
+     * bytes bound the vector JSON the request carries; the transport
+     * still owns the response-side refusal, paged inside
+     * {@see MlPairClient::scoreBatch()} for the fork lane this seam
+     * cannot reach).
+     */
+    public const ML_BATCH_BYTE_BUDGET = MlClient::MAX_RESPONSE_BYTES;
+
+    /**
+     * Envelope slack inside {@see self::ML_BATCH_BYTE_BUDGET}: the
+     * `{"pairs":[` … `]}` wrapper (12 bytes) plus headroom. Each entry's
+     * own separating comma is budgeted with the entry (estimate + 1),
+     * so the projected total is never below the real request body the
+     * batch encoding will produce.
+     */
+    private const ML_BATCH_ENVELOPE_RESERVE = 64;
 
     /**
      * eng-01 (engine-001, once-015): the ONE candidate-budget admission,
@@ -1606,7 +1665,12 @@ final class Clusterer
      * flush ONE scoreBatch() call when the scorer implements
      * {@see BatchPairScorer}; per-pair {@see PairScorer::score()} remains
      * the degradation lane (capability-less scorer, or a batch that
-     * returned null whole). Edges an ML flush accepts trail the inline
+     * returned null whole). E-22 (php-dup-finder-once-061): a scorer that
+     * can measure its wire shape (a real {@see MlPairClient}) flushes
+     * EARLY whenever the next pair's measured vector bytes would push the
+     * projected request past $mlBatchBytes, so a chunk's sidecar answer
+     * stays under the response ceiling the transports enforce instead of
+     * voiding whole and storming the per-pair lane. Edges an ML flush accepts trail the inline
      * edges of their chunk inside the $edges store; no downstream consumer
      * reads edge arrival order (unique candidate pair keys make the
      * engine-S12 first-wins dedup inert, union-find and the running-min
@@ -1628,6 +1692,23 @@ final class Clusterer
         // flush — [blockA, blockB, aId, bId] per pair, in loop order.
         /** @var list<array{0: Block, 1: Block, 2: string, 3: string}> $mlBuffer */
         $mlBuffer = [];
+        // E-22 (php-dup-finder-once-061): the wire bytes the buffered
+        // vectors already occupy (each entry's estimate + its separating
+        // comma), reset with the buffer on every flush.
+        $bufferedBytes = 0;
+        // The one flush venue: count-cap, byte-budget and final-partial
+        // lanes all empty the buffer through here so the byte tracker can
+        // never outlive the pairs it was counted for.
+        $flushMlBuffer = function () use (&$mlBuffer, &$bufferedBytes, &$edges): void {
+            if ($mlBuffer === []) {
+                return;
+            }
+            foreach ($this->scoreMlChunk($mlBuffer) as $mlEdge) {
+                $edges[] = $mlEdge;
+            }
+            $mlBuffer = [];
+            $bufferedBytes = 0;
+        };
         foreach ($pairs as [$aId, $bId]) {
             $a = $index->get($aId);
             $b = $index->get($bId);
@@ -1791,23 +1872,34 @@ final class Clusterer
             // so unavailability never breaks the run. engine-S05
             // (engine-004): the candidate is buffered, not dialled —
             // one batched round-trip per chunk replaces one per pair.
+            // E-22 (php-dup-finder-once-061): a real MlPairClient's
+            // chunk additionally flushes on the BYTE budget — the
+            // measured vector encoding of this pair (same bytes the
+            // batch body will carry) joined to the buffer must keep
+            // the projected request under the transport's response
+            // ceiling, or the sidecar's answer would be refused whole
+            // and every pair in the chunk would pay the per-pair
+            // fallback storm. Bare scorers estimate 0 and keep the
+            // engine-S05 count-only lane byte-identically.
             if ($this->mlPairClient !== null) {
+                $entryBytes = $this->mlPairClient instanceof MlPairClient
+                    ? $this->mlPairClient->estimateEntryBytes($a, $b)
+                    : 0;
+                if ($entryBytes > 0
+                    && $mlBuffer !== []
+                    && self::ML_BATCH_ENVELOPE_RESERVE + $bufferedBytes + $entryBytes + 1 > $this->mlBatchBytes) {
+                    $flushMlBuffer();
+                }
                 $mlBuffer[] = [$a, $b, $aId, $bId];
+                $bufferedBytes += $entryBytes + 1;
                 if (count($mlBuffer) >= $this->mlBatchChunk) {
-                    foreach ($this->scoreMlChunk($mlBuffer) as $mlEdge) {
-                        $edges[] = $mlEdge;
-                    }
-                    $mlBuffer = [];
+                    $flushMlBuffer();
                 }
             }
         }
         // engine-S05: the final PARTIAL chunk flushes before return — no
         // buffered pair is ever silently dropped.
-        if ($mlBuffer !== []) {
-            foreach ($this->scoreMlChunk($mlBuffer) as $mlEdge) {
-                $edges[] = $mlEdge;
-            }
-        }
+        $flushMlBuffer();
         return $edges;
     }
 

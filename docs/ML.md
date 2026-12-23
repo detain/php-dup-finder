@@ -56,7 +56,12 @@ high anomaly score on a cluster with high `safety` is a strong
   `MlPairClient::score()`); the parallel path runs
   `Phpdup\Parallel\PairScoreWorker`, which dials `scoreBatch()` first
   and retries individually after a batch miss. `ClusterStage` builds
-  both from the config. A pair is accepted when its `similarity` is at
+  both from the config. A SIZE-shaped miss no longer reaches that
+  retry lane whole: `scoreBatch()` pages an over-large answer by
+  halving the request itself (see the `/score-batch` contract below —
+  E-22), so the fork lane pays a handful of batch round-trips where
+  once every buffered candidate of the missed chunk paid its own
+  per-pair dial. A pair is accepted when its `similarity` is at
   or above `--ml-pair-threshold` (default 0.80, `Config::$mlPairThreshold`).
   Any null verdict — disabled, refused URL, transport error,
   fenced response — means "no ML-tier edge for this pair"; the run
@@ -138,7 +143,17 @@ predated the pair tier and contradicted itself; it is retired here.
   first one.
 - **Response cap** (engine-S19b/engine-015): bodies larger than
   `MlClient::MAX_RESPONSE_BYTES` (1 MiB) are refused mid-transfer on
-  both transports (write-callback abort / bounded read).
+  both transports (write-callback abort / bounded read). E-22
+  (php-dup-finder-once-061): the serial ML lane sizes its batch
+  flushes against that same ceiling — `Clusterer::ML_BATCH_BYTE_BUDGET`
+  is that one cap, every buffered pair contributes the measured length
+  of the feature vector it will put on the wire
+  (`MlPairClient::estimateEntryBytes`), and the flush lands before the
+  projection breaches the budget — the finding's floor(cap / min-entry-
+  bytes) page, made per-pair exact, so a chunk's answer fits under the
+  cap the transport enforces instead of voiding into per-pair
+  dialling. Scorers that cannot measure their encoding (a bare
+  `PairScorer` double) keep the engine-S05 count-only lane unchanged.
 - **Transport identity** (once-S82, php-dup-finder-once-188; safety
   tier threaded by once-153): every
   outbound leg of the pair client (curl seam AND stream seam), of
@@ -247,6 +262,22 @@ Content-Type: application/json
   short, or numbers failing the fence — degrades to a null slot: that
   pair receives no ML-tier edge while its neighbours keep their
   verdicts.
+- **Oversized answers page, they do not storm** (E-22,
+  php-dup-finder-once-061): when the failed shape is SIZE — a `413`
+  from the sidecar's request-body bound, or a 2xx status whose body
+  the transport refused over the 1 MiB response cap — the client
+  splits the request in half, dials both halves, and merges the two
+  aligned lists back into request order (a fixed 256-dial allowance
+  bounds the paging tree; a half that still cannot answer voids the
+  whole call exactly like any other failure, handing the consumer its
+  per-pair lane). Connect deaths under the once-S70 latch, 429
+  throttles, junk-200 bodies and misaligned lists are NOT size
+  failures and keep their established one-dial shapes.
+- **Request body bound:** the reference sidecar answers requests over
+  1 MiB with `413 {"error":"body bound"}`. A serial run never sends
+  one (the flush budget above keeps the projection under the same
+  ceiling); a fork-lane window may — and is then halving-paged by the
+  bullet above.
 
 `feature_version` lets the sidecar reject payloads from an
 older/newer phpdup that produced a different feature shape — bump the
