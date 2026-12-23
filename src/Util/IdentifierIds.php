@@ -28,10 +28,21 @@ namespace Phpdup\Util;
  * `__CALL5` would also collapse — a negligible over-strip that is
  * applied identically to bag and labels, so the lockstep invariant
  * (and its monotonicity argument) survives untouched. Aggressive
- * mode rewrites literals to `__STR` long before this runs anyway.
+ * mode rewrites literals to `__STR` long before this runs anyway —
+ * which is exactly why the DB synthetics' load-bearing payloads
+ * (table/verb/entity, engine-002) ride NAME tokens, never literals:
+ * literal erasure must not be counted on to keep anything distinct,
+ * and for the `__DB_T_*` / `__DB_V_*` family the distinctness of the
+ * name is the whole point.
  *
  * Deliberate no-ops (suffix-less by construction, so the walker
- * leaves them alone): `__FN`, `__STR`, `__MATCH__`, `__DB_<op>__`,
+ * leaves them alone): `__FN`, `__STR`, `__MATCH__`, `__DB_<op>__`
+ * (the five callee tokens), the `__DB_T_*` / `__DB_V_*` /
+ * `__DB_COLS_*` payload names (folded-by-name would erase the
+ * cross-entity/cross-verb distinction engine-002 exists to carry —
+ * a table segment is lower-cased and a verb segment upper-cased, so
+ * neither can spell `__V`/`__CALL_`/`__PROP_`/`__CLASS_` at a
+ * `__`-anchored position, case-sensitive compare included),
  * structural-function keep-list names, and `$this`. The stamped
  * branch covers CALL/PROP/CLASS only — variables are ordinal by
  * design, so a user identifier that merely looks stamped (a literal

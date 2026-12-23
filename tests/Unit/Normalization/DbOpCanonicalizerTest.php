@@ -33,11 +33,21 @@ final class DbOpCanonicalizerTest extends TestCase
         // portion of the hash. The body is what we're testing.
         $eloquent = '<?php function f($a, $b) { return User::find($b); }';
         $doctrine = '<?php function f($a, $b) { return $a->find(User::class, $b); }';
-        // With db-aware, both bodies fold to `return __DB_READ__("user");`.
+        // With db-aware, both bodies fold to `__DB_READ__(__DB_T_user)`
+        // — the table riding a NAME token (engine-002), not a literal.
         $this->assertSame(
             $this->canonicalHashDbAware($eloquent),
             $this->canonicalHashDbAware($doctrine),
         );
+        // Shape belt for the fold: the payload arg survives aggressive
+        // erasure as a distinct name token; no `Scalar_String_` seat
+        // remains in the synthetic's argument list.
+        $tokens = $this->canonicalTokens($eloquent, true);
+        $this->assertContains('Name|n:__DB_T_user', $tokens,
+            'the table payload must ride a name-shaped token');
+        $stream = implode(' ', $tokens);
+        $this->assertStringNotContainsString('Scalar_String_|s:__STR', $stream,
+            'the db-aware synthetic must not carry a literal-erased payload (engine-002)');
     }
 
     public function testRawPdoSelectEqualsMysqliSelect(): void
@@ -67,7 +77,7 @@ final class DbOpCanonicalizerTest extends TestCase
         $pg = '<?php function f($conn, $id) {
             return pg_query_params($conn, "SELECT * FROM accounts WHERE id = $1", [$id]);
         }';
-        // Both fold to __DB_READ__("SELECT", "accounts").
+        // Both fold to __DB_READ__(__DB_T_accounts, __DB_V_SELECT).
         $this->assertSame(
             $this->canonicalHashDbAware($pdo),
             $this->canonicalHashDbAware($pg),
@@ -84,7 +94,7 @@ final class DbOpCanonicalizerTest extends TestCase
         // aligned so the signature portion of the hash stays identical).
         $eloquent = '<?php function f($a, $b, $model) { $b->name = "Bob"; $model->save(); }';
         $doctrine = '<?php function f($a, $b, $model) { $b->name = "Bob"; $a->flush(); }';
-        // Both terminal writes rewrite to __DB_WRITE__("?").
+        // Both terminal writes rewrite to __DB_WRITE__(__DB_T_?).
         $this->assertSame(
             $this->canonicalHashDbAware($eloquent),
             $this->canonicalHashDbAware($doctrine),

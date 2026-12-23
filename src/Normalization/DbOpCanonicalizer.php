@@ -16,22 +16,33 @@ use PhpParser\NodeVisitorAbstract;
  *
  *   - `User::find($id)` / `$em->find(User::class, $id)` /
  *     `DB::table('users')->find($id)` →
- *     `__DB_FIND__("users", $id)` (the table arg uses the entity name
+ *     `__DB_READ__(__DB_T_users)` (the table arg uses the entity name
  *     when the ORM is class-keyed and the literal table when it's a
  *     query-builder).
  *
  *   - `$pdo->query("SELECT * FROM users WHERE id = ?")` /
  *     `mysqli_query($db, "SELECT * FROM users WHERE id = ?")` /
  *     `pg_query($conn, "SELECT * FROM users WHERE id = $1")` →
- *     `__DB_READ__("users", "SELECT", __DB_COLS_*())`.
+ *     `__DB_READ__(__DB_T_users, __DB_V_SELECT, __DB_COLS_*())`.
  *
- *   SQL-promoted synthetics carry a **payload signature**: the third
- *   argument is a structural name token `__DB_COLS_<sorted set>`
- *   holding the statement's column set, so "same table + verb,
- *   different columns" lands in the near-duplicate tiers instead of
- *   the fabricated type-1 EXACT class (engine-003 half B). The set
- *   rides a name token because aggressive mode erases literal values
- *   to `__STR`; the name is left unterminated (no trailing `__`) as
+ *   Every discriminating argument of a synthetic is identifier-shaped
+ *   — NAME tokens, never string literals. Aggressive mode erases
+ *   literal values to `__STR`, so while the table/verb args were
+ *   string-shaped, `User::find()` and `Order::find()` canonicalized
+ *   to byte-identical streams: the payload-signature clause below
+ *   promised escape from the fabricated type-1 EXACT class for
+ *   "same table + verb, different columns", but it never covered
+ *   different TABLES — cross-entity EXACTs fabricated freely until
+ *   engine-002 re-targeted the args to `__DB_T_<entity>` /
+ *   `__DB_V_<VERB>` name tokens, which
+ *   {@see \Phpdup\Util\IdentifierIds} deliberately leaves unfolded
+ *   (distinct synthetic names survive as distinct — that is the
+ *   point). SQL-promoted synthetics additionally carry a **payload
+ *   signature**: the third argument is a structural name token
+ *   `__DB_COLS_<sorted set>` holding the statement's column set, so
+ *   "same table + verb, different columns" lands in the near-duplicate
+ *   tiers instead of the fabricated type-1 EXACT class (engine-003
+ *   half B); the name is left unterminated (no trailing `__`) as
  *   a shape belt, but that is only best-effort — an adversarial
  *   column literally ending in `__` (e.g. `user__`) re-terminates
  *   it. The guarantee lives parse-side: DbOperationTagger's
@@ -41,7 +52,7 @@ use PhpParser\NodeVisitorAbstract;
  *   (engine-S18 / engine-020).
  *
  *   - `$user->save()` / `$em->flush()` / `Model::create([...])` →
- *     `__DB_WRITE__("?", ...)` (table inferred from receiver when
+ *     `__DB_WRITE__(__DB_T_?, ...)` (table inferred from receiver when
  *     possible, "?" otherwise).
  *
  *   - Generic CRUD verbs (`update`, `delete`, `insert`, `fetch`, …)
@@ -433,7 +444,7 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
     }
 
     /**
-     * Build the canonical `__DB_<OP>__("table"[, "VERB"[,
+     * Build the canonical `__DB_<OP>__(__DB_T_table[, __DB_V_VERB[,
      * __DB_COLS_<set>()]])` FuncCall. The op token is a lookup in the
      * closed {@see self::SYNTH_TOKENS} table — never string
      * interpolation — so the five folds are the only names this
@@ -445,7 +456,7 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
      * stable across ORM/raw-SQL variants is the whole point:
      * Eloquent's `User::find($id)` and Doctrine's
      * `$em->find(User::class, $id)` both fold to
-     * `__DB_READ__("user")`, regardless of the user-supplied args.
+     * `__DB_READ__(__DB_T_user)`, regardless of the user-supplied args.
      *
      * @param array<string,mixed> $attrs
      * @param string|null $columnSet Sorted payload column set joined
@@ -455,7 +466,11 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
      *                               `__DB_COLS_<set>` instead of a
      *                               string literal, because the
      *                               aggressive literal pass erases
-     *                               string values to `__STR`. The
+     *                               string values to `__STR` — the
+     *                               same reason the table/verb args
+     *                               are minted as `__DB_T_*` /
+     *                               `__DB_V_*` name tokens since
+     *                               engine-002. The
      *                               name is left unterminated (no
      *                               trailing `__`) as a shape belt —
      *                               but a member set ending in `__`
@@ -485,13 +500,28 @@ final class DbOpCanonicalizer extends NodeVisitorAbstract
             ?? throw new \RuntimeException("DbOpCanonicalizer: op outside the canonical enum: '$op'");
 
         $synthArgs = [];
-        $synthArgs[] = new Node\Arg(
-            new Node\Scalar\String_($tableOrEntity !== null && $tableOrEntity !== ''
+        // engine-002 (eng-02): the table rides a NAME token, never a
+        // string literal. Aggressive mode erases literal values to
+        // `__STR` — a string-shaped table arg deleted the very entity
+        // identity the synthetic exists to carry, and `User::find()`
+        // vs `Order::find()` canonicalized to byte-identical streams
+        // (a fabricated type-1 EXACT across unrelated entities). The
+        // name rides the same nested `__DB_`-prefixed zero-arg call
+        // the payload signature already uses (the COLS venue — bare
+        // Node\Name is not a Node\Expr, so the call wrapper IS the
+        // name-shaped mint), and the `__DB_` prefix keeps it verbatim
+        // through the aggressive name pass. IdentifierIds
+        // deliberately never folds `__DB_T_*` / `__DB_V_*` (distinct
+        // synthetic names survive as distinct).
+        $synthArgs[] = new Node\Arg(new Node\Expr\FuncCall(
+            new Node\Name('__DB_T_' . ($tableOrEntity !== null && $tableOrEntity !== ''
                 ? strtolower($tableOrEntity)
-                : '?'),
-        );
+                : '?')),
+        ));
         if ($verb !== null) {
-            $synthArgs[] = new Node\Arg(new Node\Scalar\String_(strtoupper($verb)));
+            $synthArgs[] = new Node\Arg(new Node\Expr\FuncCall(
+                new Node\Name('__DB_V_' . strtoupper($verb)),
+            ));
         }
         if ($columnSet !== null && $columnSet !== '') {
             $synthArgs[] = new Node\Arg(new Node\Expr\FuncCall(

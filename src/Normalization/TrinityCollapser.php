@@ -9,7 +9,7 @@ use PhpParser\NodeVisitorAbstract;
 
 /**
  * Collapses the canonical CRUD trinity — *read → mutate → save* —
- * into a single synthetic `__DB_UPSERT__("entity")` token so the
+ * into a single synthetic `__DB_UPSERT__(__DB_T_entity)` token so the
  * ORM-flavoured equivalent of a raw `UPDATE` clusters with the raw
  * `UPDATE`.
  *
@@ -24,11 +24,12 @@ use PhpParser\NodeVisitorAbstract;
  * …rewrites to a single statement:
  *
  * ```php
- * __DB_UPSERT__('user');
+ * __DB_UPSERT__(__DB_T_user);
  * ```
  *
  * which clusters trivially with the raw equivalent
- * `__DB_QUERY__('users', 'UPDATE')` (after DbOpCanonicalizer runs)
+ * `__DB_QUERY__(__DB_T_users, __DB_V_UPDATE)` (after
+ * DbOpCanonicalizer runs)
  * because both blocks reduce to the same shape.
  *
  * **Recognised read variants**
@@ -641,18 +642,26 @@ final class TrinityCollapser extends NodeVisitorAbstract
     }
 
     /**
-     * Build a `__DB_UPSERT__("entity")` synthetic statement.
+     * Build a `__DB_UPSERT__(__DB_T_entity)` synthetic statement.
      *
      * @param array<string,mixed> $attrs Source-position attributes from the
      *                                   trinity's first statement.
      */
     private function buildUpsert(?string $entity, array $attrs): Node\Stmt\Expression
     {
+        // engine-002 (eng-02): the entity rides a NAME token, never a
+        // string literal — aggressive mode erases literals to `__STR`,
+        // which folded `User::find→save` trinitys and `Order::find→
+        // save` trinitys into one fabricated EXACT. The nested
+        // `__DB_T_<entity>` zero-arg call (the COLS mint venue — bare
+        // Node\Name is not a Node\Expr) keeps the pair name-honest in
+        // ALL modes (IdentifierIds deliberately leaves the shape
+        // unfolded).
         $call = new Node\Expr\FuncCall(
             new Node\Name('__DB_UPSERT__'),
-            [new Node\Arg(new Node\Scalar\String_(
-                $entity !== null && $entity !== '' ? strtolower($entity) : '?',
-            ))],
+            [new Node\Arg(new Node\Expr\FuncCall(new Node\Name(
+                '__DB_T_' . ($entity !== null && $entity !== '' ? strtolower($entity) : '?'),
+            )))],
         );
         $call->setAttribute(DbOpCanonicalizer::ATTR_OP, 'db.upsert');
         return new Node\Stmt\Expression($call, $attrs);

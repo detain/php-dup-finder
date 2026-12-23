@@ -42,11 +42,14 @@ final class DbOpCanonicalizerSqlMemoTest extends TestCase
         $second = self::rewrite($canonicalizer, $sql);
 
         // Replay bytes equal first-sight bytes end-to-end (synthetic
-        // name + table + verb + payload-signature token).
+        // name + name-shaped table/verb args + payload-signature
+        // token — the args ride nested `__DB_T_*`/`__DB_V_*` calls
+        // since engine-002, so the shape oracle spells them as
+        // ['call', …] arms).
         self::assertSame(
-            ['__DB_READ__', [['str', 'users'], ['str', 'SELECT'], ['call', '__DB_COLS_id_name']]],
+            ['__DB_READ__', [['call', '__DB_T_users'], ['call', '__DB_V_SELECT'], ['call', '__DB_COLS_id_name']]],
             $first,
-            'the first-sight synthetic must keep the pre-memo shape exactly',
+            'the first-sight synthetic must mint the documented name-shaped args',
         );
         $this->assertSame($first, $second, 'memo replay must be byte-identical to the cold path');
 
@@ -62,13 +65,13 @@ final class DbOpCanonicalizerSqlMemoTest extends TestCase
     public function testUnrecognisedStatementMemoisesTheNullTupleOnce(): void
     {
         // 'SET' is no recognised verb — the cold path stores [null,null]
-        // and the promoted fallback (__DB_QUERY__('?')) must not re-pay
-        // the extractor on the clone.
+        // and the promoted fallback (__DB_QUERY__(__DB_T_?)) must not
+        // re-pay the extractor on the clone.
         $sql = 'SET NAMES utf8 /* engine-S31 null */';
         $canonicalizer = new DbOpCanonicalizer();
 
         $shape = self::rewrite($canonicalizer, $sql);
-        $this->assertSame(['__DB_QUERY__', [['str', '?']]], $shape);
+        $this->assertSame(['__DB_QUERY__', [['call', '__DB_T_?']]], $shape);
         $this->assertSame($shape, self::rewrite($canonicalizer, $sql), 'null answers replay identically too');
 
         $entry = self::memoEntry(DbOpCanonicalizer::MODE_DEFAULT . "\0" . $sql);
@@ -112,7 +115,7 @@ final class DbOpCanonicalizerSqlMemoTest extends TestCase
             $instance = new DbOpCanonicalizer(new DbOpRegistry(), [], 'strict');
             $shape = self::rewrite($instance, $sql);
             $this->assertSame(
-                ['__DB_READ__', [['str', 'subscribers'], ['str', 'SELECT'], ['call', '__DB_COLS_email']]],
+                ['__DB_READ__', [['call', '__DB_T_subscribers'], ['call', '__DB_V_SELECT'], ['call', '__DB_COLS_email']]],
                 $shape,
                 "block {$i}'s synthetic must equal the single extraction's answer",
             );
@@ -169,7 +172,7 @@ final class DbOpCanonicalizerSqlMemoTest extends TestCase
             $sql = "SELECT a FROM t{$i}_s31storm";
             $longestKey = max($longestKey, strlen(DbOpCanonicalizer::MODE_DEFAULT . "\0" . $sql));
             $this->assertSame(
-                ['__DB_READ__', [['str', "t{$i}_s31storm"], ['str', 'SELECT'], ['call', '__DB_COLS_a']]],
+                ['__DB_READ__', [['call', "__DB_T_t{$i}_s31storm"], ['call', '__DB_V_SELECT'], ['call', '__DB_COLS_a']]],
                 self::rewrite($canonicalizer, $sql),
                 "storm literal {$i} must extract correctly on first sight",
             );
@@ -184,7 +187,7 @@ final class DbOpCanonicalizerSqlMemoTest extends TestCase
         foreach ([0, intdiv($storm, 2), $storm - 1] as $i) {
             $sql = "SELECT a FROM t{$i}_s31storm";
             $this->assertSame(
-                ['__DB_READ__', [['str', "t{$i}_s31storm"], ['str', 'SELECT'], ['call', '__DB_COLS_a']]],
+                ['__DB_READ__', [['call', "__DB_T_t{$i}_s31storm"], ['call', '__DB_V_SELECT'], ['call', '__DB_COLS_a']]],
                 self::rewrite($canonicalizer, $sql),
                 "post-storm replay of literal {$i} must still be correct",
             );

@@ -15,9 +15,11 @@ use Phpdup\Util\AstSerializer;
  * via the public {@see Normalizer} API.
  *
  * The collapser detects the canonical CRUD trinity (read → mutate →
- * save) and rewrites it as a single `__DB_UPSERT__("entity")` token
- * so an ORM upsert clusters with the equivalent raw `UPDATE` query
- * after DbOpCanonicalizer collapses the latter to its own
+ * save) and rewrites it as a single `__DB_UPSERT__(__DB_T_entity)`
+ * token (the entity riding a NAME token since engine-002, so
+ * unrelated entities stop folding identical under aggressive) so an
+ * ORM upsert clusters with the equivalent raw `UPDATE` query after
+ * DbOpCanonicalizer collapses the latter to its own
  * `__DB_*` token.
  */
 final class TrinityCollapserTest extends TestCase
@@ -32,6 +34,10 @@ final class TrinityCollapserTest extends TestCase
         $tokens = $this->canonicalTokens($code, trinity: true);
         $this->assertContains('Name|n:__DB_UPSERT__', $tokens,
             'trinity must collapse to a single __DB_UPSERT__ token');
+        // engine-002: the entity survives the aggressive literal pass
+        // as a name-shaped payload token, not an erased literal.
+        $this->assertContains('Name|n:__DB_T_user', $tokens,
+            'the upsert entity must ride a name-shaped token');
         // The original three statements are gone — only the upsert
         // remains as the function body.
         $this->assertNotContains('Name|n:User', $tokens);
@@ -217,8 +223,8 @@ final class TrinityCollapserTest extends TestCase
         // The plan's worked example: ORM upsert clusters with raw SQL
         // UPDATE after both passes run.
         //
-        // ORM trinity → __DB_UPSERT__("user")
-        // Raw SQL    → __DB_WRITE__("users", "UPDATE")
+        // ORM trinity → __DB_UPSERT__(__DB_T_user)
+        // Raw SQL    → __DB_WRITE__(__DB_T_users, __DB_V_UPDATE, …)
         //
         // These remain *similar* (both __DB_* writes on the same
         // table) but not byte-identical. The acceptance bar here is
