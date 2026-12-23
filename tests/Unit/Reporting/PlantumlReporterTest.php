@@ -252,6 +252,115 @@ final class PlantumlReporterTest extends TestCase
             'raw sprintf args reintroduced — the sink boundary is open again');
     }
 
+    // ── once-194 (E-84): PlantUML parses Creole INSIDE quoted labels
+    //    (`[[target]]` links, `<color:red>` tags), and the stereotype
+    //    rides unquoted `<< … >>` grammar where a '>' closes the token
+    //    early. Labels neutralise the live sequences to inert visible
+    //    lookalikes; stereotype tags REFUSE angle brackets (recognizer
+    //    vocabulary never mints them, so the reject arm stays loud where
+    //    a launder would hide a wiring breach). Reviewer premise
+    //    disclosed: no renderer on this host — the guard is defensive. ──
+
+    public function testPlantumlNeutralisesCreoleLinkInAQuotedLabel(): void
+    {
+        // The acceptance payload: a link-shaped identifier must not
+        // render as a clickable hyperlink in the diagram a human reads.
+        $report = $this->syntheticReport('PUMLL', ['/s/dir/[[http:-evil]].php', '/s/ok.php']);
+        $puml   = (new PlantumlReporter())->build($report);
+
+        $this->assertStringNotContainsString('[[', $puml, 'Creole link introducer reached the rendered document');
+        $this->assertStringNotContainsString(']]', $puml);
+        $this->assertStringContainsString("\u{FF3B}\u{FF3B}http:-evil\u{FF3D}\u{FF3D}.php", $puml,
+            'the pair lands as visible fullwidth — neutralised, name kept honest');
+
+        // Each class line still carries exactly its two label quotes.
+        foreach (explode("\n", $puml) as $line) {
+            if (str_starts_with($line, 'class ')) {
+                $this->assertSame(2, substr_count($line, '"'), $line);
+            }
+        }
+    }
+
+    public function testPlantumlSingleBracketsStayVerbatim(): void
+    {
+        // Minimal-harm belt: only the DOUBLED run is the Creole link
+        // introducer; `a[1].php` is a legal name and must survive intact.
+        $report = $this->syntheticReport('PUMLB', ['/s/dir/a[1].php', '/s/ok.php']);
+        $puml   = (new PlantumlReporter())->build($report);
+        $this->assertStringContainsString('a[1].php', $puml);
+    }
+
+    public function testPlantumlNeutralisesAngleTagCreoleInAQuotedLabel(): void
+    {
+        // The finding's second payload: a `<color:red>`-shaped name
+        // becomes no live format tag — no raw angle bracket survives
+        // anywhere in the emitted document.
+        $report = $this->syntheticReport('PUMLT', ['/s/dir/<color:red>.php', '/s/ok.php']);
+        $puml   = (new PlantumlReporter())->build($report);
+
+        $this->assertStringNotContainsString('<', $puml);
+        $this->assertStringNotContainsString('>', $puml);
+        $this->assertStringContainsString("\u{2039}color:red\u{203A}.php", $puml,
+            'the tag lands as visible guillemets, name kept honest');
+    }
+
+    public function testPlantumlNeutralisesStereotypeShapeInsidePackageLabel(): void
+    {
+        // The acceptance's third payload: a `<<stere>otype>>`-bearing id
+        // rides the QUOTED package label — the protected venue — so it
+        // sanitises rather than refuses, and the package line keeps its
+        // exact single-line, two-quote shape.
+        $report = $this->taggedReport('F0<<stere>otype>>', [], 1.0);
+        $puml   = (new PlantumlReporter())->build($report);
+
+        $this->assertStringNotContainsString('<', $puml);
+        $this->assertStringNotContainsString('>', $puml);
+        $this->assertStringContainsString("\u{2039}\u{2039}stere\u{203A}otype\u{203A}\u{203A}", $puml);
+
+        $packageLines = array_values(array_filter(
+            explode("\n", rtrim($puml, "\n")),
+            static fn(string $l): bool => str_starts_with($l, 'package "'),
+        ));
+        $this->assertCount(1, $packageLines);
+        $this->assertSame(2, substr_count($packageLines[0], '"'), $packageLines[0]);
+        $this->assertStringEndsWith(' {', $packageLines[0]);
+    }
+
+    public function testPlantumlRefusesAngleBracketsInPatternTags(): void
+    {
+        // The stereotype is the UNPROTECTED position: a '>' there closes
+        // `<< … >>` early. Refusal names the byte; slug tags stay green.
+        foreach (['>' => '0x3E', '<' => '0x3C'] as $byte => $hex) {
+            $report = $this->taggedReport('F0123456789abcdef', ['evil' . $byte . 'tag'], 1.0);
+            $thrown = null;
+            try {
+                (new PlantumlReporter())->build($report);
+            } catch (\RuntimeException $e) {
+                $thrown = $e->getMessage();
+            }
+            $this->assertNotNull($thrown, "stereotype byte {$hex} reached the document unrefused");
+            $this->assertStringContainsString('PlantumlReporter refused to embed pattern tag', $thrown);
+            $this->assertStringContainsString($hex, $thrown, 'the diagnostic must name the offending byte');
+        }
+    }
+
+    public function testPlantumlCreoleVenuesAreWiredSourceBelt(): void
+    {
+        // The two quoted-label call sites may only ever see the shared
+        // venue, never a re-forked recipe; the tag leg must keep the
+        // angle-bracket refusal beside its control-byte reject.
+        $src = file_get_contents(__DIR__ . '/../../../src/Reporting/PlantumlReporter.php');
+        $this->assertStringContainsString('$idLabel = self::quotedLabel($c->id);', $src);
+        $this->assertStringContainsString('return self::quotedLabel(basename($file));', $src);
+        $this->assertStringContainsString('self::refuseStereotypeBytes($tag);', $src);
+        $this->assertStringNotContainsString(
+            "ControlText::substitute(str_replace('\"', \"'\", \$c->id))", $src,
+            'the id venue bypassed Creole neutralisation');
+        $this->assertStringNotContainsString(
+            "ControlText::substitute(str_replace('\"', \"'\", basename(\$file)))", $src,
+            'the path venue bypassed Creole neutralisation');
+    }
+
     /** @param list<string> $tags */
     private function taggedReport(string $id, array $tags, float $impact): Report
     {
