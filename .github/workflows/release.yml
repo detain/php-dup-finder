@@ -166,12 +166,12 @@ jobs:
           fi
           echo "artifact identity holds: ./phpdup.phar --version == '${actual}'"
 
-      - name: Record reproducible build metadata (once-S11 / once-015)
+      - name: Record reproducible build metadata — audit stamps, the artifact is not byte-reproducible (once-S11 / once-015 / E-46)
         # Emits two files that make the release auditable + reproducible:
         #   * phpdup.build.json      — the resolved sugarcraft dist/source
         #     references (the exact upstream commits frozen by the
         #     dev-master#<sha> pins), the composer content-hash, the PHP
-        #     runtime, and the build instant. This is where date()/buildTime
+        #     runtime, and the build instant. This is where gmdate()/buildTime
         #     is recorded: in a METADATA FILE, so the timestamp never has to
         #     be baked into the artifact bytes to make a release
         #     attributable. (once-S96 / once-208 corrects the stale claim
@@ -221,7 +221,7 @@ jobs:
             ];
             file_put_contents("phpdup.build.json", json_encode($meta, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
             $lines = [];
-            $lines[] = "## Reproducible build (once-S11)";
+            $lines[] = "## Reproducible build metadata (audit) — the artifact is not byte-reproducible (once-S11 / E-46)";
             $lines[] = "";
             $lines[] = "- Tag: `$tag`";
             $lines[] = "- Build time (UTC, recorded in `phpdup.build.json`, not in artifact bytes): `$built`";

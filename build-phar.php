@@ -14,7 +14,13 @@ declare(strict_types=1);
  * The build-time identity stamps (built instant, commit, branch, git tag)
  * ride in the phar metadata and dist-info.json ONLY — never in the stub
  * bytes — so two checkouts of the same commit build a token-identical
- * stub.
+ * stub. The built instant is UTC-pinned and honors SOURCE_DATE_EPOCH
+ * (once-111); an unresolvable git stamp collapses to the 'unknown'
+ * sentinel on every platform, never an empty string (once-204); and
+ * --compress admits only the [gz,bz2] token set, refusing typos instead
+ * of mislabeling the artifact (once-177). None of this makes the phar
+ * byte-reproducible — the stamps exist for audit attribution, which is
+ * what the release headings and docs/RELEASE.md now say out loud.
  *
  * The archive also carries the project's own root LICENSE at its top level
  * (php-dup-finder-once-209, PKG-07): a redistributable "self-contained"
@@ -122,6 +128,21 @@ $compress = $opts['compress'] ?? false;
 $outPath = $opts['out'] ?? __DIR__ . '/phpdup.phar';
 $skipGit = isset($opts['no-git']);
 
+// once-177 (PKG-05): --compress used to accept ANY token. `--compress=gzip`
+// (the natural spelling, while this header documents gz|bz2) matched nothing,
+// fell through to the GZ branch, and the raw interpolation at the rename leg
+// minted `phpdup.phar.gzip` — GZIP bytes under a word that names no codec,
+// warning-free. The flag now admits only the two real codec tokens; anything
+// else refuses the build before a single archive byte is spent. An absent
+// flag (or an empty value) keeps its historical meaning: no compression.
+if ($compress !== false && $compress !== '' && !in_array($compress, ['gz', 'bz2'], true)) {
+    fwrite(STDERR, sprintf(
+        "build-phar: --compress=%s is not a supported token — allowed are [gz,bz2]\n",
+        $compress
+    ));
+    exit(1);
+}
+
 // ----------------------------------------------------------------------
 // 1. Bootstrap
 // ----------------------------------------------------------------------
@@ -187,9 +208,38 @@ $version = $m[1];
 // ----------------------------------------------------------------------
 // 3. Git identity — capture now before we're inside the phar
 // ----------------------------------------------------------------------
-$gitCommit = $skipGit ? 'unknown' : trim((string)@exec('git rev-parse --short=8 HEAD 2>/dev/null'));
-$gitBranch = $skipGit ? 'unknown' : trim((string)@exec('git rev-parse --abbrev-ref HEAD 2>/dev/null'));
-$buildTime = date('c');
+// once-204 (X-04): these stamps used to shell `git … 2>/dev/null` through
+// exec(). The POSIX redirect is decoration under cmd.exe (git's "not
+// recognized" blurb reached the build's error stream, or the redirect target
+// broke the spawn), and the whole empty-output half of the story was
+// platform luck. The stamps now run through gitStampOrUnknown() below —
+// stdout and stderr captured on separate pipes, git's stderr never re-emitted
+// (the 'unknown' stamp IS the observable outcome), and any empty stdout
+// collapses to the declared 'unknown' sentinel: a git-less host, a non-repo
+// directory and an off-tag build all bake 'unknown', never a bare ''.
+$gitCommit = $skipGit ? 'unknown' : gitStampOrUnknown('git rev-parse --short=8 HEAD');
+$gitBranch = $skipGit ? 'unknown' : gitStampOrUnknown('git rev-parse --abbrev-ref HEAD');
+
+// once-111 (DET-03/REL-06/SUPPLY-03): the built instant rode
+// setMetadata + dist-info.json as a raw date('c') — a LOCAL-timezone
+// wall-clock that drifted by host TZ under the release lane's
+// reproducibility headings. The stamp is now UTC-pinned, and the
+// reproducible-builds.org SOURCE_DATE_EPOCH (integer seconds since the
+// Unix epoch) overrides it so auditors can pin the stamp deliberately.
+// SOURCE_DATE_EPOCH makes two builds' STAMPS agree; it does not make the
+// artifact byte-reproducible (the stamp entry itself, and any future
+// input drift, still move between builds) — which is exactly why the
+// release.yml headings and docs/RELEASE.md carry their qualifier now.
+// A set-but-non-integer value is an ambiguous stamp request: refuse.
+$sourceEpoch = getenv('SOURCE_DATE_EPOCH');
+if ($sourceEpoch === false || $sourceEpoch === '') {
+    $buildTime = gmdate('c');
+} elseif (ctype_digit($sourceEpoch)) {
+    $buildTime = (new DateTimeImmutable('@' . $sourceEpoch))->format('c');
+} else {
+    fwrite(STDERR, "build-phar: SOURCE_DATE_EPOCH is set but is not an integer Unix epoch — refusing to bake an ambiguous build stamp\n");
+    exit(1);
+}
 
 // once-S30 (php-dup-finder-once-034): the git tag is the build-time stamp,
 // recorded in the phar metadata and dist-info.json ONLY (never in the
@@ -197,17 +247,7 @@ $buildTime = date('c');
 // .github/workflows/release.yml dispatches) this is the exact tag; off a
 // tag it stays 'unknown' rather than inventing one — the reported version
 // stays the single-sourced Version::STRING either way.
-$gitTag = $skipGit ? 'unknown' : trim((string)@exec('git describe --tags --exact-match 2>/dev/null'));
-
-if ($gitCommit === '') {
-    $gitCommit = 'unknown';
-}
-if ($gitBranch === '') {
-    $gitBranch = 'unknown';
-}
-if ($gitTag === '') {
-    $gitTag = 'unknown';
-}
+$gitTag = $skipGit ? 'unknown' : gitStampOrUnknown('git describe --tags --exact-match');
 
 // ----------------------------------------------------------------------
 // 4. Composer lock / installed packages for attribution
@@ -509,8 +549,10 @@ $phar->addFromString(STUB_NAME, $stub);
 
 // 6e. Embed dist-info metadata — the home of the build-time identity
 // stamps once-S30 moved out of the stub (built instant, commit, branch,
-// git tag). Read it without booting the artifact:
-//   php -r '$p = new Phar("phpdup.phar"); echo $p["dist-info.json"]';
+// git tag). Read it without booting the artifact (stream-wrapper read —
+// E-46: casting $phar["dist-info.json"] to string yields the entry's
+// phar:// PATH, not its bytes; PharFileInfo has no content __toString):
+//   php -r 'echo file_get_contents("phar://phpdup.phar/dist-info.json");'
 $distInfo = json_encode([
     'version'   => $version,
     'built'     => $buildTime,
@@ -567,6 +609,10 @@ $phar->stopBuffering();
 // ----------------------------------------------------------------------
 // 7. Optional compression
 // ----------------------------------------------------------------------
+// once-177: $compress is validated against the [gz,bz2] roster at the option
+// parse (false/'' keep their historical meaning: no compression), so the
+// token reaching this leg always names the codec the bytes actually carry —
+// the rename suffix and the Phar:: constant cannot disagree.
 if ($compress) {
     $phar->compress($compress === 'bz2' ? \Phar::BZ2 : \Phar::GZ);
     $outPath .= '.' . $compress;
@@ -668,6 +714,111 @@ function excludedTierConsumerScan(): array
         }
     }
     return $refusals;
+}
+
+// ======================================================================
+// Git identity stamp runner (once-204 / php-dup-finder-once-204)
+// ======================================================================
+
+/**
+ * Run a git identity-stamp command and return its trimmed stdout, or the
+ * declared 'unknown' sentinel when there is nothing to stamp.
+ *
+ * stdout and stderr are captured on SEPARATE pipes: git's error output
+ * (missing binary, non-repository, no exact-match tag) never reaches the
+ * build's own stream on any platform — the POSIX `2>/dev/null` inside the
+ * old exec() string did that only on sh, silently under cmd.exe it did not
+ * (php-dup-finder-once-204). A failed spawn, a non-zero exit or an empty
+ * stdout all collapse to 'unknown', the sentinel every downstream reader
+ * and the builder's own prose already treat as the missing-data answer.
+ * The captured stderr is deliberately discarded — the 'unknown' stamp IS
+ * the observable outcome; the capture exists only to keep it off STDERR.
+ */
+function gitStampOrUnknown(string $command): string
+{
+    $process = @proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) {
+        return 'unknown';
+    }
+    $stdout = (string) stream_get_contents($pipes[1]);
+    $stderr = (string) stream_get_contents($pipes[2]); // captured, never re-emitted
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    proc_close($process);
+    unset($stderr);
+    $stamp = trim($stdout);
+    return $stamp === '' ? 'unknown' : $stamp;
+}
+
+// ======================================================================
+// verify:phar staleness gate (once-159 / php-dup-finder-once-159)
+// ======================================================================
+
+/**
+ * Refuse to verify a phar that is not the build of the CURRENT HEAD.
+ *
+ * The composer `verify:phar` script used to run sha256sum + `--version`
+ * against whatever phpdup.phar happened to be lying in the working
+ * directory — a gitignored artifact built hours before the last pull passed
+ * its own verify leg green while carrying code that is not in the tree it is
+ * being verified against (the finding measured a real 2-hour gap). The gate
+ * compares the builder's own embedded identity stamp — dist-info.json's
+ * `commit`, written by section 3 above, which is `git rev-parse --short=8
+ * HEAD` at build time — against the CURRENT short-8 HEAD and refuses on any
+ * mismatch. Every refusal names both stamps so the fix reads off the line:
+ * a stale phar, a foreign phar, an --no-git/git-less build ('unknown' vs a
+ * real HEAD), an unbuilt working dir, or nowhere to compare against (no git
+ * HEAD). exit 0 = the artifact is this tree's build, 1 = refused.
+ *
+ * @return int 0 fresh / 1 refused (process exit code for the composer leg)
+ */
+function verifyPharStaleness(string $pharPath = 'phpdup.phar'): int
+{
+    if (!is_file($pharPath)) {
+        fwrite(STDERR, "verify:phar: {$pharPath} not found — run `composer run-script build:phar` first\n");
+        return 1;
+    }
+    try {
+        $phar = new Phar($pharPath); // also admits the signature check — a corrupt phar throws
+        if (!isset($phar[DIST_INFO])) {
+            fwrite(STDERR, "verify:phar: {$pharPath} carries no " . DIST_INFO . " — not built by this builder; refusing to verify an anonymous artifact\n");
+            return 1;
+        }
+        // Read the entry as CONTENTS through the phar:// stream wrapper.
+        // A direct (string) cast of $phar[DIST_INFO] would stringify to the
+        // entry's phar:// path (PharFileInfo extends the filesystem
+        // iterator, it has no content __toString) — the same trap the
+        // section 6e recipe comment above used to carry; E-46 caught it
+        // live on the verify leg and fixed both venues.
+        $raw = @file_get_contents('phar://' . $phar->getPath() . '/' . DIST_INFO);
+        if (!is_string($raw)) {
+            fwrite(STDERR, "verify:phar: cannot read " . DIST_INFO . " out of {$pharPath}\n");
+            return 1;
+        }
+        $info = json_decode($raw, true);
+    } catch (\Throwable $e) {
+        fwrite(STDERR, "verify:phar: cannot read {$pharPath}: {$e->getMessage()}\n");
+        return 1;
+    }
+    if (!is_array($info) || !isset($info['commit']) || !is_string($info['commit']) || $info['commit'] === '') {
+        fwrite(STDERR, "verify:phar: {$pharPath} has no readable commit stamp in its " . DIST_INFO . " — refusing to verify an unattributable artifact\n");
+        return 1;
+    }
+    $head = gitStampOrUnknown('git rev-parse --short=8 HEAD');
+    if ($head === 'unknown') {
+        fwrite(STDERR, "verify:phar: no git HEAD to compare against (phar commit stamp '{$info['commit']}') — cannot prove the artifact is this tree's build; refusing\n");
+        return 1;
+    }
+    if ($info['commit'] !== $head) {
+        fwrite(STDERR, sprintf(
+            "verify:phar: phar commit stamp '%s' does not match HEAD '%s' — the binary is stale or foreign. Rebuild with `composer run-script build:phar`.\n",
+            $info['commit'],
+            $head
+        ));
+        return 1;
+    }
+    fwrite(STDOUT, "verify:phar: phar commit stamp '{$head}' matches HEAD — artifact is this tree's build\n");
+    return 0;
 }
 
 // ======================================================================

@@ -191,6 +191,9 @@
     "test": "phpunit",
     "analyze": "bin/phpdup analyze src",
     "build:phar": "php -d phar.readonly=0 build-phar.php",
-    "verify:phar": "sha256sum phpdup.phar && php phpdup.phar --version"
+    "verify:phar": [
+      "php -r 'define(\"PHPDUP_BUILD_PHAR_LIB\", 1); require \"build-phar.php\"; exit(verifyPharStaleness(\"phpdup.phar\"));'",
+      "sha256sum phpdup.phar && php phpdup.phar --version"
+    ]
   }
 }

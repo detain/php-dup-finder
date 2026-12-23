@@ -21,7 +21,7 @@ Each GitHub release published by the workflow attaches six files:
 | `phpdup.release.json` | **Signed release manifest**: tag-bound JSON pinning the artifact's SHA-256 |
 | `phpdup.release.json.sig` | HMAC-SHA256 (hex) over the **manifest bytes** |
 | `phpdup.phar.sha256` | Checksum sidecar for manual installs, in GNU coreutils `sha256sum --check` format — exactly `<hash>  phpdup.phar` (TWO spaces; text mode), so `sha256sum --check phpdup.phar.sha256` works verbatim from a directory holding both files. **Not trusted by `self:update`** (see below) |
-| `phpdup.build.json` | Reproducible-build metadata (once-S11): resolved `sugarcraft/*` `dev-master#<sha>` refs, composer content-hash, PHP runtime, build instant |
+| `phpdup.build.json` | Reproducible-build metadata (once-S11): resolved `sugarcraft/*` `dev-master#<sha>` refs, composer content-hash, PHP runtime, build instant — audit attribution only: the stamps ride beside the artifact and inside its `dist-info.json`, and the phar itself is **not byte-reproducible** (E-46 / once-111) |
 | `phpdup.releasenotes.md` | Human-readable summary the `publish` job attaches as the GitHub release **body** |
 
 The manifest shape (schema 1):
