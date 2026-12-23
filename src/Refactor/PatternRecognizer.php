@@ -120,10 +120,16 @@ final class PatternRecognizer
      * lazy-reload hazard Block::$ast's public mutability allows —
      * BlockAstLoader::resolve re-attaches a NEW parse-tree object each
      * time it reloads, so a replaced AST is a new key by construction,
-     * and a dropped key's entry disappears with the object).  While a
-     * window is open the memo also pins its keys alive (WeakMap holds
-     * strong refs while the map itself lives), which is fine inside one
-     * run — every such AST is itself held by a live Block — and the
+     * and a dropped key's entry disappears with the object).  WeakMap
+     * keys are WEAK — the memo never keeps an AST alive (output-024:
+     * the earlier comment stated the inverse; a map entry always dies
+     * with its key); the map holds the VALUES strongly, and
+     * MemberFacts references only interior nodes, never a key object,
+     * so no self-pinning cycle arises.  Behaviour is safe either way:
+     * inside a window every collected AST is itself held by a live
+     * Block, and should one drop its tree before the run ends the
+     * memo merely loses a cache line — a later collectFacts recomputes
+     * for whatever object is attached then, verdict unchanged.  The
      * whole map is swapped on beginRun(), so nothing survives a
      * run/watch boundary.  Null outside every window (ClusterScope
      * posture): reads then compute fresh and attach nothing.
@@ -469,10 +475,12 @@ final class PatternRecognizer
     }
 
     /**
-     * Controller-action: class name ends in `Controller` and at least
-     * one member name matches a typical action verb (index/show/store/
-     * update/destroy/edit/create) OR the file path contains
-     * `Http/Controllers/` (Laravel) / `Controller/` (Symfony).
+     * Controller-action: any member's class name ends in `Controller`
+     * (or carries a `Controller\` namespace segment) OR its file path
+     * contains `Http/Controllers/` (Laravel) / `Controller/` (Symfony).
+     * Name-based only — no member-name verb check exists (output-024:
+     * the old docblock promised a typical-action-verb screen; the code
+     * has never looked at member names).
      */
     private function isControllerAction(Cluster $cluster): bool
     {
@@ -751,7 +759,10 @@ final class PatternRecognizer
 
     /**
      * Error-handler: try { ... } catch (...) { ... } where the catch
-     * body is a logger call, rethrow, or single return.
+     * body contains a logger call, a rethrow, or any return statement
+     * (output-024: the old docblock wrongly demanded an only-return
+     * body — the scan accepts the first Return_ it finds among the
+     * catch statements, however many returns the body carries).
      *
      * @param array<int,?MemberFacts> $facts
      */
