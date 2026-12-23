@@ -1359,6 +1359,27 @@ final class FileScanner
      *
      * @return bool true when the file must not be delivered (note recorded)
      */
+    private function refuseOversized(string $path): bool
+    {
+        // '@' is the repo's stat-gate idiom (FileWatcher:639,
+        // AnalysisWorker:972, WorkerPool:1541): a ghost path's stat failure
+        // must never print — the skip note below owns the disclosure.
+        $size = @filesize($path);
+        if ($size === false) {
+            $this->noteSkip($path, 'file size could not be measured');
+            return true;
+        }
+        if ($size > $this->maxFileBytes) {
+            $this->addSkipNote(
+                'skipped oversized path ' . $path
+                . ' (' . $size . ' bytes exceeds the max_file_size ceiling of '
+                . $this->maxFileBytes . ' bytes)'
+            );
+            return true;
+        }
+        return false;
+    }
+
     /**
      * E-25 (once-058): count the lines of a freshly ADMITTED path (the
      * admission gates — regular file, extension, readable, under the size
@@ -1413,27 +1434,6 @@ final class FileScanner
             );
         }
         $this->scannedLineCounts[$path] = $newlines + ($lastWasNewline || $bytes === 0 ? 0 : 1);
-    }
-
-    private function refuseOversized(string $path): bool
-    {
-        // '@' is the repo's stat-gate idiom (FileWatcher:639,
-        // AnalysisWorker:972, WorkerPool:1541): a ghost path's stat failure
-        // must never print — the skip note below owns the disclosure.
-        $size = @filesize($path);
-        if ($size === false) {
-            $this->noteSkip($path, 'file size could not be measured');
-            return true;
-        }
-        if ($size > $this->maxFileBytes) {
-            $this->addSkipNote(
-                'skipped oversized path ' . $path
-                . ' (' . $size . ' bytes exceeds the max_file_size ceiling of '
-                . $this->maxFileBytes . ' bytes)'
-            );
-            return true;
-        }
-        return false;
     }
 
     private function addSkipNote(string $note): void
