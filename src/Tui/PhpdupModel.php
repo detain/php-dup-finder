@@ -226,6 +226,8 @@ final class PhpdupModel implements Model, ProgressListener
      * repaint — once-086's cure. The boot dispatch and headless zero-size
      * notices are not resizes, so they never spray clear-bytes over a frame
      * that was never garbled.
+     *
+     * @var array{int, int}|null  [cols, rows] of the last seen window size
      */
     private ?array $lastWindowSize = null;
 
