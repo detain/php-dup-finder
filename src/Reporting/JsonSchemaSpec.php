@@ -244,6 +244,27 @@ final class JsonSchemaSpec
     public const SCHEMA_VERSION = '1.10';
 
     /**
+     * THE one object-shape skeleton (E-43, once-156). Every *Shape()
+     * declaration below is a field map handed through this venue instead
+     * of a hand-rolled literal return — the map IS the shape: keys in
+     * emission order, each value the published type-doc string. The
+     * venue returns it verbatim BY DESIGN: these arrays are the consumer
+     * contract (AGENTS.md's SCHEMA_VERSION law), so unification must
+     * never smuggle in a normalisation — a future skeleton behaviour (a
+     * guard, a canonicalisation, a required-bookkeeping leg) lands here
+     * once and every builder inherits it in the same commit. The belt
+     * tests/Unit/Reporting/JsonSchemaSpecShapeTest.php pins every
+     * builder's exact output array, which keeps this identity honest.
+     *
+     * @param array<string,string> $fields
+     * @return array<string,string>
+     */
+    private static function objectShape(array $fields): array
+    {
+        return $fields;
+    }
+
+    /**
      * Top-level shape of {@see JsonReporter::build()} output. This is
      * a documentation-grade reference — not a JSON-Schema validator.
      *
@@ -251,14 +272,14 @@ final class JsonSchemaSpec
      */
     public static function topLevelShape(): array
     {
-        return [
+        return self::objectShape([
             'phpdup_version'  => 'string',
             'schema_version'  => 'string',  // mirrors SCHEMA_VERSION
             'summary'         => 'object',
             'config'          => 'object',  // echo of the run config; see configShape()
             'clusters'        => 'list<object>',
             'declared_twins'  => 'list<object>  // item 4.3, trailing (1.3); see declaredTwinShape()',
-        ];
+        ]);
     }
 
     /**
@@ -276,7 +297,7 @@ final class JsonSchemaSpec
      */
     public static function declaredTwinShape(): array
     {
-        return [
+        return self::objectShape([
             'file'          => 'string',
             'keyword'       => 'string',
             'reference'     => 'string',
@@ -289,7 +310,7 @@ final class JsonSchemaSpec
             'similarity'    => 'float|null',
             'cluster_id'    => 'string|null',
             'verdict'       => 'string',
-        ];
+        ]);
     }
 
     /**
@@ -364,7 +385,7 @@ final class JsonSchemaSpec
         bool $themes = false,
         bool $scopeLabels = false,
     ): array {
-        $shape = [
+        $shape = self::objectShape([
             'files'                => 'int',   // = files scanned (historical key)
             'blocks'               => 'int',
             'parse_errors'         => 'int',
@@ -388,7 +409,7 @@ final class JsonSchemaSpec
             // presence-dependent shape.
             'type_1_pairs_minted'  => 'int  // pair rows at matchTier exact-hash across all clusters (output-S30 mint)',
             'total_lines'          => 'int|null  // scanned-LINES denominator over the admitted, deduped file set (E-25/once-058; density = duplicated_lines/total_lines client-side; null = producer never committed a denominator, 0 = measured empty)',
-        ];
+        ]);
         if ($armed) {
             $shape['idiom_census'] = 'object  // item 3.1 ingestion: the census block (see censusBlockShape()); present ONLY on idiom_mining-armed runs — an unarmed payload never grows this key (frozen goldens, 2.3 class_shape posture)';
         }
@@ -431,11 +452,11 @@ final class JsonSchemaSpec
      */
     public static function censusBlockShape(): array
     {
-        return [
+        return self::objectShape([
             'hashes' => 'int  // distinct exact-key hashes counted across the corpus',
             'sites'  => 'int  // total occurrences counted (pre-suppression)',
             'rows'   => 'list<object{hash:string,abstract:string,nodes:int,root:string,sites:int,files:int,locations:list<string>}>',
-        ];
+        ]);
     }
 
     /**
@@ -461,12 +482,12 @@ final class JsonSchemaSpec
      */
     public static function historyBlockShape(): array
     {
-        return [
+        return self::objectShape([
             'window_months' => 'int  // the "last N months" bound (config history_window_months)',
             'clusters'      => 'int  // rows presented (>=2 distinct member files per cluster)',
             'omitted'       => 'int  // clusters beyond the MAX_ROWS presentation cap',
             'rows'          => 'list<' . self::historyRowTypeName() . '>',
-        ];
+        ]);
     }
 
     /** The row object type reused by historyBlockShape(). */
@@ -501,12 +522,12 @@ final class JsonSchemaSpec
      */
     public static function vendoredBlockShape(): array
     {
-        return [
+        return self::objectShape([
             'clusters' => 'int  // fully-vendored clusters demoted out of the scope slice',
             'lines'    => 'int  // their total distinct source lines (union spans)',
             'omitted'  => 'int  // demoted clusters beyond the MAX_ROWS presentation cap',
             'rows'     => 'list<object{id:string,kind:string,members:int,files:int,lines:int,signals:list<string>,locations:list<string>}>',
-        ];
+        ]);
     }
 
     /**
@@ -525,11 +546,11 @@ final class JsonSchemaSpec
      */
     public static function callBlockShape(): array
     {
-        return [
+        return self::objectShape([
             'windows' => 'int  // distinct enumerated windows (length 2..4) counted across the corpus',
             'sites'   => 'int  // total window occurrences counted (pre-suppression)',
             'rows'    => 'list<object{names:list<string>,length:int,sites:int,files:int,locations:list<string>,arg_diff:list<object{slot:int,call:string,values:list<object{token:string,sites:int}>,none:int}>}>',
-        ];
+        ]);
     }
 
     /**
@@ -549,13 +570,13 @@ final class JsonSchemaSpec
      */
     public static function literalBlockShape(): array
     {
-        return [
+        return self::objectShape([
             'kinds'             => 'array<string,array{entries:int,sites:int}>  // per-bucket totals, always the five bucket keys',
             'sites'             => 'int  // total literal occurrences counted across all buckets',
             'rows'              => 'list<object{kind:string,hash:string,sample:string,roles:array<string,int>,sites:int,files:int,locations:list<string>}>',
             'families'          => 'list<object{members:list<string>,sites:int,files:int}>  // near-duplicate string families (drifted copies)',
             'families_computed' => 'bool  // false = family pass skipped by its cap (rows stay exact; families empty)',
-        ];
+        ]);
     }
 
     /**
@@ -573,7 +594,7 @@ final class JsonSchemaSpec
      */
     public static function rollupBlockShape(): array
     {
-        return [
+        return self::objectShape([
             'totals'                 => 'array<string,int>  // functions/methods/classes/interfaces/traits/enums/expressions/call_sites/sql_refs/sql_tableless/file_lines/declarations/files/blocks/comparable_lines/distinct_calls/distinct_sql_tables/twin_file_pairs/mirrored_directories/declared_only_pairs/direct_comparisons/seed_candidates_dropped',
             'top_files'              => 'list<object{id:string,root:string,path:string,blocks:int,comparable_lines:int,file_lines:int,declarations:array<string,int>,distinct_declarations:int,expressions:int,call_sites:int,distinct_calls:int,sql_refs:int,distinct_sql_tables:int}>',
             'files_truncated'        => 'int  // files past the TOP_FILES row cap (totals still count them)',
@@ -583,7 +604,7 @@ final class JsonSchemaSpec
             'dirs_truncated'         => 'int  // directory pairs past the TOP_DIRS row cap',
             'declared_only_pairs'    => 'list<object{a_root:string,a_path:string,b_root:string,b_path:string,shared:string}>',
             'declared_only_truncated'=> 'int  // declared-only rows past the TOP_DECLARED cap',
-        ];
+        ]);
     }
 
     /**
@@ -602,12 +623,12 @@ final class JsonSchemaSpec
      */
     public static function themeBlockShape(): array
     {
-        return [
+        return self::objectShape([
             'basis'  => 'object{call_census:bool}  // false = the vocabulary degraded to pattern tags only (call_sequence unarmed for this run) — disclosed, never silent',
             'totals' => 'object{clusters:int,themed_clusters:int,themeless_clusters:int,themes:int}  // themeless_clusters is the honest residual: findings no theme claimed',
             'themes' => 'list<object{id:string,kind:string,seed:string,label:string,clusters:int,lines:int,dominant_dir:string,dirs:list<string>,dirs_truncated:int,vocabulary:list<string>,vocabulary_truncated:int,cluster_ids:list<string>,cluster_ids_truncated:int}>',
             'themes_truncated' => 'int  // themes past the TOP_THEMES row cap (totals still count them)',
-        ];
+        ]);
     }
 
     /**
@@ -633,7 +654,7 @@ final class JsonSchemaSpec
      */
     public static function configShape(): array
     {
-        return [
+        return self::objectShape([
             'paths'                => 'list<string>',
             'min_block_size'       => 'int',
             'normalization_mode'   => "string  // 'strict' | 'default' | 'aggressive'",
@@ -645,7 +666,7 @@ final class JsonSchemaSpec
             'score_mode'           => "string  // 'global' | 'per-repo' | 'typed'",
             'scope'                => 'string',
             'window_oversized'     => 'bool  // item 1.2 extraction posture',
-        ];
+        ]);
     }
 
     /**
@@ -672,12 +693,12 @@ final class JsonSchemaSpec
      */
     public static function pairShape(): array
     {
-        return [
+        return self::objectShape([
             'blockA'     => 'string',
             'blockB'     => 'string',
             'matchTier'  => 'string',
             'matchScore' => 'float',
-        ];
+        ]);
     }
 
     /**
@@ -685,7 +706,7 @@ final class JsonSchemaSpec
      */
     public static function clusterShape(): array
     {
-        return [
+        return self::objectShape([
             'id'                     => 'string',
             'kind'                   => "string|null  // the members' shared block kind (method/function/...); null only when the cluster carries no members (defensive — never pipeline-emitted). Governed nullable by once-S55 to match JsonReporter::clusterPayload()'s emission; populating a member-less cluster is a producer bug, not a consumer branch",
             'exact'                  => 'bool',
@@ -744,7 +765,7 @@ final class JsonSchemaSpec
             // their historical reading positions; the comments above are
             // the emission-order authority, matching clusterPayload().
             'scope_ladder'           => "?string  // CONDITIONAL (scope_labels-armed runs only): 'intra-file'|'intra-package'|'cross-package'|'cross-repo' — the coarsest true rung from the members' file/package/repo labels (item 5.1 ladder leg; demand-armed posture, no version event, MINE-D §4)",
-        ];
+        ]);
     }
 
     /**
@@ -772,7 +793,7 @@ final class JsonSchemaSpec
      */
     public static function holeShape(): array
     {
-        return [
+        return self::objectShape([
             'placeholder'        => "string  // unifier placeholder name, or the sanctioned '__cap' degraded-evidence marker (governance (c))",
             'kind'               => 'string',
             'inferred_type'      => 'string',
@@ -781,7 +802,7 @@ final class JsonSchemaSpec
             'value_count'        => 'int',
             'degraded'           => 'bool  // trailing (1.5)',
             'present_in_members' => 'list<int>  // optional_block only; value-row indices (1.7)',
-        ];
+        ]);
     }
 
     /**
@@ -804,12 +825,12 @@ final class JsonSchemaSpec
      */
     public static function placementShape(): array
     {
-        return [
+        return self::objectShape([
             'shape'         => "string  // 'move'|'expression_function'|'data_table'|'defaulted_function'|'parameterized_function'",
             'rationale'     => 'string  // sentences; folds in any host-package degradation reason',
             'same_host'     => 'bool  // all members share one namespaced class',
             'lca_namespace' => "string  // longest common namespace prefix, '' when none",
             'host_packages' => 'list<string>|null  // sorted require∪require-dev intersection across >=2 roots; null = conservative mode',
-        ];
+        ]);
     }
 }
