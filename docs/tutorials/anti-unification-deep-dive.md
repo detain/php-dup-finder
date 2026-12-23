@@ -108,7 +108,7 @@ without forcing a brittle whole-array hole on the difference.
 
 The `commonShape` block is an illustrative target shape, not emitted
 output. Hand the `long`/`short` pair as written to the refactor stage
-(`AntiUnifier` → `ParameterSynthesizer` → `SignatureBuilder`) at HEAD
+(`AntiUnifier` → `ParameterSynthesizer` → `SignatureBuilder`) as shipped
 and the signature reads
 `function long(bool $includeOptionalBlock = false, bool $includeOptionalBlock1 = false): mixed`
 — the knob-name mint (`camelCaseFromSegment`) reaches for the first

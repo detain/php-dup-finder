@@ -215,7 +215,7 @@ Representative selection is content-stable (disclosed law,
 member id ascending (ids are content-derived, so equal ids mean equal
 content), then cluster position ascending; keep the top 32 and walk
 them in CLUSTER order. Largest-first mirrors what the seed search
-optimizes — a deep template keeps the abstraction tight — so step 1
+optimises — a deep template keeps the abstraction tight — so step 1
 operates over the walked list, not the raw member list.
 
 The row contract does not loosen: every hole still carries one row per

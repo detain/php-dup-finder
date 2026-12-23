@@ -214,7 +214,7 @@ Two budget gates bound the expensive leg (engine-S10 era, verified
   - **Mass-filter posture**: arming the tier disables the F3
     candidate mass bound (same escape the IR and ML lenses take — a
     bag-light type-4 pair is exactly what the bound kills).
-  - **Report-gate visibility (measured at the wiring tip)**: a type-4 clone
+  - **Report-gate visibility (measured at wiring, 2026-12-05)**: a type-4 clone
     shares few textual lines, so its cluster can land under the default
     `--min-impact 20` report gate and never reach a payload even though the
     edge was minted — hunting behaviourals means lowering that gate. The

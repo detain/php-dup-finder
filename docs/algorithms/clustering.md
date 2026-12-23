@@ -246,7 +246,7 @@ splitting tightens that:
   counters inside `splitComponent()`, making each round O(k) instead of an
   O(k²) rescan over every member's adjacency list.
 - **Ball** = the medoid plus every still-remaining member adjacent to it
-  in the materialized edge list (`Clusterer.php:1011-1025`). Every such
+  in the materialised edge list (`Clusterer.php:1011-1025`). Every such
   edge already passed its composite tier's floor when it was scored, so
   "no member below its medoid threshold" holds by construction — there is
   no separate threshold re-check. The ball stands as its own cluster once
@@ -271,7 +271,7 @@ splitting tightens that:
   edge (ties → earliest group) and contributes that edge's score as its
   group-link anchor (`Clusterer.php:1047-1081`).
 
-The split consumes only the materialized edge list (`Cluster::$pairs`),
+The split consumes only the materialised edge list (`Cluster::$pairs`),
 so membership runs on the composite tier truth that actually accepted
 each pair — never CoherenceAnalyzer's raw-Jaccard basis.
 
@@ -486,7 +486,7 @@ APTED (the tree edit distance) is quadratic. Before paying for a pair:
   eng-04 disclosed when it landed; both orientations agree today). The
   banded DP runs against `ceil((1 − threshold) × max(worst(a),`
   `worst(b)))`; a distance that cannot land inside the band comes back as
-  REFUSE, never as a normalised saturation value.
+  REFUSE, never as a normalized saturation value.
 - **Shapelet sketch**: a 64-bit histogram over `(nodeType, depth)` buckets
   (depth saturates at 63). Sketch similarity = Hamming-based overlap. If
   it falls below `threshold / 2` (a loose bound — tree-edit similarity is

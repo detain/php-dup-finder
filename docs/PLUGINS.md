@@ -1,7 +1,7 @@
 # phpdup — plugin & extension contract
 
-Status page for the extension surfaces **exactly as they exist on disk** at
-this tip (2026-12-04). It states what phpdup actually does to a plugin,
+Status page for the extension surfaces **exactly as they exist on disk**
+(audited 2026-12-04). It states what phpdup actually does to a plugin,
 what the `serve` wire actually accepts, and which persistence semantics a
 plugin author shares — no aspirational verbs. Every claim below is owned by
 the named file; the hook-contract epochs are §2, the `once-211` citation

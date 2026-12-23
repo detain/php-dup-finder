@@ -159,7 +159,7 @@ the interpreter (`php phpdup.phar …`); to get a bare `phpdup` verb, drop a
 next to the phar.
 
 Caches: a run writes its disk caches under `cache_dir`, which defaults to the
-relative `.phpdup-cache` materialized against the current working directory.
+relative `.phpdup-cache` materialised against the current working directory.
 Under a read-only cwd that directory cannot be created. The analysis stores
 degrade quietly — an uncreatable (or untrusted) cache dir is a run-wide miss,
 never an error — but one end-of-run write is mandatory: `clusters.list`, the

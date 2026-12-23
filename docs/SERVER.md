@@ -816,7 +816,7 @@ implemented-but-awaiting, and directory/idiom/helper queries answer
 through their fallbacks with visible labels. The producers arm today
 only outside the daemon, and rollups / idiom-census arm through the
 root `phpdup.json` — there are deliberately **no** `--rollups` or
-`--idiom-census` flags at this tip; the keys are config-file-only
+`--idiom-census` flags; the keys are config-file-only
 (see the config-keys table in CLI.md):
 
 ```json

@@ -80,7 +80,7 @@ history, still in the log).
 | Id | What it landed | Commit |
 |---|---|---|
 | once-S32 | advertised-surface parity erratum (2026-11-21) | 2026-11 `0af9f99` |
-| once-S33 | candidate windows streamed; budget halts pre-materialization; apply backups inherit source mode | 2026-11 `c447249` (budget story) |
+| once-S33 | candidate windows streamed; budget halts pre-materialisation; apply backups inherit source mode | 2026-11 `c447249` (budget story) |
 | once-S37 | shared `WritesReportFile` venue for report sinks | exec `033a241` |
 | once-S43 | update transports on wall-clock deadlines | exec `cd47047` |
 | once-S61 | display-cell truncation for observed summaries | exec `927adf2` |

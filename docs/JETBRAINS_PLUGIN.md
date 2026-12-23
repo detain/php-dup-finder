@@ -9,7 +9,7 @@
 > version, every field list, the example payloads and the exit-code
 > guidance were diffed against `Phpdup\Reporting\JsonSchemaSpec`,
 > `Phpdup\Reporting\JsonReporter` and live `bin/phpdup --json` probe
-> runs at this tip. Examples are actual tool bytes; the only edits are
+> runs on that date. Examples are actual tool bytes; the only edits are
 > elisions inside long text values, each marked. (once-S95, 2026-11-27:
 > the local exit-code table collapsed into a link-anchor of the single
 > source-of-truth [docs/CLI.md § Exit codes](CLI.md#exit-codes); the
@@ -26,7 +26,7 @@
 > declared with their arms marked, and the config echo table enumerates
 > all ten keys against their `Config` ctor backing. Derivation was
 > programmatic — reflection over `JsonSchemaSpec::summaryShape()` /
-> `configShape()` / `clusterShape()` and the `Config` ctor at this tip,
+> `configShape()` / `clusterShape()` and the `Config` ctor of that day,
 > re-verified against a live 1.8 probe's bytes; no remembered key lists.)
 > (once-S168, 2026-12-04: the clusters[] table re-sorted to honor its own
 > "in emission order" header — the CONDITIONAL `class_shape` and `subsumes`

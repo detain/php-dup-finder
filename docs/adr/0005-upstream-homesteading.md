@@ -85,7 +85,7 @@ ceilings and the family codec now hold one number.
 
 **Observable behavior**: the pool's refusal threshold moves from
 256 MiB down to 16 MiB, both directions (encode refuses oversized
-records; the drain refuses oversized announcements at header time).
+records; the drain refuses oversized announcements during header parsing).
 Legitimate pool records are per-block/per-pair/per-cluster rows —
 kilobytes to low megabytes — so no real shape changes verdict; the
 change lands entirely on synthetic oversize. One consequence had to
