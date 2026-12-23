@@ -13,6 +13,10 @@ use Phpdup\Cli\ConfigLoader;
  * non-finite trio (NAN, INF, -INF) that a bare `< / >` comparison lets
  * through — every NaN comparison is false, so an unguarded NaN silently
  * disables its threshold downstream.
+ *
+ * sh-11 (shell-011) added maxDocumentFrequency: it was the eighth [0,1]
+ * float knob whose ctor guard never landed, and its loader-side doors
+ * (assertDomain/assertFloat01) now refuse a native NaN upstream.
  */
 final class ConfigTest extends TestCase
 {
@@ -27,6 +31,7 @@ final class ConfigTest extends TestCase
         'irThreshold'                    => 'ir_threshold',
         'mlPairThreshold'                => 'ml_pair_threshold',
         'maxHoleCoverage'                => 'max_hole_coverage',
+        'maxDocumentFrequency'           => 'max_df',
     ];
 
     /**
@@ -84,10 +89,12 @@ final class ConfigTest extends TestCase
     }
 
     /**
-     * The CLI/config-file choke point must surface the armed backstop:
-     * a native NAN float rides coerceNumerics() untouched (assertDomain's
-     * `< / >` shape cannot see NaN), so Config's constructor is what
-     * rejects it — Command's catch turns that into exit 2.
+     * The CLI/config-file choke point must surface the refusal at the
+     * parsing door itself (sh-11): a native NAN float no longer rides
+     * coerceNumerics() untouched — assertDomain's NaN door throws and
+     * Command's catch turns that into exit 2. Config's constructor
+     * remains the last-resort backstop for direct construction (the
+     * guard family pinned above).
      */
     public function testLoaderSurfacesNonFiniteOverrideRejection(): void
     {

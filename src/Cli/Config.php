@@ -711,6 +711,12 @@ final class Config
         if (!is_finite($treeThreshold) || $treeThreshold < 0 || $treeThreshold > 1) {
             throw new \InvalidArgumentException("tree_threshold out of range (must be a finite number in [0, 1], got " . var_export($treeThreshold, true) . ')');
         }
+        // sh-11 (shell-011): the eighth [0,1] float knob joins the guard
+        // family — an unguarded NaN silently disabled the df prefilter
+        // downstream, and a bare `< / >` pair cannot see NaN at all.
+        if (!is_finite($maxDocumentFrequency) || $maxDocumentFrequency < 0 || $maxDocumentFrequency > 1) {
+            throw new \InvalidArgumentException("max_df out of range (must be a finite number in [0, 1], got " . var_export($maxDocumentFrequency, true) . ')');
+        }
         if (!is_finite($optionalBlocksContainment) || $optionalBlocksContainment < 0 || $optionalBlocksContainment > 1) {
             throw new \InvalidArgumentException("optional_blocks_containment out of range (must be a finite number in [0, 1], got " . var_export($optionalBlocksContainment, true) . ')');
         }

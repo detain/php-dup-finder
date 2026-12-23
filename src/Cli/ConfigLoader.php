@@ -809,9 +809,22 @@ final class ConfigLoader
      * Every float key in NUMERIC_KEYS spans the unit interval, so its
      * violation message mirrors validate()'s "must be in [0, 1]" wording;
      * int keys report the single bound they broke.
+     *
+     * sh-11 (shell-011): NaN gets its own door BEFORE the comparisons —
+     * a bare `< / >` shape cannot see it (every NaN comparison is false,
+     * so both doors would say "in range" and silently arm the knob).
+     * The string lane never reaches here ('NAN' fails is_numeric and
+     * coerceFloat refuses it as "must be a number"); this door catches
+     * the native float a programmatic caller hands the coercer. INF
+     * deliberately keeps today's verdict: bounded doors already reject
+     * it through the range arms, and a null-max door admits a native
+     * INF exactly as before — widening that is a separate decision.
      */
     private static function assertDomain(string $key, int|float $value, int|float $min, int|float|null $max): void
     {
+        if (is_nan($value)) {
+            throw new \InvalidArgumentException(sprintf('%s must not be NaN', $key));
+        }
         $violated = $value < $min || ($max !== null && $value > $max);
         if (!$violated) {
             return;
@@ -2250,6 +2263,12 @@ final class ConfigLoader
             throw new \RuntimeException("$path must be a number$where");
         }
         $f = (float)$v;
+        // sh-11 (shell-011): a native NaN rode the < / > pair untouched
+        // (every NaN comparison is false). INF keeps its old verdict:
+        // both range arms already catch it (INF > 1.0, -INF < 0.0).
+        if (is_nan($f)) {
+            throw new \RuntimeException("$path must not be NaN$where");
+        }
         if ($f < 0.0 || $f > 1.0) {
             throw new \RuntimeException("$path must be in [0, 1]$where");
         }
