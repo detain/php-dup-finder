@@ -145,6 +145,15 @@ use Phpdup\Util\ControlText;
  * {@see disambiguateSlugs()} pass the collided follower moves to `-2` before
  * the stream extension, so one path per hunk holds on every patch-emitting
  * surface; a collision-free run passes through byte-identically.
+ *
+ * output-022 (O-20): the F1b error row sanitizes its Throwable message
+ * through the shared {@see ControlText::substitute()} venue — the one piece
+ * of lower-layer text riding the `#`-line summary. A refusal whose message
+ * embeds a crafted path (the mkdir arm names the artifact directory verbatim)
+ * could carry a newline, and the raw row forged extra summary lines in the
+ * one artifact humans trust unread. The row now stays ONE `#` line with the
+ * byte marked in place; a clean message passes byte-identical, so every
+ * existing error-row pin holds unchanged.
  */
 final class RefactorPatchReporter
 {
@@ -457,7 +466,16 @@ final class RefactorPatchReporter
                         $applied[] = CsvReporter::defuseFormula("{$safeId}.php");
                         $verifiedMemberFiles += count($memberFiles);
                     } catch (\Throwable $e) {
-                        $skipped[] = "# cluster " . CsvReporter::defuseFormula($cluster->id) . ": error - " . $e->getMessage();
+                        // output-022 (O-20): the Throwable message is lower-layer
+                        // text — the only unsanitized value riding this summary.
+                        // A newline in it (e.g. a refused write naming a crafted
+                        // path) would forge extra `#` lines in the one artifact
+                        // humans trust unread. Collapse the row to ONE sanitized
+                        // line through the shared ControlText venue — the same
+                        // doctrine defuseFormula serves for the id's formula
+                        // lead; clean messages pass byte-identical.
+                        $skipped[] = "# cluster " . CsvReporter::defuseFormula($cluster->id)
+                            . ": error - " . ControlText::substitute($e->getMessage());
                     }
                 }
                 // Write the F1b human summary (output-022: distinct name

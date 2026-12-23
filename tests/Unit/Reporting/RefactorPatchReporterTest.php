@@ -869,6 +869,49 @@ final class RefactorPatchReporterTest extends TestCase
         }
     }
 
+    public function testApplyErrorRowCollapsesForgedNewlineToOneSanitizedLine(): void
+    {
+        // output-022 (O-20): the mkdir refusal names the artifact directory
+        // VERBATIM, so a crafted apply path embeds "\n# forged" in the
+        // lower-layer message — the only unsanitized text riding the F1b
+        // summary. The row must stay ONE `#` line with the byte marked by
+        // the shared ControlText::substitute venue, never forge a second
+        // summary line into the artifact humans trust unread. The newline
+        // is a legal Linux name byte, so $out itself lands; the refusal
+        // comes from the FILE planted at its Refactored seat.
+        $dir = sys_get_temp_dir() . '/phpdup-patch-o20-' . uniqid('', true);
+        mkdir($dir, 0o775, true);
+        $a = $dir . '/alpha.php';
+        $b = $dir . '/beta.php';
+        file_put_contents($a, "<?php\nfunction tallyAlpha(\$u, \$s) { return \$s + 1; }\n");
+        file_put_contents($b, "<?php\nfunction tallyBeta(\$u, \$s) { return \$s + 2; }\n");
+        $out = $dir . "/apply\n# forged";
+        mkdir($out, 0o775, true);
+        file_put_contents($out . '/Refactored', 'planted file — not a directory');
+        try {
+            $members = [$this->s44bBlock($a, 'tallyAlpha'), $this->s44bBlock($b, 'tallyBeta')];
+            $cluster = $this->s44bCluster('O20', $members, true);
+            $report = $this->s44bReport($dir, [$cluster]);
+            (new RefactorPatchReporter(new SourceTextStore([$dir])))->writeTo($report, $out, apply: true, dryRun: false);
+
+            $summary = (string) file_get_contents($out . '/' . RefactorPatchReporter::APPLY_SUMMARY_FILE);
+            $lines = explode("\n", $summary);
+            $this->assertSame([], array_values(array_filter(
+                $lines, static fn (string $l): bool => str_starts_with($l, '# forged'),
+            )), 'the crafted newline forges no summary line');
+            $rows = array_values(array_filter(
+                $lines, static fn (string $l): bool => str_starts_with($l, '# cluster O20: error - '),
+            ));
+            $this->assertCount(1, $rows, 'the refusal rides exactly one sanitized # line');
+            $this->assertStringContainsString("\u{FFFD}# forged", $rows[0],
+                'the substitution marks the byte in place inside the single row');
+            $this->assertStringContainsString('no files were written', $rows[0],
+                'the refusal verdict itself stays readable on the row');
+        } finally {
+            $this->rrmdir($dir);
+        }
+    }
+
     // ── output-008 (S50): AST-verified unsafe gate — fail CLOSED, never silently safe ──
 
     public function testBareThisUnderClosureBindIsRefusedWhereTheOldRegexPassed(): void
