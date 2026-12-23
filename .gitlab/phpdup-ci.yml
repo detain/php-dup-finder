@@ -3,7 +3,11 @@
 # Usage: include this file from your project's .gitlab-ci.yml. Example:
 #
 #   include:
-#     - remote: https://raw.githubusercontent.com/detain/php-dup-finder/master/.gitlab/phpdup-ci.yml
+#     # once-076 / SUPPLY-05: pin this include ref to a full commit SHA
+#     # (released tag once one exists) — @master here would float the
+#     # whole recipe, the exact moving-ref the project's own never-@master
+#     # law bans (same pin example as docs/CI.md "GitLab CI").
+#     - remote: https://raw.githubusercontent.com/detain/php-dup-finder/<full-commit-sha>/.gitlab/phpdup-ci.yml
 #
 # Customise via top-level variables:
 #
@@ -14,7 +18,11 @@
 #   PHPDUP_VERSION          - php-dup-finder git ref to materialize: release
 #                             tag, branch, or SHA (default: master — see
 #                             docs/RELEASE.md "Current publication status"
-#                             before pinning old tags)
+#                             before pinning old tags). Branch-shaped refs
+#                             print a SUPPLY-05 warning in before_script
+#                             (once-076); the master default itself stays
+#                             until the release wave (once-S103 ordering,
+#                             docs/CI.md), but it is never silent.
 #   PHPDUP_FAIL_ON_IMPACT   - native CLI gate: exit 3 when any single cluster
 #                             impact is >= N (canonical per-cluster maximum
 #                             formula — the shipped GitHub action's
@@ -77,6 +85,18 @@ phpdup:
         fi
       fi
     - curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+    # once-076 (SUPPLY-05): the composite action's moving-ref guard
+    # (.github/actions/phpdup/action.yml) has no template-side twin — this is
+    # it. GitLab surfaces a leading "warning:" line as a job warning (the
+    # same idiom GitLab's own quality templates use), so a branch-shaped
+    # PHPDUP_VERSION still materializes but goes loudly on record instead of
+    # silently floating the gate onto upstream HEAD.
+    - |
+      case "$PHPDUP_VERSION" in
+        master|main|develop|heads/*|refs/heads/*)
+          echo "warning: PHPDUP_VERSION='${PHPDUP_VERSION}' is a moving branch ref — the materialized tool changes whenever upstream pushes (SUPPLY-05, once-076). Pin a released tag or a full commit SHA for a reproducible gate."
+          ;;
+      esac
     # Materialize the tool (once-S14): download the pinned ref's source zip,
     # composer install INSIDE that tree (its sugarcraft/* dev-master#<sha>
     # pins are root requirements there and resolve), smoke-test it, and fail
