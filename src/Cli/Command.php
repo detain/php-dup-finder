@@ -2534,6 +2534,35 @@ HELP;
             return ['exit' => 130, 'state' => $state]; // canonical SIGINT exit code
         }
 
+        // E-12 (php-dup-finder-once-183): the all-skipped honesty door. A
+        // walk that found ZERO files while leaving at least one honest
+        // scan note behind — an unreadable or missing path, a symlink
+        // containment refusal, an inert exclude pattern — never proved
+        // anything about the corpus, and used to exit 0 exactly like a
+        // clean scan. It refuses now. The refusal POSTCEDES the report:
+        // once-087's half of this fix (ReportStage no longer
+        // short-circuits on zero files) means every demanded sink has
+        // already landed above carrying the valid empty report and the
+        // scan notes — the refusal points the reader at that evidence
+        // instead of withholding it. Per the E-15 voice law the named
+        // refusal rides the stderr venue with the `phpdup: ` prefix; the
+        // per-path detail already went out one `phpdup: warning:` line
+        // each during the walk. Placed before the gates and the baseline
+        // block deliberately: an empty cluster set can trip neither, and
+        // a zero-file first-run --baseline write must not launder the
+        // skipped-everything scan into a recorded clean state. The gate
+        // stays narrow: zero files with an EMPTY note channel (an empty
+        // directory, an exclude-everything posture) is the operator
+        // asking to scan nothing — clean scan, exit 0 stands.
+        if ($state->files === [] && $state->scanNotes !== []) {
+            self::stderrVenue($output)->writeln(
+                '<error>phpdup: scan skipped every file — 0 files analyzed; '
+                . 'the warnings above name each skipped path, and the '
+                . 'demanded sinks carry the empty report</error>'
+            );
+            return ['exit' => 2, 'state' => $state];
+        }
+
         // once-S37 (php-dup-finder-once-081): a run that replayed whole
         // clusters from the cluster cache says so — its member line ranges
         // come from the SAVING run's bytes (the PipelineState field

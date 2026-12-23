@@ -25,13 +25,24 @@ use Symfony\Component\Console\Output\NullOutput;
 
 final class ReportStageTest extends TestCase
 {
-    public function testEmptyBlocksProducesNoReport(): void
+    /**
+     * E-12 (php-dup-finder-once-087): the old pin here asserted NULL —
+     * ReportStage short-circuited on a zero-files state, so a report was
+     * never built and demanded sinks went unwritten. That withheld-report
+     * shape WAS the defect. A zero-files run now answers honestly with a
+     * zero-shaped Report (empty clusters, zero counters) so the report
+     * surface — CLI verdict, --json/--html sinks — always exists.
+     */
+    public function testEmptyStateProducesHonestEmptyReport(): void
     {
         $state = new PipelineState(Config::defaults([__DIR__]));
 
         (new ReportStage(limit: 50, showStats: false))->run($state, new NullOutput());
 
-        $this->assertNull($state->report);
+        $this->assertNotNull($state->report, 'a zero-file run must render the empty report, not withhold it');
+        $this->assertCount(0, $state->report->clusters);
+        $this->assertSame(0, $state->report->files);
+        $this->assertSame(0, $state->report->blocks);
     }
 
     /**

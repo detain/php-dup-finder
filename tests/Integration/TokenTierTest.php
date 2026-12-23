@@ -54,10 +54,16 @@ final class TokenTierTest extends TestCase
         self::assertSame(0, $run['exit'], 'default run must exit 0: ' . $run['combined']);
 
         // Zero admitted files is the honest inertness signal: the run never
-        // sees the twins (historical 'no input' short-circuit — no report
-        // file is written for an empty analysis), exactly as pre-7.1.
+        // sees the twins, exactly as pre-7.1. E-12 (php-dup-finder-once-087)
+        // retired the historical 'no input' short-circuit — a demanded sink
+        // is a promise — so inertness reads from the WRITTEN empty report
+        // (0 files, 0 clusters), no longer from the sink's absence.
         self::assertStringContainsString('0 files', $run['combined']);
-        self::assertFileDoesNotExist($this->tmp . '/default.json');
+        self::assertFileExists($this->tmp . '/default.json');
+        $decoded = json_decode((string) file_get_contents($this->tmp . '/default.json'), true);
+        self::assertIsArray($decoded);
+        self::assertSame(0, $decoded['summary']['files_scanned'], 'an unarmed run admits no tier files');
+        self::assertSame([], $decoded['clusters'], 'an unarmed run clusters nothing from tier files');
     }
 
     public function testArmedRunClustersAllThreeDocFamilies(): void

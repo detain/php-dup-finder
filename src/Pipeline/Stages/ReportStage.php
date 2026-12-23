@@ -200,10 +200,21 @@ final class ReportStage implements CooperativeStageInterface
         // comparable blocks (or all error) produced no Report, no CLI
         // verdict, and never wrote --json at all. A run with files but no
         // blocks is exactly the case the new counters exist to report, so
-        // only "the scanner found no files" short-circuits now.
-        if ($state->files === []) {
-            return;
-        }
+        // only "the scanner found no files" short-circuited.
+        //
+        // E-12 (php-dup-finder-once-087): even that last short-circuit is
+        // gone. Skipping every file (all excluded, an empty directory, an
+        // all-unreadable tree) is exactly the surface the scan-note census
+        // exists to report, and a demanded sink is a promise: --json/--html
+        // used to stay unwritten while the run looked clean, so CI consumed
+        // a missing file. A zero-files run now walks the full body with an
+        // empty cluster set — the Report carries the honest counters and the
+        // scan notes, every demanded sink lands, and the CLI verdict
+        // renders. Whether the run may CALL THAT CLEAN is the exit-code
+        // decision: once-183's all-skipped refusal lives in Command's
+        // post-pipeline door (files==0 with skip notes refuses at exit 2,
+        // AFTER the sinks landed — the empty report is the evidence the
+        // refusal points at).
 
         $config = $state->config;
 

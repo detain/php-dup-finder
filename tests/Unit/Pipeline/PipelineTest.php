@@ -624,14 +624,22 @@ final class PipelineTest extends TestCase
         $this->assertSame(1, $fired, 'onCancel subscribers fire exactly once');
     }
 
-    /** The 0.6 no-files guard survives the generator conversion unchanged. */
-    public function testCooperativeReportSkipsCleanlyWhenNoFilesWereScanned(): void
+    /**
+     * E-12 (php-dup-finder-once-087) retired the 0.6 no-files guard: a
+     * zero-file cooperative drive now RENDERS the honest empty report
+     * (pumping the same yield contract as any other run) instead of
+     * short-circuiting to nothing. Under the hot pump clock the frame
+     * sequence is deterministic.
+     */
+    public function testCooperativeReportRendersEmptyReportWhenNoFilesWereScanned(): void
     {
         $state  = new PipelineState(Config::defaults([__DIR__]));
         $stage  = new ReportStage(limit: 50, showStats: false, pumpClock: self::hotPumpClock());
         $yields = iterator_to_array($stage->iter($state, new NullOutput()), false);
 
-        $this->assertSame([], $yields, 'no files means no work — and no frames to pump');
-        $this->assertNull($state->report);
+        $this->assertSame([Stage::Reporting, Stage::Reporting], $yields,
+            'a zero-file run pumps the reporting frames like any other run — E-12 removed the silent skip');
+        $this->assertNotNull($state->report, 'no files means an empty report, not a withheld one');
+        $this->assertCount(0, $state->report->clusters);
     }
 }
