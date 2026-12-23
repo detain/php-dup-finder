@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Phpdup\Tests\Unit\Refactor;
 
+use PhpParser\Node;
 use PhpParser\PrettyPrinter\Standard;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Clustering\Cluster;
@@ -182,6 +183,66 @@ final class AntiUnifierTest extends TestCase
             }
         }
         $this->fail("no hole carries observed row '{$row}'");
+    }
+
+    // ---- output-018 (O-16): repr()'s catch is narrowed to the printer's
+    // degradation lane — placeholders survive, programming errors stay loud ----
+
+    /**
+     * Invoke the private repr() directly. The crafted nodes below cannot
+     * ride a parsed tree (an `Expr\Error` only appears in degraded parses,
+     * a foreign node type never does), so reflection is the honest venue.
+     */
+    private function reprOf(Node $node): string
+    {
+        $ref = new \ReflectionMethod(AntiUnifier::class, 'repr');
+        $repr = $ref->invoke(new AntiUnifier(), $node);
+        $this->assertIsString($repr);
+        return $repr;
+    }
+
+    public function testOrdinaryExprStillFormatsThroughThePrinter(): void
+    {
+        // Happy lane untouched by the narrowing: a parseable expression
+        // renders through prettyPrintExpr exactly as before.
+        $parser = new AstParser();
+        $stmts  = $parser->parseCode('<?php foo(1, $bar);');
+        $this->assertNotNull($stmts);
+        $this->assertInstanceOf(Node\Stmt\Expression::class, $stmts[0]);
+
+        $this->assertSame('foo(1, $bar)', $this->reprOf($stmts[0]->expr));
+    }
+
+    public function testUnprintableErrorNodeStillMintsTheTypePlaceholder(): void
+    {
+        // The step's acceptance: a raising node still emits `<Type>`. An
+        // `Expr\Error` makes the printer throw \LogicException (which is an
+        // \Exception) — the degradation lane stays open, so the hole row is
+        // the honest placeholder, not a crash and not a disguised fragment.
+        $this->assertSame('<Expr_Error>', $this->reprOf(new Node\Expr\Error()));
+    }
+
+    public function testForeignNodeTypePrintErrorStaysLoud(): void
+    {
+        // The swallowed programming error the finding named: a node type the
+        // printer has no renderer for raises \Error (undefined p-method).
+        // The old broad catch (\Throwable) disguised it as a placeholder
+        // that reads like a real observation; after O-16 it propagates.
+        $node = new class extends Node\Expr {
+            public function getType(): string
+            {
+                return 'UnprintableForeign';
+            }
+
+            /** @return list<string> */
+            public function getSubNodeNames(): array
+            {
+                return [];
+            }
+        };
+
+        $this->expectException(\Error::class);
+        $this->reprOf($node);
     }
 
     public function testStrategyPatternIsTagged(): void

@@ -1268,8 +1268,19 @@ final class AntiUnifier
             if ($node instanceof Node\Stmt) {
                 return trim($this->printer->prettyPrint([$node]));
             }
-        } catch (\Throwable) {
-            // fall through
+        } catch (\Exception) {
+            // output-018 (O-16): narrowed from \Throwable. The `<Type>` row
+            // is the PRINTER-SIDE DEGRADATION LANE: php-parser reports
+            // unprintable data as \Exception — an `Expr\Error` inside the
+            // subtree raises \LogicException('Cannot pretty-print AST with
+            // Error nodes'), and the printer's invariant guards raise plain
+            // \Exception — and every one of those still falls through to
+            // the placeholder below. The \Error family (undefined-method on
+            // a node type the printer has no renderer for, TypeError from
+            // our own misuse) is a programming error, not degraded witness
+            // evidence: after this narrowing it stays loud instead of
+            // silently minting a placeholder that reads like a real
+            // observation.
         }
         return '<' . AstSerializer::shortType($node) . '>';
     }
