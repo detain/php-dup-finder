@@ -550,6 +550,26 @@ HELP;
     }
 
     /**
+     * THE error-voice venue (E-15, closing once-085): every refusal and halt
+     * Command speaks rides here, never the stdout stream. A script piping
+     * `phpdup` into a JSON consumer must never find `phpdup: ...` prose
+     * mixed into the payload — stdout carries the report, stderr carries
+     * the verdict that there is no report.
+     *
+     * One door, the E-04-agreed shape: a real console run hands the error
+     * output back; a BufferedOutput host (unit pins, CommandTester) has no
+     * second stream, so the voice stays in the buffer the test already
+     * reads. Wording is byte-frozen by the roster tests — this venue moves
+     * the STREAM only, never the `phpdup: ` text on either side of it.
+     */
+    private static function stderrVenue(OutputInterface $output): OutputInterface
+    {
+        return $output instanceof ConsoleOutputInterface
+            ? $output->getErrorOutput()
+            : $output;
+    }
+
+    /**
      * Bind argv BEFORE the parent's run(), so the one tokenizer error phpdup
      * owns becomes a phpdup-shaped admission refusal instead of a Symfony
      * usage dump.
@@ -602,7 +622,7 @@ HELP;
                 throw $e; // not the missing-value class — Symfony's door stands
             }
 
-            $output->writeln(sprintf(
+            self::stderrVenue($output)->writeln(sprintf(
                 '<error>phpdup: The "%s" option requires a value. A value that begins with "-" is only admitted attached to the flag, e.g. %s=<value></error>',
                 $flag,
                 $flag,
@@ -726,9 +746,9 @@ HELP;
 
         $paths = $input->getArgument('paths');
         if (!$paths) {
-            $output->writeln('<error>phpdup: at least one path is required</error>');
-            $output->writeln('Run <info>phpdup --help</info> for usage and a grouped option reference.');
-            $output->writeln('Example: <info>phpdup src/ --html=build/dup-report</info>');
+            self::stderrVenue($output)->writeln('<error>phpdup: at least one path is required</error>');
+            self::stderrVenue($output)->writeln('Run <info>phpdup --help</info> for usage and a grouped option reference.');
+            self::stderrVenue($output)->writeln('Example: <info>phpdup src/ --html=build/dup-report</info>');
             return ['code' => 2];
         }
 
@@ -785,7 +805,7 @@ HELP;
             // (every "TypeError" hit in tests/ asserts its ABSENCE), so
             // translating the class loses no debuggability: the friendly
             // line still carries PHP's full ctor message verbatim.
-            $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return ['code' => 2];
         }
 
@@ -801,7 +821,7 @@ HELP;
                 // OS reason is admissionProbe's stripped fopen diagnostic —
                 // bounded system vocabulary, kept raw so its (N) grammar stays
                 // byte-identical (see impl table adjudication).
-                $output->writeln('<error>phpdup: --debug-log path is not writable: '
+                self::stderrVenue($output)->writeln('<error>phpdup: --debug-log path is not writable: '
                     . Markup::escape($config->debugLog) . ' (' . $debugLogError . ')</error>');
                 return ['code' => 2];
             }
@@ -824,7 +844,7 @@ HELP;
             }
         }
         if ($missingRoots !== []) {
-            $output->writeln('<error>phpdup: path not found: ' . implode(', ', array_map(
+            self::stderrVenue($output)->writeln('<error>phpdup: path not found: ' . implode(', ', array_map(
                 static fn (string $root): string => Markup::escape($root),
                 $missingRoots,
             )) . '</error>');
@@ -869,7 +889,7 @@ HELP;
                 // the escape; composition order is adjudicated once on
                 // ControlText::displayable(), at every diff-base/scanError
                 // echo in this file.
-                $output->writeln('<error>' . Markup::escape(ControlText::displayable($cohort['error'])) . '</error>');
+                self::stderrVenue($output)->writeln('<error>' . Markup::escape(ControlText::displayable($cohort['error'])) . '</error>');
                 return ['code' => 2];
             }
             if ($cohort['paths'] === []) {
@@ -878,7 +898,7 @@ HELP;
                 // ('is' at one path, 'are' above) — 'no changed files' is a
                 // zero-quantity plural and stays fixed prose.
                 $unmatched = count($cohort['unmatched']);
-                $output->writeln(sprintf(
+                self::stderrVenue($output)->writeln(sprintf(
                     '<error>phpdup: --diff-base %s: no changed files match the named scan %s; refusing the unscoped full scan%s</error>',
                     // shell-S34: the refusal echoes the raw argv ref.
                     // shell-S10: display sweep inside the escape (see the
@@ -1003,7 +1023,7 @@ HELP;
             // Malformed entries are admission-class (same door as the config
             // load above). ConfigLoader::assertListOfStrings already bounds
             // every supported path here; belt discipline keeps the arm.
-            $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return ['code' => 2];
         }
         $pluginNotes = [];
@@ -1070,11 +1090,11 @@ HELP;
         // zero analysis run and zero bytes written.
         if (is_string($applyRoot) && $applyRoot !== '' && is_link($applyRoot)) {
             $linkTarget = readlink($applyRoot);
-            $output->writeln('<error>phpdup: apply refused — the apply directory '
+            self::stderrVenue($output)->writeln('<error>phpdup: apply refused — the apply directory '
                 . Markup::escape($applyRoot) . ' is a symbolic link'
                 . ($linkTarget === false ? '' : ' (target ' . Markup::escape($linkTarget) . ')')
                 . '; apply-posture writes would follow it out of the requested root</error>');
-            $output->writeln('<comment>phpdup: remove the link (or run from a tree where '
+            self::stderrVenue($output)->writeln('<comment>phpdup: remove the link (or run from a tree where '
                 . Markup::escape($applyRoot) . ' is a plain directory) and re-run. '
                 . 'No analysis was run and no file was written.</comment>');
             return ['code' => 3];
@@ -1103,20 +1123,20 @@ HELP;
         if (is_string($applyRoot) && $pipelineOpts['reportArgs']['applyDryRun'] === false) {
             $occupied = FunctionNameRegistry::applyRootOccupancy($applyRoot);
             if ($occupied !== []) {
-                $output->writeln('<error>phpdup: real apply refused — the apply directory '
+                self::stderrVenue($output)->writeln('<error>phpdup: real apply refused — the apply directory '
                     . Markup::escape($applyRoot)
                     . ' already holds the output of an earlier real apply</error>');
                 foreach ($occupied as $marker => $reason) {
-                    $output->writeln('  <error>' . Markup::escape($marker)
+                    self::stderrVenue($output)->writeln('  <error>' . Markup::escape($marker)
                         . ' — ' . Markup::escape($reason) . '</error>');
                 }
-                $output->writeln('<comment>phpdup: generated function names are deduplicated in memory per run '
+                self::stderrVenue($output)->writeln('<comment>phpdup: generated function names are deduplicated in memory per run '
                     . '(FunctionNameRegistry is constructed fresh for every report and never persisted), so this '
                     . 'run cannot see the names the earlier apply minted under '
                     . Markup::escape($applyRoot . '/Refactored') . '; those orphans are never swept and load '
                     . 'beside this generation — the redeclare class the registry exists to prevent, reopened across '
                     . 'runs.</comment>');
-                $output->writeln('<comment>phpdup: move the earlier generation aside — its backup/ holds the '
+                self::stderrVenue($output)->writeln('<comment>phpdup: move the earlier generation aside — its backup/ holds the '
                     . 'originals it replaced — or re-run from a tree whose ./refactored is free. '
                     . 'No analysis was run and no file was written.</comment>');
                 return ['code' => 3];
@@ -1154,28 +1174,28 @@ HELP;
             && $pipelineOpts['reportArgs']['applyDryRun'] === false) {
             $existing = @scandir($applyRoot);
             if ($existing === false) {
-                $output->writeln('<error>phpdup: real apply refused — the --apply-dir target '
+                self::stderrVenue($output)->writeln('<error>phpdup: real apply refused — the --apply-dir target '
                     . Markup::escape($applyRoot) . ' exists but its contents cannot be read</error>');
-                $output->writeln('<comment>phpdup: overwrite safety cannot decide whether the directory is '
+                self::stderrVenue($output)->writeln('<comment>phpdup: overwrite safety cannot decide whether the directory is '
                     . 'empty, and an undecided emptiness is a refusal, never a merge. No analysis was run '
                     . 'and no file was written.</comment>');
                 return ['code' => 3];
             }
             $foreign = array_values(array_diff($existing, ['.', '..', '.']));
             if ($foreign !== []) {
-                $output->writeln('<error>phpdup: real apply refused — the --apply-dir target '
+                self::stderrVenue($output)->writeln('<error>phpdup: real apply refused — the --apply-dir target '
                     . Markup::escape($applyRoot) . ' already exists and is not empty</error>');
                 foreach (array_slice($foreign, 0, 8) as $entry) {
                     // once-S10 doctrine inside the S199 gate: filesystem
                     // entry bytes go through the control-boundary screen
                     // BEFORE markup escaping, so a crafted name can neither
                     // forge lines nor slip ANSI through.
-                    $output->writeln('  <error>' . Markup::escape(ControlText::displayable($entry)) . '</error>');
+                    self::stderrVenue($output)->writeln('  <error>' . Markup::escape(ControlText::displayable($entry)) . '</error>');
                 }
                 if (count($foreign) > 8) {
-                    $output->writeln('  <error>… and ' . (count($foreign) - 8) . ' more</error>');
+                    self::stderrVenue($output)->writeln('  <error>… and ' . (count($foreign) - 8) . ' more</error>');
                 }
-                $output->writeln('<comment>phpdup: the apply window writes Refactored/, backup/, '
+                self::stderrVenue($output)->writeln('<comment>phpdup: the apply window writes Refactored/, backup/, '
                     . Markup::escape(\Phpdup\Refactor\ApplyExtractor::bootstrapStubPath($applyRoot))
                     . ' and apply-summary.md beside whatever is already there, and a generated artifact '
                     . 'whose name is already present would be silently overwritten. Point --apply-dir at a '
@@ -1208,7 +1228,7 @@ HELP;
             $dirtyTrees = self::dirtyGitWorkTrees($pipelineConfig->paths);
             if ($dirtyTrees !== []) {
                 foreach ($dirtyTrees as $entry) {
-                    $output->writeln('<error>phpdup: real apply refused — '
+                    self::stderrVenue($output)->writeln('<error>phpdup: real apply refused — '
                         . Markup::escape($entry['root'])
                         // once-S21a: rows >= 1 here; '1 uncommitted tracked
                         // change' must agree with its noun.
@@ -1216,10 +1236,10 @@ HELP;
                         . CountPhrase::phrase(count($entry['rows']), 'uncommitted tracked change')
                         . '; the target tree is dirty</error>');
                     foreach (array_slice($entry['rows'], 0, 8) as $row) {
-                        $output->writeln('  <error>' . Markup::escape($row) . '</error>');
+                        self::stderrVenue($output)->writeln('  <error>' . Markup::escape($row) . '</error>');
                     }
                 }
-                $output->writeln('<comment>phpdup: commit or restore the changes above, or '
+                self::stderrVenue($output)->writeln('<comment>phpdup: commit or restore the changes above, or '
                     . 'drop --dry-run=false to keep the preview posture. '
                     . 'No analysis was run and no file was written.</comment>');
                 return ['code' => 3];
@@ -1557,7 +1577,7 @@ HELP;
         if ($scorerOpt !== null) {
             $scorerOpt = strtolower((string)$scorerOpt);
             if (!in_array($scorerOpt, self::SCORERS, true)) {
-                $output->writeln('<error>phpdup: --scorer must be one of ' . implode('|', self::SCORERS) . '</error>');
+                self::stderrVenue($output)->writeln('<error>phpdup: --scorer must be one of ' . implode('|', self::SCORERS) . '</error>');
                 return null;
             }
             $overrides['scorer'] = $scorerOpt;
@@ -1567,7 +1587,7 @@ HELP;
         if ($scoreModeOpt !== null) {
             $scoreModeOpt = strtolower((string)$scoreModeOpt);
             if (!in_array($scoreModeOpt, \Phpdup\Cli\Config::SCORE_MODES, true)) {
-                $output->writeln(sprintf(
+                self::stderrVenue($output)->writeln(sprintf(
                     '<error>phpdup: --score-mode must be one of %s</error>',
                     implode('|', \Phpdup\Cli\Config::SCORE_MODES),
                 ));
@@ -1580,7 +1600,7 @@ HELP;
         if ($scopeOpt !== null && trim((string)$scopeOpt) === '') {
             // Open-set value (all|single|multi|ladder word|<repo-label>) —
             // only the empty string is a shape error the CLI can see.
-            $output->writeln('<error>phpdup: --scope must be a non-empty value (all|single|multi|intra-file|intra-package|cross-package|cross-repo|&lt;repo-label&gt;)</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: --scope must be a non-empty value (all|single|multi|intra-file|intra-package|cross-package|cross-repo|&lt;repo-label&gt;)</error>');
             return null;
         }
 
@@ -1623,7 +1643,7 @@ HELP;
                     true,
                 );
                 if ($refusal !== null) {
-                    $output->writeln(sprintf(
+                    self::stderrVenue($output)->writeln(sprintf(
                         '<error>phpdup: %s</error>',
                         str_replace('ml_pair_url', '--ml-pair-url', $refusal),
                     ));
@@ -1655,7 +1675,7 @@ HELP;
         if ($obFlag !== null) {
             $obFlag = strtolower((string)$obFlag);
             if (!in_array($obFlag, [...self::BOOL_FLAG_TRUE_SPELLINGS, ...self::BOOL_FLAG_FALSE_SPELLINGS], true)) {
-                $output->writeln('<error>phpdup: --optional-blocks must be one of ' . self::boolFlagRoster() . '</error>');
+                self::stderrVenue($output)->writeln('<error>phpdup: --optional-blocks must be one of ' . self::boolFlagRoster() . '</error>');
                 return null;
             }
             $overrides['optional_blocks_enabled'] = in_array($obFlag, self::BOOL_FLAG_TRUE_SPELLINGS, true);
@@ -1677,7 +1697,7 @@ HELP;
                 // is the sentence. The old template pasted a SECOND
                 // "Valid keys: …" sentence behind the clause, minting the
                 // '…id.. Valid keys: …' seam and listing the keys twice.
-                $output->writeln(sprintf(
+                self::stderrVenue($output)->writeln(sprintf(
                     '<error>phpdup: --sort %s.</error>',
                     Markup::escape($e->getMessage()),
                 ));
@@ -1698,7 +1718,7 @@ HELP;
             // instead. The construction rule itself stays (that is Config
             // doctrine, consumed by BlockExtractor), only admission tightens.
             if ($kinds === []) {
-                $output->writeln(sprintf(
+                self::stderrVenue($output)->writeln(sprintf(
                     '<error>phpdup: --kinds invalid: empty roster is not accepted. Valid: %s</error>',
                     implode(',', \Phpdup\Extraction\BlockExtractor::ALL_KINDS),
                 ));
@@ -1706,7 +1726,7 @@ HELP;
             }
             $invalid = array_diff($kinds, \Phpdup\Extraction\BlockExtractor::ALL_KINDS);
             if ($invalid) {
-                $output->writeln(sprintf(
+                self::stderrVenue($output)->writeln(sprintf(
                     '<error>phpdup: --kinds invalid: %s. Valid: %s</error>',
                     implode(',', $invalid),
                     implode(',', \Phpdup\Extraction\BlockExtractor::ALL_KINDS),
@@ -2050,7 +2070,7 @@ HELP;
                 ? ConfigLoader::coerceRuntimeFloat('min_safety', $input->getOption('min-safety'), 0.0, 1.0)
                 : 0.0;
         } catch (\InvalidArgumentException $e) {
-            $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return null;
         }
 
@@ -2060,7 +2080,7 @@ HELP;
             $stopAfter = Stage::tryFrom(strtolower((string)$stageOpt));
             if ($stopAfter === null) {
                 $allowed = implode('|', array_map(fn(Stage $s) => $s->value, Stage::ordered()));
-                $output->writeln("<error>phpdup: --stage must be one of {$allowed}</error>");
+                self::stderrVenue($output)->writeln("<error>phpdup: --stage must be one of {$allowed}</error>");
                 // shell-S24: was print-and-run-the-world; the pipeline never
                 // starts on a bad stage.
                 return null;
@@ -2075,7 +2095,7 @@ HELP;
         // the flag can never lie silently and only bite when --tui is added
         // later (once-S22 relies on this door closing before render).
         if (!in_array(strtolower($themeName), TuiRunner::knownThemes(), true)) {
-            $output->writeln(sprintf(
+            self::stderrVenue($output)->writeln(sprintf(
                 '<error>phpdup: --theme must be one of %s</error>',
                 implode('|', TuiRunner::knownThemes()),
             ));
@@ -2100,14 +2120,14 @@ HELP;
         // `--plain --tui` keeps the pre-existing plain posture untouched:
         // shouldRunTui() answers false, so there is nothing to refuse.
         if ($tuiMode && !self::stdoutIsTerminal()) {
-            $output->writeln('<error>phpdup: --tui needs an interactive terminal; this output is not a TTY.</error>');
-            $output->writeln('<comment>phpdup: run without --tui for the default CLI report (or pass --plain to force it).</comment>');
+            self::stderrVenue($output)->writeln('<error>phpdup: --tui needs an interactive terminal; this output is not a TTY.</error>');
+            self::stderrVenue($output)->writeln('<comment>phpdup: run without --tui for the default CLI report (or pass --plain to force it).</comment>');
             return null;
         }
 
         $pagerMode = (string)($input->getOption('pager') ?? Pager::MODE_NEVER);
         if (!in_array($pagerMode, Pager::MODES, true)) {
-            $output->writeln('<error>phpdup: --pager must be one of ' . implode('|', Pager::MODES) . '</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: --pager must be one of ' . implode('|', Pager::MODES) . '</error>');
             return null; // shell-S24: was print-and-continue
         }
 
@@ -2135,11 +2155,11 @@ HELP;
             } elseif (in_array($dryRunFlag, self::BOOL_FLAG_FALSE_SPELLINGS, true)) {
                 $dryRun = false;
             } else {
-                $output->writeln('<error>phpdup: --dry-run must be one of ' . self::boolFlagRoster() . '</error>');
+                self::stderrVenue($output)->writeln('<error>phpdup: --dry-run must be one of ' . self::boolFlagRoster() . '</error>');
                 return null; // shell-S24 posture: refuse the run at admission
             }
         } else {
-            $output->writeln('<error>phpdup: --dry-run must be one of ' . self::boolFlagRoster() . '</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: --dry-run must be one of ' . self::boolFlagRoster() . '</error>');
             return null;
         }
 
@@ -2321,7 +2341,7 @@ HELP;
             // `?? getcwd()` leg feeding false into a string parameter.
             $scanRoot = $this->watchScanRoot($config);
             if ($scanRoot === null) {
-                $output->writeln(self::WATCH_ROOT_REFUSAL);
+                self::stderrVenue($output)->writeln(self::WATCH_ROOT_REFUSAL);
                 return 2;
             }
             $pipeline = $buildPipeline(null);
@@ -2344,7 +2364,7 @@ HELP;
             // ConsoleLogger map would hide them behind -vv — invisible
             // again, which is the exact defect this step removes. DEBUG
             // stays gated at -d.
-            $stderr = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
+            $stderr = self::stderrVenue($output);
             $logger = new ConsoleLogger($stderr, [
                 \Psr\Log\LogLevel::NOTICE => OutputInterface::VERBOSITY_NORMAL,
                 \Psr\Log\LogLevel::INFO   => OutputInterface::VERBOSITY_NORMAL,
@@ -2474,7 +2494,7 @@ HELP;
             // as a family member precisely to ride this posture — the
             // message is run-scope doctrine prose with no path bytes, but
             // it passes the same escape as every sibling.
-            $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return ['exit' => 1, 'state' => $state];
         } finally {
             $restoreSignals();
@@ -2490,7 +2510,7 @@ HELP;
             // path is raw filesystem bytes — display sweep inside the
             // escape, so an ESC ]0;…BEL-named directory renders as visible
             // text instead of hijacking the terminal title.
-            $output->writeln('<error>' . Markup::escape(ControlText::displayable($state->scanError)) . '</error>');
+            self::stderrVenue($output)->writeln('<error>' . Markup::escape(ControlText::displayable($state->scanError)) . '</error>');
             return ['exit' => 2, 'state' => $state];
         }
 
@@ -2502,14 +2522,15 @@ HELP;
         // rows ride the apply-summary Skipped spine); a later-armed scope
         // can never launder this into a success exit. The render rides
         // the loud `phpdup:` error-line venue (the S12 refusal grammar:
-        // stderr-shaped console text, never report payload).
+        // stderr console text, never report payload — E-15 made the
+        // stream literal: the refusal voice rides stderrVenue()).
         if ($config->apply && SignalHandler::consumeApplyInterrupt()) {
-            $output->writeln('<error>phpdup: interrupted by user (SIGINT) during apply — every in-flight write window was rolled back; already-committed clusters keep their rewrites</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: interrupted by user (SIGINT) during apply — every in-flight write window was rolled back; already-committed clusters keep their rewrites</error>');
             return ['exit' => 130, 'state' => $state]; // canonical SIGINT exit code, raised outside the handler
         }
 
         if ($state->isCancelled()) {
-            $output->writeln('<comment>phpdup: cancelled by user — partial report rendered</comment>');
+            self::stderrVenue($output)->writeln('<comment>phpdup: cancelled by user — partial report rendered</comment>');
             return ['exit' => 130, 'state' => $state]; // canonical SIGINT exit code
         }
 
@@ -2533,7 +2554,7 @@ HELP;
         // once-S37 claim line untouched.
         if (!$replayClaimed && $state->clustersReplayed) {
             if ($config->apply) {
-                $output->writeln('<error>phpdup: ' . Markup::escape(ReplayedRangesApplyRefusal::forReplay()->getMessage()) . '</error>');
+                self::stderrVenue($output)->writeln('<error>phpdup: ' . Markup::escape(ReplayedRangesApplyRefusal::forReplay()->getMessage()) . '</error>');
                 return ['exit' => 1, 'state' => $state];
             }
             $output->writeln(self::REPLAY_PROVENANCE_LINE);
@@ -2555,12 +2576,12 @@ HELP;
                 }
             }
             if ($maxImpact >= $config->failOnImpact) {
-                $output->writeln('<error>phpdup: --fail-on-impact gate tripped — max cluster impact ' . $maxImpact . ' >= ' . $config->failOnImpact . '.</error>');
+                self::stderrVenue($output)->writeln('<error>phpdup: --fail-on-impact gate tripped — max cluster impact ' . $maxImpact . ' >= ' . $config->failOnImpact . '.</error>');
                 return ['exit' => 3, 'state' => $state];
             }
         }
         if ($config->maxClusters > 0 && count($state->clusters) > $config->maxClusters) {
-            $output->writeln('<error>phpdup: --max-clusters gate tripped — ' . count($state->clusters) . ' clusters > ' . $config->maxClusters . '.</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: --max-clusters gate tripped — ' . count($state->clusters) . ' clusters > ' . $config->maxClusters . '.</error>');
             return ['exit' => 3, 'state' => $state];
         }
 
@@ -2684,7 +2705,7 @@ HELP;
                     $note = $excludedAccepted > 0
                         ? sprintf(' (%s not counted)', CountPhrase::phrase($excludedAccepted, 'accepted finding'))
                         : '';
-                    $output->writeln("<error>phpdup</error> {$phrase} found since baseline{$note} — exit 4");
+                    self::stderrVenue($output)->writeln("<error>phpdup</error> {$phrase} found since baseline{$note} — exit 4");
                     return ['exit' => 4, 'state' => $state];
                 }
                 if ($excludedAccepted > 0) {
@@ -2919,7 +2940,7 @@ HELP;
         // need one watcher per path).
         $scanRoot = $this->watchScanRoot($config);
         if ($scanRoot === null) {
-            $output->writeln(self::WATCH_ROOT_REFUSAL);
+            self::stderrVenue($output)->writeln(self::WATCH_ROOT_REFUSAL);
             return null;
         }
 
@@ -3177,7 +3198,7 @@ HELP;
     {
         $configFile = $input->getOption('config');
         if ($configFile === null) {
-            $output->writeln('<error>phpdup: --validate-config requires --config=FILE</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: --validate-config requires --config=FILE</error>');
             return 2;
         }
         // once-S189 C1: stat/open resolve against the real cwd (a bare
@@ -3193,10 +3214,10 @@ HELP;
                 // shell-S09 (php-dup-finder-shell-038): every --config echo below carries
                 // argv path bytes — escape at the sink, never upstream, so the
                 // loader still reads the raw path.
-                $output->writeln("<error>phpdup: config file could not be read (not a regular file): " . Markup::escape($configFile) . "</error>");
+                self::stderrVenue($output)->writeln("<error>phpdup: config file could not be read (not a regular file): " . Markup::escape($configFile) . "</error>");
                 return 2;
             }
-            $output->writeln("<error>phpdup: config file not found: " . Markup::escape($configFile) . "</error>");
+            self::stderrVenue($output)->writeln("<error>phpdup: config file not found: " . Markup::escape($configFile) . "</error>");
             return 2;
         }
         // shell-S06 (php-dup-finder-shell-007): the ONE bounded, loud decode
@@ -3207,7 +3228,7 @@ HELP;
         // composed refusal is byte-identical in shape to load()'s own.
         $payload = ConfigLoader::decodeConfigFile($configReadPath);
         if (is_string($payload)) {
-            $output->writeln('<error>phpdup: config file ' . Markup::escape($payload) . ': ' . Markup::escape($configFile) . '</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: config file ' . Markup::escape($payload) . ': ' . Markup::escape($configFile) . '</error>');
             return 2;
         }
 
@@ -3227,7 +3248,7 @@ HELP;
         try {
             $this->doorConfigLoader()->admit($payload, source: $configFile, discoverPerDirectory: false);
         } catch (\RuntimeException | \InvalidArgumentException | \TypeError $e) {
-            $output->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: ' . Markup::escape($e->getMessage()) . '</error>');
             return 2;
         }
 
