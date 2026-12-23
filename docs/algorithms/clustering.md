@@ -239,37 +239,36 @@ splitting tightens that:
 
 - **Medoid** = the member with the most still-remaining neighbours — a
   neighbour *count* (degree), never a sum of edge similarities.
-  `Clusterer::pickMedoid()` (`src/Clustering/Clusterer.php:1152-1168`)
+  `Clusterer::pickMedoid()` (`src/Clustering/Clusterer.php`)
   ranks remaining-degree descending, then `structuralHash` ascending with
   first-wins on equal hash (scan order), so the partition never depends on
   edge arrival order. engine-052 pre-maintains the degrees as incremental
   counters inside `splitComponent()`, making each round O(k) instead of an
   O(k²) rescan over every member's adjacency list.
 - **Ball** = the medoid plus every still-remaining member adjacent to it
-  in the materialised edge list (`Clusterer.php:1011-1025`). Every such
+  in the materialised edge list (`Clusterer::splitComponent()`). Every such
   edge already passed its composite tier's floor when it was scored, so
   "no member below its medoid threshold" holds by construction — there is
   no separate threshold re-check. The ball stands as its own cluster once
-  it holds at least `minSplitSize` members (`Clusterer.php:1038-1041`).
+  it holds at least `minSplitSize` members (`Clusterer::splitComponent()`).
 - **Similarity** per sub-cluster = the group's weakest member-vs-medoid
   *anchor edge*: a running `min` over `$group['anchors']`, where an
   attached residue straggler contributes its group-link tether instead
-  (`Clusterer.php:1104-1111`) — never a min over all member pairs of the
+  (`Clusterer::splitComponent()`) — never a min over all member pairs of the
   sub-cluster. Because every anchor is an accepted component edge, a
   sub-cluster's similarity is ≥ its parent component's running minimum.
   A group whose members share one `structuralHash` reports 1.0 and is
-  stamped exact (`Clusterer.php:1113-1124`).
+  stamped exact (`Clusterer::splitComponent()`).
 - **Component similarity** (pre-split — used with splitting off, and as
   the residue measure below) = a per-component running minimum
   accumulated by `Clusterer::cluster()` during the union-find edge walk,
-  in O(edges) with an O(1) lookup at emission (`Clusterer.php:673-675`,
-  `:743-765`); the old O(k²) all-member-pair rescan is gone.
+  in O(edges) with an O(1) lookup at emission (`Clusterer::cluster()`); the old O(k²) all-member-pair rescan is gone.
 - **Residue handling** (the old-behavior escape hatch): a ball below
   `minSplitSize` dissolves into a residue pool. ≥ 2 residues form one
   cluster carrying that pre-split running-min similarity (`$legacyMinSim`);
   a lone straggler tethers to the group holding its strongest accepted
   edge (ties → earliest group) and contributes that edge's score as its
-  group-link anchor (`Clusterer.php:1047-1081`).
+  group-link anchor (`Clusterer::splitComponent()`).
 
 The split consumes only the materialised edge list (`Cluster::$pairs`),
 so membership runs on the composite tier truth that actually accepted
@@ -350,14 +349,13 @@ strongly their names agree. `--symbols` (root config
 `symbols_forced`) opens a second door. `ClusterStage` builds a
 `SymbolIndex` over the FINAL `BlockIndex` — after cohort expansion,
 master-side, so nothing crosses the worker wire
-(`src/Pipeline/Stages/ClusterStage.php:276-281`) — and hands it to the
+(`ClusterStage::iter()`) — and hands it to the
 Clusterer as `forcedSymbols`. The same knob (`Config::$symbolsForced`)
-is bound into the cluster-cache key (`ClusterStage.php:141`): an armed
+is bound into the cluster-cache key (`ClusterStage::cacheConfigKey()` via `Config::cacheFingerprint()`): an armed
 run mints different cluster sets, so no snapshot may replay across
 postures.
 
-Which pairs get forced (`SymbolIndex::build()`,
-`src/Index/SymbolIndex.php:82-141`): three reason routes over
+Which pairs get forced (`SymbolIndex::build()` in `src/Index/SymbolIndex.php`): three reason routes over
 symbol-bearing declarations — `name` (same case-folded function or
 method name across different owners), `class` (twin short class
 names), and `basename` (named blocks from files sharing a file
@@ -367,7 +365,7 @@ blocks carry no symbol identity and are invisible to the index. Magic
 protocols, not duplication evidence); the class route is the
 deliberate exception — twin constructors of twin classes are the
 signal, not the magic name. Deterministic noise caps drop over-large
-groups whole, before any pair is minted (`SymbolIndex.php:201-212`):
+groups whole, before any pair is minted (`SymbolIndex::collect()`):
 more than 12 distinct owner sites per key (`MAX_GROUP_SITES`) or more
 than 32 pooled blocks (`MAX_GROUP_BLOCKS`) is a quadratic flood, not
 evidence — a twin 60-method file pair would otherwise contribute
@@ -375,7 +373,7 @@ evidence — a twin 60-method file pair would otherwise contribute
 (`lo < hi` strcmp), deduped, and sorted by (reason, lo, hi), so the
 injection order never depends on index insertion order.
 
-Stream position and discipline (`Clusterer.php:428-445`): forced pairs
+Stream position and discipline (`Clusterer::generateCandidatePairs()`): forced pairs
 yield FIRST — a deterministic sorted prefix ahead of the natural
 enumeration — and share the base `$seen` dedup map, so a pair the
 natural stream would also propose is consumed once, at its forced
@@ -402,7 +400,7 @@ inverted index (and the §5a R-4 guard lane)
 band index (`LshIndex`: two blocks colliding in any band of their
 `MinHashSignature` become candidates) and the Bloom-filter index
 (`BloomCandidateIndex`) over the same `BlockIndex`, and merges their
-candidate lists BEHIND the base merge (`Clusterer.php:722-753`). Tier
+candidate lists BEHIND the base merge (`Clusterer::generateCandidatePairs()`). Tier
 pairs enter through a door the `max_df` and F3 screens never open — the
 guard-injection precedent: they bypass those doors but NOT the
 discipline. Every appended id rides the fragment suppression, the
@@ -426,8 +424,7 @@ above.
 When the kinds roster opts into `fragment` (item 2.1 — mined 3..40
 statement runs, opt-in only), the n-gram candidate stream gains three
 structural exclusions INSIDE the enumeration itself
-(`Clusterer.php:447-474` extent-map setup, `:529-566` per-pair
-guard). Unlike the F3 bound these are not a lossless pre-filter over
+(`Clusterer::generateCandidatePairs()` — extent-map setup and the per-pair guard leg). Unlike the F3 bound these are not a lossless pre-filter over
 a verdict the scorer would have reached anyway — they encode that
 certain bonds are structure, not duplication evidence:
 
