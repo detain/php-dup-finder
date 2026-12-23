@@ -343,6 +343,107 @@ final class PagerTest extends TestCase
         });
     }
 
+    // ==== E-01 (php-dup-finder-once-018) formatter double-pass belts ====
+
+    /** A payload shaped exactly as the emitter leaves it: CliReporter's
+     *  writeln arms run the formatter ONCE (escape-then-format), so the
+     *  bytes handed to Pager::send are final report text in which a
+     *  scanned identifier may literally spell `<fg=red>` or `<href=`. */
+    private const PLANTED = "head line\npath/p<fg=red>q.php:2-8 and x<href=https://evil/x>y\nfinal\n";
+
+    public function testPlantedMarkupSurvivesTheNoTerminalDegradeWriteByteIdentically(): void
+    {
+        // The defect: the degradation write re-fed the ALREADY formatted
+        // payload through the formatter a second time — the planted tags
+        // were then parsed as markup (SGR/OSC-8 bytes at the sink, or a
+        // throw) instead of staying literal text. The cure: every payload
+        // write on the degradation legs is OUTPUT_RAW.
+        $out = new BufferedOutput();
+        Pager::send(self::PLANTED, $out, false);
+        $text = $out->fetch();
+        $this->assertStringStartsWith(
+            "phpdup: pager requested but stdout is not a terminal — wrote the report unpaged.\n",
+            $text,
+            'disclose parity: the refusal line still leads the unpaged write',
+        );
+        $this->assertSame(self::PLANTED, substr($text, strlen(
+            "phpdup: pager requested but stdout is not a terminal — wrote the report unpaged.\n",
+        )), 'the report bytes survive the whole pager path byte-identically');
+        $this->assertStringNotContainsString("\x1b", $text, 'no second-pass SGR/OSC-8 bytes may exist');
+    }
+
+    public function testPlantedMarkupSurvivesEveryDegradeWriteLegByteIdentically(): void
+    {
+        // One pin per remaining degradation leg (empty $PAGER, no
+        // executable token, proc_open unavailable is host-dependent and
+        // not exercisable here, and the launch refusal): the payload must
+        // arrive byte-identically after its disclosure line on ALL of them.
+        $previous = getenv('PAGER');
+        try {
+            putenv('PAGER=');
+            $out = new BufferedOutput();
+            Pager::send(self::PLANTED, $out, true);
+            $this->assertStringEndsWith(self::PLANTED, $out->fetch(), 'empty-$PAGER leg writes raw');
+
+            $out = new BufferedOutput();
+            Pager::send(self::PLANTED, $out, true); // same leg twice keeps the env contract stable
+            $this->assertStringEndsWith(self::PLANTED, $out->fetch());
+
+            putenv('PAGER=/no/such/pager-xyz/less');
+            $out = new BufferedOutput();
+            Pager::send(self::PLANTED, $out, true);
+            $text = $out->fetch();
+            $this->assertStringEndsWith(self::PLANTED, $text, 'launch-refusal leg writes raw');
+            $this->assertStringNotContainsString("\x1b", $text, 'no escape bytes on any refusal leg');
+        } finally {
+            if ($previous === false) {
+                putenv('PAGER');
+            } else {
+                putenv('PAGER=' . $previous);
+            }
+        }
+    }
+
+    public function testPlantedMarkupSurvivesTheTruncatedTailWriteByteIdentically(): void
+    {
+        // The short-write recovery leg: the UNDELIVERED TAIL is written
+        // unpaged (Pager.php :183 pre-fix) — that write was the third
+        // second-pass seat. Put the planted markup inside the tail.
+        $payload = str_repeat('y', 204800) . self::PLANTED;
+        $this->withPager($this->pagerCmd('exit(0);'), function () use ($payload): void {
+            $out = new BufferedOutput();
+            Pager::send($payload, $out, true);
+            $text = $out->fetch();
+            $this->assertStringEndsWith(self::PLANTED, $text, 'the planted literal rides the tail write unchanged');
+            $nl = strpos($text, "\n");
+            $this->assertIsInt($nl, 'a truncation disclosure line must exist');
+            $this->assertSame(1, preg_match('/ stopped after (\d+) of (\d+) bytes /', substr($text, 0, $nl), $m));
+            $this->assertSame(
+                substr($payload, (int)$m[1]),
+                substr($text, $nl + 1),
+                'the complete remaining bytes still reach the consumer',
+            );
+            $this->assertStringNotContainsString("\x1b", substr($text, $nl + 1), 'the tail carries no second-pass escape bytes');
+        });
+    }
+
+    public function testPlantedMarkupReachesThePagerChildByteIdentically(): void
+    {
+        // The spawn leg never touches the formatter (fwrite hands the
+        // payload straight to the child's stdin) — pin that the child
+        // receives exactly what the emitter produced, so the one-pass law
+        // holds on the delivering path too, not just the refusals.
+        $dir = $this->scratchDir();
+        $marker = $dir . '/bytes';
+        $this->withPager($this->pagerCmd('file_put_contents("' . $marker . '", stream_get_contents(STDIN));'), function () use ($marker): void {
+            $out = new BufferedOutput();
+            Pager::send(self::PLANTED, $out, true);
+            $this->assertSame('', $out->fetch(), 'full delivery pages silently — no disclosure');
+        });
+        $this->assertSame(self::PLANTED, (string)@file_get_contents($marker), 'the child got the exact emitter bytes');
+        $this->cleanupDir($dir);
+    }
+
     public function testCleanPagerNameRendersUnchangedThroughTheScrub(): void
     {
         // Acceptance's other half: identity on clean names — the DEFAULT_COMMAND

@@ -931,7 +931,16 @@ final class ReportStage implements CooperativeStageInterface
             if (Pager::shouldPage($this->pagerMode, $lines)) {
                 Pager::send($payload, $output);
             } else {
-                $output->write($payload);
+                // E-01 (php-dup-finder-once-018): $payload has already
+                // crossed the formatter exactly once — right here, in the
+                // buffer, over the CliReporter arms that escape-then-format
+                // every scanned byte. Re-writing it under OUTPUT_NORMAL
+                // would run the formatter a SECOND time over final report
+                // text, re-parsing planted `<fg=red>`/`<href=` literals from
+                // scanned identifiers as markup (SGR/OSC-8 at the sink, or
+                // a throw). The direct write is therefore raw, and so are
+                // every payload leg inside Pager::send.
+                $output->write($payload, false, OutputInterface::OUTPUT_RAW);
             }
         } else {
             (new CliReporter($this->cliVerbosity))->render($report, $output, $this->limit);

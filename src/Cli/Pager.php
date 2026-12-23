@@ -104,6 +104,15 @@ final class Pager
      * says so. proc_close reaps the child on every path that spawned.
      *
      * $stdoutIsTty is the same hermetic seam as in shouldPage().
+     *
+     * One-pass law (E-01 / php-dup-finder-once-018): $payload is FINAL
+     * report text — the CliReporter emitter already ran the Symfony
+     * formatter over it (its own escape-then-format law), and ReportStage
+     * buffers that pass. Every write of it here is OUTPUT_RAW: a second
+     * formatter pass would re-parse planted `<fg=red>`/`<href=` literals
+     * from scanned identifiers as markup (SGR/OSC-8 bytes at the sink, or
+     * a throw). The spawn leg never formats at all (fwrite to the child).
+     * Disclose lines are raw on their own account (shell-035).
      */
     public static function send(string $payload, OutputInterface $output, ?bool $stdoutIsTty = null): void
     {
@@ -113,7 +122,7 @@ final class Pager
             // pipe or file that is no longer paging — it is corrupting a
             // captured artifact. Refuse, disclose, write the bytes direct.
             self::disclose($output, 'phpdup: pager requested but stdout is not a terminal — wrote the report unpaged.');
-            $output->write($payload);
+            $output->write($payload, false, OutputInterface::OUTPUT_RAW);
             return;
         }
 
@@ -123,20 +132,20 @@ final class Pager
             // once-092 leg 3: an explicitly empty $PAGER is a user statement,
             // not an unset one — say so instead of silently substituting less.
             self::disclose($output, 'phpdup: $PAGER is set but empty — wrote the report unpaged.');
-            $output->write($payload);
+            $output->write($payload, false, OutputInterface::OUTPUT_RAW);
             return;
         }
 
         $argv = self::resolvePagerCommand($command);
         if ($argv === []) {
             self::disclose($output, 'phpdup: $PAGER command "' . ControlText::displayable($command) . '" carries no executable — wrote the report unpaged.');
-            $output->write($payload);
+            $output->write($payload, false, OutputInterface::OUTPUT_RAW);
             return;
         }
 
         if (!function_exists('proc_open')) {
             self::disclose($output, 'phpdup: proc_open is unavailable — wrote the report unpaged.');
-            $output->write($payload);
+            $output->write($payload, false, OutputInterface::OUTPUT_RAW);
             return;
         }
 
@@ -147,7 +156,7 @@ final class Pager
         );
         if (!is_resource($proc)) {
             self::disclose($output, 'phpdup: cannot launch pager "' . ControlText::displayable($command) . '" — wrote the report unpaged.');
-            $output->write($payload);
+            $output->write($payload, false, OutputInterface::OUTPUT_RAW);
             return;
         }
 
@@ -179,8 +188,9 @@ final class Pager
                 $length - $written,
             ));
             // The child is reaped above; fd 1 is ours alone again, so the
-            // undelivered tail can still reach the consumer complete.
-            $output->write(substr($payload, $written));
+            // undelivered tail can still reach the consumer complete —
+            // raw, per the one-pass law above (E-01).
+            $output->write(substr($payload, $written), false, OutputInterface::OUTPUT_RAW);
             return;
         }
         if ($status !== 0) {

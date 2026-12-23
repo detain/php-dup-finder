@@ -5,6 +5,7 @@ namespace Phpdup\Tests\Unit\Pipeline\Stages;
 
 use PHPUnit\Framework\TestCase;
 use Phpdup\Cli\Config;
+use Phpdup\Cli\Pager;
 use Phpdup\Pipeline\NullProgressListener;
 use Phpdup\Pipeline\PipelineState;
 use Phpdup\Pipeline\ProgressListener;
@@ -700,6 +701,190 @@ final class ReportStageTest extends TestCase
             }
             @rmdir($tmp . '/cache');
             @rmdir($tmp);
+        }
+    }
+
+    /**
+     * E-01 (php-dup-finder-once-018) — the console formatter runs on the
+     * report body EXACTLY ONCE, at the emitter. The buffered paged payload
+     * used to be re-written through the formatter a second time (both the
+     * unpaged direct write and Pager::send's degradation legs), so planted
+     * `<fg=red>` / `<href=` literals inside scanned identifiers were either
+     * parsed as markup (SGR/OSC-8 bytes at the sink) or threw. This belt
+     * drives a REAL render through every paged posture: the MODE_NEVER
+     * inline render is the one-pass reference, and the reference must be
+     * REPRODUCED byte-for-byte through the buffer + raw re-write legs (the
+     * MODE_AUTO unpaged write and the MODE_ALWAYS Pager degradation),
+     * while planted markup in a real scanned filename stays literal text.
+     *
+     * The fixture carries the markup in scanned member file names — the
+     * exact finding's "planted `<fg=red>` payloads in scanned identifiers"
+     * venue: those bytes reach the console only through the emitter's
+     * scrub-then-format law, so a second pass is what makes them live.
+     *
+     * @dataProvider pagedPostureProvider
+     */
+    public function testFormatterRunsOnceOnPagedReportOutput(string $mode): void
+    {
+        $dir = $this->plantedCloneKit();
+        // $PAGER is pinned to a command that records its stdin, so even a
+        // 'always' run on a live terminal never touches an interactive
+        // pager: the recording (or the no-TTY degradation) is the payload.
+        $marker = $dir . '/pager-received.bin';
+        $previousPager = getenv('PAGER');
+        // The recorded code uses ONLY double quotes: Pager::parseCommand
+        // treats `'\''`-style shell escapes as literal quote toggles, so a
+        // single quote inside the -r payload would shred the argv token
+        // (same discipline as PagerTest::pagerCmd).
+        putenv('PAGER=' . PHP_BINARY . ' -r ' . escapeshellarg(
+            'file_put_contents("' . $marker . '", stream_get_contents(STDIN));'
+        ));
+
+        try {
+            $reference = $this->renderPlantedKit(Pager::MODE_NEVER, $dir);
+            $this->assertStringContainsString(
+                'planted<fg=red>clone.php',
+                $reference,
+                'premise: the scanned filename with planted markup is IN the rendered body',
+            );
+            $this->assertStringNotContainsString("\x1b", $reference, 'the one-pass render carries no escape bytes (plain-posture emitter)');
+
+            $body = $this->renderPlantedKit($mode, $dir, $marker);
+
+            if ($this->stdoutIsTty() && is_file($marker)) {
+                // The live-terminal leg: Pager::send spawned the recording
+                // pager, so the payload left the process through the child
+                // — the file it received IS the delivered body.
+                $body = (string) file_get_contents($marker);
+            }
+
+            $this->assertSame(
+                $reference,
+                $body,
+                "the {$mode} report body must be byte-identical to the MODE_NEVER render — a second formatter pass would "
+                . 'have eaten the planted <fg=red>/<href> literals as markup (throw or SGR/OSC-8 bytes)',
+            );
+            $this->assertStringContainsString('planted<href=shell-035-x>clone.php', $body, 'planted href markup survives as literal text');
+            $this->assertStringNotContainsString("\x1b", $body, 'no SGR/OSC-8 bytes may ride the paged path');
+        } finally {
+            if ($previousPager === false) {
+                putenv('PAGER');
+            } else {
+                putenv('PAGER=' . $previousPager);
+            }
+            $this->removeDir($dir);
+        }
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function pagedPostureProvider(): array
+    {
+        return [
+            'auto (buffered, unpaged write leg)'     => [Pager::MODE_AUTO],
+            'always (Pager degradation / spawn leg)' => [Pager::MODE_ALWAYS],
+        ];
+    }
+
+    /**
+     * Renders the planted-markup clone kit through the whole pipeline with
+     * the pager pinned to $mode. A ConsoleOutputInterface sink is required
+     * for the paged branch (once-S06 seam); the paired error stream keeps
+     * any degradation disclosures off the captured body.
+     */
+    private function renderPlantedKit(string $mode, string $dir, string $marker = ''): string
+    {
+        $config = new Config(
+            paths: [$dir],
+            exclude: [],
+            minBlockSize: 1,
+            minClusterImpact: 1,
+            cacheDir: $dir . '/cache',
+            lazyAst: false,
+        );
+        $state = new PipelineState($config);
+
+        $out = new class extends BufferedOutput implements \Symfony\Component\Console\Output\ConsoleOutputInterface {
+            public ?\Symfony\Component\Console\Output\OutputInterface $errorSide = null;
+
+            public function __construct()
+            {
+                $this->errorSide = new BufferedOutput();
+                parent::__construct();
+            }
+
+            public function getErrorOutput(): \Symfony\Component\Console\Output\OutputInterface
+            {
+                return $this->errorSide ?? new BufferedOutput();
+            }
+
+            public function setErrorOutput(\Symfony\Component\Console\Output\OutputInterface $error): void
+            {
+                $this->errorSide = $error;
+            }
+
+            /** @return \Symfony\Component\Console\Output\ConsoleSectionOutput */
+            public function section(): \Symfony\Component\Console\Output\ConsoleSectionOutput
+            {
+                throw new \LogicException('ReportStage never opens a section');
+            }
+        };
+
+        (new ScanningStage())->run($state, $out);
+        (new PreprocessStage(useCache: false))->run($state, $out);
+        (new ClusterStage(exactOnly: true, useClusterCache: false))->run($state, $out);
+        (new RefactorStage(useCache: false))->run($state, $out);
+        (new ReportStage(limit: 50, showStats: false, pagerMode: $mode))->run($state, $out);
+
+        $this->assertNotNull($state->report);
+        $this->assertNotCount(0, $state->report->clusters, 'premise: the planted kit must actually cluster');
+
+        if ($mode === Pager::MODE_ALWAYS && !$this->stdoutIsTty()) {
+            // The non-terminal leg is a DISCLOSED degradation — the
+            // disclosure must stay on the error side, off the body.
+            $disclosed = $out->errorSide->fetch();
+            $this->assertStringContainsString('not a terminal', $disclosed);
+            $this->assertStringNotContainsString("\x1b", $disclosed, 'the disclosure line itself carries no escape bytes');
+            $this->assertFileDoesNotExist($marker, 'no pager child may spawn when stdout is not a terminal');
+        }
+
+        return $out->fetch();
+    }
+
+    /** @return string the scratch root holding the planted clone kit */
+    private function plantedCloneKit(): string
+    {
+        $dir = sys_get_temp_dir() . '/phpdup-e01-' . uniqid();
+        if (!mkdir($dir . '/cache', 0o775, true) && !is_dir($dir)) {
+            $this->fail('cannot create scratch dir ' . $dir);
+        }
+        $clone = "<?php\nfunction a(): int\n{\n    \$x = 1;\n    \$y = 2;\n    \$z = 3;\n    return \$x + \$y + \$z;\n}\n";
+        // Both member files carry planted console markup IN the scanned
+        // filename (the same venue the finding names for signatures); the
+        // bodies are identical so the cluster is guaranteed to form and
+        // the render must print both paths.
+        file_put_contents($dir . '/planted<fg=red>clone.php', $clone);
+        file_put_contents($dir . '/planted<href=shell-035-x>clone.php', $clone);
+        return $dir;
+    }
+
+    private function stdoutIsTty(): bool
+    {
+        return function_exists('stream_isatty') ? @stream_isatty(STDOUT) : false;
+    }
+
+    private function removeDir(string $dir): void
+    {
+        foreach ([$dir . '/cache', $dir] as $sub) {
+            foreach ((array) glob($sub . '/*') as $file) {
+                if (is_string($file)) {
+                    if (is_dir($file)) {
+                        $this->removeDir($file);
+                    } else {
+                        @unlink($file);
+                    }
+                }
+            }
+            @rmdir($sub);
         }
     }
 
