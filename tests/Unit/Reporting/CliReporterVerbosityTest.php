@@ -73,7 +73,47 @@ final class CliReporterVerbosityTest extends TestCase
         $report = new Report(0, 0, 0, [], $cfg);
         $out    = $this->buffered();
         (new CliReporter(CliReporter::VERBOSITY_SUMMARY_ONLY))->render($report, $out);
-        $this->assertStringContainsString('clean', $out->fetch());
+        // once-010 re-pin: the contains was the loose substring 'clean',
+        // which a bare word in any note could satisfy; the verdict line is
+        // now pinned in its full shipped bytes.
+        $this->assertStringContainsString('no clusters above threshold — clean.', $out->fetch());
+    }
+
+    /**
+     * once-010: the bare clean verdict is hedged with the tuning door — a
+     * corpus with no clones above thresholds reads as "the tool is broken"
+     * unless the output names the knobs that decide what counts as a clone.
+     */
+    public function testCleanVerdictCarriesTuningHint(): void
+    {
+        $cfg = Config::defaults([__DIR__]);
+        $report = new Report(0, 0, 0, [], $cfg);
+        $out    = $this->buffered();
+        (new CliReporter(CliReporter::VERBOSITY_SUMMARY_ONLY))->render($report, $out);
+        $rendered = $out->fetch();
+
+        $this->assertStringContainsString('--auto-tune', $rendered, 'the clean verdict must name the tuner');
+        $this->assertStringContainsString('--min-impact', $rendered, 'the clean verdict must name the impact floor');
+    }
+
+    /**
+     * once-010 companion: the hint rides the bare verdict ONLY. The
+     * uncomparable arm already names its actionable cause (files that
+     * produced nothing comparable) and must not compete with a second
+     * suggestion; a clusters report has no clean verdict to hedge at all.
+     */
+    public function testTuningHintStaysOffTheUncomparableAndNonEmptyArms(): void
+    {
+        $cfg = Config::defaults([__DIR__]);
+        $degraded = new Report(4, 10, 1, [], $cfg, reusedFiles: 0, processedFiles: 2, skippedFiles: 1);
+        $out = $this->buffered();
+        (new CliReporter(CliReporter::VERBOSITY_SUMMARY_ONLY))->render($degraded, $out);
+        $this->assertStringNotContainsString('--auto-tune', $out->fetch(), 'the uncomparable arm names its own cause');
+
+        $report = $this->syntheticReport(3);
+        $out = $this->buffered();
+        (new CliReporter(CliReporter::VERBOSITY_SUMMARY_ONLY))->render($report, $out);
+        $this->assertStringNotContainsString('--auto-tune', $out->fetch(), 'a clusters report never prints the clean-verdict hint');
     }
 
     /** 0.6: a tracked report always surfaces the per-bucket accounting. */

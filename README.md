@@ -198,6 +198,13 @@ bin/phpdup analyze app/ --json dupes.json --html phpdup-report --min-impact 30
 bin/phpdup analyze app/ --exact-only --fail-on-impact 50
 ```
 
+**Zero clusters is a verdict, not a diagnosis.** A run that reports
+`no clusters above threshold — clean.` may have found a genuinely
+clone-free corpus — or thresholds tuned for a differently-shaped tree:
+`--auto-tune` probes the corpus and picks size-appropriate defaults,
+and lowering `--min-impact` surfaces smaller families (the CLI prints
+this hint under the clean verdict too).
+
 ### Project config (`phpdup.json`)
 
 `phpdup init` scaffolds a config file in the current directory, baked from

@@ -135,6 +135,18 @@ final class CliReporter
                 ), $theme, width: null));
             } else {
                 $out->writeln(StatusLine::success('no clusters above threshold — clean.', $theme, width: null));
+                // once-010: a bare clean verdict reads as "the tool is broken"
+                // to first-time users on genuinely clone-free corpora, so the
+                // verdict is hedged with the tuning door — the two knobs that
+                // decide what counts as a clone, named verbatim. The
+                // uncomparable arm above carries no hint on purpose: there
+                // the named cause (files that produced nothing comparable)
+                // IS the actionable part.
+                $out->writeln(StatusLine::info(
+                    'a clean verdict can also mean untuned: try --auto-tune for corpus-shaped defaults, or lower --min-impact to surface smaller families.',
+                    $theme,
+                    width: null,
+                ));
             }
             $this->renderFileAccounting($report, $theme, $out);
             // Item 4.4: an accepted-only report is not a silent report —
