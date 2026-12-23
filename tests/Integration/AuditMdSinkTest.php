@@ -131,16 +131,66 @@ final class AuditMdSinkTest extends TestCase
 
     /**
      * Body text between a `## ` heading and the next section heading
-     * (trimmed); empty means the heading sat there alone.
+     * (trimmed); empty means the heading sat there alone. Slice AFTER the
+     * heading line's own newline (the `\n+` lead) — an orphaned render joins
+     * sections on a single \n, so eating one newline here would hand back
+     * the whole document remainder and the belt could never fire (r1 MAJOR).
      */
     private function sectionBody(string $md, string $heading): string
     {
-        $start = strpos($md, $heading . "\n");
-        $this->assertIsInt($start, 'section heading missing from the render: ' . $heading);
-        $rest = (string) substr($md, $start + strlen($heading) + 1);
-        $end = strpos($rest, "\n## ");
+        $hit = preg_match('/^' . preg_quote($heading, '/') . '\n+(.*?)(?=^## |\z)/ms', $md, $m);
+        $this->assertSame(1, $hit, 'section heading missing from the render: ' . $heading);
 
-        return trim($end === false ? $rest : (string) substr($rest, 0, $end));
+        return trim((string) ($m[1] ?? ''));
+    }
+
+    public function testSkeletonFamilyBeyondTheDetailCapIsDisclosedEndToEnd(): void
+    {
+        // O-21 r1-MAJOR fix: a corpus that actually reaches the boundary.
+        // 25 twin-pad function clusters form a strictly descending impact
+        // ladder (ranks 0..24, no ties by construction) and the class-kind
+        // family lands at rank 25 — exactly the TOP_DETAIL edge. The old
+        // ordering orphaned the heading here; the repaired belt reddens on
+        // that render (mutation-proven), this one must carry the disclosure.
+        $root = $this->tmp . '/wide';
+        mkdir($root . '/lib1', 0o775, true);
+        mkdir($root . '/lib2', 0o775, true);
+        for ($i = 1; $i <= 25; $i++) {
+            $body = "function pad$i(\$x) {\n";
+            for ($k = 0; $k < $i + 3; $k++) {
+                $body .= "  \$y$k = strlen(\$x);\n";
+            }
+            $body .= "  return \$y0;\n}\n";
+            $php = "<?php\nnamespace P$i;\n" . $body;
+            file_put_contents($root . '/lib1/pad' . $i . '.php', $php);
+            file_put_contents($root . '/lib2/pad' . $i . '.php', $php);
+        }
+        $class = "<?php\nnamespace K;\nclass Shape {\n  public function go(\$in) {\n"
+            . "    \$o = trim(\$in);\n    return \$o;\n  }\n}\n";
+        file_put_contents($root . '/lib1/K.php', $class);
+        file_put_contents($root . '/lib2/K.php', $class);
+        $config = $this->tmp . '/wide.json';
+        file_put_contents($config, (string) json_encode([
+            'kinds' => ['function', 'class'],
+            'min_block_size' => 2,
+            'min_cluster_impact' => 0,
+        ]));
+
+        $mdPath = $this->tmp . '/wide.md';
+        [$rc, $out] = $this->phpdup([
+            'analyze', $root, '--config', $config, '--audit-md', $mdPath,
+            '--min-impact', '0', '--workers', '1', '--no-cache', '--no-incremental',
+        ]);
+        $this->assertSame(0, $rc, $out);
+        $md = (string) file_get_contents($mdPath);
+
+        $this->assertMatchesRegularExpression(
+            '/_Skeleton families truncated at cluster rank 25; \d+ further family cluster\(s\)/',
+            $md,
+            'the beyond-cap family must surface through the truncation disclosure end-to-end'
+        );
+        $this->assertNotSame('', $this->sectionBody($md, '## Skeleton families'),
+            'boundary heading must never render alone between section headings');
     }
 
     public function testArmedConfigSectionsLightUpMonotonically(): void
