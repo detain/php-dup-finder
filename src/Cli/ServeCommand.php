@@ -389,6 +389,18 @@ final class ServeCommand extends SymfonyCommand
      */
     public const LISTEN_BACKLOG = 64;
 
+    /**
+     * Write-side arm slice for the response cursor loop (sh-04, covers
+     * shell-004): every armed timeout and every stream_select gate before
+     * a write attempt lasts AT MOST this many seconds, so a response leg
+     * can overrun its deadline by one already-started slice, never an
+     * unbounded park. Mirrors the dispatch slice of
+     * Application::writeFrameUnderDeadline() — that helper is private to
+     * another class and the sh-04 lock roster keeps sharing it out of
+     * scope, so this command carries the local mirror of the idiom.
+     */
+    private const WRITE_ARM_SLICE_SECONDS = 0.5;
+
     /** SIGINT/SIGKILL as raw POSIX numbers: reaping must not depend on ext-pcntl constants. */
     private const SIGNAL_INT = 2;
     private const SIGNAL_KILL = 9;
@@ -1375,7 +1387,7 @@ final class ServeCommand extends SymfonyCommand
         $payload .= 'Content-Length: ' . strlen($response['body']) . "\r\n";
         $payload .= "Connection: close\r\n\r\n";
         $payload .= $response['body'];
-        @fwrite($client, $payload);
+        $this->writeUnderDeadline($client, $payload);
     }
 
     /**
@@ -1861,7 +1873,171 @@ final class ServeCommand extends SymfonyCommand
             $message .= "Content-Type: application/json\r\n";
         }
         $message .= 'Content-Length: ' . strlen($body) . "\r\nConnection: close\r\n\r\n";
-        @fwrite($client, $message . $body);
+        $this->writeUnderDeadline($client, $message . $body);
+    }
+
+    /**
+     * Write one complete response frame under a deadline — the response-leg
+     * cursor loop (sh-04, covers shell-004), the local mirror of
+     * Application::writeFrameUnderDeadline()'s doctrine. The old direct
+     * `@fwrite` discarded its return: a short write from a partially full
+     * send buffer silently truncated the frame, and a client that never
+     * reads at all parked the serial serve worker on a blocking send for
+     * as long as its kernel buffer refused to drain. Every byte now rides a
+     * cursor that resumes from the unwritten offset, and the socket is only
+     * handed bytes the kernel has confirmed ready to take:
+     *
+     *  - the budget is this command's existing request knob
+     *    (`$requestDeadlineSeconds ?? CLIENT_REQUEST_DEADLINE_SECONDS`)
+     *    RE-ANCHORED at the start of the write — the read phase's budget
+     *    may already be legitimately spent by a slow dispatch, and a
+     *    response must not be dropped for a clock that started at accept.
+     *    A zero seam still owns ONE delivery slice as a floor: a frame
+     *    that announces a spent budget (the 408 before the first read)
+     *    must be able to reach an honest client, so the "never START a
+     *    write with no time left" law binds RESUMPTIONS, never the first
+     *    armed attempt — the same one-already-started-slice overshoot
+     *    every other leg of this clock contract pays,
+     *  - before every attempt the window is armed in bounded slices
+     *    ({@see self::armWriteWindow()}) and the socket passes the
+     *    writability gate ({@see self::socketWritable()}) — a pure
+     *    stream_select that provably cannot outlive its own slice bound,
+     *  - every abandoned leg surfaces a log note
+     *    ({@see self::logWriteRefusal()}) with a distinct reason and the
+     *    `at=<written>/<total>` offset, so a wedged reader is told apart
+     *    from a hung-up one where the old silence left nothing to read.
+     *
+     * A slow-but-live reader needs no special case: select reports the
+     * socket writable the moment the buffer drains and the cursor moves on.
+     * The frame is append-only on one connection after one dispatch, so a
+     * resumed write can never duplicate bytes the client already holds.
+     *
+     * @param resource $client blocking client stream
+     * @return bool true only when every byte is on the wire
+     */
+    private function writeUnderDeadline($client, string $payload): bool
+    {
+        $total    = strlen($payload);
+        $written  = 0;
+        $deadline = microtime(true) + max(
+            (float) ($this->requestDeadlineSeconds ?? self::CLIENT_REQUEST_DEADLINE_SECONDS),
+            self::WRITE_ARM_SLICE_SECONDS
+        );
+        while ($written < $total) {
+            while (true) {
+                if (!self::armWriteWindow($client, $deadline)) {
+                    $this->logWriteRefusal('write-timeout', $written, $total);
+
+                    return false;
+                }
+
+                // false (slice expired still unwritable) re-checks the
+                // budget and gates again; null (select itself failed —
+                // EINTR, transport anomaly) falls through to the armed
+                // write exactly as the dispatch leg's gate chose: the
+                // wall-clock deadline still owns the leg.
+                $writable = self::socketWritable($client, $deadline);
+                if ($writable !== false) {
+                    break;
+                }
+            }
+
+            $chunk = @fwrite($client, substr($payload, $written));
+            if (is_int($chunk) && $chunk > 0) {
+                $written += $chunk;
+                continue;
+            }
+
+            $meta   = stream_get_meta_data($client);
+            $reason = $meta['timed_out'] === true || microtime(true) >= $deadline
+                ? 'write-timeout'
+                : ($meta['eof'] === true ? 'peer-hangup' : 'write-error');
+            $this->logWriteRefusal($reason, $written, $total);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Re-arm the client stream's timeout to the write leg's remaining
+     * window, capped to one slice (WRITE_ARM_SLICE_SECONDS). False means
+     * the budget is spent: a RESUMED write must not start with no time
+     * left on it — the venue's first attempt carries the one-slice floor,
+     * so a refusal frame still gets its delivery shot. A window that is
+     * still open arms the fwrite itself, so a blocking
+     * send on a draining-but-full buffer returns a short write at the
+     * slice edge instead of parking on the promise of a reader.
+     *
+     * @param resource $client blocking client stream to arm
+     */
+    private static function armWriteWindow($client, float $deadline): bool
+    {
+        $remaining = $deadline - microtime(true);
+        if ($remaining <= 0.0) {
+            return false;
+        }
+
+        $window  = min($remaining, self::WRITE_ARM_SLICE_SECONDS);
+        $seconds = (int) $window;
+        $micros  = min(999999, (int) round(($window - $seconds) * 1000000));
+
+        return stream_set_timeout($client, $seconds, $micros);
+    }
+
+    /**
+     * Ask the kernel whether the client stream is writable within one
+     * bounded slice of the deadline — the write direction of the read
+     * gate's doctrine: the wait is a pure stream_select on the write set,
+     * takes its own seconds + microseconds bound, and can never outlive
+     * it. True = writable, the cursor's @fwrite proceeds; false = the
+     * slice expired with the send buffer still full; null = select itself
+     * failed, the caller falls through to the armed write fail-open.
+     * A genuinely hung-up peer NEEDS no special arm: Linux reports the
+     * dead socket writable (select ready=1 with its write set intact)
+     * while its buffer merely refuses to drain forever, so the hang-up
+     * rides to the very next @fwrite, which answers false at once — and
+     * that is why this gate is gated ONLY on writability, never on an
+     * exception set no kernel path here has ever populated.
+     *
+     * @param resource $client blocking client stream to gate
+     */
+    private static function socketWritable($client, float $deadline): ?bool
+    {
+        $remaining = $deadline - microtime(true);
+        if ($remaining <= 0.0) {
+            return false;
+        }
+
+        $window  = min($remaining, self::WRITE_ARM_SLICE_SECONDS);
+        $seconds = (int) $window;
+        $micros  = min(999999, (int) round(($window - $seconds) * 1000000));
+
+        $read   = null;
+        $write  = [$client];
+        $except = null;
+
+        $ready = @stream_select($read, $write, $except, $seconds, $micros);
+        if ($ready === false) {
+            return null;
+        }
+
+        return $ready > 0;
+    }
+
+    /**
+     * The one log note of a response frame that could not complete inside
+     * its window — operator `error_log`, never the socket, the same voice
+     * as the request-failure and dispatch-refusal lines. The distinct
+     * reason plus `at=<written>/<total>` tells an operator a wedged reader
+     * (long partial frame) from a hung-up one (failure at the cursor edge)
+     * from a broken transport.
+     */
+    private function logWriteRefusal(string $reason, int $written, int $total): void
+    {
+        error_log('phpdup serve: response-write-incomplete: ' . $reason
+            . ' at=' . $written . '/' . $total);
     }
 
     /**
