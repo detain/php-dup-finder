@@ -14,6 +14,7 @@ use Phpdup\Tui\PhpdupModel;
 use Phpdup\Tui\TuiRunner;
 use Phpdup\Tui\ViewState;
 use Phpdup\Util\ControlText;
+use Phpdup\Util\CountPhrase;
 use SugarCraft\Core\Msg\WindowSizeMsg;
 use SugarCraft\Core\Util\Sanitize;
 use SugarCraft\Core\Util\Width;
@@ -956,6 +957,43 @@ final class ViewStateTest extends TestCase
             );
             $this->assertSame($cols, array_sum($widths) + 3, 'sum contract: allocations + gaps fill the viewport');
         }
+    }
+
+    /**
+     * E-87 output-equality pin: the finish-state headline counts now compose
+     * through the shared CountPhrase venue, byte-identical to the retired
+     * local countNoun spelling `sprintf('%d %s', $c, $c === 1 ? $n : $n.'s')`
+     * (once-120 U-11 grammar, pre-E-87 ViewState). The literals below are the
+     * pre/post contract for the counts ViewState renders (block/cluster
+     * rosters go 0..N through count()); the CountPhrase cross-arm pins the
+     * routing; the structural arms fail loud if the local twin is ever
+     * re-inlined beside the shared venue.
+     */
+    public function testHeadlineCountPhrasesRenderIdenticalStringsThroughCountPhrase(): void
+    {
+        // Pre/post literal equality — the exact strings the old local rendered.
+        $this->assertSame('0 clusters', ViewState::clusters(0));
+        $this->assertSame('1 cluster', ViewState::clusters(1));
+        $this->assertSame('2 clusters', ViewState::clusters(2));
+        $this->assertSame('17 clusters', ViewState::clusters(17));
+        $this->assertSame('0 blocks', ViewState::blocks(0));
+        $this->assertSame('1 block', ViewState::blocks(1));
+        $this->assertSame('2 blocks', ViewState::blocks(2));
+        $this->assertSame('17 blocks', ViewState::blocks(17));
+
+        // Routing equality — every count renders what CountPhrase::phrase renders.
+        foreach ([0, 1, 2, 3, 42, 1000] as $count) {
+            $this->assertSame(CountPhrase::phrase($count, 'cluster'), ViewState::clusters($count));
+            $this->assertSame(CountPhrase::phrase($count, 'block'), ViewState::blocks($count));
+        }
+
+        // Structural dedupe arms — the local twin is gone from the file and the API.
+        $this->assertFalse(method_exists(ViewState::class, 'countNoun'));
+        $this->assertStringNotContainsString(
+            'countNoun',
+            (string) file_get_contents(__DIR__ . '/../../../src/Tui/ViewState.php'),
+            'E-87 retired the local countNoun; the shared CountPhrase venue owns the grammar',
+        );
     }
 
     private function assertBodyLinesFit(string $body, int $cols, string $message = 'every rendered line fits the viewport'): void
