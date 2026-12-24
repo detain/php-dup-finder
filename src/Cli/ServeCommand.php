@@ -31,7 +31,11 @@ use Symfony\Component\Console\Output\OutputInterface;
  * {@see Application::handle()} (header-only, no body byte awaited)
  * before any 404 may answer:
  *
- *   GET  /healthz               → 200, plain "ok"
+ *   GET  /healthz               → readiness verdict (once-S91): 200 plain
+ *                                 "ok" while this deployment can admit
+ *                                 jobs; 503 with a path-free reason line
+ *                                 when the async worker is dead or a
+ *                                 worker-less deployment 503s POST /jobs
  *   POST /analyze               → run phpdup synchronously on a posted
  *                                 paths[] payload, return JSON report
  *   POST /jobs                  → enqueue an analysis, return job id
