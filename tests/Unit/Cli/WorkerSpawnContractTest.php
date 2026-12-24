@@ -42,12 +42,23 @@ final class WorkerSpawnContractTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->sandbox . '/*') ?: [] as $leftover) {
-            if (!is_dir($leftover)) {
-                @unlink($leftover);
+        // The sandbox holds the results/ dir (and anything a regression that
+        // did start listening could have written into it): clean it as a
+        // tree, or every run littered a directory the @rmdir could never
+        // remove while it was non-empty.
+        $this->removeTree($this->sandbox);
+    }
+
+    private function removeTree(string $dir): void
+    {
+        foreach (glob($dir . '/*') ?: [] as $entry) {
+            if (is_dir($entry)) {
+                $this->removeTree($entry);
+            } else {
+                @unlink($entry);
             }
         }
-        @rmdir($this->sandbox);
+        @rmdir($dir);
     }
 
     // ------------------------------------------------------------------
