@@ -451,9 +451,10 @@ final class Config
         // multicast) stay refused either way — same matrix, re-labelled.
         public readonly bool $llmAllowPrivate = false,
         // Item 3.1 ingestion (MINE-D): the idiom-census demand knob
-        // (config-file key `idiom_mining`, JSON bool; deliberately NO CLI
-        // flag — the Command.php option roster is another lane's live file,
-        // and the key stays config-file-only at this tip). True:
+        // (config-file key `idiom_mining`, JSON bool, CLI `--idiom-mining` —
+        // E-26/once-057 registered the argv leg; the root-only admission
+        // stands: a per-directory file carrying the key is still refused).
+        // True:
         // PreprocessStage arms the census — the worker mines every parsed
         // file's statement lists through SubtreeMiner (riding the SAME
         // one-walker capture as the 2.1 fragment leg, no second traversal,
@@ -493,10 +494,8 @@ final class Config
         // cluster cache key: flipping changes which clusters exist.
         public readonly bool $symbolsForced = false,
         // Item 3.2 adoption (MINE-D-2): the helper re-implementation
-        // demand knob (config-file key `helper_adoption`, JSON bool;
-        // deliberately NO CLI flag — same staging posture as
-        // idiom_mining, the Command.php option roster is another lane's
-        // live file). True: after blocks exist, PreprocessStage derives
+        // demand knob (config-file key `helper_adoption`, JSON bool, CLI
+        // `--helper-adoption`). True: after blocks exist, PreprocessStage derives
         // the HelperAdoption summary over the SAME armed substrate 3.1
         // built (census rows + statement-list spans re-queried, no
         // second walker, no new worker wire flavor — §5c + SOCKETPAIR
@@ -513,9 +512,8 @@ final class Config
         // every run.
         public readonly bool $helperAdoption = false,
         // Item 3.5 call-sequence (MINE-E): the ordered-callee demand knob
-        // (config-file key `call_sequence`, JSON bool; deliberately NO CLI
-        // flag — same staging posture as idiom_mining/helper_adoption, the
-        // Command.php option roster is another lane's live file). True:
+        // (config-file key `call_sequence`, JSON bool, CLI `--call-sequence`).
+        // True:
         // PreprocessWorker's ONE mining loop additionally carries the
         // ordered callee-name lists of every captured statement list
         // (flavor 'calls', scalar payload — CallGraph's receiver-blind
@@ -537,8 +535,8 @@ final class Config
         // must invalidate warm caches once.
         public readonly bool $callSequence = false,
         // Item 3.3 literal+constant census (MINE-E): the demand knob
-        // (config-file key `literal_census`, JSON bool; deliberately NO
-        // CLI flag — same staging posture as the census family). True:
+        // (config-file key `literal_census`, JSON bool, CLI `--literal-census`).
+        // True:
         // PreprocessWorker walks the ALREADY-PARSED file tree once more
         // inside the same file loop (no second parse, no extractor pass
         // — the §5c walker still produces the block stream; the census
@@ -589,9 +587,7 @@ final class Config
         // window would gate every history verdict to nothing.
         public readonly int $historyWindowMonths = 12,
         // Item 2.2 (ROLLUP): corpus-awareness demand knob (config-file key
-        // `corpus_rollups`, JSON bool; deliberately NO CLI flag — the
-        // Command.php option roster is another lane's live file, same
-        // staging posture as idiom_mining). True:
+        // `corpus_rollups`, JSON bool, CLI `--corpus-rollups`). True:
         // ReportStage runs RollupAnalyzer over the FULL ranked cluster set
         // plus the retained blocks and scanned files, and the JSON report
         // gains the conditional trailing `summary.rollups` block (per-file
@@ -608,9 +604,7 @@ final class Config
         // rollup census per run, never one per subtree).
         public readonly bool $corpusRollups = false,
         // Item 6.4 (THEME): theming demand knob (config-file key
-        // `themes`, JSON bool; deliberately NO CLI flag — the Command.php
-        // option roster is another lane's live file, same staging posture
-        // as corpus_rollups/idiom_mining). True: ReportStage runs
+        // `themes`, JSON bool, CLI `--themes`). True: ReportStage runs
         // ThemeAnalyzer over the REPORTED findings plus the armed call
         // census, and the JSON report gains the conditional trailing
         // `summary.themes` block (callee-vocabulary and directory themes

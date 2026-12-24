@@ -650,10 +650,10 @@ final class ConfigLoader
             honorGitignore:                $flat['honor_gitignore'],
             // Item 3.1 ingestion (MINE-D): the idiom-census demand knob,
             // same flat-resolver route (root-only, refused per-directory,
-            // default OFF). No argv leg at this tip: the Command.php option
-            // roster is another lane's live file (ml_pair_allow_private
-            // staging precedent) — the knob speaks through phpdup.json
-            // today. The roster precondition ('fragment' explicitly in
+            // default OFF). E-26 (once-057) registered the argv leg:
+            // Command::configure()'s --idiom-mining flips the same key the
+            // phpdup.json route always did — one resolver, two spellings.
+            // The roster precondition ('fragment' explicitly in
             // kinds) is a Config CONSTRUCTION invariant, so an armed load
             // without it exits 2 with the Config message before any file
             // is parsed — the demand can never half-arm.
@@ -674,9 +674,10 @@ final class ConfigLoader
             // pins >= 1 for the friendly message; Config re-pins as the
             // construction backstop.
             maxFileSize:                   $flat['max_file_size'],
-            // Item 3.2 adoption (MINE-D-2): root-only phpdup.json key,
-            // no CLI leg (the census precondition chain — helper_adoption
-            // requires idiom_mining — is a Config construction invariant,
+            // Item 3.2 adoption (MINE-D-2): root-only phpdup.json key with
+            // the --helper-adoption argv leg (E-26). The census precondition
+            // chain — helper_adoption requires idiom_mining — is a Config
+            // construction invariant,
             // so an armed load without it exits 2 before any file is
             // parsed; the demand can never half-arm either).
             helperAdoption:                $flat['helper_adoption'],
@@ -688,25 +689,26 @@ final class ConfigLoader
             // and mirrored in NUMERIC_KEYS coercion.
             history:                       (bool)$flat['history'],
             historyWindowMonths:           (int)$flat['history_window_months'],
-            // Item 3.5 (MINE-E): root-only phpdup.json key, no CLI leg
-            // (same staging posture). The precondition chain (call_sequence
+            // Item 3.5 (MINE-E): root-only phpdup.json key with the
+            // --call-sequence argv leg (E-26). The precondition chain (call_sequence
             // requires idiom_mining) is a Config construction invariant, so
             // an armed load without it exits 2 before any file is parsed.
             callSequence:                  $flat['call_sequence'],
-            // Item 3.3 (MINE-E): root-only phpdup.json key, no CLI leg.
+            // Item 3.3 (MINE-E): root-only phpdup.json key with the
+            // --literal-census argv leg (E-26).
             // No precondition door — the literal census reads the parsed
             // file tree, not the fragment-gated statement-list capture.
             literalCensus:                 $flat['literal_census'],
             // Item 2.2 (ROLLUP): the corpus-awareness demand knob, same
             // flat-resolver route (root-only, refused per-directory,
-            // default OFF). No argv leg at this tip (Command.php option
-            // roster staging precedent). Report-stage recompute only: no
+            // default OFF), with the --corpus-rollups argv leg registered at
+            // E-26. Report-stage recompute only: no
             // cache-key binding, no armed construction precondition.
             corpusRollups:                 $flat['corpus_rollups'],
             // Item 6.4 (THEME): the theming demand knob, same flat-
             // resolver route (root-only, refused per-directory, default
-            // OFF). No argv leg at this tip (Command.php option roster
-            // staging precedent). Report-stage recompute only: no
+            // OFF), with the --themes argv leg registered at E-26.
+            // Report-stage recompute only: no
             // cache-key binding, no armed construction precondition.
             themes:                        $flat['themes'],
             // Item 5.1 (scope-counts leg): the repo/package ladder demand

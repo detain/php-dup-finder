@@ -579,7 +579,12 @@ final class AuditMdReporter
         $out[] = '';
         $roll = $report->rollups;
         if (!is_array($roll)) {
-            $out[] = '_Pending — corpus rollups (2.2) unarmed. No mirrored-directory or twin-file evidence to report._';
+            // E-26: the honest unarmed posture stays (the monotonic rendering
+            // law is the file's own), but the line now names the channel that
+            // fills it instead of leaving the reader with a bare excuse.
+            $out[] = '_Pending — corpus rollups (2.2) unarmed. No mirrored-directory or twin-file'
+                . ' evidence to report: pass `--corpus-rollups`, or set `"corpus_rollups": true`'
+                . ' in the root phpdup.json._';
 
             return implode("\n", $out);
         }
@@ -839,7 +844,9 @@ final class AuditMdReporter
                 $out[] = '';
             }
         } else {
-            $out[] = '- mined idioms (3.1): Pending — idiom mining unarmed; no per-subtree locations to report.';
+            $out[] = '- mined idioms (3.1): Pending — idiom mining unarmed; no per-subtree locations'
+                . ' to report: pass `--idiom-mining` (root config key `idiom_mining`; `--kinds` must'
+                . ' name `fragment`), or leave it off._';
         }
 
         if ($helpers !== null) {
@@ -869,7 +876,9 @@ final class AuditMdReporter
                 }
             }
         } elseif ($census instanceof SubtreeCensus) {
-            $out[] = '- adoption ledger (3.2): Pending for this document (pass unarmed, or no helper matched a mined pattern).';
+            $out[] = '- adoption ledger (3.2): Pending for this document (pass `--idiom-mining'
+                . ' --helper-adoption` — root config keys `idiom_mining` + `helper_adoption` — or no'
+                . ' helper matched a mined pattern).';
         }
 
         $calls = $report->callSequences;
@@ -909,7 +918,9 @@ final class AuditMdReporter
                 }
             }
         } else {
-            $out[] = '- call protocols (3.5): Pending — call-sequence census unarmed.';
+            $out[] = '- call protocols (3.5): Pending — call-sequence census unarmed: pass'
+                . ' `--call-sequence` (root config key `call_sequence`, with `--idiom-mining`) for the'
+                . ' ordered-callee table._';
         }
 
         return rtrim(implode("\n", $out), "\n");
@@ -926,7 +937,8 @@ final class AuditMdReporter
         $out[] = '';
         $census = $report->literalCensus;
         if (!$census instanceof LiteralCensus) {
-            $out[] = '_Pending — literal census (3.3) unarmed; no shared-literal evidence to report._';
+            $out[] = '_Pending — literal census (3.3) unarmed; no shared-literal evidence to report:'
+                . ' pass `--literal-census` (root config key `literal_census`)._';
 
             return implode("\n", $out);
         }
@@ -1005,7 +1017,9 @@ final class AuditMdReporter
         $out[] = '### Clone drift (4.1)';
         $out[] = '';
         if ($drift === []) {
-            $out[] = '_None — the drift vocabulary (4.1) is armed with no findings here, or unarmed (see Scope and method)._';
+            $out[] = '_None — the drift vocabulary (4.1) is armed with no findings here, or unarmed'
+                . ' (set `drift_flags` in the root phpdup.json, or install a profile that carries it;'
+                . ' see Scope and method)._';
         } else {
             $out[] = '| finding | code | severity | detail |';
             $out[] = '| --- | --- | --- | --- |';

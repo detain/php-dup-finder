@@ -1547,6 +1547,348 @@ final class ConfigLoaderTest extends TestCase
         }
     }
 
+    // ---- E-26 (once-057): the six census/rollup knobs joined the argv surface ----
+
+    /**
+     * The E-26 roster: argv flag => the root config key it mirrors. The
+     * house triad in one table — kebab-case on argv, snake_case in the
+     * override dict, camelCase on the Config property.
+     *
+     * @var array<string, string>
+     */
+    private const E26_FLAGS = [
+        'idiom-mining'    => 'idiom_mining',
+        'helper-adoption' => 'helper_adoption',
+        'call-sequence'   => 'call_sequence',
+        'literal-census'  => 'literal_census',
+        'corpus-rollups'  => 'corpus_rollups',
+        'themes'          => 'themes',
+    ];
+
+    /**
+     * Observable arm: the argv legs a run needs => the conditional trailing
+     * summary keys that run must grow. `helper-adoption` is absent on
+     * purpose: the adoption ledger answers placement-side, which its own
+     * test pins below.
+     *
+     * @var array<string, array{0: list<string>, 1: list<string>}>
+     */
+    private const E26_SUMMARY_ARMS = [
+        'idiom-mining'    => [['idiom-mining'], ['idiom_census']],
+        'call-sequence'   => [['idiom-mining', 'call-sequence'], ['idiom_census', 'call_sequences']],
+        'literal-census'  => [['literal-census'], ['literal_census']],
+        'corpus-rollups'  => [['corpus-rollups'], ['rollups']],
+        'themes'          => [['themes'], ['themes']],
+    ];
+
+    public function testE26SixFlagsAreRegisteredKebabCasedAsValueNone(): void
+    {
+        $app = new Application();
+        $app->add(new Command());
+        $definition = $app->find('analyze')->getDefinition();
+
+        foreach (self::E26_FLAGS as $flag => $key) {
+            self::assertTrue($definition->hasOption($flag), "--{$flag} is a registered analyze option");
+            if (str_contains($flag, '-')) {
+                self::assertFalse($definition->hasOption($key),
+                    "no snake_case form of '{$key}' leaks into the CLI (config shape, not a flag)");
+            }
+
+            $option = $definition->getOption($flag);
+            self::assertFalse($option->isValueRequired(), "bool knob: --{$flag} takes no argument");
+            self::assertFalse($option->isValueOptional(), "bool knob: --{$flag} takes no argument");
+            self::assertNull($option->getShortcut(), "low-traffic knob: --{$flag} claims no shortcut");
+            self::assertStringContainsString($key, $option->getDescription(),
+                "--{$flag} must name the config key it mirrors (one knob, two spellings)");
+        }
+    }
+
+    public function testE26SixFlagsAreGroupedUnderDetectionTuning(): void
+    {
+        $method = new \ReflectionMethod(Command::class, 'buildGroupedHelp');
+        $help = (string)$method->invoke(new Command());
+
+        $from = strpos($help, 'Detection tuning');
+        $to = strpos($help, 'Output / reports');
+        self::assertIsInt($from);
+        self::assertIsInt($to);
+        self::assertLessThan($to, $from, 'the roster lives inside its own group heading');
+        $group = substr($help, $from, $to - $from);
+
+        foreach (array_keys(self::E26_FLAGS) as $flag) {
+            self::assertStringContainsString("--{$flag}", $group,
+                "--{$flag} belongs to the Detection tuning group, beside its --lsh-tier siblings");
+        }
+    }
+
+    public function testE26EachFlagThreadsItsSnakeCaseOverrideKey(): void
+    {
+        $command = new Command();
+        $method = new \ReflectionMethod(Command::class, 'parseCliOverrides');
+        $parse = static function (array $params) use ($command, $method): array {
+            /** @var array<string, mixed> $overrides */
+            $overrides = $method->invoke($command, new ArrayInput($params, $command->getDefinition()), new BufferedOutput());
+            return $overrides;
+        };
+
+        $baseline = $parse(['paths' => ['.']]);
+        foreach (self::E26_FLAGS as $flag => $key) {
+            self::assertArrayNotHasKey($key, $baseline,
+                "an unarmed run must not thread '{$key}' at all (the default stays untouched)");
+
+            $overrides = $parse(['paths' => ['.'], "--{$flag}" => true]);
+            self::assertArrayHasKey($key, $overrides, "--{$flag} must thread the '{$key}' override key");
+            self::assertTrue($overrides[$key], "--{$flag} is a presence flag: it threads true");
+        }
+    }
+
+    public function testE26UnarmedRunGrowsNoneOfTheConditionalSummaryBlocks(): void
+    {
+        $payload = $this->analyzeE26([]);
+        self::assertSame(0, $payload['exit']);
+        $summary = (array)($payload['payload']['summary'] ?? []);
+
+        foreach (self::E26_SUMMARY_ARMS as [, $keys]) {
+            foreach ($keys as $key) {
+                self::assertArrayNotHasKey($key, $summary,
+                    "summary.{$key} must stay absent on a run no flag or key turned on (frozen goldens)");
+            }
+        }
+        self::assertGreaterThan(0, count((array)($payload['payload']['clusters'] ?? [])),
+            'the control run is not vacuously empty: it really clustered the corpus');
+    }
+
+    public function testE26EachFlagArmsItsConditionalSummaryBlock(): void
+    {
+        $control = $this->analyzeE26([]);
+        $baselineIds = $this->clusterIds($control);
+
+        foreach (self::E26_SUMMARY_ARMS as $flag => [$legs, $keys]) {
+            $payload = $this->analyzeE26($legs);
+            self::assertSame(0, $payload['exit'], "--{$flag} must run clean");
+            $summary = (array)($payload['payload']['summary'] ?? []);
+            foreach ($keys as $key) {
+                self::assertArrayHasKey($key, $summary,
+                    "--{$flag} must grow the conditional summary.{$key} block (the acceptance observable)");
+            }
+            self::assertSame($baselineIds, $this->clusterIds($payload),
+                "--{$flag} is a census/view knob: it must not move a single cluster verdict");
+        }
+    }
+
+    public function testE26HelperAdoptionFlagGainsThePlacementCanonicalTarget(): void
+    {
+        // The ledger's JSON face is placement-side: an unarmed run carries
+        // no shared-host directory, and the micro-fixture's planted helper
+        // (inline_0.php re-implements the preamble helpers) must surface as
+        // a canonical target once the flag rides --idiom-mining.
+        $without = $this->analyzeE26(['idiom-mining']);
+        $with = $this->analyzeE26(['idiom-mining', 'helper-adoption']);
+
+        self::assertSame(0, $without['exit']);
+        self::assertSame(0, $with['exit']);
+        self::assertSame(0, $this->placementKeyCount($without, 'canonical'));
+        self::assertSame(0, $this->placementKeyCount($without, 'lca_directory'));
+        self::assertGreaterThanOrEqual(1, $this->placementKeyCount($with, 'canonical'),
+            '--helper-adoption must name a canonical target for the helper family it accounts');
+        self::assertGreaterThan(0, $this->placementKeyCount($with, 'lca_directory'),
+            '--helper-adoption must grow the shared-host placement advice');
+        self::assertSame($this->clusterIds($without), $this->clusterIds($with),
+            'the ledger is a display layer: cluster verdicts must not move');
+    }
+
+    public function testE26ChainFlagsRefuseTheirMissingPreconditionWithExitTwo(): void
+    {
+        foreach (['helper-adoption', 'call-sequence'] as $flag) {
+            $payload = $this->analyzeE26([$flag]);
+            self::assertSame(2, $payload['exit'], "--{$flag} alone must exit 2, not half-arm a census");
+            self::assertStringContainsString('requires idiom_mining', $payload['display'],
+                "--{$flag} must name the knob it depends on (same refusal grammar as the config file)");
+        }
+    }
+
+    public function testE26IdiomMiningFlagRefusesWithoutFragmentKindsWithExitTwo(): void
+    {
+        // The capture is fragment-gated and the implicit all-kinds roster
+        // excludes 'fragment' — the flag inherits the file route's refusal
+        // verbatim rather than reporting a quiet zero census.
+        $payload = $this->analyzeE26(['idiom-mining'], explicitKinds: false);
+        self::assertSame(2, $payload['exit']);
+        self::assertStringContainsString('idiom_mining requires', $payload['display']);
+        self::assertStringContainsString('fragment', $payload['display']);
+    }
+
+    public function testE26FlagChannelAndConfigFileChannelRenderOnePayload(): void
+    {
+        // Same six knobs, two channels: the argv lane and the root
+        // phpdup.json lane must not differ by one byte outside `meta`
+        // (the run wall-clock window). Caches are off on BOTH sides and the
+        // store lives in scratch, so nothing here can ride replay
+        // provenance from an earlier run.
+        $byFlags = $this->analyzeE26(array_keys(self::E26_FLAGS));
+        $byFile = $this->analyzeE26([], array_fill_keys(array_values(self::E26_FLAGS), true));
+
+        self::assertSame(0, $byFlags['exit']);
+        self::assertSame(0, $byFile['exit']);
+        $strip = static function (array $payload): string {
+            unset($payload['payload']['meta']);
+            return (string)json_encode($payload['payload']);
+        };
+        self::assertSame($strip($byFile), $strip($byFlags),
+            'the two channels of one knob must render one payload (argv lane vs file lane)');
+    }
+
+    public function testE26SixKeysStayRootOnlyInShapeOverridesButValidateAtRoot(): void
+    {
+        // argv joined the surface; the root-only law did not move. Each key
+        // is a whole-run census, so a committed subtree `.phpdup.json` must
+        // never arm it — while the root file keeps admitting the bool.
+        $loader = new ConfigLoader();
+        $shape = new \ReflectionMethod($loader, 'shapeOverrides');
+
+        foreach (self::E26_FLAGS as $flag => $key) {
+            /** @var array<string, mixed> $emitted */
+            $emitted = $shape->invoke($loader, [$key => true]);
+            self::assertSame([], $emitted,
+                "shapeOverrides must not admit '{$key}' per-directory (--{$flag} is root-only either way)");
+        }
+
+        // The root file keeps admitting all six together — and with them the
+        // chain doors (the census family's own preconditions) stay satisfied.
+        try {
+            $loader->validate(array_merge(
+                ['kinds' => ['function', 'method', 'fragment']],
+                array_fill_keys(array_values(self::E26_FLAGS), true),
+            ));
+        } catch (\Throwable $e) {
+            $this->fail('the root phpdup.json must keep admitting all six keys: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Copy of the micro-fixture the E-26 probes run against (never scan the
+     * checkout itself: the tree is other lanes' live surface).
+     */
+    private function e26Corpus(): string
+    {
+        $dir = $this->scratchDir() . '/e26-micro-fixture';
+        if (!is_dir($dir)) {
+            $src = realpath(__DIR__ . '/../../Fixtures/micro-fixture');
+            self::assertIsString($src, 'the micro-fixture corpus must exist');
+            self::copyTree($src, $dir);
+        }
+
+        return $dir;
+    }
+
+    /**
+     * One `analyze` over the E-26 corpus through the real Command::execute()
+     * path. Kinds are named explicitly by default because the fragment
+     * capture is the precondition of the census family. Both disk caches are
+     * off and the store points at scratch, so no lane can ride another
+     * lane's replay provenance.
+     *
+     * @param list<string> $flags argv legs, each passed as '--flag' => true
+     * @param array<string, bool> $configKeys keys to carry in the root config file
+     * @return array{exit: int, display: string, payload: array<string, mixed>}
+     */
+    private function analyzeE26(array $flags, array $configKeys = [], bool $explicitKinds = true): array
+    {
+        $stamp = uniqid('', true);
+        $jsonPath = $this->scratchDir() . '/e26-' . $stamp . '.json';
+        $configPath = $this->scratchDir() . '/e26-cfg-' . $stamp . '.json';
+        file_put_contents($configPath, json_encode(array_merge(
+            ['cache_dir' => $this->scratchDir() . '/e26-cache'],
+            $configKeys,
+        )));
+
+        $params = [
+            'paths'            => [$this->e26Corpus()],
+            '--config'         => $configPath,
+            '--json'           => $jsonPath,
+            '--no-cache'       => true,
+            '--no-incremental' => true,
+            '--plain'          => true,
+            '--min-impact'     => 1,
+        ];
+        if ($explicitKinds) {
+            $params['--kinds'] = 'function,method,fragment';
+        }
+        foreach ($flags as $flag) {
+            $params['--' . $flag] = true;
+        }
+
+        try {
+            $app = new Application('phpdup', '0.1.0');
+            $app->add(new Command());
+            $tester = new CommandTester($app->find('analyze'));
+            $exit = $tester->execute($params);
+            $raw = (string)@file_get_contents($jsonPath);
+        } finally {
+            @unlink($jsonPath);
+            @unlink($configPath);
+        }
+
+        $decoded = json_decode($raw, true);
+
+        return [
+            'exit'    => $exit,
+            'display' => $tester->getDisplay(),
+            'payload' => is_array($decoded) ? $decoded : [],
+        ];
+    }
+
+    /**
+     * @param array{payload: array<string, mixed>} $payload
+     * @return list<string>
+     */
+    private function clusterIds(array $payload): array
+    {
+        $ids = [];
+        foreach ((array)($payload['payload']['clusters'] ?? []) as $cluster) {
+            $ids[] = (string)($cluster['id'] ?? '');
+        }
+
+        return $ids;
+    }
+
+    /**
+     * @param array{payload: array<string, mixed>} $payload
+     */
+    private function placementKeyCount(array $payload, string $key): int
+    {
+        $count = 0;
+        foreach ((array)($payload['payload']['clusters'] ?? []) as $cluster) {
+            $placement = (array)($cluster['placement'] ?? []);
+            if (array_key_exists($key, $placement)) {
+                $count++;
+            }
+        }
+
+        return $count;
+    }
+
+    private static function copyTree(string $from, string $to): void
+    {
+        if (!is_dir($to)) {
+            mkdir($to, 0o777, true);
+        }
+        $items = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($from, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST,
+        );
+        foreach ($items as $item) {
+            $target = $to . '/' . $items->getSubPathname();
+            if ($item->isDir()) {
+                if (!is_dir($target)) {
+                    mkdir($target, 0o777, true);
+                }
+                continue;
+            }
+            copy($item->getPathname(), $target);
+        }
+    }
+
     private static function deleteTree(string $dir): void
     {
         if (!is_dir($dir)) {

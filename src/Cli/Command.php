@@ -381,6 +381,74 @@ class Command extends SymfonyCommand
                 candidate budget, and the normal scoring pass at its real similarity (evidence,
                 never a forced edge). Off by default: neither index is built and the candidate
                 stream is byte-identical. Root-only knob (phpdup.json key lsh_tier).')
+            ->addOption('idiom-mining', null, InputOption::VALUE_NONE, 'Idiom census: mine the frequent concrete subtrees (6-40 nodes) of every parsed
+                file off the SAME statement-list walk the fragment engine uses (one traversal, never
+                a second pass), ingest them per file into the census of the run, and add the conditional
+                trailing summary.idiom_census block to the JSON report — corpus-wide site totals plus
+                the top-50 maximal idiom rows (nested families suppressed, locations materialised
+                only for subtrees seen at >=2 sites). PRECONDITION: --kinds must explicitly name
+                "fragment" (the capture is fragment-gated and the implicit all-kinds roster excludes
+                it), so a run that turns this on without it refuses at once instead of reporting a
+                quiet zero census. An enabled run bypasses per-file index reuse and the knob binds
+                into the extraction cache key (flipping invalidates warm stores once). Feeds NOTHING
+                into clustering: cluster output for a given roster is identical with or without it.
+                Equivalently: config key idiom_mining (root only — one census per run).
+                Off by default: every stored payload stays byte-identical.')
+            ->addOption('helper-adoption', null, InputOption::VALUE_NONE, 'Helper re-implementation ledger: once blocks exist, re-query the idiom census so
+                every small named function or method (at most 5 top-level statements) contributes
+                its in-body idiom patterns as wildcard lookups, and each other occurrence of the same
+                pattern is accounted as an inline re-implementing copy with per-file counts and
+                canonical file:line samples. PRECONDITION: --idiom-mining (the ledger reads the mined
+                census; a run that turns this on without it refuses at once with exit 2). Crosses NO
+                worker wire and persists NOTHING: mined rows and the extraction cache key are
+                identical with or without it, the ledger is rebuilt in-process each run. Display:
+                the conditional "placement" advice of each cluster gains its "canonical" target key,
+                --evidence-packs gain
+                adoption counts, and --audit-md renders the ledger rows. Equivalently: config key
+                helper_adoption (root only — one adoption ledger per run). Off by default.')
+            ->addOption('call-sequence', null, InputOption::VALUE_NONE, 'Call-sequence census: the SAME fragment-gated statement-list walk additionally
+                captures each body ORDERED callee-name sequence and mines the sliding windows of
+                length 2-4 shared by at least 2 sites, with differing constant arguments abstracted
+                into per-slot value tables — the cURL-bootstrap archetype collapses to one protocol
+                row whose argument-difference table carries the divergent literals. The JSON report
+                grows the conditional trailing summary.call_sequences block. PRECONDITION:
+                --idiom-mining (same capture, same store rules as the idiom census; a run that turns
+                this on without it refuses at once with exit 2). Mints worker rows, so an enabled run bypasses index
+                reuse and the knob binds into the extraction cache key. Feeds NOTHING into clustering
+                or scoring; with --helper-adoption the ledger also gains caller counts. Equivalently:
+                config key call_sequence (root only). Off by default: goldens frozen.')
+            ->addOption('literal-census', null, InputOption::VALUE_NONE, 'Literal and constant census: read each file\'s RAW parsed tree inside the same walk
+                (normalization erases literals downstream, so a census that counts them must read
+                raw) and tally five buckets — repeated string literals, order-insensitive array
+                literals, near-duplicate string families by edit distance, interpolated SQL skeletons
+                grouped by verb plus table, and numeric constants plus class-constant and enum-case
+                declarations with their uses. The JSON report grows the conditional trailing
+                summary.literal_census block: per-bucket totals at every support level, top-50 rows
+                needing at least 2 sites, and the family list. No precondition and no fragment roster
+                required. Mints worker rows, so an enabled run bypasses index reuse and the knob
+                binds into the extraction cache key. Feeds NOTHING into clustering — only the
+                trailing block moves. Equivalently: config key literal_census (root only).
+                Off by default.')
+            ->addOption('corpus-rollups', null, InputOption::VALUE_NONE, 'Corpus rollups: the report stage runs the rollup census over the FULL ranked
+                cluster set plus the retained blocks and scanned files, and the JSON report grows the
+                conditional trailing summary.rollups block — per-file comparable-line, declaration,
+                expression, call-site and SQL-table tallies, both-direction twin file pairs, mirrored
+                directory groups and declared-only pairs, each with its sibling truncation counter.
+                Report-stage recompute only: nothing persists, no cache key binds the knob, and
+                clustering bytes never move. Equivalently: config key corpus_rollups (root only —
+                one rollup census per run). Off by default: the key stays absent and every payload
+                is byte-identical to the historical report.')
+            ->addOption('themes', null, InputOption::VALUE_NONE, 'Finding themes: the report stage groups the REPORTED findings into themes from their
+                shared callee vocabulary (read from the --call-sequence census when that knob is on,
+                falling back to pattern tags — disclosed honestly in basis.call_census) plus their
+                member directories. The JSON report grows the conditional trailing summary.themes
+                block: the basis, corpus-complete totals including the honest themeless residual, and
+                presentation-capped theme rows with content-derived ids. Pure report-side view:
+                nothing persists, no cache key binds the knob, and clustering/scoring output is
+                identical with or without it. Wording a theme as a phrase ("outbound HTTP retry")
+                belongs to the separate `phpdup audit` judgment layer, not to this flag.
+                Equivalently: config key themes (root only — themes group the whole summary, never
+                one subtree). Off by default: the key stays absent, goldens frozen.')
             ->addOption('scorer', null, InputOption::VALUE_REQUIRED, 'Scoring tier set: default|ir|behavioural (default: ' . $defaults->scorer . '). "ir" enables the IR-tier fallback — when AST
                 Jaccard / TED / containment all reject a pair, lift both blocks to the canonical IR
                 (Phpdup\\Ir\\IrLifter) and Jaccard their token bags. Pairs at or above --ir-threshold
@@ -523,6 +591,8 @@ Options grouped by category:
 {$item}--score-mode, --max-hole-coverage,
 {$item}--exact-only, --kinds, --auto-tune,
 {$item}--ted-weights, --db-aware, --trinity-collapse, --honor-gitignore, --symbols, --lsh-tier,
+{$item}--idiom-mining, --helper-adoption, --call-sequence, --literal-census,
+{$item}--corpus-rollups, --themes,
 {$item}--scorer, --ir-threshold,
 {$item}--ml-pair-url, --ml-pair-allow-private, --ml-pair-threshold,
 {$item}--profile
@@ -1578,6 +1648,33 @@ HELP;
             // Rides the flat resolver like symbols_forced;
             // root-only key, so a per-dir .phpdup.json cannot carry it.
             $overrides['lsh_tier'] = true;
+        }
+        // E-26 (once-057): the six demand knobs of the census/rollup family
+        // joined the argv surface. Each rides the flat resolver exactly like
+        // --lsh-tier above (CLI flag > config file > default), and each key
+        // STAYS root-only — a per-directory .phpdup.json carrying one is
+        // still refused at discovery, because every one of them is a
+        // whole-run census, never a per-subtree stance. The Config
+        // construction invariants (the fragment/kinds precondition and the
+        // census-chain dependencies) are untouched: an argv leg cannot
+        // half-arm any of these features any better than the file could.
+        if ($input->getOption('idiom-mining')) {
+            $overrides['idiom_mining'] = true;
+        }
+        if ($input->getOption('helper-adoption')) {
+            $overrides['helper_adoption'] = true;
+        }
+        if ($input->getOption('call-sequence')) {
+            $overrides['call_sequence'] = true;
+        }
+        if ($input->getOption('literal-census')) {
+            $overrides['literal_census'] = true;
+        }
+        if ($input->getOption('corpus-rollups')) {
+            $overrides['corpus_rollups'] = true;
+        }
+        if ($input->getOption('themes')) {
+            $overrides['themes'] = true;
         }
         if ($input->getOption('history')) {
             // Same posture (flat resolver, root-only key). The
