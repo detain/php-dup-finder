@@ -71,9 +71,21 @@ final class PreprocessStage implements CooperativeStageInterface
     private readonly ProgressListener $listener;
 
     /**
+     * Seam for the peak allocated-emalloc read (bytes), seeded by tests so
+     * the ceiling guard can be pinned on a deterministic number instead of
+     * the live allocator ({@see self::checkMemory()}).
+     *
+     * @var \Closure(): int
+     */
+    private readonly \Closure $peakMemoryReader;
+
+    /**
      * @param list<string> $pluginExclusionNotes once-S66: notes for plugins
      *        the Command-side screen excluded; appended to
      *        PipelineState::$scanNotes when this stage runs.
+     * @param \Closure(): int|null $peakMemoryReader seeder for the
+     *        memory_get_peak_usage(true) read (bytes); null is the real
+     *        allocator, so every non-injected run is byte-identical.
      */
     public function __construct(
         private readonly bool $useCache,
@@ -81,24 +93,30 @@ final class PreprocessStage implements CooperativeStageInterface
         ?ProgressListener $listener = null,
         private readonly int $maxMemoryMb = 0,
         private readonly array $pluginExclusionNotes = [],
+        ?\Closure $peakMemoryReader = null,
     ) {
         $this->listener = $listener ?? new NullProgressListener();
+        $this->peakMemoryReader = $peakMemoryReader ?? static fn(): int => memory_get_peak_usage(true);
     }
 
     private function checkMemory(OutputInterface $output): void
     {
-        $rssMb = (int)floor(memory_get_peak_usage(true) / (1024 * 1024));
-        // Debug: always emit memory RSS when verbosity is DEBUG.
+        // sh-16 (MM 45): this number is memory_get_peak_usage(true) — the
+        // peak of PHP's allocated-emalloc arena, NOT OS RSS (kernel-
+        // resident pages incl. interpreter text/libs). The label must say
+        // emalloc; the rejected VmRSS backer is the plan's portability seam.
+        $peakMb = (int)floor(($this->peakMemoryReader)() / (1024 * 1024));
+        // Debug: always emit the memory gauge when verbosity is DEBUG.
         if ($output->getVerbosity() >= OutputInterface::VERBOSITY_DEBUG) {
             $output->writeln(sprintf('<debug>phpdup</debug> preprocess check: %s</debug>', MemoryDebug::getMemoryUsage()));
         }
         if ($this->maxMemoryMb <= 0) {
             return;
         }
-        if ($rssMb > $this->maxMemoryMb && $output->getVerbosity() >= OutputInterface::VERBOSITY_VERBOSE) {
+        if ($peakMb > $this->maxMemoryMb && $output->getVerbosity() >= OutputInterface::VERBOSITY_VERBOSE) {
             $output->writeln(sprintf(
-                "<comment>phpdup: peak RSS %d MB exceeded --max-memory=%d. Consider --exact-only or a larger --min-block-size.</comment>",
-                $rssMb, $this->maxMemoryMb,
+                "<comment>phpdup: peak emalloc %d MB exceeded --max-memory=%d. Consider --exact-only or a larger --min-block-size.</comment>",
+                $peakMb, $this->maxMemoryMb,
             ));
         }
     }
@@ -404,7 +422,7 @@ final class PreprocessStage implements CooperativeStageInterface
         // ClusterStage::scorePairs. With the old array-returning task,
         // runStreaming's `foreach ($task($chunk) ...)` in the child only
         // began writing after the child had materialized the WHOLE chunk —
-        // every Block + canonical AST alive at once per child (peak RSS)
+        // every Block + canonical AST alive at once per child (peak emalloc)
         // and zero records observable until a full chunk finished (the
         // YIELD_EVERY repaint contract degenerated to chunk granularity).
         // Per-file yields make both live; row CONTENT is unchanged, so

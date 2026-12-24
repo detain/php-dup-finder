@@ -211,7 +211,7 @@ final class PipelineState
     public array $debugMessages = [];
     public int $debugIndex = 0;
 
-    /** Current RSS and peak RSS in bytes (updated on each stage yield). */
+    /** Current and peak emalloc-arena usage in bytes (updated on each stage yield). NOT OS RSS: `memory_get_usage(false)` / `memory_get_peak_usage(true)` speak PHP's allocator, not kernel-resident pages (sh-16 / MM 45). */
     public int $rssBytes = 0;
     public int $peakBytes = 0;
 
@@ -268,7 +268,9 @@ final class PipelineState
     }
 
     /**
-     * Sample current and peak memory usage into the state fields.
+     * Sample the emalloc gauges into the state fields: current managed
+     * usage (false-argument family) and peak allocated arena (true-argument
+     * family). Neither number is OS RSS (sh-16).
      */
     public function sampleMemory(): void
     {

@@ -74,14 +74,30 @@ final class ClusterStage implements CooperativeStageInterface
 
     private readonly ProgressListener $listener;
 
+    /**
+     * Seam for the peak allocated-emalloc read (bytes), seeded by tests so
+     * the ceiling guard can be pinned on a deterministic number instead of
+     * the live allocator ({@see self::formClusters()}).
+     *
+     * @var \Closure(): int
+     */
+    private readonly \Closure $peakMemoryReader;
+
+    /**
+     * @param \Closure(): int|null $peakMemoryReader seeder for the
+     *        memory_get_peak_usage(true) read (bytes); null is the real
+     *        allocator, so every non-injected run is byte-identical.
+     */
     public function __construct(
         private readonly bool $exactOnly,
         private readonly int $maxMemoryMb = 0,
         ?ProgressListener $listener = null,
         private readonly bool $useClusterCache = true,
         private readonly int $candidateWindow = self::CANDIDATE_WINDOW,
+        ?\Closure $peakMemoryReader = null,
     ) {
         $this->listener = $listener ?? new NullProgressListener();
+        $this->peakMemoryReader = $peakMemoryReader ?? static fn(): int => memory_get_peak_usage(true);
     }
 
     #[\Override]
@@ -772,11 +788,14 @@ final class ClusterStage implements CooperativeStageInterface
         }
 
         if ($this->maxMemoryMb > 0) {
-            $rssMb = (int)floor(memory_get_peak_usage(true) / (1024 * 1024));
-            if ($rssMb > $this->maxMemoryMb) {
+            // sh-16 (MM 45): the number is memory_get_peak_usage(true) — the
+            // peak of PHP's allocated-emalloc arena, NOT OS RSS. Label says
+            // emalloc; the rejected VmRSS backer is the plan's portability seam.
+            $peakMb = (int)floor(($this->peakMemoryReader)() / (1024 * 1024));
+            if ($peakMb > $this->maxMemoryMb) {
                 $output->writeln(sprintf(
-                    "<comment>phpdup: peak RSS %d MB exceeded --max-memory=%d during clustering. Consider --exact-only.</comment>",
-                    $rssMb, $this->maxMemoryMb,
+                    "<comment>phpdup: peak emalloc %d MB exceeded --max-memory=%d during clustering. Consider --exact-only.</comment>",
+                    $peakMb, $this->maxMemoryMb,
                 ));
             }
         }
