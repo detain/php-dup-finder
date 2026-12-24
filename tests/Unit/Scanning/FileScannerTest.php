@@ -6,6 +6,7 @@ namespace Phpdup\Tests\Unit\Scanning;
 use PHPUnit\Framework\TestCase;
 use Phpdup\Scanning\FileScanner;
 use Phpdup\Util\PathCanonical;
+use SugarCraft\Core\Util\PathJail;
 use Phpdup\Cli\Command;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -731,6 +732,101 @@ final class FileScannerTest extends TestCase
         $this->assertSame(
             'target re-enters the scan root',
             $gate->invoke($scanner, new \SplFileInfo($rootLoop), '/')
+        );
+    }
+
+    /**
+     * E-81 verdict-parity leg: the containment gate's accept/refuse decision
+     * IS PathJail::below's — this asserts the two agree on every link shape
+     * the walk can hand the gate, and that the three fixed refusal strings
+     * (the permanent shell-S31/S20 grammar) stayed byte-identical through
+     * the delegation.
+     */
+    public function testContainmentGateVerdictParityWithPathJailBelow(): void
+    {
+        $base = sys_get_temp_dir() . '/phpdup-e81-parity-' . getmypid() . '-' . bin2hex(random_bytes(4));
+        // The scan root and the escape target must be SIBLINGS: a link whose
+        // target sits inside the root is (correctly) admitted, not an escape.
+        mkdir($base . '/root', 0700, true);
+        mkdir($base . '/escape', 0700, true);
+        $rootReal = (string) realpath($base . '/root');
+
+        $inside = $rootReal . '/inside';
+        mkdir($inside, 0700, true);
+        file_put_contents($inside . '/x.php', '<?php' . "\n");
+        file_put_contents($rootReal . '/plain.php', '<?php' . "\n");
+        file_put_contents($base . '/escape/s.php', '<?php' . "\n");
+
+        $links = [
+            'in-dir' => ['target' => $inside, 'expect' => null],
+            'in-file' => ['target' => $inside . '/x.php', 'expect' => null],
+            'escape-dir' => ['target' => $base . '/escape', 'expect' => 'target escapes the scan root'],
+            'escape-file' => ['target' => $base . '/escape/s.php', 'expect' => 'target escapes the scan root'],
+            'dangling' => ['target' => $rootReal . '/never-created', 'expect' => 'target does not resolve'],
+            'root-loop' => ['target' => $rootReal, 'expect' => 'target re-enters the scan root'],
+        ];
+
+        try {
+            foreach ($links as $name => $shape) {
+                $this->assertNotFalse(symlink($shape['target'], $rootReal . '/' . $name));
+            }
+            clearstatcache();
+
+            $this->assertNull(
+                FileScanner::symlinkEscapeReason(new \SplFileInfo($rootReal . '/plain.php'), $rootReal),
+                'a non-link entry is never a containment breach'
+            );
+
+            foreach ($links as $name => $shape) {
+                $path = $rootReal . '/' . $name;
+                $reason = FileScanner::symlinkEscapeReason(new \SplFileInfo($path), $rootReal);
+                $this->assertSame(
+                    $shape['expect'],
+                    $reason,
+                    'refusal grammar must stay byte-identical for link shape: ' . $name
+                );
+                $this->assertSame(
+                    PathJail::below($path, $rootReal),
+                    $reason === null,
+                    'the delegated verdict must ride PathJail::below for link shape: ' . $name
+                );
+            }
+        } finally {
+            foreach (array_keys($links) as $name) {
+                @unlink($rootReal . '/' . $name);
+            }
+            @unlink($rootReal . '/plain.php');
+            @unlink($inside . '/x.php');
+            @unlink($base . '/escape/s.php');
+            @rmdir($inside);
+            @rmdir($rootReal);
+            @rmdir($base . '/escape');
+            @rmdir($base);
+        }
+    }
+
+    /**
+     * Anti-revert seam pin (E-81): the gate must stay SOURCED from PathJail —
+     * the hand-rolled realpath-prefix yard-stick it replaced must not
+     * silently return. Structural contract, not a comment.
+     */
+    public function testContainmentGateStaysSourcedFromPathJail(): void
+    {
+        $src = (string) file_get_contents(\dirname(__DIR__, 3) . '/src/Scanning/FileScanner.php');
+        $this->assertStringContainsString(
+            'use SugarCraft\Core\Util\PathJail;',
+            $src,
+            'FileScanner must keep the PathJail import (E-81 delegation seam)'
+        );
+        $this->assertStringContainsString(
+            'PathJail::below($entry->getPathname(), $rootReal)',
+            $src,
+            'the walk-gate verdict must ride PathJail::below (E-81 delegation seam)'
+        );
+        $this->assertStringNotContainsString(
+            "rtrim(\$rootReal, '/') . '/'",
+            $src,
+            'the retired hand-rolled yard-stick must not reappear (E-81)'
         );
     }
 

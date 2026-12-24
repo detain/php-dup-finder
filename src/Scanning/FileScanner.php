@@ -5,6 +5,7 @@ namespace Phpdup\Scanning;
 
 use Phpdup\Git\GitCli;
 use Phpdup\Util\PathCanonical;
+use SugarCraft\Core\Util\PathJail;
 
 /**
  * Recursive PHP file scanner with glob include/exclude semantics.
@@ -1672,6 +1673,21 @@ final class FileScanner
         if (!$entry->isLink()) {
             return null;
         }
+        // E-81: the containment VERDICT rides sugar-core PathJail. below() is
+        // the arm-parity predicate — strictly-inside, so a link resolving ONTO
+        // the root answers false exactly like the old equality arm (within()
+        // counts the boundary inside and would wrongly admit root re-entry),
+        // and a dangling target answers false exactly like the old resolve
+        // arm. The rtrim('/') yard-stick this gate used to spell by hand is
+        // PathJail::relation()'s own law ("A boundary of `/` ... every
+        // absolute path is inside `/`"), keeping the shell-S20 "/"-root pin.
+        if (PathJail::below($entry->getPathname(), $rootReal)) {
+            return null;
+        }
+        // Refused — name the arm. These three strings are the permanent
+        // refusal grammar (shell-S31/S20 pins and ConfigLoader's note layer
+        // consume them); the discriminators below are narration only, the
+        // verdict above is authoritative.
         $real = realpath($entry->getPathname());
         if ($real === false) {
             return 'target does not resolve';
@@ -1679,14 +1695,7 @@ final class FileScanner
         if ($real === $rootReal) {
             return 'target re-enters the scan root';
         }
-        // rtrim first: realpath() of the filesystem root is "/" itself, and
-        // naively appending "/" would build a "//" yard-stick that falsely
-        // refuses every in-root link under a "/"-style real root.
-        $prefix = rtrim($rootReal, '/') . '/';
-        if (!str_starts_with($real, $prefix)) {
-            return 'target escapes the scan root';
-        }
-        return null;
+        return 'target escapes the scan root';
     }
 
     /**
