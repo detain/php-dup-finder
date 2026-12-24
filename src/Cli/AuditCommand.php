@@ -73,7 +73,7 @@ final class AuditCommand extends Command
         $this->setName('audit')
             ->setDescription('Run the pipeline, then have an LLM annotate the evidence packs (title/proposal/risk/effort/intentional?) and merge findings into themes with a summary and landing order.')
             ->addOption('audit', null, \Symfony\Component\Console\Input\InputOption::VALUE_REQUIRED, 'Write the phpdup-audit JSON document to FILE (required; standalone artifact — the analyze report shapes are untouched).')
-            ->addOption('dry-run-packs', null, \Symfony\Component\Console\Input\InputOption::VALUE_NONE, 'Inventory the evidence packs and write the audit document with annotations pending; make zero LLM calls even when llm_url is armed.');
+            ->addOption('dry-run-packs', null, \Symfony\Component\Console\Input\InputOption::VALUE_NONE, 'Inventory the evidence packs and write the audit document with annotations pending; make zero LLM calls even when llm_url is set.');
     }
 
     #[\Override]
@@ -85,7 +85,7 @@ final class AuditCommand extends Command
         // rewrite source are refused here explicitly.
         foreach (['tui' => '--tui', 'watch' => '--watch', 'apply' => '--apply'] as $option => $flag) {
             if ($input->getOption($option)) {
-                $output->writeln('<error>phpdup: audit never runs ' . $flag . ' — the audit layer is a headless judgment pass over the drive report</error>');
+                $output->writeln('<error>phpdup: audit never runs ' . $flag . ' — audit reviews the analysis output without a terminal and never rewrites source files</error>');
 
                 return 2;
             }
@@ -395,7 +395,7 @@ final class AuditCommand extends Command
         $output->writeln('<info>phpdup audit — pack inventory (dry run; no LLM calls were made)</info>');
         $output->writeln(sprintf(
             '  llm_url: %s   llm_max_findings: %d   batches at %d packs: %d',
-            $armed ? 'armed' : 'OFF (config llm_url empty)',
+            $armed ? 'ON (config llm_url set)' : 'OFF (config llm_url empty)',
             $config->llmMaxFindings,
             LlmClient::BATCH_SIZE,
             $scopeCount > 0 ? (int) ceil($scopeCount / LlmClient::BATCH_SIZE) : 0,

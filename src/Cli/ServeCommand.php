@@ -597,7 +597,7 @@ final class ServeCommand extends SymfonyCommand
                 null,
                 InputOption::VALUE_NONE,
                 'Let the synchronous /analyze pipeline reuse AST/cluster caches '
-                    . '(off by default: the historic serve posture re-parses fresh every request).'
+                    . '(off by default: without the cache, serve re-parses fresh on every request).'
             )
             ->addOption(
                 'serve-workers',
@@ -984,7 +984,7 @@ final class ServeCommand extends SymfonyCommand
         }
 
         if ($mcpTools) {
-            $output->writeln('<comment>phpdup serve:</comment> MCP tool surface armed — POST /mcp '
+            $output->writeln('<comment>phpdup serve:</comment> MCP tool surface enabled — POST /mcp '
                 . '(analyze, job_status, find_clones, twins_of_directory, census_idiom, '
                 . 'reimplementations_of_helper); report projections are retained in-process '
                 . '(bounded: ' . \Phpdup\Server\ReportIndex::MAX_INDEXED_JOBS . ' jobs, 1h TTL).');
@@ -1946,7 +1946,7 @@ final class ServeCommand extends SymfonyCommand
 
         $workerBin = __DIR__ . '/../../bin/phpdup-worker';
         if (!is_file($workerBin) || !is_executable($workerBin)) {
-            $output->writeln('<comment>worker binary not found, running in sync mode</comment>');
+            $output->writeln('<comment>phpdup serve: worker binary not found, running in sync mode</comment>');
             return null;
         }
 
@@ -1954,7 +1954,7 @@ final class ServeCommand extends SymfonyCommand
             // Invariant of execute(): the results dir is prepared (or startup
             // was refused) before any spawn attempt. A direct call without it
             // must not produce a worker with nowhere to write.
-            $output->writeln('<comment>result dir not prepared, running in sync mode</comment>');
+            $output->writeln('<comment>phpdup serve: result dir not prepared, running in sync mode</comment>');
             return null;
         }
         $resultDir = $this->resultDir;
@@ -2064,7 +2064,7 @@ final class ServeCommand extends SymfonyCommand
             umask($spawnUmask);
         }
         if (!is_resource($this->workerProcess)) {
-            $output->writeln('<comment>failed to spawn worker, running in sync mode</comment>');
+            $output->writeln('<comment>phpdup serve: failed to spawn worker, running in sync mode</comment>');
             $this->workerSocket = '';
             return null;
         }
@@ -2094,7 +2094,7 @@ final class ServeCommand extends SymfonyCommand
             }
             if (!proc_get_status($this->workerProcess)['running']) {
                 $this->cleanupWorker();
-                $output->writeln('<comment>worker died before binding its socket, running in sync mode</comment>');
+                $output->writeln('<comment>phpdup serve: worker died before binding its socket, running in sync mode</comment>');
                 return null;
             }
             usleep(50000); // 50ms
@@ -2102,7 +2102,7 @@ final class ServeCommand extends SymfonyCommand
 
         // Socket didn't become ours, kill the worker
         $this->cleanupWorker();
-        $output->writeln('<comment>worker socket timeout, running in sync mode</comment>');
+        $output->writeln('<comment>phpdup serve: worker socket timeout, running in sync mode</comment>');
         return null;
     }
 

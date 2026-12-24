@@ -318,7 +318,7 @@ class Command extends SymfonyCommand
             ->addOption('similarity', null, InputOption::VALUE_REQUIRED, 'Jaccard similarity threshold (0..1) (default: ' . number_format($defaults->similarityThreshold, 2) . ')')
             ->addOption('max-df', null, InputOption::VALUE_REQUIRED, 'Max document-frequency (0..1) for n-grams to be candidate-pair seeds (default: ' . number_format($defaults->maxDocumentFrequency, 2) . '). This default suits real codebases; bump to ~0.5 for small fixtures.')
             ->addOption('candidate-budget', null, InputOption::VALUE_REQUIRED, 'Safety cap on candidate pairs emitted during clustering. A pathological clone family
-                halts loudly instead of exhausting memory. Default ' . number_format($defaults->candidateBudget) . '; 0 = unlimited (opts out of the guard). To pass a negative value use the attached form, e.g. --candidate-budget=-1: a bare space-then-dash value is never joined and takes the requires-a-value hint door at exit 2, while the attached negative is refused by the candidate_budget domain check at exit 2.')
+                halts loudly instead of exhausting memory. Default ' . number_format($defaults->candidateBudget) . '; 0 = unlimited (opts out of the guard). To pass a negative value use the attached form, e.g. --candidate-budget=-1: a bare space-then-dash value is never joined and is refused as a missing value at exit 2, while the attached negative is refused by the candidate_budget domain check at exit 2.')
             ->addOption('optional-blocks', null, InputOption::VALUE_REQUIRED, 'Type-3 / "optional segment" detection: on|off (default: ' . ($defaults->optionalBlocksEnabled ? 'on' : 'off') . '). When on, blocks whose statements differ in length but share a common skeleton cluster together, and the segments missing from some members become parameters of the extracted helper.')
             ->addOption('optional-blocks-containment', null, InputOption::VALUE_REQUIRED, 'Containment threshold (0..1) for the type-3 fallback path (default: ' . number_format($defaults->optionalBlocksContainment, 2) . ').')
             ->addOption('min-impact', null, InputOption::VALUE_REQUIRED, 'Minimum cluster impact to report (default: ' . $defaults->minClusterImpact . ')')
@@ -342,7 +342,7 @@ class Command extends SymfonyCommand
                 global = legacy math, byte-identical to every stored baseline. per-repo = the >3-namespaces
                 penalty in confidence/safety is evaluated on the namespace spread within the densest member
                 repo, so a subsystem mirrored across packages is no longer double-penalized for its mirroring.
-                typed = audit posture: cross-repo clusters skip that penalty and gain the inverse bonus (a
+                typed = audit stance: cross-repo clusters skip that penalty and gain the inverse bonus (a
                 cross-repo clone is the strongest dedup signal: one shared helper erases N repo-local copies).
                 Only clusters with >=2 distinct member repo labels behave differently; everything else scores
                 as before. Equivalently: config key score_mode.')
@@ -376,7 +376,7 @@ class Command extends SymfonyCommand
             ->addOption('lsh-tier', null, InputOption::VALUE_NONE, 'LSH candidate tier: after the n-gram inverted index (and the
                 R-4 guard lane) also build the MinHash band index (LshIndex) and the Bloom-filter
                 index (BloomCandidateIndex) over the same block set, and merge their candidate lists
-                into the pair stream. Opens a second door for pairs the df/F3 doors never admit —
+                into the pair stream. Opens a second candidate path for pairs the df/F3 screens never admit —
                 every tier pair still rides fragment suppression, the shared exactly-once map, the
                 candidate budget, and the normal scoring pass at its real similarity (evidence,
                 never a forced edge). Off by default: neither index is built and the candidate
@@ -385,7 +385,7 @@ class Command extends SymfonyCommand
                 Jaccard / TED / containment all reject a pair, lift both blocks to the canonical IR
                 (Phpdup\\Ir\\IrLifter) and Jaccard their token bags. Pairs at or above --ir-threshold
                 form edges weighted by the IR similarity. "behavioural" enables the Tier-4 opt-in —
-                after the structural lenses (and the IR tier, when armed) reject a pair, score both
+                after the structural lenses (and the IR tier, when enabled) reject a pair, score both
                 canonical ASTs behaviorally (Phpdup\\Similarity\\BehaviouralSimilarity: dataflow
                 variable/call/return overlap, DB-op tags, side-effect flag, CFG shape band). Pairs
                 at or above the tier threshold form edges weighted by the behavioural similarity.
@@ -421,8 +421,8 @@ class Command extends SymfonyCommand
             ->addOption('diff', null, InputOption::VALUE_REQUIRED, 'Write per-cluster unified diffs into DIR')
             ->addOption('patch', null, InputOption::VALUE_REQUIRED, 'Write a single cumulative patch file containing every cluster diff')
             ->addOption('apply', null, InputOption::VALUE_NONE, 'Write a cumulative apply.diff containing all cluster refactor patches')
-            ->addOption('apply-dir', null, InputOption::VALUE_REQUIRED, 'With an apply posture (--apply or config "apply": true): write the apply artifacts under DIR instead of ./refactored (apply.diff in the preview posture; Refactored/ + backup/ + _autoload.php + apply-summary.md under --dry-run=false). A relative DIR is absolutized against the directory the command is LAUNCHED from, once, before the pipeline is built; scan roots never re-anchor it. Every apply confinement door rides the named root: an existing SYMBOLIC-LINK DIR refuses in both postures (exit 3), a REAL apply into an existing NON-EMPTY DIR refuses before any analysis runs (exit 3; a root already holding an earlier real apply refuses too, via the cross-run collision gate), the PREVIEW posture is exempt on purpose because its apply.diff is an always-overwritten named artifact written atomically. An absolute DIR outside the project is honored — the confinement is root-parameterized, never optional. Inert without an apply posture. Config-file equivalent: root "apply_dir": "DIR" (the flag outranks the file).')
-            ->addOption('dry-run', null, InputOption::VALUE_OPTIONAL, 'With --apply: preview the refactor patch instead of rewriting member files. Bare --dry-run or the default (true) keeps the preview posture (refactored/apply.diff, sources untouched); --dry-run=false runs the real apply path (member files rewritten, refactored/apply-summary.md lands instead). A value outside the boolean shapes true|false|1|0|yes|no|on|off is rejected with exit 2. Inert without an apply posture (--apply or config "apply": true).', true)
+            ->addOption('apply-dir', null, InputOption::VALUE_REQUIRED, 'With apply mode on (--apply or config "apply": true): write the apply artifacts under DIR instead of ./refactored (apply.diff in preview mode; Refactored/ + backup/ + _autoload.php + apply-summary.md under --dry-run=false). A relative DIR is absolutized against the directory the command is LAUNCHED from, once, before the pipeline is built; scan roots never re-anchor it. Every apply confinement check is anchored to the named root: an existing SYMBOLIC-LINK DIR refuses in both modes (exit 3), a REAL apply into an existing NON-EMPTY DIR refuses before any analysis runs (exit 3; a root already holding an earlier real apply refuses too, via the cross-run collision gate), the PREVIEW mode is exempt on purpose because its apply.diff is an always-overwritten named artifact written atomically. An absolute DIR outside the project is honored — the confinement is root-parameterized, never optional. Ignored without apply mode. Config-file equivalent: root "apply_dir": "DIR" (the flag outranks the file).')
+            ->addOption('dry-run', null, InputOption::VALUE_OPTIONAL, 'With --apply: preview the refactor patch instead of rewriting member files. Bare --dry-run or the default (true) keeps the preview behavior (refactored/apply.diff, sources untouched); --dry-run=false runs the real apply path (member files rewritten, refactored/apply-summary.md lands instead). A value outside the boolean shapes true|false|1|0|yes|no|on|off is rejected with exit 2. Ignored without apply mode (--apply or config "apply": true).', true)
             ->addOption('baseline', null, InputOption::VALUE_REQUIRED, 'CI baseline file. If the file exists, phpdup compares this run against it and exits 4 when new clusters are found. If the file does not exist, phpdup writes the baseline and exits 0 (first-run auto-baseline).')
             ->addOption('baseline-out', null, InputOption::VALUE_REQUIRED, 'Write current clusters as a baseline snapshot to FILE (overwrites existing).')
             ->addOption('limit', null, InputOption::VALUE_REQUIRED, 'Show at most N clusters in CLI output: 0 prints NO detail cards (unlike the --candidate-budget / --max-clusters family it is NOT the 0=unlimited sentinel — pass a large N to see every cluster), file sinks such as --json/--html always carry every cluster regardless of N, and a negative or non-numeric N is rejected with exit 2', 50)
@@ -447,7 +447,7 @@ class Command extends SymfonyCommand
                 scope_ladder, per-member package label, and a CLI trailer line.
                 Report-stage recompute only; unarmed runs stay byte-identical.
                 Equivalently: config key scope_labels (root only).')
-            ->addOption('pager', null, InputOption::VALUE_REQUIRED, 'Page CLI report through $PAGER (falls back to `less -R` when $PAGER is unset). Modes: auto|never|always — the mode default `never` wins: CLI output is not paged unless asked. The `less -R` fallback is a pager-command default that applies ONLY once paging is armed (--pager=auto or --pager=always); it never arms paging by itself. auto pages when stdout is a TTY and the rendered output is at least 60 lines.', 'never')
+            ->addOption('pager', null, InputOption::VALUE_REQUIRED, 'Page CLI report through $PAGER (falls back to `less -R` when $PAGER is unset). Modes: auto|never|always — the mode default `never` wins: CLI output is not paged unless asked. The `less -R` fallback is a pager-command default that applies ONLY once paging is enabled (--pager=auto or --pager=always); it never enables paging by itself. auto pages when stdout is a TTY and the rendered output is at least 60 lines.', 'never')
             // once-S23 (php-dup-finder-once-046): the key list is GENERATED
             // from ClusterSort::ALL_KEYS, never hand-typed — the old prose
             // silently dropped `score` and the +/- forms. Parity is pinned
@@ -462,7 +462,7 @@ class Command extends SymfonyCommand
                 whether a lone commit message matches fix|security|bug, and same-commit co-change
                 counts. A lone fix raises a WARNING finding (history-lone-fix; notes for plain
                 divergence). Purely report-side: clustering bytes never move, and the JSON summary
-                gains the conditional cluster_history key ONLY when armed (schema 1.8, no bump).
+                gains the conditional cluster_history key ONLY when the flag is on (schema 1.8, no bump).
                 Fails open on everything: non-repo targets, untracked files, missing git, corrupt
                 history, or a 15s command timeout all answer unmeasurable with a scan note — never a
                 fatal, never an exit-code change. Off by default. Config: history.')
@@ -1107,7 +1107,7 @@ HELP;
             self::stderrVenue($output)->writeln('<error>phpdup: apply refused — the apply directory '
                 . Markup::escape($applyRoot) . ' is a symbolic link'
                 . ($linkTarget === false ? '' : ' (target ' . Markup::escape($linkTarget) . ')')
-                . '; apply-posture writes would follow it out of the requested root</error>');
+                . '; an apply run would write through it outside the requested root</error>');
             self::stderrVenue($output)->writeln('<comment>phpdup: remove the link (or run from a tree where '
                 . Markup::escape($applyRoot) . ' is a plain directory) and re-run. '
                 . 'No analysis was run and no file was written.</comment>');
@@ -1253,7 +1253,7 @@ HELP;
                     }
                 }
                 self::stderrVenue($output)->writeln('<comment>phpdup: commit or restore the changes above, or '
-                    . 'drop --dry-run=false to keep the preview posture. '
+                    . 'drop --dry-run=false to stay in preview mode. '
                     . 'No analysis was run and no file was written.</comment>');
                 return ['code' => 3];
             }
@@ -2598,7 +2598,7 @@ HELP;
         // stderr console text, never report payload — E-15 made the
         // stream literal: the refusal voice rides stderrVenue()).
         if ($config->apply && SignalHandler::consumeApplyInterrupt()) {
-            self::stderrVenue($output)->writeln('<error>phpdup: interrupted by user (SIGINT) during apply — every in-flight write window was rolled back; already-committed clusters keep their rewrites</error>');
+            self::stderrVenue($output)->writeln('<error>phpdup: interrupted by user (SIGINT) during apply — every in-flight write was rolled back; already-committed clusters keep their rewrites</error>');
             return ['exit' => 130, 'state' => $state]; // canonical SIGINT exit code, raised outside the handler
         }
 
@@ -3311,8 +3311,8 @@ HELP;
                 throw new \RuntimeException("Unknown config key '$k' in $venue");
             }
             $dropWarnings[] = sprintf(
-                "%s carries '%s' — a config key the profile tier has no leg for; the value is dropped "
-                . '(arm it in the root phpdup.json or the CLI override dict)',
+                "%s carries '%s' — a config key that profiles do not support; the value is dropped "
+                . '(set it in the root phpdup.json or the CLI override dict)',
                 $venue,
                 $k,
             );
