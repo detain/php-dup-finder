@@ -247,7 +247,9 @@ final class IndexStore
      */
     public function load(string $filePath, ?string $fileHash = null): ?array
     {
-        if (!$this->isEnabled()) return null;
+        if (!$this->isEnabled()) {
+            return null;
+        }
 
         $cacheFile = $this->cacheFor($filePath);
 
@@ -259,34 +261,52 @@ final class IndexStore
         // protected, so a hit can never be stolen by its own sweep.
         $this->sweepOnce($cacheFile);
 
-        if (!is_file($filePath)) return null;
-        if (!is_file($cacheFile)) return null;
+        if (!is_file($filePath)) {
+            return null;
+        }
+        if (!is_file($cacheFile)) {
+            return null;
+        }
 
         // Bounded header read — the payload is only ever opened after
         // every gate below has passed.
         $prefix = @file_get_contents($cacheFile, false, null, 0, self::HEADER_READ_BYTES);
-        if (!is_string($prefix)) return null;
+        if (!is_string($prefix)) {
+            return null;
+        }
 
         $header = self::parseHeader($prefix);
-        if ($header === null) return null;   // pre-S18 raw blob, malformed, or foreign file
+        if ($header === null) {
+            return null;   // pre-S18 raw blob, malformed, or foreign file
+        }
         [$meta, $payloadStart] = $header;
 
         // Whole-run staleness first: these two misses neither hash the
         // source nor touch the payload.
-        if (($meta['parser_version'] ?? '') !== self::PARSER_VERSION) return null;
-        if (($meta['config_key'] ?? '') !== $this->configKey) return null;
+        if (($meta['parser_version'] ?? '') !== self::PARSER_VERSION) {
+            return null;
+        }
+        if (($meta['config_key'] ?? '') !== $this->configKey) {
+            return null;
+        }
 
         $expected = $meta['file_hash'] ?? '';
-        if (!self::isHex40($expected)) return null;   // header cannot name a real snapshot
+        if (!self::isHex40($expected)) {
+            return null;   // header cannot name a real snapshot
+        }
 
         if ($fileHash !== null && self::isHex40($fileHash)) {
             $live = $fileHash;
         } else {
             $live = self::readSourceHash($filePath);
-            if ($live === null) return null;
+            if ($live === null) {
+                return null;
+            }
         }
         $this->hashMemo[$filePath] = $live;
-        if ($live !== $expected) return null;
+        if ($live !== $expected) {
+            return null;
+        }
 
         // All metadata gates passed. shell-S44 (FUZZ-out[indexstore-framing]):
         // engine-S16 size admission on the payload leg, the same posture
@@ -317,9 +337,13 @@ final class IndexStore
 
         // Read and decode the payload.
         $framed = @file_get_contents($cacheFile, false, null, $payloadStart);
-        if (!is_string($framed)) return null;
+        if (!is_string($framed)) {
+            return null;
+        }
         $blob = CacheBlob::unframe($framed);
-        if ($blob === null) return null;               // truncated or appended write → miss
+        if ($blob === null) {
+            return null;               // truncated or appended write → miss
+        }
 
         // sh-27 (php-dup-finder-shell-029): this writer's payload is the
         // per-file block envelope the cold path framed — unwrap to the
@@ -363,7 +387,9 @@ final class IndexStore
         $payload = @unserialize($blob, [
             'allowed_classes' => SerializedClassAllowList::blockCacheClasses(),
         ]);
-        if (!is_array($payload)) return null;
+        if (!is_array($payload)) {
+            return null;
+        }
 
         // once-S64 (php-dup-finder-once-073): a bare serialize([]) is
         // content-free — no poison can hide in zero bytes, and this
@@ -376,7 +402,9 @@ final class IndexStore
         // too little to justify a permanent exit-1. A payload that
         // does carry bytes yet violates the envelope contract stays a
         // loud refusal below.
-        if ($payload === []) return null;
+        if ($payload === []) {
+            return null;
+        }
 
         // shell-S19 (finding shell-031): payload shape guards. Every
         // header gate has passed, so a payload violating the writer's
@@ -478,7 +506,9 @@ final class IndexStore
      */
     public function probe(string $filePath): array
     {
-        if (!$this->isEnabled()) return ['v' => 'cold'];
+        if (!$this->isEnabled()) {
+            return ['v' => 'cold'];
+        }
 
         $cacheFile = $this->cacheFor($filePath);
 
@@ -488,32 +518,52 @@ final class IndexStore
         // (prunable-only, @-guarded, idempotent across children).
         $this->sweepOnce($cacheFile);
 
-        if (!is_file($filePath)) return ['v' => 'cold'];
-        if (!is_file($cacheFile)) return ['v' => 'cold'];
+        if (!is_file($filePath)) {
+            return ['v' => 'cold'];
+        }
+        if (!is_file($cacheFile)) {
+            return ['v' => 'cold'];
+        }
 
         $prefix = @file_get_contents($cacheFile, false, null, 0, self::HEADER_READ_BYTES);
-        if (!is_string($prefix)) return ['v' => 'cold'];
+        if (!is_string($prefix)) {
+            return ['v' => 'cold'];
+        }
 
         $header = self::parseHeader($prefix);
-        if ($header === null) return ['v' => 'cold'];   // malformed header is a miss, never an error
+        if ($header === null) {
+            return ['v' => 'cold'];   // malformed header is a miss, never an error
+        }
         [$meta] = $header;
 
-        if (($meta['parser_version'] ?? '') !== self::PARSER_VERSION) return ['v' => 'cold'];
-        if (($meta['config_key'] ?? '') !== $this->configKey) return ['v' => 'cold'];
+        if (($meta['parser_version'] ?? '') !== self::PARSER_VERSION) {
+            return ['v' => 'cold'];
+        }
+        if (($meta['config_key'] ?? '') !== $this->configKey) {
+            return ['v' => 'cold'];
+        }
 
         $expected = $meta['file_hash'] ?? '';
-        if (!self::isHex40($expected)) return ['v' => 'cold'];
+        if (!self::isHex40($expected)) {
+            return ['v' => 'cold'];
+        }
 
         $live = self::readSourceHash($filePath);
-        if ($live === null) return ['v' => 'cold'];
-        if ($live !== $expected) return ['v' => 'cold'];
+        if ($live === null) {
+            return ['v' => 'cold'];
+        }
+        if ($live !== $expected) {
+            return ['v' => 'cold'];
+        }
 
         // Hash matched — this is load()'s serve candidate. The stat
         // snapshot lets the parent replay load() with the probe's fresh
         // hash ONLY while size+mtime are untouched (the seed must not
         // outlive a source edit beyond stat granularity).
         $stat = @stat($filePath);
-        if ($stat === false) return ['v' => 'cold'];
+        if ($stat === false) {
+            return ['v' => 'cold'];
+        }
 
         return ['v' => 'hit', 'hash' => $live, 'size' => (int) $stat['size'], 'mtime' => (int) $stat['mtime']];
     }
@@ -533,10 +583,14 @@ final class IndexStore
     public function mtimeSuggestsStale(string $filePath): bool
     {
         $sourceMtime = @filemtime($filePath);
-        if ($sourceMtime === false) return true;          // vanished: load() will miss
+        if ($sourceMtime === false) {
+            return true;          // vanished: load() will miss
+        }
 
         $snapshotMtime = @filemtime($this->cacheFor($filePath));
-        if ($snapshotMtime === false) return true;        // no snapshot to serve
+        if ($snapshotMtime === false) {
+            return true;        // no snapshot to serve
+        }
 
         return $sourceMtime > $snapshotMtime;
     }
@@ -587,13 +641,17 @@ final class IndexStore
      */
     public function saveBlob(string $filePath, string $blob, array $blocks, ?string $fileHash = null): void
     {
-        if (!$this->isEnabled() || !is_file($filePath)) return;
+        if (!$this->isEnabled() || !is_file($filePath)) {
+            return;
+        }
 
         if ($fileHash !== null && self::isHex40($fileHash)) {
             $sha = $fileHash;
         } else {
             $sha = $this->hashMemo[$filePath] ?? self::readSourceHash($filePath);
-            if ($sha === null) return;
+            if ($sha === null) {
+                return;
+            }
         }
         $this->hashMemo[$filePath] = $sha;
 
@@ -889,15 +947,21 @@ final class IndexStore
      */
     private static function parseHeader(string $prefix): ?array
     {
-        if (!str_starts_with($prefix, self::MAGIC . "\n")) return null;
+        if (!str_starts_with($prefix, self::MAGIC . "\n")) {
+            return null;
+        }
         $bodyStart = strlen(self::MAGIC) + 1;
         $end = strpos($prefix, "\n\n", $bodyStart);
-        if ($end === false) return null;
+        if ($end === false) {
+            return null;
+        }
 
         $meta = [];
         foreach (explode("\n", substr($prefix, $bodyStart, $end - $bodyStart)) as $line) {
             $colon = strpos($line, ':');
-            if ($colon === false || $colon === 0) return null;
+            if ($colon === false || $colon === 0) {
+                return null;
+            }
             // Unknown keys are skipped so chain steps (shell-S30) can add
             // metadata without breaking this reader; duplicate keys: last wins.
             $meta[substr($line, 0, $colon)] = substr($line, $colon + 1);

@@ -269,7 +269,9 @@ final class PairScoreWorker
         foreach ($pairs as [$aId, $bId]) {
             $a = $this->index->get($aId);
             $b = $this->index->get($bId);
-            if ($a === null || $b === null) continue;
+            if ($a === null || $b === null) {
+                continue;
+            }
 
             // identical canonical hash: skip refinement, emit the trivial edge
             if ($a->structuralHash === $b->structuralHash) {
@@ -312,7 +314,9 @@ final class PairScoreWorker
                 $this->tedCostCharged += $pairCost;
                 $this->tedVerdictsJudged++;
                 $tedSim = $ted->similarity($a->canonical, $b->canonical, $this->treeThreshold);
-                if ($tedSim < $this->treeThreshold) continue;
+                if ($tedSim < $this->treeThreshold) {
+                    continue;
+                }
                 $edges[] = self::edge($aId, $bId, min($jac, $tedSim), self::TIER_JACCARD);
                 continue;
             }

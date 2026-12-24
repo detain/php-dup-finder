@@ -2669,7 +2669,7 @@ final class WorkerPoolTest extends TestCase
         // (a) the entry sweep precedes the empty-items return: even a
         //     no-work call is a hygiene tick on a long-lived host.
         $entry = strpos($rs, 'self::reapAbandonedChildren();');
-        $empty = strpos($rs, 'if (!$items) return;');
+        $empty = strpos($rs, 'if (!$items) {');
         $this->assertIsInt($entry);
         $this->assertIsInt($empty);
         $this->assertLessThan($empty, $entry, 'the abandoned sweep must run BEFORE the empty-items gate');

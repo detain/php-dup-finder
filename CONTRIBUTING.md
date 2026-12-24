@@ -46,6 +46,10 @@ vendor/bin/psalm             # psalm.xml  — errorLevel 6, src/ only
   suppressed.
 - `declare(strict_types=1);` on line one, `final` classes by default,
   constructor promotion + `readonly` where possible.
+- PSR-12 holds exception-less: every control body is braced (one-line guards
+  included) and `use` import blocks precede executable code — the repo
+  deliberately ships no `.php-cs-fixer`/`phpcs` config, so conformance is
+  kept by review (sh-14 swept the CLI/parallel/persistence hot files).
 - Any cluster- or `summary`-shape change in `JsonReporter::build()`
   requires a `JsonSchemaSpec::SCHEMA_VERSION` bump and a Golden
   regeneration (see "Schema bumps" in `AGENTS.md`).

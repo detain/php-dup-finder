@@ -1142,9 +1142,13 @@ final class ConfigLoader
     private function extractNormalizationPlugins(array $data): array
     {
         $norm = $data['normalization'] ?? null;
-        if (!is_array($norm)) return [];
+        if (!is_array($norm)) {
+            return [];
+        }
         $list = $norm['plugins'] ?? null;
-        if (!is_array($list)) return [];
+        if (!is_array($list)) {
+            return [];
+        }
         $out = [];
         foreach ($list as $entry) {
             if (is_string($entry) && $entry !== '') {

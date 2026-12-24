@@ -2,6 +2,15 @@
 <?php
 declare(strict_types=1);
 
+use Symfony\Component\Console\Application;
+use Phpdup\Cli\AuditCommand;
+use Phpdup\Cli\Command;
+use Phpdup\Cli\CompletionCommand;
+use Phpdup\Cli\InitCommand;
+use Phpdup\Cli\ServeCommand;
+use Phpdup\Cli\UpdateCommand;
+use Phpdup\Util\Version;
+
 $autoloads = [
     __DIR__ . '/../vendor/autoload.php',
     __DIR__ . '/../../../autoload.php',
@@ -18,15 +27,6 @@ if (!$loaded) {
     fwrite(STDERR, "phpdup: composer autoload not found. Run `composer install` in the project root.\n");
     exit(1);
 }
-
-use Symfony\Component\Console\Application;
-use Phpdup\Cli\AuditCommand;
-use Phpdup\Cli\Command;
-use Phpdup\Cli\CompletionCommand;
-use Phpdup\Cli\InitCommand;
-use Phpdup\Cli\ServeCommand;
-use Phpdup\Cli\UpdateCommand;
-use Phpdup\Util\Version;
 
 // once-S30 (php-dup-finder-once-034): single-sourced version identity.
 // The launcher, every report payload (Version::STRING via the output-S03

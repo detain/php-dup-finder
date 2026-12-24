@@ -715,7 +715,9 @@ final class WorkerPool
         // that already ceased to exist simply drops off the ledger.
         self::reapAbandonedChildren();
 
-        if (!$items) return;
+        if (!$items) {
+            return;
+        }
 
         // shell-S12 (shell-041): a pre-armed cancel means the consumer has
         // already given up before the first pull — start nothing at all.
@@ -959,7 +961,9 @@ final class WorkerPool
                         }
                         continue;
                     }
-                    if ($chunk === '') continue;
+                    if ($chunk === '') {
+                        continue;
+                    }
                     $buffers[$idx] .= $chunk;
 
                     // shell-S25 (php-dup-finder-shell-026): read-side offset
@@ -997,7 +1001,9 @@ final class WorkerPool
                     $closeAfter = false;
                     while ($pending - $pos >= Framing::HEADER_BYTES) {
                         $lenInfo = unpack('N', substr($buffers[$idx], $pos, Framing::HEADER_BYTES));
-                        if ($lenInfo === false) break;
+                        if ($lenInfo === false) {
+                            break;
+                        }
                         $len = $lenInfo[1];
                         // once-089 bounded read: the header is the whole
                         // commitment, so the cap is enforced AT ANNOUNCEMENT
@@ -1011,7 +1017,9 @@ final class WorkerPool
                                     . Framing::MAX_FRAME_BYTES . ' byte wire cap — refusing to buffer it.'
                             );
                         }
-                        if ($pending - $pos < Framing::HEADER_BYTES + $len) break;
+                        if ($pending - $pos < Framing::HEADER_BYTES + $len) {
+                            break;
+                        }
                         $payload = substr($buffers[$idx], $pos + Framing::HEADER_BYTES, $len);
                         $pos    += Framing::HEADER_BYTES + $len;
 

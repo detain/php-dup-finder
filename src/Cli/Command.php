@@ -1702,9 +1702,15 @@ HELP;
             $overrides['optional_blocks_enabled'] = in_array($obFlag, self::BOOL_FLAG_TRUE_SPELLINGS, true);
         }
 
-        if ($input->getOption('no-incremental')) $overrides['incremental'] = false;
-        if ($input->getOption('no-lazy-ast'))    $overrides['lazy_ast']   = false;
-        if ($input->getOption('low-memory'))    $overrides['low_memory'] = true;
+        if ($input->getOption('no-incremental')) {
+            $overrides['incremental'] = false;
+        }
+        if ($input->getOption('no-lazy-ast')) {
+            $overrides['lazy_ast']   = false;
+        }
+        if ($input->getOption('low-memory')) {
+            $overrides['low_memory'] = true;
+        }
 
         // Validate --sort eagerly so the user gets a friendly exit 2 instead
         // of an uncaught InvalidArgumentException out of Config::__construct.
