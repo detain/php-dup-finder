@@ -12,6 +12,7 @@ use Phpdup\Extraction\Block;
 use Phpdup\Extraction\BlockExtractor;
 use Phpdup\Refactor\PlacementAdvisor;
 use Phpdup\Util\ControlText;
+use Phpdup\Util\CountPhrase;
 use Phpdup\Util\TextTruncator;
 use Phpdup\Util\Version;
 
@@ -115,7 +116,7 @@ final class AuditMdReporter
             . ' · this render never reads the clock; the scan window below is Report metadata.';
         $out[] = '';
         $out[] = 'LLM verdicts (title/proposal/risk/effort/intent per pack) live in the separate';
-        $out[] = 'agent-side `phpdup audit --audit` JSON document (item 8.2); they are not read';
+        $out[] = 'agent-side `phpdup audit --audit` JSON document; they are not read';
         $out[] = 'or rendered here. This sink sends nothing anywhere; it embeds source excerpts';
         $out[] = 'like --evidence-packs, so store the file with source-level confidentiality.';
         $out[] = '';
@@ -162,13 +163,10 @@ final class AuditMdReporter
             $c->dbAware ? ', db-aware canonicalization ON' : '',
             $c->trinityCollapse ? ', trinity collapse ON' : ''
         );
-        $out[] = sprintf(
-            '- corpus: %d files, %d blocks extracted, %d parse errors%s.',
-            $report->files,
-            $report->blocks,
-            $report->parseErrors,
-            $this->counterSuffix($report)
-        );
+        $out[] = '- corpus: ' . CountPhrase::phrase($report->files, 'file')
+            . ', ' . CountPhrase::phrase($report->blocks, 'block') . ' extracted, '
+            . CountPhrase::phrase($report->parseErrors, 'parse error')
+            . $this->counterSuffix($report) . '.';
         $replay = $report->clustersReplayed;
         $out[] = '- clustering: ' . ($replay === true
             ? 'replayed from the cluster cache (pair scoring skipped; cached verdicts).'
@@ -201,7 +199,7 @@ final class AuditMdReporter
     {
         $parts = [];
         if ($report->processedFiles !== null) {
-            $parts[] = sprintf('%d files processed this run', $report->processedFiles);
+            $parts[] = CountPhrase::phrase($report->processedFiles, 'file') . ' processed this run';
         }
         if ($report->reusedFiles !== null) {
             $parts[] = sprintf('%d reused from cache', $report->reusedFiles);
@@ -210,7 +208,7 @@ final class AuditMdReporter
             $parts[] = sprintf('%d skipped (unreadable)', $report->skippedFiles);
         }
         if ($report->oversizedBlocks !== null) {
-            $parts[] = sprintf('%d oversized blocks windowed', $report->oversizedBlocks);
+            $parts[] = CountPhrase::phrase($report->oversizedBlocks, 'oversized block') . ' windowed';
         }
 
         return $parts === [] ? '' : ', ' . implode(', ', $parts);
@@ -249,10 +247,10 @@ final class AuditMdReporter
         ksort($kinds);
         $n = count($clusters);
         $out[] = sprintf(
-            '- %d clusters (%d exact-tier), %d duplicated lines total (impact sum %d), mean similarity %.3f, mean safety %.2f.',
-            $n,
+            '- %s (%d exact-tier), %s total (impact sum %d), mean similarity %.3f, mean safety %.2f.',
+            CountPhrase::phrase($n, 'cluster'),
             $exact,
-            $report->totalDuplicatedLines(),
+            CountPhrase::phrase($report->totalDuplicatedLines(), 'duplicated line'),
             $impactSum,
             $simSum / $n,
             $safetySum / $n
@@ -269,24 +267,24 @@ final class AuditMdReporter
                     $ladder[] = $rung . ' ' . (string) $report->scopeCounts[$rung];
                 }
             }
-            $out[] = '- scope ladder (5.1): ' . implode(' · ', $ladder) . '.';
+            $out[] = '- scope ladder: ' . implode(' · ', $ladder) . '.';
         } else {
-            $out[] = '- scope ladder (5.1): Pending — scope labels unarmed, pairs carry no ladder counts.';
+            $out[] = '- scope ladder: Pending — scope labels unarmed, pairs carry no ladder counts.';
         }
 
         $themed = $report->themes;
         if (is_array($themed) && isset($themed['totals']['themes'])) {
             $out[] = sprintf(
-                '- themes (6.4): %d named, %d of %d clusters themed (%d themeless).',
+                '- themes: %d named, %d of %s themed (%d themeless).',
                 (int) $themed['totals']['themes'],
                 (int) $themed['totals']['themed_clusters'],
-                (int) $themed['totals']['clusters'],
+                CountPhrase::phrase((int) $themed['totals']['clusters'], 'cluster'),
                 (int) $themed['totals']['themeless_clusters']
             );
         }
 
         if ($report->vendoredDuplicates !== null) {
-            $out[] = '- vendored tier (5.2): third-party clones were demoted out of the first-party findings above.';
+            $out[] = '- vendored tier: third-party clones were demoted out of the first-party findings above.';
         }
 
         return implode("\n", $out);
@@ -337,9 +335,9 @@ final class AuditMdReporter
         }
 
         $out[] = '';
-        $out[] = 'Detail entries use the four-part shape of improve_logic §2.2 — Locations, Evidence,';
-        $out[] = 'Proposal, Risk / divergence. Template text is printer-normalized AST output (not';
-        $out[] = 'source bytes); per-placeholder distinct-value counts come from the 2.1 hole census.';
+        $out[] = 'Detail entries use a four-part shape — Locations, Evidence, Proposal, Risk /';
+        $out[] = 'divergence. Template text is printer-normalized AST output (not source bytes);';
+        $out[] = 'per-placeholder distinct-value counts come from the hole census.';
         $out[] = '';
 
         $detailed = min(self::TOP_DETAIL, $n);
@@ -396,7 +394,7 @@ final class AuditMdReporter
         $groups = [];
         foreach ($files as $index => $file) {
             if ($index >= self::LOCATIONS_MAX) {
-                $groups[] = '… ' . (string) (count($files) - $index) . ' more file(s)';
+                $groups[] = '… ' . CountPhrase::phrase(count($files) - $index, 'more file');
                 break;
             }
             $ranges = $byFile[$file];
@@ -408,7 +406,8 @@ final class AuditMdReporter
             $groups[] = $this->inline($file) . ': ' . implode(', ', $cells);
         }
 
-        return sprintf('%d sites in %d files — %s.', $cl->size(), count($byFile), implode('; ', $groups));
+        return CountPhrase::phrase($cl->size(), 'site') . ' in '
+            . CountPhrase::phrase(count($byFile), 'file') . ' — ' . implode('; ', $groups) . '.';
     }
 
     /**
@@ -441,8 +440,8 @@ final class AuditMdReporter
                 $capped .= "\n";
             }
             $lead = sprintf(
-                'shared body as a generalized template (%d hole(s), printer-normalized AST text, %s)%s:',
-                count($cl->holes),
+                'shared body as a generalized template (%s, printer-normalized AST text, %s)%s:',
+                CountPhrase::phrase(count($cl->holes), 'hole'),
                 $varying === [] ? 'all single-valued at sampled sites' : 'what varies: ' . implode(', ', $varying),
                 $trunc ? ', truncated' : ''
             );
@@ -559,7 +558,7 @@ final class AuditMdReporter
             ? 'no drift flags'
             : 'drift: ' . implode(', ', array_map(fn (string $s): string => $this->inline($s), $drift));
         if ($cl->outlierMemberIds !== []) {
-            $bits[] = count($cl->outlierMemberIds) . ' outlier member(s)';
+            $bits[] = CountPhrase::phrase(count($cl->outlierMemberIds), 'outlier member');
         }
         $bits[] = $cl->exact
             ? 'exact-tier clone (normalized bodies byte-identical)'
@@ -582,7 +581,7 @@ final class AuditMdReporter
             // E-26: the honest unarmed posture stays (the monotonic rendering
             // law is the file's own), but the line now names the channel that
             // fills it instead of leaving the reader with a bare excuse.
-            $out[] = '_Pending — corpus rollups (2.2) unarmed. No mirrored-directory or twin-file'
+            $out[] = '_Pending — corpus rollups unarmed. No mirrored-directory or twin-file'
                 . ' evidence to report: pass `--corpus-rollups`, or set `"corpus_rollups": true`'
                 . ' in the root phpdup.json._';
 
@@ -603,7 +602,7 @@ final class AuditMdReporter
                 );
             }
             if ((int) ($roll['dirs_truncated'] ?? 0) > 0) {
-                $out[] = sprintf('_Dirs truncated: %d more mirrored pairs not shown._', (int) $roll['dirs_truncated']);
+                $out[] = '_Dirs truncated: ' . CountPhrase::phrase((int) $roll['dirs_truncated'], 'more mirrored pair') . ' not shown._';
             }
         } else {
             $out[] = 'No mirrored directory pairs at the rollup bar.';
@@ -629,7 +628,7 @@ final class AuditMdReporter
                 );
             }
             if ((int) ($roll['pairs_truncated'] ?? 0) > 0) {
-                $out[] = sprintf('_Twin rows truncated: %d more pairs not shown._', (int) $roll['pairs_truncated']);
+                $out[] = '_Twin rows truncated: ' . CountPhrase::phrase((int) $roll['pairs_truncated'], 'more pair') . ' not shown._';
             }
         } else {
             $out[] = 'No twin file pairs at the rollup bar.';
@@ -643,7 +642,7 @@ final class AuditMdReporter
                     . ' (' . (string) (int) $r['shared'] . ' shared declarations)',
                 array_slice($decl, 0, self::ROLLUP_MAX_ROWS)
             );
-            $out[] = '- declared-only pairs (' . (string) count($decl) . ', mirrored by declaration signatures but not by comparable statements): '
+            $out[] = '- declared-only ' . CountPhrase::noun(count($decl), 'pair') . ' (' . (string) count($decl) . ', mirrored by declaration signatures but not by comparable statements): '
                 . $this->inline(implode('; ', $bits)) . '.';
             if ((int) ($roll['declared_only_truncated'] ?? 0) > 0) {
                 $out[] = sprintf('_Declared-only rows truncated at %d._', self::ROLLUP_MAX_ROWS);
@@ -665,7 +664,7 @@ final class AuditMdReporter
                 );
             }
             if ((int) ($roll['files_truncated'] ?? 0) > 0) {
-                $out[] = sprintf('_Files truncated: %d more high-density files not shown._', (int) $roll['files_truncated']);
+                $out[] = '_Files truncated: ' . CountPhrase::phrase((int) $roll['files_truncated'], 'more high-density file') . ' not shown._';
             }
             $out[] = '';
         }
@@ -763,9 +762,10 @@ final class AuditMdReporter
         }
         if ($skipped > 0) {
             $out[] = sprintf(
-                '_Skeleton families truncated at cluster rank %d; %d further family cluster(s) exist beyond the detail cap._',
+                '_Skeleton families truncated at cluster rank %d; %s %s beyond the detail cap._',
                 self::TOP_DETAIL,
-                $skipped
+                CountPhrase::phrase($skipped, 'further family cluster'),
+                $skipped === 1 ? 'exists' : 'exist'
             );
         }
 
@@ -792,9 +792,9 @@ final class AuditMdReporter
         }
         if ($fragments !== []) {
             $out[] = sprintf(
-                '- fragment-tier clusters: %d (the extractor mined bare statement runs; %d fragment blocks affected).',
+                '- fragment-tier clusters: %d (the extractor mined bare statement runs; %s affected).',
                 count($fragments),
-                array_sum(array_map('count', $fragments))
+                CountPhrase::phrase(array_sum(array_map('count', $fragments)), 'fragment block')
             );
         } else {
             $out[] = '- fragment-tier clusters: none at the current kind list.';
@@ -806,22 +806,22 @@ final class AuditMdReporter
             $rows = $census->maximalRows();
             if ($rows === []) {
                 $out[] = sprintf(
-                    '- mined idioms (3.1): nothing in the maximal set (census ran; %d sites, %d distinct subtrees).',
-                    $census->sitesTotal(),
-                    $census->hashCount()
+                    '- mined idioms: nothing in the maximal set (census ran; %s, %s).',
+                    CountPhrase::phrase($census->sitesTotal(), 'site'),
+                    CountPhrase::phrase($census->hashCount(), 'distinct subtree')
                 );
             } else {
                 $out[] = sprintf(
-                    '- mined idioms (3.1, nested-family suppressed): %d shown of %d distinct repeated subtrees.',
+                    '- mined idioms (nested-family suppressed): %d shown of %s.',
                     min(self::IDIOM_MAX_ROWS, count($rows)),
-                    $census->hashCount()
+                    CountPhrase::phrase($census->hashCount(), 'distinct repeated subtree')
                 );
                 $adopt = [];
                 foreach ($helpers ?? [] as $row) {
                     $adopt[$row->patternAbstract] = $row;
                 }
                 $out[] = '';
-                $out[] = '| idiom (abstract hash) | root | nodes | sites | files | adoption (3.2) |';
+                $out[] = '| idiom (abstract hash) | root | nodes | sites | files | adoption |';
                 $out[] = '| --- | --- | ---: | ---: | ---: | --- |';
                 foreach (array_slice($rows, 0, self::IDIOM_MAX_ROWS) as $row) {
                     $a = $adopt[$row->abstractHash] ?? null;
@@ -834,7 +834,7 @@ final class AuditMdReporter
                         $row->files,
                         $a === null
                             ? 'not adopted'
-                            : $this->inline($a->helperLabel . ' @ ' . basename($a->defFile) . ':' . (string) $a->defStart
+                            : $this->inline($a->helperLabel . ' @ ' . $this->displayBasename($a->defFile) . ':' . (string) $a->defStart
                                 . ' — ' . (string) $a->inlineSites . ' inline copies remain')
                     );
                 }
@@ -844,17 +844,17 @@ final class AuditMdReporter
                 $out[] = '';
             }
         } else {
-            $out[] = '- mined idioms (3.1): Pending — idiom mining unarmed; no per-subtree locations'
+            $out[] = '- mined idioms: Pending — idiom mining unarmed; no per-subtree locations'
                 . ' to report: pass `--idiom-mining` (root config key `idiom_mining`; `--kinds` must'
-                . ' name `fragment`), or leave it off._';
+                . ' name `fragment`), or leave it off.';
         }
 
         if ($helpers !== null) {
             if ($helpers === []) {
-                $out[] = '- adoption ledger (3.2): empty — no mined idiom matches an extracted helper.';
+                $out[] = '- adoption ledger: empty — no mined idiom matches an extracted helper.';
             } else {
                 $out[] = '';
-                $out[] = 'Adoption ledger (3.2) — ' . (string) count($helpers) . ' helper(s):';
+                $out[] = 'Adoption ledger — ' . CountPhrase::phrase(count($helpers), 'helper') . ':';
                 $out[] = '';
                 $out[] = '| helper | defined at | kind | def stmts | sites total | inline copies | callers |';
                 $out[] = '| --- | --- | --- | ---: | ---: | ---: | ---: |';
@@ -876,7 +876,7 @@ final class AuditMdReporter
                 }
             }
         } elseif ($census instanceof SubtreeCensus) {
-            $out[] = '- adoption ledger (3.2): Pending for this document (pass `--idiom-mining'
+            $out[] = '- adoption ledger: Pending for this document (pass `--idiom-mining'
                 . ' --helper-adoption` — root config keys `idiom_mining` + `helper_adoption` — or no'
                 . ' helper matched a mined pattern).';
         }
@@ -885,11 +885,11 @@ final class AuditMdReporter
         if ($calls instanceof CallSequenceCensus) {
             $rows = $calls->maximalRows();
             if ($rows === []) {
-                $out[] = '- call protocols (3.5): nothing in the maximal set (census ran).';
+                $out[] = '- call protocols: nothing in the maximal set (census ran).';
             } else {
                 $out[] = '';
-                $out[] = 'Call protocols (3.5): ' . (string) min(self::CALL_MAX_ROWS, count($rows)) . ' shown of '
-                    . (string) $calls->sitesTotal() . ' window sites total.';
+                $out[] = 'Call protocols: ' . (string) min(self::CALL_MAX_ROWS, count($rows)) . ' shown of '
+                    . CountPhrase::phrase($calls->sitesTotal(), 'window site') . ' total.';
                 $out[] = '';
                 $out[] = '| chain | sites | files |';
                 $out[] = '| --- | ---: | ---: |';
@@ -918,9 +918,9 @@ final class AuditMdReporter
                 }
             }
         } else {
-            $out[] = '- call protocols (3.5): Pending — call-sequence census unarmed: pass'
+            $out[] = '- call protocols: Pending — call-sequence census unarmed: pass'
                 . ' `--call-sequence` (root config key `call_sequence`, with `--idiom-mining`) for the'
-                . ' ordered-callee table._';
+                . ' ordered-callee table.';
         }
 
         return rtrim(implode("\n", $out), "\n");
@@ -937,7 +937,7 @@ final class AuditMdReporter
         $out[] = '';
         $census = $report->literalCensus;
         if (!$census instanceof LiteralCensus) {
-            $out[] = '_Pending — literal census (3.3) unarmed; no shared-literal evidence to report:'
+            $out[] = '_Pending — literal census unarmed; no shared-literal evidence to report:'
                 . ' pass `--literal-census` (root config key `literal_census`)._';
 
             return implode("\n", $out);
@@ -1014,10 +1014,10 @@ final class AuditMdReporter
                 }
             }
         }
-        $out[] = '### Clone drift (4.1)';
+        $out[] = '### Clone drift';
         $out[] = '';
         if ($drift === []) {
-            $out[] = '_None — the drift vocabulary (4.1) is armed with no findings here, or unarmed'
+            $out[] = '_None — the drift vocabulary is armed with no findings here, or unarmed'
                 . ' (set `drift_flags` in the root phpdup.json, or install a profile that carries it;'
                 . ' see Scope and method)._';
         } else {
@@ -1039,14 +1039,14 @@ final class AuditMdReporter
         }
         $out[] = '';
 
-        $out[] = '### Co-change history (4.2)';
+        $out[] = '### Co-change history';
         $out[] = '';
         $history = $report->clusterHistory;
         if ($history === null) {
             $out[] = '_Pending — history sidecar unarmed. Divergence cannot be classified intentional-vs-neglect without git co-change evidence._';
         } else {
-            $out[] = sprintf('_Window: last %d months%s._', $history->windowMonths, $history->omitted > 0
-                ? sprintf(', %d rows omitted beyond the sidecar cap', $history->omitted)
+            $out[] = sprintf('_Window: last %s%s._', CountPhrase::phrase($history->windowMonths, 'month'), $history->omitted > 0
+                ? ', ' . CountPhrase::phrase($history->omitted, 'row') . ' omitted beyond the sidecar cap'
                 : '');
             foreach ($history->notes as $note) {
                 $out[] = '- note: ' . $this->inline((string) $note);
@@ -1079,7 +1079,7 @@ final class AuditMdReporter
         }
         $out[] = '';
 
-        $out[] = '### Declared twins (4.3)';
+        $out[] = '### Declared twins';
         $out[] = '';
         $twins = $report->declaredTwins;
         if ($twins === []) {
@@ -1120,7 +1120,7 @@ final class AuditMdReporter
 
             return implode("\n", $out);
         }
-        $out[] = (string) count($appendix) . ' dispositioned item(s) (baseline registry + directive notes):';
+        $out[] = CountPhrase::phrase(count($appendix), 'dispositioned item') . ' (baseline registry + directive notes):';
         $out[] = '';
         $out[] = '| item | status | source | detail |';
         $out[] = '| --- | --- | --- | --- |';
@@ -1179,23 +1179,40 @@ final class AuditMdReporter
 
     /**
      * Single-line rendering for table cells and inline text: control bytes
-     * scrubbed, markdown pipes/backticks/backslashes escaped — and the
+     * scrubbed, markdown pipes/backticks/backslashes escaped — the
      * markup bytes `< > [ ] &` backslash-escaped (once-129): a scanned path
      * like `<img src=x onerror=1>` must render as inert text, never as a
      * live tag, a forged `[label](url)` link, or a decoded entity inside
-     * the audit document. CommonMark backslash-escapes every ASCII
-     * punctuation byte, so all five round-trip truthfully. One venue, every
-     * emission (the ~40 call sites flow through this escape).
+     * the audit document — and the emphasis bytes `~ * _` backslash-escaped
+     * (E-37): a scanned identifier like `__x__`, `foo*bar` or `~tilde~`
+     * must never open emphasis or strikethrough in the shipped digest.
+     * CommonMark backslash-escapes every ASCII punctuation byte, so all
+     * round-trip truthfully. The backslash arm runs FIRST, so the escape
+     * bytes the later arms insert are never re-escaped (no doubling).
+     * One venue, every emission (the ~40 call sites flow through this
+     * escape).
      */
     private function inline(string $text): string
     {
         $clean = ControlText::substitute($text);
 
         return str_replace(
-            ['\\', '|', '`', '<', '>', '[', ']', '&'],
-            ['\\\\', '\\|', '\\`', '\\<', '\\>', '\\[', '\\]', '\\&'],
+            ['\\', '|', '`', '<', '>', '[', ']', '&', '~', '*', '_'],
+            ['\\\\', '\\|', '\\`', '\\<', '\\>', '\\[', '\\]', '\\&', '\\~', '\\*', '\\_'],
             $clean
         );
+    }
+
+    /**
+     * Cross-platform display basename for member/helper paths. basename()
+     * is POSIX-only: on a stored Windows spelling like 'C:\dir\Env.php' it
+     * returns the whole string, so the mirrored display kept the 'C:\dir\'
+     * tail. Splitting on BOTH separators makes the short form right on any
+     * host. Display math only — stored locations are never rewritten.
+     */
+    private function displayBasename(string $path): string
+    {
+        return basename(str_replace('\\', '/', $path));
     }
 
     /**

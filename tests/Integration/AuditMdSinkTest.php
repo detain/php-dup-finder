@@ -119,8 +119,15 @@ final class AuditMdSinkTest extends TestCase
         $this->assertStringContainsString('- **Proposal**:', $md);
         $this->assertStringContainsString('- **Risk / divergence**:', $md);
         // Unarmed producer sections must say Pending honestly, never fabricate.
-        $this->assertStringContainsString('Pending — corpus rollups (2.2) unarmed', $md);
+        $this->assertStringContainsString('Pending — corpus rollups unarmed', $md);
         $this->assertStringContainsString('Pending — history sidecar unarmed', $md);
+        // E-37: internal plan citations and lazy paren plurals never reach the
+        // shipped human artifact through the real pipeline either.
+        foreach (['(2.2)', '(3.1)', '(3.2)', '(3.3)', '(3.5)', '(4.1)', '(5.1)', '(5.2)',
+            '(6.4)', '(item 8.2)', 'improve_logic', '§', '(s)'] as $banned) {
+            $this->assertStringNotContainsString($banned, $md,
+                'internal plan provenance / lazy plural reached the shipped digest: ' . $banned);
+        }
         // O-21 honesty belt through the real pipeline: the skeleton section
         // never sits orphaned under its heading — whatever the corpus shape,
         // the heading is followed by family rows, the honest "none" footer,
@@ -185,7 +192,7 @@ final class AuditMdSinkTest extends TestCase
         $md = (string) file_get_contents($mdPath);
 
         $this->assertMatchesRegularExpression(
-            '/_Skeleton families truncated at cluster rank 25; \d+ further family cluster\(s\)/',
+            '/_Skeleton families truncated at cluster rank 25; \d+ further famil(?:y|ies) cluster/',
             $md,
             'the beyond-cap family must surface through the truncation disclosure end-to-end'
         );
@@ -218,18 +225,67 @@ final class AuditMdSinkTest extends TestCase
         $this->assertFileExists($mdPath);
         $md = (string) file_get_contents($mdPath);
 
-        $this->assertStringContainsString('fragment-tier clusters:', $md, '2.1 fragment kind mined');
+        $this->assertStringContainsString('fragment-tier clusters:', $md, 'the fragment kind mined');
         $this->assertStringNotContainsString('Pending — idiom mining unarmed', $md);
-        $this->assertStringNotContainsString('Pending — literal census (3.3) unarmed', $md);
-        $this->assertStringNotContainsString('Pending — corpus rollups (2.2) unarmed', $md,
+        $this->assertStringNotContainsString('Pending — literal census unarmed', $md);
+        $this->assertStringNotContainsString('Pending — corpus rollups unarmed', $md,
             'armed rollups must produce real tables on the twin-directory corpus');
         $this->assertMatchesRegularExpression('/lib1\/Alpha\.php ↔ lib2\/Alpha\.php/', $md,
             'the planted twin pair surfaces in the mirrored-files table');
         $this->assertStringContainsString('overload', $md, 'the shared literal surfaces in the census');
-        $this->assertStringContainsString('log_it → max', $md, 'the call protocol chain surfaces (3.5)');
-        $this->assertStringContainsString('themes (6.4):', $md);
+        $this->assertStringContainsString('log\_it → max', $md,
+            'the call protocol chain surfaces; the venue now escapes the identifier underscore byte (the CommonMark render is unchanged)');
+        $this->assertStringContainsString('themes:', $md);
+        foreach (['(2.2)', '(3.1)', '(3.2)', '(3.3)', '(3.5)', '(4.1)', '(4.2)', '(5.1)', '(6.4)', '§'] as $banned) {
+            $this->assertStringNotContainsString($banned, $md,
+                'a plan citation reached the armed end-to-end digest: ' . $banned);
+        }
         // Method bodies planted identical in both twins — exact-tier entry.
         $this->assertStringContainsString('exact-tier clone', $md);
+    }
+
+    public function testPlantedEmphasisIdentifierRendersInertEndToEnd(): void
+    {
+        // E-37 leg 3 through the real pipeline: `class __x__` is a valid PHP
+        // identifier — exactly the scanned name that used to open strong
+        // emphasis (or strikethrough for ~bytes) in the shipped digest.
+        $root = $this->tmp . '/emphasis';
+        mkdir($root . '/lib1', 0o775, true);
+        mkdir($root . '/lib2', 0o775, true);
+        $php = "<?php\nnamespace E;\nclass __x__ {\n  public function go(\$in) {\n"
+            . "    \$o = trim(\$in);\n    return \$o;\n  }\n}\n";
+        file_put_contents($root . '/lib1/U.php', $php);
+        file_put_contents($root . '/lib2/U.php', $php);
+        $config = $this->tmp . '/emphasis.json';
+        file_put_contents($config, (string) json_encode([
+            'kinds' => ['function', 'class', 'method'],
+            'min_block_size' => 2,
+            'min_cluster_impact' => 0,
+        ]));
+        $mdPath = $this->tmp . '/emphasis.md';
+        [$rc, $out] = $this->phpdup([
+            'analyze', $root, '--config', $config, '--audit-md', $mdPath,
+            '--min-impact', '0', '--workers', '1', '--no-cache', '--no-incremental',
+        ]);
+        $this->assertSame(0, $rc, $out);
+        $md = (string) file_get_contents($mdPath);
+        $this->assertStringContainsString('\_\_x\_\_', $md, 'the scanned identifier renders escaped (inert)');
+
+        // Outside a code fence (fence interiors stay literal by law — a code
+        // block carries no markup), no bare emphasis pair may survive.
+        $outside = '';
+        $inFence = false;
+        foreach (explode("\n", $md) as $line) {
+            if (preg_match('/^\s*```/', $line) === 1) {
+                $inFence = !$inFence;
+                continue;
+            }
+            if (!$inFence) {
+                $outside .= $line . "\n";
+            }
+        }
+        $this->assertStringNotContainsString('__x__', $outside,
+            'a bare __pair outside a fence would reformat the digest');
     }
 
     public function testDeterministicRenderAcrossRuns(): void
