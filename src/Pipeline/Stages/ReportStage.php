@@ -24,6 +24,7 @@ use Phpdup\Refactor\FunctionNameRegistry;
 use Phpdup\Refactor\ReplayedRangesApplyRefusal;
 use Phpdup\Reporting\AuditMdReporter;
 use Phpdup\Reporting\BaselineFilter;
+use Phpdup\Reporting\BaselineStaleDoorException;
 use Phpdup\Reporting\BaselineStore;
 use Phpdup\Reporting\CheckstyleReporter;
 use Phpdup\Reporting\CliReporter;
@@ -687,20 +688,20 @@ final class ReportStage implements CooperativeStageInterface
                 try {
                     $registryDispositions = (new BaselineStore(scanRoots: $config->paths))
                         ->readDispositions($config->baselineFile);
-                } catch (\RuntimeException $e) {
+                } catch (BaselineStaleDoorException $e) {
                     // M-1 (E4 r1): a door-level corrupt baseline must not
                     // pre-empt the curated gate door below, which names the
                     // same repair at exit 2 AFTER the report renders (the
                     // base 940efc8 shape), and must not kill a --baseline-out
                     // refresh that exists precisely to heal the file. Only
-                    // the code-2 door arms are deferred; record-level
-                    // garbage still dies loudly right here. The deferral is
-                    // never silent: registry suppressions genuinely do not
-                    // apply without the file, and the class law says an
-                    // un-applied decision must never pass unnoticed.
-                    if ($e->getCode() !== 2) {
-                        throw $e;
-                    }
+                    // the door arms are deferred; record-level garbage still
+                    // dies loudly right here. The deferral is never silent:
+                    // registry suppressions genuinely do not apply without
+                    // the file, and the class law says an un-applied decision
+                    // must never pass unnoticed. sh-19 (php-dup-finder-shell-
+                    // 019): deferred by TYPE now — an unrelated code-2
+                    // RuntimeException is no longer mistaken for the door by
+                    // getCode() === 2; it propagates untouched.
                     $output->writeln('<comment>phpdup: warning: ' . Markup::escape($e->getMessage())
                         . ' — registry dispositions not applied this run</comment>');
                 }

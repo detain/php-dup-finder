@@ -31,6 +31,7 @@ use Phpdup\Pipeline\Stages\ScanningStage;
 use Phpdup\Normalization\PluginRegistry;
 use Phpdup\Reporting\BaselineDisposition;
 use Phpdup\Reporting\BaselineFilter;
+use Phpdup\Reporting\BaselineStaleDoorException;
 use Phpdup\Reporting\BaselineStore;
 use Phpdup\Reporting\ReportWriteException;
 use Phpdup\Scanning\FileScanner;
@@ -2752,15 +2753,16 @@ HELP;
             if ($priorPath !== null) {
                 try {
                     $priorDispositions = $baselineStore->readDispositions($priorPath);
-                } catch (\RuntimeException $e) {
+                } catch (BaselineStaleDoorException $e) {
                     // M-1 (E4 r1): the write legs overwrite by contract, so
                     // a corrupt PRIOR file must not close its own escape
                     // hatch — warn loudly, carry this run's decisions, and
                     // heal the file. Record-level garbage (code 0) still
-                    // refuses to be laundered by a blind overwrite.
-                    if ($e->getCode() !== 2) {
-                        throw $e;
-                    }
+                    // refuses to be laundered by a blind overwrite. sh-19
+                    // (php-dup-finder-shell-019): the door is now caught by
+                    // TYPE — an unrelated code-2 RuntimeException passes
+                    // straight through this arm and dies loudly instead of
+                    // being mistaken for the door by getCode() === 2.
                     $output->writeln('<comment>phpdup: warning: ' . Markup::escape($e->getMessage())
                         . ' — writing a fresh baseline to ' . $priorPath . '</comment>');
                     $priorRefused = true;

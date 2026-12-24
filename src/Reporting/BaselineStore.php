@@ -90,8 +90,8 @@ use Phpdup\Util\UserPath;
  * Read posture (once-055, step once-S50): an empty, whitespace-only or
  * bare `[]`/`{}` baseline file is INVALID INPUT, not a runtime death —
  * the refusal names the repair (delete → first-run auto-baseline, or
- * --baseline-out to re-accept) and carries exception code 2, which the
- * console surface maps to the CLI's exit-2 invalid-invocation door.
+ * --baseline-out to re-accept) and raises a typed BaselineStaleDoorException
+ * (code 2) that the console surface maps to the CLI's exit-2 door.
  * Well-formed-but-incompatible documents (old versions, missing keys)
  * keep their loud structural refusals unchanged.
  */
@@ -267,11 +267,11 @@ final class BaselineStore
         // once-055: an empty document — zero bytes, whitespace, or a
         // well-formed `[]`/`{}` that carries no baseline — is invalid
         // INPUT with a named repair, not the old bare "not valid JSON"
-        // death at exit 1. The exception code 2 below is what the
-        // console surface turns into the CLI's exit-2 invalid-
-        // invocation door; the message says exactly how to recover.
+        // death at exit 1. The BaselineStaleDoorException below (code 2)
+        // is what the console surface turns into the CLI's exit-2
+        // invalid-invocation door; the message says exactly how to recover.
         if (trim($content) === '') {
-            throw new \RuntimeException(
+            throw new BaselineStaleDoorException(
                 "Baseline file is empty: $path — delete it to take a first-run "
                 . "baseline from this run, or re-accept one with --baseline-out $path",
                 2,
@@ -280,7 +280,7 @@ final class BaselineStore
 
         $decoded = json_decode($content, true);
         if (!is_array($decoded)) {
-            throw new \RuntimeException(
+            throw new BaselineStaleDoorException(
                 "Baseline file is not valid JSON: $path — it is corrupt or truncated; "
                 . "restore it from version control or re-accept with --baseline-out $path",
                 2,
@@ -288,7 +288,7 @@ final class BaselineStore
         }
 
         if ($decoded === []) {
-            throw new \RuntimeException(
+            throw new BaselineStaleDoorException(
                 "Baseline file is an empty JSON document ([] carries no baseline): $path — "
                 . "delete it to take a first-run baseline from this run, "
                 . "or re-accept one with --baseline-out $path",
@@ -368,14 +368,14 @@ final class BaselineStore
 
         // Item 4.4 / M-1 (E4 r1): the door-level arms mirror
         // {@see readBaseline()}'s once-055 contract exactly — corrupt or
-        // empty INPUT is a named repair at exception code 2 (the console
-        // surface's exit-2 door), never a bare code-0 death that steals the
-        // curated gate's advice and its exit code. Callers that are mid-
-        // REPAIR (a --baseline-out refresh) catch code 2, warn, and rewrite;
-        // record-level garbage below stays loud code 0 in every path.
+        // empty INPUT is a named repair as BaselineStaleDoorException (the
+        // console surface's exit-2 door, code 2), never a bare code-0 death
+        // that steals the curated gate's advice and its exit code. Callers
+        // mid-REPAIR (a --baseline-out refresh) catch the door TYPE, warn,
+        // and rewrite; record-level garbage below stays loud code 0.
         $content = file_get_contents($ioPath);
         if ($content === false) {
-            throw new \RuntimeException(
+            throw new BaselineStaleDoorException(
                 "Failed to read baseline file: $path — restore it from version control "
                 . "or re-accept one with --baseline-out $path",
                 2,
@@ -383,7 +383,7 @@ final class BaselineStore
         }
 
         if (trim($content) === '') {
-            throw new \RuntimeException(
+            throw new BaselineStaleDoorException(
                 "Baseline file is empty: $path — delete it to take a first-run "
                 . "baseline from this run, or re-accept one with --baseline-out $path",
                 2,
@@ -392,7 +392,7 @@ final class BaselineStore
 
         $decoded = json_decode($content, true);
         if (!is_array($decoded)) {
-            throw new \RuntimeException(
+            throw new BaselineStaleDoorException(
                 "Baseline file is not valid JSON: $path — it is corrupt or truncated; "
                 . "restore it from version control or re-accept with --baseline-out $path",
                 2,
@@ -400,7 +400,7 @@ final class BaselineStore
         }
 
         if ($decoded === []) {
-            throw new \RuntimeException(
+            throw new BaselineStaleDoorException(
                 "Baseline file is an empty JSON document ([] carries no baseline): $path — "
                 . "delete it to take a first-run baseline from this run, "
                 . "or re-accept one with --baseline-out $path",
