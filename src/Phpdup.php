@@ -214,7 +214,7 @@ final class Phpdup
     {
         if ($this->paths === []) {
             throw new \InvalidArgumentException(
-                "phpdup: at least one path is required. Configure the facade with "
+                "At least one path is required. Configure the facade with "
                 . "\$phpdup->paths(['src/']) — one or more files or directories — before calling run()."
             );
         }

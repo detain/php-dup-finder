@@ -162,6 +162,11 @@ final class AuditCommandTest extends TestCase
         $res = $this->drive($command, ['--audit' => "evil\npath.json"]);
         $this->assertSame(2, $res['rc']);
         $this->assertStringContainsString('refused to embed', $res['out']);
+        // E-52 craft (d) — AUDIT door rendered capture: the ControlText
+        // message is bare and the surface adds the single 'phpdup: ' lead;
+        // the 'phpdup: ' + baked-prefix double must never return.
+        $this->assertSame(1, substr_count($res['out'], 'phpdup: '), 'E-52: the audit-door refusal prints exactly one prefix');
+        $this->assertStringNotContainsString('phpdup: ' . 'phpdup', $res['out']);
     }
 
     // ---- OFF posture ------------------------------------------------------

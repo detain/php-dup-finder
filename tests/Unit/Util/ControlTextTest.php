@@ -40,7 +40,11 @@ final class ControlTextTest extends TestCase
             $this->fail('expected a named refusal for ' . dechex($ord));
         } catch (\RuntimeException $e) {
             $message = $e->getMessage();
-            $this->assertStringStartsWith('phpdup: TestSurface', $message);
+            $this->assertStringStartsWith('TestSurface', $message);
+            // E-52: library strings carry NO house prefix — each rendered
+            // surface leads with exactly one (see the four crafts: audit
+            // door, TUI toast seam, serve wire, CLI framework box).
+            $this->assertStringNotContainsString('phpdup: ', $message, 'E-52: the refusal grammar must not bake the house prefix');
             $this->assertStringContainsString('member file path', $message);
             $this->assertStringContainsString(strtoupper(dechex($ord)), $message, 'names the offending byte');
             $this->assertStringContainsString(ControlText::forgeByteName($ord), $message);

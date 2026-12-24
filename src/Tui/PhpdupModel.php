@@ -491,7 +491,9 @@ final class PhpdupModel implements Model, ProgressListener
                 // on the model's clock so the paint can expire it (once-S63).
                 $this->pipelineError = $e->getMessage();
                 $this->pipelineErrorClass = $e::class;
-                $this->viewState->pushToast('Pipeline error: ' . $e->getMessage(), ($this->nowSeconds)());
+                // E-52: the toast is a rendered surface — it leads with the
+                // one house prefix; the message itself stays bare.
+                $this->viewState->pushToast('phpdup: Pipeline error: ' . $e->getMessage(), ($this->nowSeconds)());
                 $this->iterator = null;
                 $this->viewState->analysisComplete = true;
                 $this->freezeElapsed(); // once-S96: a halt ends the run — the clock stops with it

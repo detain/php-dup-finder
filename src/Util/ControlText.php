@@ -141,7 +141,7 @@ final class ControlText
             return;
         }
         throw new \RuntimeException(sprintf(
-            'phpdup: %s refused to embed %s containing a %s: %s — such a value forges stream lines in the '
+            '%s refused to embed %s containing a %s: %s — such a value forges stream lines in the '
             . 'generated artifact (patch/diff header, label closure, exposition line). Rename the file or exclude the path.',
             $surface,
             $what,
@@ -266,7 +266,7 @@ final class ControlText
             // A sanitizer that answered with the UNSCRUBBED text on a PCRE
             // internal error would launder the finding back in; fail loud
             // like every other door in this class instead.
-            throw new \RuntimeException('phpdup: ControlText C1 sweep failed: ' . preg_last_error_msg());
+            throw new \RuntimeException('ControlText C1 sweep failed: ' . preg_last_error_msg());
         }
         return $swept;
     }

@@ -117,7 +117,7 @@ final class CliReporterTest extends TestCase
             $this->renderWithFindings([$finding], $buffer);
             $this->fail('an ESC-bearing architectural message must be refused, not printed');
         } catch (\RuntimeException $e) {
-            $this->assertStringContainsString('phpdup: CliReporter refused to embed architectural finding message', $e->getMessage());
+            $this->assertStringContainsString('CliReporter refused to embed architectural finding message', $e->getMessage());
             $this->assertStringContainsString('escape byte (0x1B)', $e->getMessage());
         }
 

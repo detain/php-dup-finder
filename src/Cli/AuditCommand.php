@@ -101,8 +101,9 @@ final class AuditCommand extends Command
         try {
             ControlText::reject($auditPath, 'audit', 'the --audit path');
         } catch (\RuntimeException $e) {
-            // The message carries its own 'phpdup:' lead (ControlText voice).
-            $output->writeln('<error>' . OutputFormatter::escape($e->getMessage()) . '</error>');
+            // E-52: the ControlText message is bare (library strings carry
+            // no house prefix); this surface adds the one 'phpdup: ' lead.
+            $output->writeln('<error>phpdup: ' . OutputFormatter::escape($e->getMessage()) . '</error>');
 
             return 2;
         }

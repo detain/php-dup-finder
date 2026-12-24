@@ -439,6 +439,53 @@ final class PhpdupModelTest extends TestCase
     }
 
     /**
+     * E-52 craft (c) — TUI rendered capture: a real ControlText refusal
+     * (bare message at the throw site) must wear EXACTLY ONE 'phpdup: '
+     * on each human surface it reaches — the breadcrumb toast (surface
+     * leads since E-52) and the error-panel head. Pre-E-52 the bake made
+     * the panel print '✗ phpdup: phpdup: …'; a re-baked library string
+     * reddens this leg again.
+     */
+    public function testControlTextRefusalWearsExactlyOnePrefixOnEveryTuiSurface(): void
+    {
+        $refusal = null;
+        try {
+            \Phpdup\Util\ControlText::reject("evil\npath.php", 'CliReporter', 'member file path');
+            $this->fail('the door must refuse a forge-byte path');
+        } catch (\RuntimeException $e) {
+            $refusal = $e->getMessage();
+        }
+        $this->assertStringNotContainsString('phpdup: ', $refusal, 'E-52: the throw site speaks bare');
+
+        $model = $this->buildThrowingModel(new \RuntimeException($refusal));
+        $model->init();
+        $model->update(new StagePumpedMsg()); // rewind → first yield
+        $model->update(new StagePumpedMsg()); // advance → second yield
+        $model->update(new StagePumpedMsg()); // advance → throw → halt
+
+        $toasts = $model->viewState->toastQueue;
+        $toast = $toasts[count($toasts) - 1]['text'];
+        $this->assertStringContainsString('phpdup: Pipeline error: ', $toast, 'the toast surface owns its one prefix');
+        $this->assertSame(1, substr_count($toast, 'phpdup: '), 'E-52: the toast refuses with exactly one prefix');
+
+        $body = $model->view()->body;
+        $panelLine = null;
+        $toastLine = null;
+        foreach (explode("\n", $body) as $line) {
+            if ($panelLine === null && str_contains($line, '✗ phpdup: ')) {
+                $panelLine = $line;
+            }
+            if ($toastLine === null && str_contains($line, 'Pipeline error:')) {
+                $toastLine = $line;
+            }
+        }
+        $this->assertNotNull($panelLine, 'the panel head keeps its voice');
+        $this->assertNotNull($toastLine, 'the painted toast rides the body inside its window');
+        $this->assertSame(1, substr_count((string) $panelLine, 'phpdup: '), 'E-52: the panel line wears exactly one prefix (no phpdup: phpdup: double)');
+        $this->assertSame(1, substr_count((string) $toastLine, 'phpdup: '), 'E-52: the painted toast line wears exactly one prefix');
+    }
+
+    /**
      * once-S07 acceptance: a budget halt shows the CLI's remedy text inside
      * the TUI. At a wide window both physical message lines survive verbatim;
      * at 80 columns the panel word-wraps instead of clipping, so every

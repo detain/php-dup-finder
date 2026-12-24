@@ -34,7 +34,7 @@ final class PhpdupTest extends TestCase
     public function testRunWithoutPathsThrowsActionableError(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessageMatches('/at least one path is required.*paths\(\[.*\]\)/s');
+        $this->expectExceptionMessageMatches('/At least one path is required.*paths\(\[.*\]\)/s');
 
         (new Phpdup())->run();
     }
@@ -42,9 +42,23 @@ final class PhpdupTest extends TestCase
     public function testRunAfterExplicitEmptyPathsThrowsActionableError(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessageMatches('/at least one path is required/s');
+        $this->expectExceptionMessageMatches('/At least one path is required/s');
 
         (new Phpdup())->paths([])->run();
+    }
+
+    public function testFacadeGuardCarriesNoBakedHousePrefix(): void
+    {
+        // E-52: the facade is library surface — its guard message leads
+        // with the sentence and never bakes the CLI's 'phpdup: ' prefix
+        // (the CLI's own door speaks it at src/Cli/Command.php).
+        try {
+            (new Phpdup())->run();
+            $this->fail('empty paths must refuse the run');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringStartsWith('At least one path is required.', $e->getMessage());
+            $this->assertStringNotContainsString('phpdup: ', $e->getMessage());
+        }
     }
 
     public function testNonEmptyPathsStillRunAndReturnReport(): void
