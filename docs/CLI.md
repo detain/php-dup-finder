@@ -271,7 +271,7 @@ these buckets identically:
 | scanned   | `N files` / `N scanned`    | `summary.files` / `files_scanned` | Every file the scanner handed to preprocessing.                                            |
 | reused    | `N reused`                 | `summary.files_reused`            | Blocks came from the per-file index cache; the file was not re-parsed.                     |
 | processed | `N processed`              | `summary.files_processed`         | Freshly parsed and produced at least one comparable block.                                 |
-| no blocks | `N no blocks`              | `summary.files_without_blocks`    | Parsed cleanly but contained no extractable blocks (enums, interfaces, methods-less classes, config arrays). |
+| no blocks | `N no blocks`              | `summary.files_without_blocks`    | Parsed cleanly but contained no extractable blocks (enums, interfaces, methods-less classes, config arrays). Counted freshly-extracted **and** cache-served alike: a replayed positive-empty cache snapshot books here, like its cold twin, keeping the buckets disjoint (U19). |
 | errors    | `N parse errors`           | `summary.parse_errors`            | The file could not be parsed or failed mid-preprocessing.                                  |
 
 **Balance law:** `scanned = reused + processed + no blocks + parse errors`.

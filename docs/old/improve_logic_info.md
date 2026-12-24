@@ -1,3 +1,8 @@
+> **Archival record (2026-12-24):** this ledger is kept as written during the
+> improve-logic research program; wording is preserved and items were
+> subsequently executed, superseded, or adjudicated elsewhere — the exec-era
+> authorities, not this file, state current truth.
+
 # improve_logic_info.md — Merged Research Ledger for `improve_logic.md`
 
 **Program:** 15 read-only research seats (filings f01–f15) verified, corrected, and designed-out every item of

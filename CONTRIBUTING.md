@@ -18,8 +18,9 @@ single page. Where the two overlap, `AGENTS.md` governs.
 Four PHPUnit suites, as defined in [`phpunit.xml`](phpunit.xml): `Unit`
 (`tests/Unit/`, mirrors `src/`), `Integration` (`tests/Integration/`),
 `Golden`, `Fuzz`. The process-spawning legs (git-CLI children, the
-forking worker pools, the watch-command child) live under `Integration`
-(E-82), so `Unit` stays in-process and fast.
+forking worker pools) live under `Integration`: the watch-exit child
+moved under Integration (E-82), lightening `Unit` toward an in-process
+fast loop (residual spawn legs tracked for follow-up).
 
 ```bash
 vendor/bin/phpunit                                       # all suites
@@ -46,10 +47,12 @@ vendor/bin/psalm             # psalm.xml  — errorLevel 6, src/ only
   suppressed.
 - `declare(strict_types=1);` on line one, `final` classes by default,
   constructor promotion + `readonly` where possible.
-- PSR-12 holds exception-less: every control body is braced (one-line guards
-  included) and `use` import blocks precede executable code — the repo
-  deliberately ships no `.php-cs-fixer`/`phpcs` config, so conformance is
-  kept by review (sh-14 swept the CLI/parallel/persistence hot files).
+- PSR-12 holds exception-less: new and touched control bodies are braced
+  (one-line guards included) and `use` import blocks precede executable
+  code — the repo deliberately ships no `.php-cs-fixer`/`phpcs` config, so
+  conformance is kept by review (sh-14 swept the CLI/parallel/persistence
+  hot files; the repo-wide braceless backlog is carried as a rider — R-3
+  is an open owner decision).
 - Any cluster- or `summary`-shape change in `JsonReporter::build()`
   requires a `JsonSchemaSpec::SCHEMA_VERSION` bump and a Golden
   regeneration (see "Schema bumps" in `AGENTS.md`).

@@ -65,15 +65,17 @@ highlight the duplication.
 The GIF is one deliberately capped demo — `--limit=2` over
 `tests/Fixtures`, so it shows two clusters. A real run is bigger: a
 self-scan of phpdup's own tree, `bin/phpdup analyze src`, ends with
-`264 files · 8493 blocks · 98 clusters · 5813 duplicated lines ·
-3884 total impact`, its largest cluster an EXACT match on 59 members
-(impact 168), and the CLI prints the top 50 by impact (`--limit`).
-These figures are not hand-transcribed: the authority is the committed
-raw artifact `bench/results/self-scan-b6dd9010.json`, recorded
-2026-12-23 at tip `b6dd9010` with the verbatim command
-`bin/phpdup analyze src --no-cache --no-incremental --json bench/results/self-scan-b6dd9010.json`
-and byte-identical across two cold runs (provenance law:
-[`bench/results/README.md`](bench/results/README.md)).
+`266 files · 8709 blocks · 105 clusters · 6278 duplicated lines ·
+4226 total impact`, its largest cluster an EXACT match on 58 members
+(impact 171), and the CLI prints the top 50 by impact (`--limit`).
+These figures are not hand-transcribed: they were re-measured by the
+2026-12-24 closeout sweep on this tree with the verbatim command
+`bin/phpdup analyze src --no-cache --no-incremental --json <file>`
+(single cold run, raw JSON archived outside the repo); the committed
+raw artifact `bench/results/self-scan-b6dd9010.json` (recorded
+2026-12-23 at tip `b6dd9010`, byte-identical across two cold runs)
+remains the evidence chain for the figures as of that tip
+(provenance law: [`bench/results/README.md`](bench/results/README.md)).
 
 ---
 
@@ -165,8 +167,10 @@ Under a read-only cwd that directory cannot be created. The analysis stores
 degrade quietly — an uncreatable (or untrusted) cache dir is a run-wide miss,
 never an error — but one end-of-run write is mandatory: `clusters.list`, the
 cluster-id index, is placed unless the scan found no clusters. So a read-only
-cwd fails loudly (exit 1, `creating directory ... failed: mkdir(): Permission
-denied`) whenever it finds duplicates, and exits 0 with the cache silently
+cwd fails loudly (exit 1, `creating directory ... failed: the parent
+directory denies write access (Permission denied) — run from a writable
+location or address the path under one`) whenever it finds duplicates, and
+exits 0 with the cache silently
 unused when it finds none. Run from a writable directory, or point
 `cache_dir` at an absolute path in the root `phpdup.json` (no `--cache-dir`
 CLI flag exists).

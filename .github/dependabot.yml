@@ -6,7 +6,7 @@
 # on-advisory security patches for BOTH ecosystems that can pull executable
 # code into a build here —
 #   * github-actions  — the pinned `uses:` action refs in ci.yml/release.yml
-#   * composer        — the PHP dependency graph (incl. the 16 sugarcraft
+#   * composer        — the PHP dependency graph (incl. the sugarcraft
 #                       VCS deps that once-015 froze to recorded hashes)
 #
 # Security updates share the two ecosystem entries below and are enabled for

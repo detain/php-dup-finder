@@ -763,7 +763,10 @@ end of this section. The legs below govern an admitted `202`.
   the close itself — a worker that hangs up without publishing is
   reported as dead on the very next read. Completion is primarily the
   result file landing in the private results directory; every read
-  reconciles the queue row against that file first.
+  reconciles the queue row against that file first. Since E-08 that
+  reconcile leg also runs at the request head inside
+  `Application::sweepAsyncJobs()`, so a landed result is ingested
+  whether or not the current read ever touches the worker channel.
 - **The absence deadline is a wedge backstop.**
   `Application::ASYNC_RESULT_DEADLINE_SECONDS` (300 s) fails a still-live
   row whose result has not appeared while its channel stays *open yet
@@ -821,7 +824,7 @@ chose its own sync-inline contract and still gets the
 `serve` always spawns its worker itself; for dev runs the worker is
 standalone, and its only spawn contract is one environment token:
 
-    PHPDUP_SERVE_PID=<daemon-pid> php bin/phpdup-worker <socket-path> <result-dir> [<serve-root>]
+    PHPDUP_SERVE_PID=<daemon-pid> php bin/phpdup-worker <socket-path> <result-dir> <serve-root>
 
 - **`PHPDUP_SERVE_PID`** (`ServeCommand::WORKER_PID_ENV`) — the owning
   `phpdup serve` process's own pid, the worker's authoritative
@@ -837,10 +840,13 @@ standalone, and its only spawn contract is one environment token:
   name is CLASSIFIED, never trusted, on the next bind — probed with a
   zero-byte connect and reclaimed only after proving no live listener
   (once-S44).
-- **`<serve-root>`** — optional re-declaration of the confinement
+- **`<serve-root>`** — REQUIRED re-declaration of the confinement
   boundary inside the worker process itself (defence in depth);
-  `serve` always passes it; omitting it disables worker-side
-  re-validation — manual/dev spawns only.
+  `serve` always passes it, and a spawn that omits the third
+  argument refuses outright — `phpdup-worker: serve-root is
+  required: the confinement root must be passed as the third
+  argument (this worker never starts unconfined)` — so no manual
+  or dev spawn can run without worker-side re-validation (sh-31).
 
 The socket leg is spawn-agnostic since once-S73
 (php-dup-finder-once-146): the worker binds under its own tightened
@@ -1075,6 +1081,19 @@ bad client cannot starve the others:
 | Total per-request deadline — the hard budget for one connection's read phase, anchored at accept and carried through both raw-read loops (header and body); no window may arm past it and both loops re-check it before every read, so even a 1-byte-per-4s dribble is released with 408 at the deadline at the latest (E-30, once-065) | 15 s | `ServeCommand::CLIENT_REQUEST_DEADLINE_SECONDS` |
 | Header size cap | 64 KiB → 431 | `ServeCommand::handleClient()` |
 | Body size cap | 16 MiB → 413 | `Application::MAX_BODY_BYTES` |
+
+The read legs are half the story; since sh-04 the **response-write leg
+is bounded too**. The write budget re-anchors at the start of the write
+(not at accept), each armed slice is `ServeCommand::WRITE_ARM_SLICE_SECONDS`
+(0.5 s — the floor), and an overrun never crosses more than one started
+slice before the connection is released; the leg reuses the request
+deadline knob, so there is no second tuning surface. An incomplete
+write is honest in the log: `phpdup serve: response-write-incomplete:
+<reason> at=<written>/<total>` lands in `error_log`. What the bound
+does not buy: a stalled or hung mid-read client can still have
+received a TRUNCATED FRAME on the socket it already opened — the
+refusal is log-noted, never unwound (LOG-NOTE-ONLY class; hardening
+that residual is an open owner decision).
 
 **Slow-loris immunity (`/healthz`).** A health probe keeps answering
 while other clients stall, because every inbound read leg is bounded.

@@ -1,3 +1,7 @@
+> **Archival record (2026-12-24):** this gap analysis is kept as written; wording
+> is preserved. Its findings were research inputs to later programs — current
+> behaviour is stated by the shipped docs and code, not this file.
+
 # phpdup → refactor-audit: gap analysis and improvement plan
 
 _Written 2026-11-20 against `master` @ `24841ff`._

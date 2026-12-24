@@ -135,7 +135,7 @@ the `JsonSchemaSpec` class docblock.)
 | `duplicated_lines` | int | Sum over clusters of their members' line spans. |
 | `total_impact` | int | Sum of every cluster's `impact`. |
 | `files_scanned` | int | Since 1.2: unambiguous restatement of `files`. |
-| `files_reused` | int\|null | Since 1.2: cache-warm files. `null` = this producer does not track the bucket. |
+| `files_reused` | int\|null | Since 1.2: block-bearing cache-warm files. `null` = this producer does not track the bucket. |
 | `files_processed` | int\|null | Since 1.2: freshly parsed files. |
 | `files_without_blocks` | int\|null | Since 1.2: readable files yielding no block. |
 | `blocks_oversized` | int\|null | Since 1.8 (trailing, item 0.6): blocks the extraction size ceiling left FULLY invisible — a fresh-extraction count. `null` = untracked producer (same posture as the 1.2 buckets). Deliberately NOT part of the file-balance identity below. |

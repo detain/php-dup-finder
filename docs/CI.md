@@ -45,6 +45,12 @@ PHPDUP_BIN="$SRC/bin/phpdup"
 php "$PHPDUP_BIN" --version                        # smoke; failure aborts the job
 ```
 
+Reproducibility note (E-79): the GitHub zip/tar dist ships **composer.lock-free
+by design** — `.gitattributes` `export-ignore`s the lock (since 3d212f5), so the
+`composer install` above fresh-solves against `composer.json`, exactly as
+packagist consumers do. The lock-bearing artifact is the PHAR, and
+`composer validate --check-lock` runs in-clone (where the tracked lock exists).
+
 Why a **source zip** and not the other delivery channels, per the verified
 cold-shell probes of 2026-12-05 (the install procedure itself is
 single-homed in [README.md](../README.md#install) — this section carries the
