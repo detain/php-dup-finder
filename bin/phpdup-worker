@@ -9,17 +9,20 @@ declare(strict_types=1);
  * processes analysis requests asynchronously.
  *
  * Usage:
- *   php bin/phpdup-worker <socket-path> <result-dir> [<serve-root>]
+ *   php bin/phpdup-worker <socket-path> <result-dir> <serve-root>
  *
  * Wire protocol:
  *   Receives: RUN <jobId> <configJson>
  *   Responds:  OK <jobId>  or  FAIL <jobId> <error>
  *
- * The optional <serve-root> token re-declares the confinement boundary
- * inside the worker process itself: dispatched jobs are re-validated
- * against it before the pipeline runs (defence in depth). Omitting it
- * disables worker-side confinement (manual/dev spawns only — ServeCommand
- * always passes it).
+ * The <serve-root> token re-declares the confinement boundary inside the
+ * worker process itself: dispatched jobs are re-validated against it
+ * before the pipeline runs (defence in depth). It is REQUIRED (sh-31,
+ * php-dup-finder-shell-033): the old absent/empty default booted the
+ * worker with NO confinement at all, which is exactly the silent posture
+ * the spawn contract exists to prevent. A worker whose root is missing,
+ * empty or not a directory refuses startup on stderr with a non-zero
+ * exit. ServeCommand always passes the root.
  *
  * Lifecycle: the worker terminates itself once the daemon that spawned
  * it dies — ServeCommand hands its own pid down through the
@@ -67,27 +70,42 @@ array_shift($argv);
 $scriptName = array_shift($argv);
 
 if ($scriptName === null || $scriptName === '--help' || $scriptName === '-h') {
-    echo "Usage: phpdup-worker <socket-path> <result-dir> [<serve-root>]\n";
+    echo "Usage: phpdup-worker <socket-path> <result-dir> <serve-root>\n";
     echo "\n";
     echo "Background worker that processes phpdup analysis jobs.\n";
     echo "\n";
     echo "Arguments:\n";
     echo "  socket-path  Path to the Unix domain socket for receiving jobs\n";
     echo "  result-dir   Directory where result files are stored\n";
-    echo "  serve-root   Optional confinement root; dispatched job paths are\n";
-    echo "               re-validated against it (ServeCommand always passes it)\n";
+    echo "  serve-root   Confinement root (required): dispatched job paths\n";
+    echo "               are re-validated against it, so the worker can\n";
+    echo "               never start unconfined\n";
     exit($scriptName === null ? 0 : 1);
 }
 
 $socketPath = $scriptName;
 $resultDir = array_shift($argv);
 $serveRoot = array_shift($argv);
-if ($serveRoot === '') {
-    $serveRoot = null;
-}
 
 if ($socketPath === null || $socketPath === '') {
     fwrite(STDERR, "phpdup-worker: socket-path is required\n");
+    exit(1);
+}
+
+// sh-31 (php-dup-finder-shell-033): the confinement root is REQUIRED.
+// The old code mapped an absent/empty third arg to null and skipped
+// validation on null, so a spawn that lost the root argument started
+// UNCONFINED — dispatched jobs could scan any path this uid can read,
+// silently. There is no unconfined default any more: the startup order
+// answers the missing root BEFORE the result-dir leg, so the named
+// refusal is what an operator sees even when the other tokens are junk.
+if ($serveRoot === null || $serveRoot === '') {
+    fwrite(STDERR, "phpdup-worker: serve-root is required: the confinement root must be passed as the third argument (this worker never starts unconfined)\n");
+    exit(1);
+}
+
+if (!is_dir($serveRoot)) {
+    fwrite(STDERR, "phpdup-worker: serve-root is not a directory: {$serveRoot}\n");
     exit(1);
 }
 
@@ -97,11 +115,6 @@ if ($resultDir === null || $resultDir === '') {
 
 if (!is_dir($resultDir) || !is_writable($resultDir)) {
     fwrite(STDERR, "phpdup-worker: result-dir is not writable: {$resultDir}\n");
-    exit(1);
-}
-
-if ($serveRoot !== null && !is_dir($serveRoot)) {
-    fwrite(STDERR, "phpdup-worker: serve-root is not a directory: {$serveRoot}\n");
     exit(1);
 }
 
