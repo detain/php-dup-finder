@@ -9,6 +9,7 @@ use Phpdup\Ml\LlmPrompts;
 use Phpdup\Reporting\EvidencePackBuilder;
 use Phpdup\Reporting\SourceTextStore;
 use Phpdup\Util\ControlText;
+use Phpdup\Util\Json;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -402,7 +403,16 @@ final class AuditCommand extends Command
             $scopeCount > 0 ? (int) ceil($scopeCount / LlmClient::BATCH_SIZE) : 0,
         ));
         foreach ($packs as $i => $pack) {
-            $bytes = strlen((string) json_encode($pack, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+            // sh-34 (routed from a raw native encode): this figure predicts the
+            // bytes the shipper emits, and the shipper (Ml\LlmClient::postJson)
+            // sends pack contents through the venue's RECORD voice with these
+            // very formatting flags — substitution included. The retired hand-
+            // roll carried no throw flag: an unencodable pack collapsed to
+            // false->""->"0 B", silently lying about a pack that would never
+            // ship at all. encode() keeps byte-parity with the shipper for a
+            // clean pack, degrades hostile UTF-8 exactly as the wire leg will,
+            // and turns a lost cause into a loud JsonException — never a zero.
+            $bytes = strlen(Json::encode($pack, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
             $output->writeln(sprintf(
                 '  %3d  %s  %7d B%s',
                 (int) ($pack['rank'] ?? $i + 1),
@@ -418,9 +428,15 @@ final class AuditCommand extends Command
      */
     private function writeAuditDocument(OutputInterface $output, string $path, array $document): bool
     {
-        $json = json_encode($document, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-        if ($json === false) {
-            $output->writeln('<error>phpdup audit: the audit document is not JSON-encodable: ' . OutputFormatter::escape(json_last_error_msg()) . '</error>');
+        try {
+            // sh-34: routed through the venue's RECORD voice (the audit
+            // document's bytes are READ). A clean document serializes byte-
+            // for-byte as before; a lost cause keeps this command's graceful
+            // <error> refusal and its false (exit-1 family) verdict, now
+            // naming the typed reason instead of the last-error string.
+            $json = Json::encode($document, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        } catch (\JsonException $e) {
+            $output->writeln('<error>phpdup audit: the audit document is not JSON-encodable: ' . OutputFormatter::escape($e->getMessage()) . '</error>');
 
             return false;
         }

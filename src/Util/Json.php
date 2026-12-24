@@ -28,6 +28,15 @@ namespace Phpdup\Util;
  * for payloads whose exact bytes ARE their identity (digests, cache keys,
  * dispatch frames). Choosing a voice is the call site's only decision; the
  * flags behind each voice live here and nowhere else.
+ *
+ * Since sh-34 the sentence above is literally true tree-wide: the sweep
+ * retired the last hand-rolled `json_encode` sites — the mined-row and
+ * plugin-note frames in Parallel\PreprocessWorker (wire voice; the note
+ * frame keeps its documented E-05 substitution through the record voice),
+ * the pack-sizing and audit-document arms in Cli\AuditCommand (record
+ * voice, shipper-parity flags), and the 500 body in Cli\ServeCommand
+ * (record voice) — leaving this file as the only place in src/ that calls
+ * the native encoder.
  */
 final class Json
 {

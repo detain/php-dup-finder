@@ -6,6 +6,7 @@ namespace Phpdup\Cli;
 use Phpdup\Parallel\WorkerPool;
 use Phpdup\Server\AnalysisWorker;
 use Phpdup\Server\Application;
+use Phpdup\Util\Json;
 use SugarCraft\Core\Util\Proc\BoundedShutdown;
 use Symfony\Component\Console\Command\Command as SymfonyCommand;
 use Symfony\Component\Console\Formatter\OutputFormatter;
@@ -1434,11 +1435,18 @@ final class ServeCommand extends SymfonyCommand
         error_log('phpdup serve: request failure: ' . get_class($e) . ': ' . $e->getMessage()
             . ' in ' . $e->getFile() . ':' . $e->getLine());
 
-        $body = json_encode(
-            ['error' => 'internal server error: ' . Application::redactMessagePaths($e->getMessage())],
-            JSON_INVALID_UTF8_SUBSTITUTE
-        );
-        return $body === false ? '{"error":"internal server error"}' : $body;
+        try {
+            // sh-34 (routed from a raw native encode): the venue's RECORD voice
+            // forces exactly this body's documented doctrine — the hand-roll's
+            // INVALID_UTF8_SUBSTITUTE, plus the THROW flag it lacked. Clean
+            // bodies serialize byte-for-byte as before; the daemon's never-
+            // throws contract keeps its static fallback for the values no
+            // substitution can save (unreachable for this scalar shape, kept
+            // honest by contract, not by luck).
+            return Json::encode(['error' => 'internal server error: ' . Application::redactMessagePaths($e->getMessage())]);
+        } catch (\JsonException) {
+            return '{"error":"internal server error"}';
+        }
     }
 
     /**

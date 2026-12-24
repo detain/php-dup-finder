@@ -21,6 +21,7 @@ use Phpdup\Normalization\ShapeFingerprint;
 use Phpdup\Parsing\AstCache;
 use Phpdup\Parsing\AstParser;
 use Phpdup\Util\Framing;
+use Phpdup\Util\Json;
 use Phpdup\Util\LineRange;
 use Phpdup\Util\MemoryDebug;
 use Phpdup\Util\CanonicalNodePool;
@@ -647,11 +648,19 @@ final class PreprocessWorker
                     }
                 }
                 if ($minedLists !== []) {
+                    // sh-34 (sh-34: routed from a hand-rolled native encode): these
+                    // mined rows ride the WIRE voice — their exact bytes ARE
+                    // their identity (the master-side censuses fold and
+                    // fingerprint them, and the per-file error-row grammar
+                    // above stays byte-identical because encodeWire passes
+                    // the native refusal reason through unwrapped). The
+                    // venue's WIRE_FLAGS compose with the caller's flag to
+                    // the retired hand-roll's set byte-for-byte.
                     $fileRows[] = [
                         'type'    => 'mined',
                         'file'    => $path,
                         'flavor'  => 'stmtseq',
-                        'payload' => json_encode($minedLists, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+                        'payload' => Json::encodeWire($minedLists, JSON_UNESCAPED_SLASHES),
                     ];
                 }
                 if ($this->idiomMining) {
@@ -661,7 +670,7 @@ final class PreprocessWorker
                             'type'    => 'mined',
                             'file'    => $path,
                             'flavor'  => 'idiom',
-                            'payload' => json_encode($idiomPayload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+                            'payload' => Json::encodeWire($idiomPayload, JSON_UNESCAPED_SLASHES),
                         ];
                     }
                 }
@@ -672,7 +681,7 @@ final class PreprocessWorker
                             'type'    => 'mined',
                             'file'    => $path,
                             'flavor'  => 'calls',
-                            'payload' => json_encode($callPayload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+                            'payload' => Json::encodeWire($callPayload, JSON_UNESCAPED_SLASHES),
                         ];
                     }
                 }
@@ -688,7 +697,7 @@ final class PreprocessWorker
                             'type'    => 'mined',
                             'file'    => $path,
                             'flavor'  => 'literal',
-                            'payload' => json_encode($literalPayload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+                            'payload' => Json::encodeWire($literalPayload, JSON_UNESCAPED_SLASHES),
                         ];
                     }
                 }
@@ -819,21 +828,21 @@ final class PreprocessWorker
         if ($pluginNotes !== []) {
             yield [
                 'type'    => Framing::ROW_PLUGIN_NOTES,
-                'payload' => json_encode(
-                    // E-05 fix round 1 (reviewer r1 §1): SUBSTITUTE, never throw,
-                    // on invalid UTF-8 in a plugin's message bytes — the mining
-                    // leg's encoder is the ONE asymmetric point that must not
-                    // turn the contained plugin into a run-level death (once-S69's
-                    // eliminated class; docs/PLUGINS.md §1 "never fatal… exit 0
-                    // with its notes", fork==serial agreement alike). The note
-                    // lands with U+FFFD replacements; the master-side ingest
-                    // (PreprocessStage::ingestPluginNotesRow) still contains any
-                    // further trouble through its roster-S23 arm. Mined-row
-                    // encoders stay byte-faithful (census payloads are UTF-8-
-                    // screened upstream, own containment grammar).
-                    $pluginNotes,
-                    JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE,
-                ),
+                // sh-34: routed through the venue's RECORD voice — Json::encode
+                // forces exactly the E-05 flags below (THROW_ON_ERROR +
+                // INVALID_UTF8_SUBSTITUTE added to the caller's), byte-for-byte.
+                // E-05 fix round 1 (reviewer r1 §1): SUBSTITUTE, never throw,
+                // on invalid UTF-8 in a plugin's message bytes — the mining
+                // leg's encoder is the ONE asymmetric point that must not
+                // turn the contained plugin into a run-level death (once-S69's
+                // eliminated class; docs/PLUGINS.md §1 "never fatal… exit 0
+                // with its notes", fork==serial agreement alike). The note
+                // lands with U+FFFD replacements; the master-side ingest
+                // (PreprocessStage::ingestPluginNotesRow) still contains any
+                // further trouble through its roster-S23 arm. Mined-row
+                // encoders stay byte-faithful (census payloads are UTF-8-
+                // screened upstream, own containment grammar).
+                'payload' => Json::encode($pluginNotes, JSON_UNESCAPED_SLASHES),
             ];
         }
     }

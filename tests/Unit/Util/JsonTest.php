@@ -4,10 +4,15 @@ declare(strict_types=1);
 namespace Phpdup\Tests\Unit\Util;
 
 use PHPUnit\Framework\TestCase;
+use Phpdup\Cli\AuditCommand;
 use Phpdup\Cli\Config;
+use Phpdup\Cli\ServeCommand;
 use Phpdup\Reporting\Report;
 use Phpdup\Reporting\TimeseriesReporter;
+use Phpdup\Server\Application;
 use Phpdup\Util\Json;
+use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\Console\Output\NullOutput;
 
 /**
  * Contract of the shared JSON encoder behind every report writer
@@ -201,5 +206,174 @@ final class JsonTest extends TestCase
         } catch (\JsonException $e) {
             $this->assertSame('Recursion detected', $e->getMessage());
         }
+    }
+
+    // ------------------------------------------------------------------
+    // sh-34: the src/ sweep that retired the last hand-rolled json_encode
+    // sites. Four mined-row/plugin-note frames (Parallel\PreprocessWorker),
+    // the pack-sizing and audit-document arms (Cli\AuditCommand), and the
+    // serve 500 body (Cli\ServeCommand) now ride the two voices above —
+    // these pins lock the byte-parity of that routing and the corrected
+    // refusal grammar of the sizing arm (the one site that could actually
+    // corrupt output: no throw flag, false->""->"0 B").
+    // ------------------------------------------------------------------
+
+    public function testSh34WireFramesMatchTheRetiredHandRolledFlags(): void
+    {
+        // The retired mined-row encoder was exactly
+        // `json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)`.
+        // encodeWire composes WIRE_FLAGS (throw only) with the caller's
+        // UNESCAPED_SLASHES — the same set, so representative frames (slash
+        // paths, UTF-8 names, floats, nested rows) must come out identical,
+        // and a hostile name must throw the SAME unwrapped native reason the
+        // per-file error-row grammar has always carried (roster-S23 legs and
+        // the shell-S11/S12 pins stay untouched).
+        $frames = [
+            ['type' => 'mined', 'file' => 'src/A/B.php', 'flavor' => 'stmtseq',
+             'payload' => [['hash' => 'a1b2', 'lines' => [3, 17], 'naïve' => 'a/b/c']]],
+            ['type' => 'mined', 'file' => 'bin/phpdup', 'flavor' => 'idiom',
+             'payload' => ['sites' => [['digest' => 'ff00', 'weight' => 0.5]], 'empty' => []]],
+            ['type' => 'mined', 'file' => 'x', 'flavor' => 'calls', 'payload' => [true, null, 0]],
+            ['type' => 'mined', 'file' => 'x', 'flavor' => 'literal', 'payload' => [['k' => "\u{1F600}"]]],
+        ];
+        foreach ($frames as $frame) {
+            $this->assertSame(
+                json_encode($frame, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+                Json::encodeWire($frame, JSON_UNESCAPED_SLASHES),
+                'routed wire frames must be byte-identical to the retired hand-roll',
+            );
+        }
+
+        $hostile = ['file' => "src/\xB1\x31.php", 'payload' => [[]]];
+        try {
+            json_encode($hostile, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            $this->fail('control: the hand-rolled flags must throw on malformed UTF-8');
+        } catch (\JsonException $native) {
+            try {
+                Json::encodeWire($hostile, JSON_UNESCAPED_SLASHES);
+                $this->fail('routed wire frames must refuse, not substitute');
+            } catch (\JsonException $routed) {
+                $this->assertSame(
+                    $native->getMessage(),
+                    $routed->getMessage(),
+                    'the refusal reason passes through unwrapped — error-row grammar byte-identical',
+                );
+            }
+        }
+
+        // The plugin-note frame's retired flags were THROW|UNESCAPED_SLASHES|
+        // SUBSTITUTE — exactly what the RECORD voice forces, so the routing
+        // composes the same set (the E-05 substitute-never-die doctrine).
+        $notes = ['Normalizer\Skip: bad \xF0\x28 message', 'plain/note'];
+        $this->assertSame(
+            json_encode($notes, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE),
+            Json::encode($notes, JSON_UNESCAPED_SLASHES),
+        );
+    }
+
+    public function testSh34AuditPackSizingArmThrowsInsteadOfLyingZero(): void
+    {
+        // THE corruption fix: the dry-run inventory sized each pack with a
+        // raw encode WITHOUT JSON_THROW_ON_ERROR — a resource-bearing pack
+        // collapsed to false->""->strlen 0 and the operator silently saw a
+        // truthful-looking "0 B" row for a pack that could never ship. At
+        // the parent commit this expectation is RED (no exception surfaces,
+        // the arm prints the lie and returns); routed through the record
+        // voice the same payload raises the named, self-documenting refusal.
+        $command = new AuditCommand();
+        $method = new \ReflectionMethod($command, 'renderPackInventory');
+        $method->setAccessible(true);
+
+        $resource = fopen('php://memory', 'rb');
+        $this->assertIsResource($resource);
+        try {
+            $this->expectException(\JsonException::class);
+            $this->expectExceptionMessage('Type is not supported');
+            $method->invoke(
+                $command,
+                new NullOutput(),
+                [['rank' => 1, 'finding_id' => 'F-1', 'body' => $resource]],
+                1,
+                Config::defaults(['src']),
+                false,
+            );
+            $this->fail('the sizing arm must throw on an unencodable pack, never mint a "0 B" row');
+        } finally {
+            fclose($resource);
+        }
+    }
+
+    public function testSh34AuditDocumentArmKeepsItsGracefulRefusalUnderTheVenue(): void
+    {
+        // Preservation pin (green at parent and landing): routing the audit-
+        // document writer keeps the command's documented exit-1 family — a
+        // loud <error> line, a false verdict, and no half-written file —
+        // only the reason text moves from the last-error string to the
+        // venue's self-documenting message.
+        $command = new AuditCommand();
+        $method = new \ReflectionMethod($command, 'writeAuditDocument');
+        $method->setAccessible(true);
+
+        $path = sys_get_temp_dir() . '/sh-34-audit-doc-' . getmypid() . '.json';
+        $resource = fopen('php://memory', 'rb');
+        $this->assertIsResource($resource);
+        try {
+            $buffer = new BufferedOutput();
+            $this->assertFalse($method->invoke($command, $buffer, $path, ['body' => $resource]));
+            $this->assertStringContainsString('the audit document is not JSON-encodable', $buffer->fetch());
+            $this->assertFileDoesNotExist($path);
+        } finally {
+            fclose($resource);
+            @unlink($path);
+        }
+    }
+
+    public function testSh34ServeErrorBodyIsByteIdenticalThroughTheVenue(): void
+    {
+        // Preservation pin (green at parent and landing): the routed 500 body
+        // serializes the exact same bytes as the retired hand-roll — invalid
+        // UTF-8 in a hostile exception message still lands substituted, the
+        // path redaction (once-S97) still runs first, and the daemon's never-
+        // throws contract is carried by the venue's typed refusal feeding the
+        // unchanged static fallback arm.
+        $command = new ServeCommand();
+        $method = new \ReflectionMethod($command, 'safeErrorBody');
+        $method->setAccessible(true);
+
+        $message = "boom \xF0\x28 inside /home/secret/deep/App.php";
+        $body = $method->invoke($command, new \RuntimeException($message));
+
+        $this->assertSame(
+            json_encode(
+                ['error' => 'internal server error: ' . Application::redactMessagePaths($message)],
+                JSON_INVALID_UTF8_SUBSTITUTE,
+            ),
+            $body,
+        );
+    }
+
+    public function testSh34CallSiteSourceBeltPinsTheVenueVoices(): void
+    {
+        // The sweep's claim is about the SHIPPED call sites, not just the
+        // venue's flag math: src/ outside the venue carries zero native
+        // encodes, and every routed site speaks its chosen voice — the four
+        // mined-row frames on the WIRE voice (a flip to the record voice
+        // would smuggle U+FFFD onto an identity lane even while data stays
+        // UTF-8-screened upstream), the note frame, both audit arms and the
+        // serve 500 body on the RECORD voice.
+        $root = \dirname(__DIR__, 3) . '/src/';
+        $texts = [
+            'PreprocessWorker' => (string) file_get_contents($root . 'Parallel/PreprocessWorker.php'),
+            'AuditCommand' => (string) file_get_contents($root . 'Cli/AuditCommand.php'),
+            'ServeCommand' => (string) file_get_contents($root . 'Cli/ServeCommand.php'),
+        ];
+        foreach ($texts as $name => $text) {
+            $this->assertStringNotContainsString('json_encode(', $text, $name . ' must not call the native encoder');
+        }
+
+        $this->assertSame(4, substr_count($texts['PreprocessWorker'], 'Json::encodeWire('), 'four mined-row frames on the wire voice');
+        $this->assertSame(1, substr_count($texts['PreprocessWorker'], 'Json::encode('), 'the plugin-note frame on the record voice');
+        $this->assertSame(2, substr_count($texts['AuditCommand'], 'Json::encode('), 'sizing arm + audit document on the record voice');
+        $this->assertSame(1, substr_count($texts['ServeCommand'], 'Json::encode('), 'the 500 body on the record voice');
     }
 }
