@@ -382,10 +382,29 @@ final class PreprocessStage implements CooperativeStageInterface
                     $cached = $store->load($f);
                 }
                 if ($cached !== null) {
-                    foreach ($cached as $b) {
-                        $blocks[] = $b;
+                    // U19 (warm no-blocks fidelity): a replayed positive-
+                    // empty snapshot (the sh-02 zero_blocks witness shape)
+                    // is the SAME file shape the cold leg books into the
+                    // no-blocks bucket ('skipped' row → $skippedFilesSet),
+                    // so it joins that bucket here too — never the reused
+                    // one. The buckets stay disjoint (every scanned file in
+                    // exactly one), the balance law reused + processed +
+                    // no-blocks + parse-errors == scanned holds on cold,
+                    // warm AND mixed legs, and summary files_without_blocks
+                    // is warm/cold faithful. Pre-cure the empty replay
+                    // incremented reusedFiles only, so the stat silently
+                    // undercounted on every warm run of a corpus that
+                    // contained a block-free file (latent since sh-02;
+                    // exposed by sh-19's new block-free src/Reporting
+                    // file tripping WarmReplayReportParityTest).
+                    if ($cached === []) {
+                        $state->skippedFiles++;
+                    } else {
+                        foreach ($cached as $b) {
+                            $blocks[] = $b;
+                        }
+                        $state->reusedFiles++;
                     }
-                    $state->reusedFiles++;
                     $this->listener->onFilePreprocessed(
                         $state->processedFiles, $state->reusedFiles, $state->parseErrors,
                     );
@@ -475,6 +494,15 @@ final class PreprocessStage implements CooperativeStageInterface
 
             $processedFilesSet = [];
             $skippedFilesSet   = []; // files that parsed but yielded zero blocks (0.6)
+            // U19: the warm replay leg above may already have booked
+            // no-blocks files (replayed positive-empty snapshots). The
+            // drain below REASSIGNS the bucket from its own set on every
+            // row (per-row live progress for the TUI), so it must ride on
+            // top of the replay base — without it a mixed warm+cold run
+            // (anything reaches the drain: stale files, errored files,
+            // late-cold drift) would clobber the replayed count straight
+            // back down — the same undercount class this cure removes.
+            $skippedFilesBase  = $state->skippedFiles;
             $errorFiles        = []; // files that emitted an error row — never cache-saved
             // sh-27 (php-dup-finder-shell-029): the received per-file
             // envelope bytes, keyed by file — the store persists THESE
@@ -591,7 +619,7 @@ final class PreprocessStage implements CooperativeStageInterface
                     $this->ingestPluginNotesRow($state, $row);
                 }
                 $state->processedFiles = count($processedFilesSet);
-                $state->skippedFiles = count($skippedFilesSet);
+                $state->skippedFiles = $skippedFilesBase + count($skippedFilesSet); // U19: replay base + this drain's fresh no-blocks rows
 
                 if (++$sinceYield >= self::YIELD_EVERY) {
                     $sinceYield = 0;
@@ -906,12 +934,14 @@ final class PreprocessStage implements CooperativeStageInterface
         $state->timings['preprocess'] = microtime(true) - $tPre;
 
         // Counter labels are deliberate (0.6): 'files' is what the scanner
-        // handed this stage; 'reused' came from the per-file index cache;
-        // 'processed' produced at least one comparable block; 'no blocks'
-        // parsed cleanly but yielded none (enums, interfaces, const-
-        // definitions, ...); 'parse errors' failed to parse. Every scanned
-        // file is in exactly one bucket: reused + processed + no blocks +
-        // parse errors == files.
+        // handed this stage; 'reused' came from the per-file index cache
+        // WITH at least one block (U19: a replayed positive-empty snapshot
+        // is booked below as no blocks, like its cold twin — buckets stay
+        // disjoint); 'processed' produced at least one comparable block;
+        // 'no blocks' parsed cleanly but yielded none (enums, interfaces,
+        // const-definitions, ...), freshly extracted or served from cache;
+        // 'parse errors' failed to parse. Every scanned file is in exactly
+        // one bucket: reused + processed + no blocks + parse errors == files.
         $output->writeln(sprintf(
             "<info>phpdup</info> %s (%d reused · %d processed · %d no blocks · %d parse errors) → %s",
             CountPhrase::files(count($scannedFiles)), $state->reusedFiles, $state->processedFiles, $state->skippedFiles, $state->parseErrors, CountPhrase::phrase(count($blocks), 'block'),

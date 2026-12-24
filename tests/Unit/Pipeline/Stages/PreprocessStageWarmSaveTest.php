@@ -32,10 +32,14 @@ use Symfony\Component\Console\Output\NullOutput;
  *     because a fully-warm run never reaches the save pass at all).
  *  2. ZERO-BLOCK POSITIVE HIT — a corpus file that parses clean but
  *     extracts nothing (a const-only class yields zero comparable
- *     blocks even at minBlockSize 1) is `no blocks` on the
- *     cold run and REUSED on the warm run: the extract-count census
+ *     blocks even at minBlockSize 1) is `no blocks` on the cold run and
+ *     served from cache on the warm run: the extract-count census
  *     proves it stops re-extracting (pre-fix it sat in `no blocks`
- *     forever), and its snapshot carries the zero_blocks witness.
+ *     forever as a miss), and its snapshot carries the zero_blocks
+ *     witness. U19 settles the warm BUCKET: the replay books the file
+ *     into no-blocks (not reused) so the summary files_without_blocks
+ *     stat is warm/cold faithful — cache serving and bucket accounting
+ *     are separate contracts.
  *  3. STRAGGLER SERIAL — with the socketpair seam censusing every
  *     attempted fork-set start, a warm run over a 3-file cold straggler
  *     set opens ZERO pairs on a 4-worker host (the stage bypasses
@@ -78,9 +82,9 @@ final class PreprocessStageWarmSaveTest extends TestCase
                 "sh-02: the warm run must not rewrite the unchanged entry $name (inode + content frozen; only the hit touch may move)",
             );
         }
-        $this->assertSame(5, $warm['reused'], 'precondition: every entry replayed — the pre-fix save pass had all four block entries re-persisted from this state');
+        $this->assertSame(4, $warm['reused'], 'precondition: the four block entries replayed — the pre-fix save pass had all four re-persisted from this state');
         $this->assertSame(0, $warm['processed']);
-        $this->assertSame(0, $warm['skipped'], 'the zero-block file is a positive hit, no longer a forever-miss re-extract');
+        $this->assertSame(1, $warm['skipped'], 'sh-02 + U19: the zero-block file is a positive hit (no re-extract) yet stays in the no-blocks bucket — warm files_without_blocks equals cold');
     }
 
     public function testForkedWarmRunAlsoRewritesNothing(): void
@@ -94,7 +98,7 @@ final class PreprocessStageWarmSaveTest extends TestCase
         $this->assertCount(11, $seed);
 
         $warm = $this->runPreprocess($corpus, $cache, workers: 4);
-        $this->assertSame(11, $warm['reused'], 'precondition: fully warm — the stat lane-picker keeps the historic walk');
+        $this->assertSame(10, $warm['reused'], 'precondition: fully warm — the ten block replays (the zero-block replay books no-blocks, U19); the stat lane-picker keeps the historic walk');
         $afterWarm = $this->censusIdx($cache);
         foreach ($seed as $name => $witness) {
             $this->assertSame($witness, $afterWarm[$name], 'a forked fully-warm replay rewrites zero entries');
@@ -151,9 +155,9 @@ final class PreprocessStageWarmSaveTest extends TestCase
         $this->assertMatchesRegularExpression('/^zero_blocks:1$/m', $entryBytes);
 
         $warm = $this->runPreprocess($corpus, $cache, workers: 1);
-        $this->assertSame(3, $warm['reused'], 'extract-count census: the zero-block file stops re-extracting');
+        $this->assertSame(2, $warm['reused'], 'extract-count census: the block files replay as reused hits; U19 moves the zero-block replay to the no-blocks bucket (the file still never re-extracts — the witnessed snapshot serves)');
         $this->assertSame(0, $warm['processed']);
-        $this->assertSame(0, $warm['skipped']);
+        $this->assertSame(1, $warm['skipped'], 'U19: the positive-empty replay stays booked without-blocks, warm == cold on the summary stat');
         $this->assertSame($cold['projection'], $warm['projection'], 'empty replay contributes zero block rows either way');
     }
 

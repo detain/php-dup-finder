@@ -74,7 +74,15 @@ final class PipelineState
     public int $parseErrors    = 0;
     public int $reusedFiles    = 0;
     public int $processedFiles = 0;
-    /** Fresh (non-reused) files that parsed but yielded zero blocks (0.6). */
+    /**
+     * Files that yielded zero blocks (0.6) — freshly parsed, and (U19)
+     * warm-leg files replayed as positive-empty IndexStore snapshots. The
+     * bucket stays disjoint from $reusedFiles (replay WITH blocks), so the
+     * balance law scanned == reused + processed + no-blocks + parse-errors
+     * holds on cold, warm and mixed runs alike — which is exactly what
+     * keeps summary files_without_blocks warm/cold faithful (the
+     * WarmReplayReportParityTest byte-parity surface).
+     */
     public int $skippedFiles   = 0;
 
     /**
@@ -85,8 +93,11 @@ final class PipelineState
      * orthogonal to the file buckets: it never enters the
      * scanned = reused + processed + no-blocks + parse-errors identity.
      * Fresh-only semantics: cache-reused files never re-extract, so their
-     * historical drops are not recounted (same run-scope honesty as
-     * $skippedFiles, which only counts fresh files too by construction).
+     * historical drops are not recounted. (Unlike $skippedFiles since
+     * U19: the no-blocks bucket deliberately counts replayed positive-
+     * empty snapshots too — the one-bucket-per-file law demands it, and
+     * the drop COUNT is a block-level run-freshness figure, not a file
+     * bucket.)
      */
     public int $oversizedBlocks = 0;
 

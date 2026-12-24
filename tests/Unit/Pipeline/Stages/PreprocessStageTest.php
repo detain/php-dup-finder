@@ -156,9 +156,13 @@ final class PreprocessStageTest extends TestCase
      * 0.6 + cache interplay: sh-02 (php-dup-finder-shell-002) flips the
      * zero-block file from forever-miss to positive hit — a clean parse
      * that yielded nothing is now cache-saved (empty list behind the
-     * zero_blocks witness) and replays as reused. Errored files are still
-     * never cache-saved (nothing safe to persist) and recompute every run.
-     * The balance law holds bucket-for-bucket on reuse.
+     * zero_blocks witness). U19 settles the BUCKET it replays into: the
+     * positive-empty replay joins the no-blocks count (the cold run's
+     * bucket for the same shape), not the reused one — buckets stay one
+     * per file and summary files_without_blocks is warm/cold faithful.
+     * Errored files are still never cache-saved (nothing safe to persist)
+     * and recompute every run. The balance law holds bucket-for-bucket on
+     * reuse.
      */
     public function testWarmRunKeepsBalanceWithSkippedAndErroredFiles(): void
     {
@@ -182,14 +186,85 @@ final class PreprocessStageTest extends TestCase
             (new ScanningStage())->run($state2, new NullOutput());
             (new PreprocessStage(useCache: true))->run($state2, new NullOutput());
 
-            $this->assertSame(3, $state2->reusedFiles, 'block files AND the zero-block snapshot come from cache on the warm run');
+            $this->assertSame(2, $state2->reusedFiles, 'the two block files come from cache as reused hits');
             $this->assertSame(0, $state2->processedFiles);
-            $this->assertSame(0, $state2->skippedFiles, 'sh-02: the zero-block file stops re-extracting — it replays as a hit');
+            $this->assertSame(1, $state2->skippedFiles, 'U19: the zero-block file still comes from cache (no re-extract, sh-02 intact) but stays in the no-blocks bucket — the warm files_without_blocks stat must equal the cold one');
             $this->assertSame(1, $state2->parseErrors);
             $this->assertSame(
                 count($state2->files),
                 $state2->reusedFiles + $state2->processedFiles + $state2->skippedFiles + $state2->parseErrors,
                 'balance law must survive a cache-warm run',
+            );
+            // The errored file forces the drain to run on this warm pass,
+            // so this same pin is the clobber witness for the drain's per-
+            // row $skippedFiles reassignment: without the replay base it
+            // would recount 0 here.
+        } finally {
+            $this->removeDirectory($tmpDir);
+        }
+    }
+
+    /**
+     * U19 (covers shell-019-disposed defect exposure for sh-19): the warm
+     * replay books each cache-served positive-empty snapshot into the
+     * no-blocks bucket, and the fresh drain's per-row reassignment must
+     * ADD to that base, never replace it. Three shapes:
+     *  - fully-warm replay (no drain at all): empty replays keep their
+     *    bucket count through stage end;
+     *  - mixed warm+fresh (one zero-block file edited-in-place, still
+     *    zero-block): the drain runs and must preserve the OTHER file's
+     *    replayed no-blocks count while adding its own fresh skip row;
+     *  - balance identity asserted on every run.
+     */
+    public function testWarmNoBlocksBaseSurvivesTheFreshDrainRecount(): void
+    {
+        $tmpDir = sys_get_temp_dir() . '/phpdup_u19_base_' . uniqid();
+        @mkdir($tmpDir . '/cache', 0o775, true);
+        file_put_contents($tmpDir . '/z1.php', "<?php\n// parses, extracts nothing\n");
+        file_put_contents($tmpDir . '/z2.php', "<?php final class U19Consts { const A = 1; }\n");
+        file_put_contents($tmpDir . '/b1.php', "<?php\nfunction u19_alpha(\$x) { \$y = \$x + 1; if (\$y > 2) { return 'a'; } return 'b'; }\n");
+        try {
+            $config = new Config(
+                paths: [$tmpDir],
+                exclude: [],
+                minBlockSize: 1,
+                incremental: true,
+                cacheDir: $tmpDir . '/cache',
+            );
+
+            $cold = new PipelineState($config);
+            (new ScanningStage())->run($cold, new NullOutput());
+            (new PreprocessStage(useCache: true))->run($cold, new NullOutput());
+            $this->assertSame(2, $cold->skippedFiles, 'cold: both zero-block files are booked without-blocks');
+            $this->assertSame(1, $cold->processedFiles);
+            $this->assertSame(0, $cold->reusedFiles);
+
+            $warm = new PipelineState($config);
+            (new ScanningStage())->run($warm, new NullOutput());
+            (new PreprocessStage(useCache: true))->run($warm, new NullOutput());
+            $this->assertSame(2, $warm->skippedFiles, 'fully-warm: both replays keep the no-blocks bucket (no drain runs to clobber it)');
+            $this->assertSame(1, $warm->reusedFiles, 'only the block-bearing replay is reused');
+            $this->assertSame(0, $warm->processedFiles);
+            $this->assertSame(
+                count($warm->files),
+                $warm->reusedFiles + $warm->processedFiles + $warm->skippedFiles + $warm->parseErrors,
+                'balance law on the fully-warm leg',
+            );
+
+            // z2 edits in place and STILL yields zero blocks: it recomputes
+            // fresh through the drain while z1 replays empty — the exact
+            // base + fresh-row arithmetic the U19 guard must keep.
+            file_put_contents($tmpDir . '/z2.php', "<?php final class U19Consts { const A = 2; }\n");
+            $mixed = new PipelineState($config);
+            (new ScanningStage())->run($mixed, new NullOutput());
+            (new PreprocessStage(useCache: true))->run($mixed, new NullOutput());
+            $this->assertSame(2, $mixed->skippedFiles, 'mixed leg: replayed z1 + freshly re-skipped z2 both booked (the drain recomputes on TOP of the replay base)');
+            $this->assertSame(1, $mixed->reusedFiles, 'the block file replayed as a reused hit');
+            $this->assertSame(0, $mixed->processedFiles, 'z2 is zero-block again: the fresh file joins skipped, never processed');
+            $this->assertSame(
+                count($mixed->files),
+                $mixed->reusedFiles + $mixed->processedFiles + $mixed->skippedFiles + $mixed->parseErrors,
+                'balance law on the mixed leg — gut the replay base and this sums short by one',
             );
         } finally {
             $this->removeDirectory($tmpDir);
