@@ -15,7 +15,8 @@ use Phpdup\Util\ControlText;
  * ordered rows. The consumer wiring is LIVE (roster-S20, fixes
  * roster-040 — the "LATER lane" promise this header once carried died
  * with its vanished plan doc): the config-file key
- * `idiom_mining` (Config::$idiomMining — deliberately no CLI flag)
+ * `idiom_mining` (Config::$idiomMining — CLI twin `--idiom-mining` landed
+ * at E-26)
  * makes PreprocessWorker emit each per-file payload as a scalar
  * 'mined' row of flavor 'idiom' (pool and serial lanes alike);
  * PreprocessStage::ingestMinedRow() folds those rows master-side into

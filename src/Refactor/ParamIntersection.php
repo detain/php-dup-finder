@@ -93,9 +93,12 @@ use Phpdup\Extraction\Block;
  * longer banked: {@see ApplyExtractor}'s output-S03 door refuses every
  * cluster whose hoisted body reads a name bound by neither a promoted
  * formal, a hole projection, an emitted-signature parameter, an
- * in-region declaration, a superglobal nor a tolerated context binding,
- * throwing the named {@see FreeVariableApplyRefusal} with zero files
- * written.
+ * in-region declaration nor a superglobal, throwing the named
+ * {@see FreeVariableApplyRefusal} with zero files written. The old
+ * "tolerated context binding" leg of that census is CLOSED (O-05): a
+ * hoisted body reading $this throws the sibling
+ * {@see ThisContextApplyRefusal} — the emitted artifact is a plain
+ * namespace-level function and never receives the member's object.
  */
 final class ParamIntersection
 {

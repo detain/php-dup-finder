@@ -52,7 +52,8 @@ use Symfony\Component\Console\Output\NullOutput;
  * without the worker ever buffering the endless line whole.
  *
  * The worker is spawned by ServeCommand as
- * `bin/phpdup-worker <socket> <result-dir> [<serve-root>]` and runs the full
+ * `bin/phpdup-worker <socket> <result-dir> <serve-root>` — the serve root is a
+ * REQUIRED third argument (sh-31) — and runs the full
  * analysis pipeline using the same stages as the CLI command.
  *
  * RUN-frame admission (enumerated — the frame accepts exactly these fields):
@@ -402,8 +403,10 @@ final class AnalysisWorker
     /**
      * @param string      $socketPath      Path to the Unix socket to listen on.
      * @param string      $resultDir       Directory where result files are written.
-     * @param string|null $serveRoot       Serve root jobs are confined to; null disables
-     *                                     confinement (manual/dev spawns only).
+     * @param string|null $serveRoot       Serve root jobs are confined to. The entry point
+     *                                     requires the third argument — the worker never
+     *                                     starts unconfined (sh-31); null exists for
+     *                                     in-process test construction only.
      * @param int|null    $maxRequestBytes Override for {@see self::MAX_REQUEST_BYTES};
      *                                     null keeps the production cap. The seam exists
      *                                     so tests can drive the overflow path over a

@@ -657,20 +657,20 @@ final class RefactorStage implements CooperativeStageInterface
      * abort. Both are mirrored here, in the pool's own order.
      *
      * The empty-schedule leg below reaches WorkerPool::runStreaming() and
-     * stops at its `if (!$items) return;` (WorkerPool.php:718) — but the
+     * stops at its braced empty-items early return — but the
      * `reapAbandonedChildren()` call that precedes that return
-     * (WorkerPool.php:716, "before the early return on empty items") fires,
+     * (once-180: "before the early return on empty items") fires,
      * so even the no-work entry acts as the hygiene beat a long-lived serve
-     * loop leans on (the socketpair/fork seam at :772+ is never touched).
+     * loop leans on (the socketpair/fork seam further below is never touched).
      * That entry does NOT carry the cancel arm, though: the shell-S12
-     * pre-armed check sits at WorkerPool.php:722, AFTER the empty return —
+     * pre-armed check sits AFTER the empty return —
      * so a pre-armed cancel armed between iterParallel's own head probe and
      * this lane's entry would slip through a bare `runStreaming([])`. The
      * check is therefore made explicitly here, ahead of the full $task
      * materialisation, so a cancelled run on a collapsed schedule yields
      * ZERO rows and leaves $state->refactoredClusters unmoved — the byte
      * posture the fork arm shows for the identical pre-armed cancel (its
-     * own check runs at :722 on the non-empty schedule).
+     * own check runs after the same return on the non-empty schedule).
      *
      * sh-03's whole point is ONE batching venue: this lane deliberately
      * routes the drain through the same WorkerPool::runStreaming ENTRY idiom the
@@ -694,14 +694,14 @@ final class RefactorStage implements CooperativeStageInterface
         // (a) the once-180 hygiene tick, via the pool's own empty-entry leg.
         // runStreaming is a GENERATOR: its body (and the reap at its head)
         // only runs once pulled, so the no-work entry is consumed here with
-        // iterator_to_array — the leg yields nothing (the :718 return), the
-        // pull costs one rewind.
+        // iterator_to_array — the leg yields nothing (the empty-items return),
+        // the pull costs one rewind.
         $noop = static function (array $items): \Generator {
             yield from [];
         };
         iterator_to_array($pool->runStreaming([], $noop, $cancel));
         // (b) the shell-S12 pre-armed-cancel silent abort (see docblock — the
-        // empty leg returns before the pool's own :722 check).
+        // empty leg returns before the pool's own post-return cancel check).
         if ($cancel !== null && $cancel()) {
             return [];
         }

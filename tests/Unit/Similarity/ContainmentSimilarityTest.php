@@ -59,7 +59,7 @@ final class ContainmentSimilarityTest extends TestCase
     }
 
     /**
-     * Deterministic mini-LCG (no global RNG state, PHP 8.1 floor).
+     * Deterministic mini-LCG (no global RNG state).
      * Yields reproducible pseudo-random ints in [0, modulus).
      *
      * glibc-style 31-bit parameters: the worst-case intermediate

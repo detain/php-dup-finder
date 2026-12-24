@@ -20,7 +20,8 @@ declare(strict_types=1);
  *
  * phpdup itself refuses a loopback --ml-pair-url at admission unless
  * the root config key ml_pair_allow_private opts the private families
- * in (once-S54; config-only — no argv spelling exists). Otherwise the
+ * in (once-S54; argv twin --ml-pair-allow-private since shell-S43).
+ * Otherwise the
  * SSRF gate of engine-S19a/S19b rejects loopback and RFC 1918. Point
  * phpdup at a gate-allowed address, or probe this script with curl.
  */

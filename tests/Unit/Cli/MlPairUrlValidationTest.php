@@ -17,7 +17,8 @@ use Phpdup\Util\LineRange;
  * The ml_pair_url admission seam validates SHAPE, never DNS, and the
  * private address families move behind an explicit opt-in
  * (`ml_pair_allow_private`, root config key, default off per the
- * [OWNER] ruling; no argv spelling exists — once-041). Pinned here:
+ * [OWNER] ruling — once-041; the argv twin `--ml-pair-allow-private`
+ * has been registered since shell-S43). Pinned here:
  *
  * (a) the admission door performs zero resolver calls — structural
  *     token pin on its own source + the behavioral flip that an

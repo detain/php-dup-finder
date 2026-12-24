@@ -52,7 +52,11 @@ final class ReportWriteException extends \RuntimeException
      * A parent directory the writer could neither find nor create.
      *
      * @param string $dir       Directory path whose creation was refused.
-     * @param string $diagnostic Raw PHP diagnostic captured for the attempt ('' when none).
+     * @param string $diagnostic Plain-language reason sentence for the refused
+     *                           creation — the venue caller maps the raw mkdir
+     *                           diagnostic through WritesReportFile's
+     *                           describeMkdirFailure() leg first (E-55); a bare
+     *                           '' reads as 'no diagnostic recorded'.
      */
     public static function directoryUnreachable(string $dir, string $diagnostic): self
     {

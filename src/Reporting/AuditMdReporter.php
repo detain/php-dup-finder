@@ -205,7 +205,7 @@ final class AuditMdReporter
             $parts[] = sprintf('%d reused from cache', $report->reusedFiles);
         }
         if ($report->skippedFiles !== null) {
-            $parts[] = sprintf('%d skipped (unreadable)', $report->skippedFiles);
+            $parts[] = sprintf('%d skipped (no comparable blocks)', $report->skippedFiles);
         }
         if ($report->oversizedBlocks !== null) {
             $parts[] = CountPhrase::phrase($report->oversizedBlocks, 'oversized block') . ' windowed';

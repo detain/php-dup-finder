@@ -2323,7 +2323,8 @@ final class ServeCommand extends SymfonyCommand
     /**
      * Build the worker spawn command line.
      *
-     * Protocol: `bin/phpdup-worker <socket> <result-dir> [<serve-root>]`,
+     * Protocol: `bin/phpdup-worker <socket> <result-dir> <serve-root>` (serve root
+     * required — sh-31),
      * plus the {@see self::WORKER_PID_ENV} env token carrying the daemon
      * pid (shell-016 — the worker's daemon-liveness reference survives the
      * `sh -c` wrapper that proc_open puts in front of every string spawn).
