@@ -2281,6 +2281,74 @@ final class FileScannerTest extends TestCase
     }
 
     /**
+     * sh-17/F2 (rider-H, third interleave leg): the reset chain itself —
+     * the root list prunes each root's `prot/` directory, and a resetting
+     * overlay layer re-roots that pruned subtree, so its revival depends
+     * on per-entry verdicts taken INSIDE the suspended generator's own
+     * captured binding. B begins while A is suspended (the exact probe
+     * shape of sh-17-r1 §4): a leaked binding would judge A's tail
+     * against B's resetting list — which excludes every php file under
+     * `prot/` — and A would silently lose its revived files. A's overlay
+     * keeps its own canary pruned under the correct binding, and B's
+     * overlay keeps B's whole re-rooted subtree pruned; the asserts pin
+     * the FULL result sets, so any wrong-binding shrink or sibling-
+     * wrong growth fires regardless of readdir order (no leaf is ever
+     * re-decided after the generator resumed, and under the pre-sh-17
+     * shared-state shape A's tail decisions run against B's layers —
+     * a set that can only shrink from the pinned {a, r1, r2}).
+     */
+    public function testInterleavedGeneratorsCarryTheResetChainIntoTheirOwnTails(): void
+    {
+        $base = sys_get_temp_dir() . '/phpdup-sh17-' . getmypid() . '-' . spl_object_id($this) . '-reset';
+        $rootA = $base . '/rootA';
+        $rootB = $base . '/rootB';
+        if (!is_dir($rootA)) {
+            mkdir($rootA . '/prot', 0777, true);
+            mkdir($rootB . '/prot', 0777, true);
+        }
+        $php = "<?php\nfunction probe() { return 1; }\n";
+        file_put_contents($rootA . '/a.php', $php);
+        file_put_contents($rootA . '/prot/r1.php', $php);
+        file_put_contents($rootA . '/prot/r2.php', $php);
+        file_put_contents($rootA . '/prot/secretA.php', $php);
+        file_put_contents($rootB . '/b.php', $php);
+        file_put_contents($rootB . '/prot/s1.php', $php);
+        file_put_contents($rootB . '/prot/s2.php', $php);
+        clearstatcache();
+
+        // The shared root list prunes `prot/` for BOTH roots; only each
+        // root's own resetting layer may reopen it: A's revived subtree
+        // yields every file but its own `secret*` canary, B's resetting
+        // list re-excludes every php file inside, so B honestly reports
+        // nothing from `prot/` at all.
+        $scanner = new FileScanner(['prot/'], warnOnSkip: false, perDirExcludes: [
+            $rootA . '/prot' => ['exclude' => ['secret*'], 'reset' => true],
+            $rootB . '/prot' => ['exclude' => ['**/*.php'], 'reset' => true],
+        ]);
+
+        $genA = $scanner->scan($rootA);
+        $this->assertTrue($genA->valid(), 'root A opens on its first visible file');
+
+        // Root B begins — and binds ITS reset chain — while A is suspended.
+        $genB = $scanner->scan($rootB);
+        $this->assertTrue($genB->valid());
+
+        $seenA = $this->drainGenerator($genA);
+        $seenB = $this->drainGenerator($genB);
+        sort($seenA);
+        sort($seenB);
+
+        $this->assertSame([
+            $rootA . '/a.php',
+            $rootA . '/prot/r1.php',
+            $rootA . '/prot/r2.php',
+        ], $seenA, "A's re-rooted tail must judge against A's own reset chain");
+        $this->assertSame([
+            $rootB . '/b.php',
+        ], $seenB, "B's own reset chain keeps its pruned-subtree files excluded under B's bind");
+    }
+
+    /**
      * Two sibling scratch roots for the sh-17 interleave pins. Sensitivity
      * is proven by a mutation run against the pre-sh-17 scanner (every
      * wrong-layer signature fires there; none may here) and it does NOT
