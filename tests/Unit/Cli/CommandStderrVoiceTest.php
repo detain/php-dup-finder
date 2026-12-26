@@ -30,10 +30,13 @@ use Symfony\Component\Console\Output\OutputInterface;
  * end-to-end (the path door). The suite now grew a generated roster:
  *
  *  (e) testEachStderrVoiceSpeaksOnlyOnTheErrorStream — a data-provider loop
- *      over the live refusal vocabulary (31 seats, every argv-triggerable
- *      `phpdup: ` refusal in Command.php): exit code, `phpdup: ` head of
- *      the spoken message, the E-15 stream split, and the E-51 jargon
- *      screen reused from UserMessageJargonBeltTest's own constants;
+ *      over the live refusal vocabulary (31 seats — every argv-triggerable
+ *      emit site of Command.php's anchored `<error>phpdup: ` family): exit code,
+ *      the E-51 jargon
+ *      screen reused from UserMessageJargonBeltTest's own constants; the E-15 stream split,
+ *      and the `phpdup: ` head of the spoken message — scratch paths are seeded
+ *      from the row's own seat name (fix M4), so legs speak byte-identically
+ *      across repeated runs;
  *  (f) testTheRefusalVoiceRosterIsClosed — a nikic/php-parser walk of
  *      src/Cli/Command.php enumerates EVERY emit site whose argument
  *      carries an `<error>phpdup: ` literal; each distinct fragment must
@@ -44,6 +47,17 @@ use Symfony\Component\Console\Output\OutputInterface;
  *  (g) testEveryRefusalEmitSiteRoutesThroughTheStderrVenue — the same walk
  *      asserts per SITE that the emit chain reads `stderrVenue(`: a new
  *      refusal that skips the door is caught without needing a runtime leg.
+ *
+ * Row identity (fix round M1): the closed set binds rows to SOURCE LITERALS,
+ * and every seat speaks a pairwise-distinct head (asserted in (f)), so no row
+ * can collapse into a sibling. Deleting a row that owns a unique fragment
+ * reddens (f) as an orphaned literal — craft-pair evidence lives in the rider
+ * report. The seats sharing a bare transport fragment are ADDITIVE triggers,
+ * not aliases: each owns its own argv, spoken message and exit code and is
+ * runtime-proven on leg (e); the closed set deliberately pins vocabulary at
+ * the literal, not at the trigger spelling, so removing one of a shared-
+ * fragment pair removes its runtime proof without orphaning a literal —
+ * disclosed here, not silently claimed complete at row granularity.
  *
  * The hand-listed pins (a)-(d) stay verbatim: the loop subsumes their
  * assertions, but they are the E-15 acceptance story at the real launcher,
@@ -374,6 +388,12 @@ final class CommandStderrVoiceTest extends TestCase
         self::assertGreaterThanOrEqual(8, count($providerFragments),
             'RIDER-J (E-15/F2): the loop must keep its >= 8-voice floor (distinct provider fragments)');
 
+        // Rider J fix (M1): per-row liveness — every seat must speak a head no other
+        // seat speaks, so no row can silently collapse into a duplicate of a sibling.
+        $heads = array_column(self::stderrVoiceProvider(), 2);
+        self::assertCount(count($heads), array_unique($heads),
+            'every provider seat must carry its own identifiable spoken head (no collapsing rows)');
+
         foreach (self::nonTriggerableVoices() as $family => [$familyName, $venue]) {
             unset($family);
             foreach (explode(' + ', $venue) as $path) {
@@ -461,7 +481,7 @@ final class CommandStderrVoiceTest extends TestCase
 
         switch ($seat) {
             case 'path-missing':
-                return ['analyze', sys_get_temp_dir() . '/definitely-missing-' . bin2hex(random_bytes(6)), '--no-cache'];
+                return ['analyze', sys_get_temp_dir() . '/phpdup-rj-definitely-missing-path-missing', '--no-cache'];
             case 'one-path':
                 return ['analyze', '--no-cache'];
             case 'requires-value':
@@ -565,8 +585,24 @@ final class CommandStderrVoiceTest extends TestCase
         $git = static function (string $command) use ($repo): void {
             $code = 0;
             $lines = [];
-            exec('git -C ' . escapeshellarg($repo) . ' ' . $command . ' 2>/dev/null', $lines, $code);
-            if ($code !== 0) {
+            // Rider J fix (M4): no inheritable environment leathers — HOME is boxed
+            // into the scratch repo itself so a user ~/.gitconfig (or its absence)
+            // can never flip these legs between runs; identity comes from the
+            // repo-local config below, and every date is pinned. An exec-level
+            // failure still means "git is unavailable" and skips loudly.
+            $env = ['HOME' => $repo, 'GIT_AUTHOR_DATE' => '2020-01-01T00:00:00 +0000',
+                'GIT_COMMITTER_DATE' => '2020-01-01T00:00:00 +0000'];
+            $process = proc_open(
+                ['git', '-C', $repo, ...preg_split('/\s+/', $command)],
+                [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $repo, $env);
+            if (!is_resource($process)) {
+                self::markTestSkipped('git is unavailable on this host (diff-base-mismatch seat)');
+            }
+            stream_get_contents($pipes[1]);
+            stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            if (proc_close($process) !== 0) {
                 self::markTestSkipped('git is unavailable on this host (diff-base-mismatch seat)');
             }
         };
@@ -698,7 +734,14 @@ final class CommandStderrVoiceTest extends TestCase
 
     private function scratchDir(string $tag): string
     {
-        $dir = sys_get_temp_dir() . '/phpdup-rj-' . $tag . '-' . bin2hex(random_bytes(5));
+        // Rider J fix (M4): the scratch name derives deterministically from the row's
+        // tag — UNIQUE across provider rows (every seat owns its own tag) and STABLE
+        // across repeated runs, so a path echoed into a spoken voice never varies
+        // between back-to-back runs. A leftover from a crashed run is cleared first.
+        $dir = sys_get_temp_dir() . '/phpdup-rj-' . $tag;
+        if (is_dir($dir)) {
+            $this->removeTree($dir);
+        }
         if (!mkdir($dir, 0o777, true) && !is_dir($dir)) {
             self::fail('cannot create scratch dir ' . $dir);
         }
@@ -725,13 +768,21 @@ final class CommandStderrVoiceTest extends TestCase
         if (!is_dir($dir)) {
             return;
         }
-        foreach (glob($dir . '/*') ?: [] as $file) {
-            if (is_link($file) || is_file($file)) {
-                unlink($file);
-                continue;
-            }
-            if (is_dir($file)) {
-                $this->removeTree($file);
+        // Rider J fix (M4): deterministic scratch names REUSE directories across runs,
+        // so this sweep must clear what the legs actually leave behind — including a
+        // git repo's dot-tree. The old glob() venue never descended into dot-entries,
+        // so `.git` survived teardown and the next run's `commit` found nothing to do
+        // (skipping the diff-base seat). Mirror of the repo's CacheBlobTest idiom,
+        // plus a directory chmod so permissions cannot strand a re-run.
+        foreach (new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::CURRENT_AS_PATHNAME),
+            \RecursiveIteratorIterator::CHILD_FIRST,
+        ) as $entry) {
+            if (is_link($entry) || is_file($entry)) {
+                @unlink($entry);
+            } elseif (is_dir($entry)) {
+                @chmod($entry, 0o700);
+                @rmdir($entry);
             }
         }
         @rmdir($dir);
