@@ -206,56 +206,110 @@ final class PatternRecognizer
         }
 
         $tags = [];
-        if ($this->isConfigDriven($cluster))                    $tags[] = 'config-driven';
-        if ($this->isStrategy($cluster))                       $tags[] = 'strategy';
-        if ($this->isCrudHandler($cluster))                    $tags[] = 'crud-handler';
-        if ($this->isValidationChain($cluster, $facts))        $tags[] = 'validation-chain';
-        if ($this->isSqlBuilder($cluster, $facts))             $tags[] = 'sql-builder';
-        if ($this->isStateMachine($cluster, $facts))           $tags[] = 'state-machine';
-        if ($this->hasOptionalSegments($cluster))              $tags[] = 'optional-segments';
+        if ($this->isConfigDriven($cluster)) {
+            $tags[] = 'config-driven';
+        }
+        if ($this->isStrategy($cluster)) {
+            $tags[] = 'strategy';
+        }
+        if ($this->isCrudHandler($cluster)) {
+            $tags[] = 'crud-handler';
+        }
+        if ($this->isValidationChain($cluster, $facts)) {
+            $tags[] = 'validation-chain';
+        }
+        if ($this->isSqlBuilder($cluster, $facts)) {
+            $tags[] = 'sql-builder';
+        }
+        if ($this->isStateMachine($cluster, $facts)) {
+            $tags[] = 'state-machine';
+        }
+        if ($this->hasOptionalSegments($cluster)) {
+            $tags[] = 'optional-segments';
+        }
         // Framework-aware tags (IX.A). Inferred from qualified-name
         // patterns + member naming, so the name-based ones work even
         // when the cluster members have unloaded ASTs.
-        if ($this->isControllerAction($cluster))               $tags[] = 'controller-action';
-        if ($this->isMigration($cluster))                      $tags[] = 'migration';
-        if ($this->isEloquentModel($cluster))                  $tags[] = 'eloquent-model';
-        if ($this->isRepositoryMethod($cluster))               $tags[] = 'repository-method';
-        if ($this->isEventListener($cluster))                  $tags[] = 'event-listener';
-        if ($this->isServiceProvider($cluster))                $tags[] = 'service-provider';
-        if ($this->isQueryBuilderChain($cluster, $facts))      $tags[] = 'query-builder-chain';
+        if ($this->isControllerAction($cluster)) {
+            $tags[] = 'controller-action';
+        }
+        if ($this->isMigration($cluster)) {
+            $tags[] = 'migration';
+        }
+        if ($this->isEloquentModel($cluster)) {
+            $tags[] = 'eloquent-model';
+        }
+        if ($this->isRepositoryMethod($cluster)) {
+            $tags[] = 'repository-method';
+        }
+        if ($this->isEventListener($cluster)) {
+            $tags[] = 'event-listener';
+        }
+        if ($this->isServiceProvider($cluster)) {
+            $tags[] = 'service-provider';
+        }
+        if ($this->isQueryBuilderChain($cluster, $facts)) {
+            $tags[] = 'query-builder-chain';
+        }
         // I.A.2-7: domain-pattern tags (loop / SQL / HTTP / error / builder / DI).
-        if ($this->isLoopMap($cluster, $facts))                $tags[] = 'loop-map';
-        if ($this->isLoopFilter($cluster, $facts))             $tags[] = 'loop-filter';
-        if ($this->isSqlQuery($cluster, $facts))               $tags[] = 'sql-query';
-        if ($this->isHttpCall($cluster, $facts))               $tags[] = 'http-call';
-        if ($this->isErrorHandler($cluster, $facts))           $tags[] = 'error-handler';
-        if ($this->isBuilderChain($cluster, $facts))           $tags[] = 'builder-chain';
-        if ($this->isContainerRegistration($cluster, $facts))  $tags[] = 'container-registration';
-        if ($this->isDbOp($cluster, $facts))                   $tags[] = 'db-op';
-        if ($this->isTrivialAccessor($cluster, $facts))        $tags[] = 'trivial-accessor';
+        if ($this->isLoopMap($cluster, $facts)) {
+            $tags[] = 'loop-map';
+        }
+        if ($this->isLoopFilter($cluster, $facts)) {
+            $tags[] = 'loop-filter';
+        }
+        if ($this->isSqlQuery($cluster, $facts)) {
+            $tags[] = 'sql-query';
+        }
+        if ($this->isHttpCall($cluster, $facts)) {
+            $tags[] = 'http-call';
+        }
+        if ($this->isErrorHandler($cluster, $facts)) {
+            $tags[] = 'error-handler';
+        }
+        if ($this->isBuilderChain($cluster, $facts)) {
+            $tags[] = 'builder-chain';
+        }
+        if ($this->isContainerRegistration($cluster, $facts)) {
+            $tags[] = 'container-registration';
+        }
+        if ($this->isDbOp($cluster, $facts)) {
+            $tags[] = 'db-op';
+        }
+        if ($this->isTrivialAccessor($cluster, $facts)) {
+            $tags[] = 'trivial-accessor';
+        }
         $cluster->patternTags = $tags;
     }
 
     private function hasOptionalSegments(Cluster $cluster): bool
     {
         foreach ($cluster->holes as $h) {
-            if ($h->kind === 'optional_block') return true;
+            if ($h->kind === 'optional_block') {
+                return true;
+            }
         }
         return false;
     }
 
     private function isConfigDriven(Cluster $cluster): bool
     {
-        if (!$cluster->holes) return false;
+        if (!$cluster->holes) {
+            return false;
+        }
         foreach ($cluster->holes as $h) {
-            if ($h->kind !== 'literal') return false;
+            if ($h->kind !== 'literal') {
+                return false;
+            }
         }
         return true;
     }
 
     private function isStrategy(Cluster $cluster): bool
     {
-        if (count($cluster->holes) !== 1) return false;
+        if (count($cluster->holes) !== 1) {
+            return false;
+        }
         return in_array($cluster->holes[0]->kind, ['name', 'call'], true);
     }
 
@@ -267,7 +321,9 @@ final class PatternRecognizer
             // the verb. Bare substring matching tagged thread() as "read",
             // preselect() as "select" and prefetch() as "fetch" (output-021).
             foreach (self::nameSegments((string)$m->name) as $segment) {
-                if (in_array($segment, $verbs, true)) return true;
+                if (in_array($segment, $verbs, true)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -286,7 +342,9 @@ final class PatternRecognizer
         $out   = [];
         foreach ($parts as $p) {
             $p = strtolower($p);
-            if ($p !== '') $out[] = $p;
+            if ($p !== '') {
+                $out[] = $p;
+            }
         }
         return $out;
     }
@@ -295,8 +353,12 @@ final class PatternRecognizer
     private function isValidationChain(Cluster $cluster, array $facts): bool
     {
         foreach ($facts as $f) {
-            if ($f === null) continue;
-            if (count($f->ifs) < 2) continue;
+            if ($f === null) {
+                continue;
+            }
+            if (count($f->ifs) < 2) {
+                continue;
+            }
             $allShortCircuit = true;
             foreach ($f->ifs as $if) {
                 $stmts = $if->stmts;
@@ -309,7 +371,9 @@ final class PatternRecognizer
                     $allShortCircuit = false; break;
                 }
             }
-            if ($allShortCircuit) return true;
+            if ($allShortCircuit) {
+                return true;
+            }
         }
         return false;
     }
@@ -318,7 +382,9 @@ final class PatternRecognizer
     private function isSqlBuilder(Cluster $cluster, array $facts): bool
     {
         foreach ($facts as $f) {
-            if ($f === null) continue;
+            if ($f === null) {
+                continue;
+            }
             // The old /(query|prepare|exec|fetch)/i per-name regex (output-027):
             // a SUBSTRING scan by design — executeQuery and a qualified
             // \DBAL\prepare carry a keyword without being one. The
@@ -334,7 +400,9 @@ final class PatternRecognizer
                     if (self::nameCarriesSqlVerb($name)) { $hasQueryCall = true; break; }
                 }
             }
-            if ($f->hasConcat && $hasQueryCall) return true;
+            if ($f->hasConcat && $hasQueryCall) {
+                return true;
+            }
 
             // Second arm: a literal holding an actual SQL statement —
             // an uppercase verb plus a FROM/INTO <table> token. A bare
@@ -345,7 +413,9 @@ final class PatternRecognizer
             // can never match either, and the length guard skips it
             // without compiling anything (output-S18).
             foreach ($f->strings as $value) {
-                if (strlen($value) < self::MIN_SQL_LITERAL_LEN) continue;
+                if (strlen($value) < self::MIN_SQL_LITERAL_LEN) {
+                    continue;
+                }
                 if (preg_match('/\b(SELECT|INSERT|UPDATE|DELETE)\b/', $value)
                     && preg_match('/\b(FROM|INTO)\s+[A-Za-z_]\w*/', $value)) {
                     return true;
@@ -365,7 +435,9 @@ final class PatternRecognizer
     {
         static $keywords = ['query', 'prepare', 'exec', 'fetch'];
         foreach ($keywords as $keyword) {
-            if (str_contains($lowerName, $keyword)) return true;
+            if (str_contains($lowerName, $keyword)) {
+                return true;
+            }
         }
         return false;
     }
@@ -392,16 +464,22 @@ final class PatternRecognizer
     private function isStateMachine(Cluster $cluster, array $facts): bool
     {
         foreach ($facts as $f) {
-            if ($f === null) continue;
+            if ($f === null) {
+                continue;
+            }
 
             foreach ($f->switches as $sw) {
                 $arms = [];
                 foreach ($sw->cases as $case) {
-                    if ($case->cond === null) continue; // default arm: not a state
+                    if ($case->cond === null) {
+                        continue; // default arm: not a state
+                    }
                     if (!self::isStateLiteral($case->cond)) { $arms = []; break; }
                     $arms[] = self::signatureOf($case->stmts);
                 }
-                if (count($arms) >= 2 && count(array_unique($arms)) === 1) return true;
+                if (count($arms) >= 2 && count(array_unique($arms)) === 1) {
+                    return true;
+                }
             }
 
             foreach ($f->matches as $mt) {
@@ -409,7 +487,9 @@ final class PatternRecognizer
                 foreach ($mt->arms as $arm) {
                     // v5 MatchArm: default arm has conds === null; empty array
                     // also means "no state discriminator" — neither is a state.
-                    if (!$arm->conds) continue;
+                    if (!$arm->conds) {
+                        continue;
+                    }
                     $literals = true;
                     foreach ($arm->conds as $cond) {
                         if (!self::isStateLiteral($cond)) { $literals = false; break; }
@@ -417,7 +497,9 @@ final class PatternRecognizer
                     if (!$literals) { $arms = []; break; }
                     $arms[] = self::signatureOf($arm->body);
                 }
-                if (count($arms) >= 2 && count(array_unique($arms)) === 1) return true;
+                if (count($arms) >= 2 && count(array_unique($arms)) === 1) {
+                    return true;
+                }
             }
         }
         return false;
@@ -441,15 +523,21 @@ final class PatternRecognizer
      */
     private static function signatureOf(Node|array $nodes): string
     {
-        if ($nodes instanceof Node) return self::signatureOfNode($nodes);
+        if ($nodes instanceof Node) {
+            return self::signatureOfNode($nodes);
+        }
         $out = '';
-        foreach ($nodes as $n) $out .= self::signatureOfNode($n);
+        foreach ($nodes as $n) {
+            $out .= self::signatureOfNode($n);
+        }
         return $out;
     }
 
     private static function signatureOfNode(Node $n): string
     {
-        if ($n instanceof Node\Scalar)  return 'LIT';
+        if ($n instanceof Node\Scalar) {
+            return 'LIT';
+        }
         if ($n instanceof Node\Expr\ConstFetch
             || ($n instanceof Node\Expr\ClassConstFetch && $n->name instanceof Node\Identifier)) {
             return 'LIT';
@@ -464,16 +552,28 @@ final class PatternRecognizer
 
     private static function signatureOfValue(mixed $v): string
     {
-        if ($v instanceof Node)             return self::signatureOfNode($v);
+        if ($v instanceof Node) {
+            return self::signatureOfNode($v);
+        }
         if (is_array($v)) {
             $out = '';
-            foreach ($v as $item) $out .= self::signatureOfValue($item);
+            foreach ($v as $item) {
+                $out .= self::signatureOfValue($item);
+            }
             return '[' . $out . ']';
         }
-        if ($v === null)  return 'null';
-        if (is_bool($v))  return $v ? '1' : '0';
-        if (is_string($v)) return $v;
-        if (is_int($v) || is_float($v)) return (string)$v;
+        if ($v === null) {
+            return 'null';
+        }
+        if (is_bool($v)) {
+            return $v ? '1' : '0';
+        }
+        if (is_string($v)) {
+            return $v;
+        }
+        if (is_int($v) || is_float($v)) {
+            return (string)$v;
+        }
         return 'x';
     }
 
@@ -511,9 +611,13 @@ final class PatternRecognizer
             $f = $m->file;
             $mIsMigrationFile = str_contains($f, '/migrations/')
                 || str_contains($f, '/Migrations/');
-            if (!$mIsMigrationFile) continue;
+            if (!$mIsMigrationFile) {
+                continue;
+            }
             $name = (string)$m->name;
-            if ($name === 'up' || $name === 'down') return true;
+            if ($name === 'up' || $name === 'down') {
+                return true;
+            }
         }
         return false;
     }
@@ -545,10 +649,14 @@ final class PatternRecognizer
         $verbs = ['find', 'get', 'save', 'delete', 'remove', 'count', 'fetch'];
         foreach ($cluster->members as $m) {
             $cls = (string)$m->class;
-            if (!str_ends_with($cls, 'Repository')) continue;
+            if (!str_ends_with($cls, 'Repository')) {
+                continue;
+            }
             $name = strtolower((string)$m->name);
             foreach ($verbs as $v) {
-                if (str_starts_with($name, $v)) return true;
+                if (str_starts_with($name, $v)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -597,7 +705,9 @@ final class PatternRecognizer
     private function isLoopMap(Cluster $cluster, array $facts): bool
     {
         foreach ($facts as $f) {
-            if ($f === null) continue;
+            if ($f === null) {
+                continue;
+            }
             foreach ($f->foreaches as $foreach) {
                 foreach ($foreach->stmts as $s) {
                     if ($s instanceof Node\Stmt\Expression
@@ -616,7 +726,9 @@ final class PatternRecognizer
     private function isLoopFilter(Cluster $cluster, array $facts): bool
     {
         foreach ($facts as $f) {
-            if ($f === null) continue;
+            if ($f === null) {
+                continue;
+            }
             foreach ($f->foreaches as $foreach) {
                 $first = $foreach->stmts[0] ?? null;
                 if ($first instanceof Node\Stmt\If_) {
@@ -655,14 +767,22 @@ final class PatternRecognizer
     {
         static $verbs = ['select', 'insert', 'update', 'delete', 'replace'];
         foreach ($facts as $f) {
-            if ($f === null) continue;
+            if ($f === null) {
+                continue;
+            }
             foreach ($f->strings as $value) {
-                if (strlen($value) < self::MIN_SQL_LITERAL_LEN) continue;
+                if (strlen($value) < self::MIN_SQL_LITERAL_LEN) {
+                    continue;
+                }
                 $head = strtolower(substr($value, strspn($value, " \t\n\r\x0B\x0C"), 8));
                 foreach ($verbs as $verb) {
-                    if (!str_starts_with($head, $verb)) continue;
+                    if (!str_starts_with($head, $verb)) {
+                        continue;
+                    }
                     $next = substr($head, strlen($verb), 1);
-                    if ($next === '' || !self::continuesIdentifier($next)) return true;
+                    if ($next === '' || !self::continuesIdentifier($next)) {
+                        return true;
+                    }
                 }
             }
         }
@@ -697,22 +817,36 @@ final class PatternRecognizer
     {
         static $verbs = ['get', 'post', 'put', 'patch', 'delete', 'request', 'send'];
         foreach ($facts as $f) {
-            if ($f === null) continue;
+            if ($f === null) {
+                continue;
+            }
             foreach ($f->methodCalls as $mc) {
-                if (!$mc->name instanceof Node\Identifier) continue;
-                if (!in_array(strtolower($mc->name->name), $verbs, true)) continue;
-                if ($mc->args === []) continue; // verb names without args are not HTTP calls
-                if (self::argsCarryUrl($mc->args)) return true;
+                if (!$mc->name instanceof Node\Identifier) {
+                    continue;
+                }
+                if (!in_array(strtolower($mc->name->name), $verbs, true)) {
+                    continue;
+                }
+                if ($mc->args === []) {
+                    continue; // verb names without args are not HTTP calls
+                }
+                if (self::argsCarryUrl($mc->args)) {
+                    return true;
+                }
             }
             foreach ($f->funcCalls as $fc) {
-                if (!$fc->name instanceof Node\Name) continue;
+                if (!$fc->name instanceof Node\Name) {
+                    continue;
+                }
                 $name = strtolower($fc->name->toString());
                 if (!(str_starts_with($name, 'curl_')
                     || str_starts_with($name, 'wp_remote_')
                     || $name === 'file_get_contents')) {
                     continue;
                 }
-                if (self::argsCarryUrl($fc->args)) return true;
+                if (self::argsCarryUrl($fc->args)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -776,11 +910,15 @@ final class PatternRecognizer
         // name replicates it exactly on ASCII (output-S18).
         static $logVerbs = ['log', 'error', 'warn', 'info', 'debug'];
         foreach ($facts as $f) {
-            if ($f === null) continue;
+            if ($f === null) {
+                continue;
+            }
             foreach ($f->tries as $tryStmt) {
                 foreach ($tryStmt->catches as $catch) {
                     foreach ($catch->stmts as $s) {
-                        if ($s instanceof Node\Stmt\Return_)  return true;
+                        if ($s instanceof Node\Stmt\Return_) {
+                            return true;
+                        }
                         if ($s instanceof Node\Stmt\Expression
                             && ($s->expr instanceof Node\Expr\Throw_
                                 || ($s->expr instanceof Node\Expr\MethodCall
@@ -801,7 +939,9 @@ final class PatternRecognizer
     private function isBuilderChain(Cluster $cluster, array $facts): bool
     {
         foreach ($facts as $f) {
-            if ($f === null) continue;
+            if ($f === null) {
+                continue;
+            }
             foreach ($f->methodCalls as $mc) {
                 $depth = 0;
                 $cursor = $mc;
@@ -809,7 +949,9 @@ final class PatternRecognizer
                     $depth++;
                     $cursor = $cursor->var;
                 }
-                if ($depth >= 3) return true;
+                if ($depth >= 3) {
+                    return true;
+                }
             }
         }
         return false;
@@ -838,7 +980,9 @@ final class PatternRecognizer
                 continue;
             }
             $f = $facts[$i];
-            if ($f === null) continue; // no evidence, no tag
+            if ($f === null) {
+                continue; // no evidence, no tag
+            }
             foreach ($f->methodCalls as $mc) {
                 if ($mc->name instanceof Node\Identifier
                     && in_array(strtolower($mc->name->name), $verbs, true)
@@ -854,7 +998,9 @@ final class PatternRecognizer
     private function isQueryBuilderChain(Cluster $cluster, array $facts): bool
     {
         foreach ($facts as $f) {
-            if ($f === null) continue;
+            if ($f === null) {
+                continue;
+            }
             foreach ($f->methodCalls as $mc) {
                 if ($mc->name instanceof Node\Identifier
                     && in_array($mc->name->name, ['createQueryBuilder', 'getQueryBuilder'], true)
@@ -883,7 +1029,9 @@ final class PatternRecognizer
     private function isDbOp(Cluster $cluster, array $facts): bool
     {
         foreach ($facts as $f) {
-            if ($f === null) continue;
+            if ($f === null) {
+                continue;
+            }
             foreach ($f->funcCalls as $call) {
                 if ($call->name instanceof Node\Name) {
                     $name = $call->name->toString();
@@ -893,7 +1041,9 @@ final class PatternRecognizer
                 }
             }
             // Also check for phpdup.dbOp attribute on any node
-            if ($f->hasDbOpAttribute) return true;
+            if ($f->hasDbOpAttribute) {
+                return true;
+            }
         }
         return false;
     }
@@ -989,12 +1139,24 @@ final class PatternRecognizer
         $hasConcat = false; $hasDbOpAttribute = false;
 
         foreach ($nodes as $n) {
-            if (!$hasDbOpAttribute && $n->hasAttribute('phpdup.dbOp')) $hasDbOpAttribute = true;
-            if ($n instanceof Node\Stmt\If_)            $ifs[] = $n;
-            elseif ($n instanceof Node\Stmt\Switch_)    $switches[] = $n;
-            elseif ($n instanceof Node\Expr\Match_)     $matches[] = $n;
-            elseif ($n instanceof Node\Stmt\Foreach_)   $foreaches[] = $n;
-            elseif ($n instanceof Node\Stmt\TryCatch)   $tries[] = $n;
+            if (!$hasDbOpAttribute && $n->hasAttribute('phpdup.dbOp')) {
+                $hasDbOpAttribute = true;
+            }
+            if ($n instanceof Node\Stmt\If_) {
+                $ifs[] = $n;
+            }
+            elseif ($n instanceof Node\Stmt\Switch_) {
+                $switches[] = $n;
+            }
+            elseif ($n instanceof Node\Expr\Match_) {
+                $matches[] = $n;
+            }
+            elseif ($n instanceof Node\Stmt\Foreach_) {
+                $foreaches[] = $n;
+            }
+            elseif ($n instanceof Node\Stmt\TryCatch) {
+                $tries[] = $n;
+            }
             elseif ($n instanceof Node\Expr\MethodCall) {
                 $methodCalls[] = $n;
                 // Rosters mirror the detectors' own filters exactly
@@ -1002,15 +1164,25 @@ final class PatternRecognizer
                 // roster scan and the old node scan agree verdict-for-
                 // verdict — output-S18's lowercasing lives HERE, once
                 // per AST inside the memoized facts, not per call site.
-                if ($n->name instanceof Node\Identifier) $lowerMethodNames[] = strtolower($n->name->name);
+                if ($n->name instanceof Node\Identifier) {
+                    $lowerMethodNames[] = strtolower($n->name->name);
+                }
             }
             elseif ($n instanceof Node\Expr\FuncCall) {
                 $funcCalls[] = $n;
-                if ($n->name instanceof Node\Name) $lowerFuncNames[] = strtolower($n->name->toString());
+                if ($n->name instanceof Node\Name) {
+                    $lowerFuncNames[] = strtolower($n->name->toString());
+                }
             }
-            elseif ($n instanceof Node\Expr\StaticCall) $staticCalls[] = $n;
-            elseif ($n instanceof Node\Scalar\String_)  $strings[] = $n->value;
-            elseif ($n instanceof Node\Expr\BinaryOp\Concat) $hasConcat = true;
+            elseif ($n instanceof Node\Expr\StaticCall) {
+                $staticCalls[] = $n;
+            }
+            elseif ($n instanceof Node\Scalar\String_) {
+                $strings[] = $n->value;
+            }
+            elseif ($n instanceof Node\Expr\BinaryOp\Concat) {
+                $hasConcat = true;
+            }
         }
 
         return new MemberFacts(
@@ -1036,7 +1208,9 @@ final class PatternRecognizer
             if ($sub instanceof Node) { self::gather($sub, $out); continue; }
             if (is_array($sub)) {
                 foreach ($sub as $item) {
-                    if ($item instanceof Node) self::gather($item, $out);
+                    if ($item instanceof Node) {
+                        self::gather($item, $out);
+                    }
                 }
             }
         }

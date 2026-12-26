@@ -85,7 +85,9 @@ final class BloomCandidateIndex
         $own = $this->filters[$block->id];
         $out = [];
         foreach ($this->filters as $id => $other) {
-            if ($id === $block->id) continue;
+            if ($id === $block->id) {
+                continue;
+            }
             if (BloomFilter::overlap($own, $other) >= self::MIN_OVERLAP) {
                 $out[] = (string)$id;
             }

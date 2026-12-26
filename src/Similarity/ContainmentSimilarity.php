@@ -65,7 +65,9 @@ final class ContainmentSimilarity
         $sumA = array_sum($a);
         $sumB = array_sum($b);
         $larger = max($sumA, $sumB);
-        if ($larger === 0) return 0.0;
+        if ($larger === 0) {
+            return 0.0;
+        }
         return min($sumA, $sumB) / $larger;
     }
 

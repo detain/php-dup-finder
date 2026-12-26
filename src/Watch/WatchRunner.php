@@ -176,7 +176,9 @@ final class WatchRunner
             $removeListeners = $noop;
             if (function_exists('pcntl_signal')) {
                 $stop = function () use ($loop, &$running): void {
-                    if (!$running) return;
+                    if (!$running) {
+                        return;
+                    }
                     $running = false;
                     $this->output->writeln("\n<info>phpdup</info> watch mode stopping");
                     $this->fileWatcher->stop();

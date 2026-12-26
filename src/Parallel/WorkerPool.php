@@ -1146,7 +1146,9 @@ final class WorkerPool
                 self::assertWorkerStatus($idx, $status, (string)($buffers[$idx] ?? ''));
             }
         } finally {
-            foreach ($pipes as $sock) @fclose($sock);
+            foreach ($pipes as $sock) {
+                @fclose($sock);
+            }
             foreach ($pids as $pid) {
                 // Only children NOT already collected by the drain loop or
                 // the verification pass land here — the throw/cancel paths.

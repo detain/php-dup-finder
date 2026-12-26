@@ -793,7 +793,9 @@ final class AntiUnifier
 
         $existingOptional = 0;
         foreach ($ctx->holes as $h) {
-            if ($h->kind === 'optional_block') $existingOptional++;
+            if ($h->kind === 'optional_block') {
+                $existingOptional++;
+            }
         }
 
         // output-S12 cap pre-check, ahead of ALL hash/LCS spend: every LCS
@@ -840,9 +842,13 @@ final class AntiUnifier
         // $ctx->holes, so the post-alignment check sees the same census.)
         $newOptionalCount = 0;
         foreach ($matchT as $i => $j) {
-            if ($j !== -1) continue;
+            if ($j !== -1) {
+                continue;
+            }
             $childKey = $subPath->child($i)->key();
-            if (!isset($ctx->holesByPath[$childKey])) $newOptionalCount++;
+            if (!isset($ctx->holesByPath[$childKey])) {
+                $newOptionalCount++;
+            }
         }
         if ($existingOptional + $newOptionalCount > $ctx->optionalBlocksMaxPerCluster) {
             // Too many optional segments would fall out of this alignment —
@@ -891,9 +897,13 @@ final class AntiUnifier
     /** @param array<int,mixed> $list */
     private function arrayIsStmtList(array $list): bool
     {
-        if ($list === []) return false;
+        if ($list === []) {
+            return false;
+        }
         foreach ($list as $entry) {
-            if (!($entry instanceof Node\Stmt)) return false;
+            if (!($entry instanceof Node\Stmt)) {
+                return false;
+            }
         }
         return true;
     }
@@ -1169,11 +1179,21 @@ final class AntiUnifier
 
     private function kindForLeaf(Node $template): string
     {
-        if ($template instanceof Node\Scalar\String_)            return 'literal';
-        if ($template instanceof Node\Scalar\Int_)               return 'literal';
-        if ($template instanceof Node\Scalar\Float_)             return 'literal';
-        if ($template instanceof Node\Scalar\InterpolatedString) return 'literal';
-        if ($template instanceof Node\Expr\Variable)             return 'identifier';
+        if ($template instanceof Node\Scalar\String_) {
+            return 'literal';
+        }
+        if ($template instanceof Node\Scalar\Int_) {
+            return 'literal';
+        }
+        if ($template instanceof Node\Scalar\Float_) {
+            return 'literal';
+        }
+        if ($template instanceof Node\Scalar\InterpolatedString) {
+            return 'literal';
+        }
+        if ($template instanceof Node\Expr\Variable) {
+            return 'identifier';
+        }
         // VarLikeIdentifier extends Identifier, so the Identifier check below already covers it.
         // O-07 law: 'name' holes may only sit at slots the placeholder can
         // legally occupy (FuncCall::$name is `Name|Expr`). The walk guards
@@ -1181,8 +1201,12 @@ final class AntiUnifier
         // walk()); every other typed-slot shape (Identifier parents like
         // ClassConstFetch::$name/Param::$type) is a placement the extractor
         // refuses by name through TypedSlotApplyRefusal, never as raw TypeError.
-        if ($template instanceof Node\Identifier)                return 'name';
-        if ($template instanceof Node\Name)                      return 'name';
+        if ($template instanceof Node\Identifier) {
+            return 'name';
+        }
+        if ($template instanceof Node\Name) {
+            return 'name';
+        }
         return 'subtree';
     }
 
@@ -1192,7 +1216,9 @@ final class AntiUnifier
      */
     private static function shouldSkipSubnode(Node $node, string $subnode): bool
     {
-        if ($subnode !== 'name') return false;
+        if ($subnode !== 'name') {
+            return false;
+        }
         return $node instanceof Node\Stmt\Function_
             || $node instanceof Node\Stmt\ClassMethod
             || $node instanceof Node\Stmt\Class_
@@ -1244,8 +1270,12 @@ final class AntiUnifier
 
     private function repr(Node $node): string
     {
-        if ($node instanceof Node\Scalar\String_)     return var_export($node->value, true);
-        if ($node instanceof Node\Scalar\Int_)        return (string)$node->value;
+        if ($node instanceof Node\Scalar\String_) {
+            return var_export($node->value, true);
+        }
+        if ($node instanceof Node\Scalar\Int_) {
+            return (string)$node->value;
+        }
         // output-025: the ini-driven `(string)` cast of a float lies twice —
         // an integral-valued float loses its decimal part (1.0 renders as
         // "1", indistinguishable from the int hole row), and large/small
@@ -1255,11 +1285,19 @@ final class AntiUnifier
         // stays float-honest, "1.0E+25" is stable under any `precision`
         // setting, and non-finite floats surface as the INF/NAN words
         // the ParameterSynthesizer cascade recognises.
-        if ($node instanceof Node\Scalar\Float_)      return var_export($node->value, true);
-        if ($node instanceof Node\Expr\Variable && is_string($node->name)) return '$' . $node->name;
+        if ($node instanceof Node\Scalar\Float_) {
+            return var_export($node->value, true);
+        }
+        if ($node instanceof Node\Expr\Variable && is_string($node->name)) {
+            return '$' . $node->name;
+        }
         // Identifier covers VarLikeIdentifier (its subclass); they're rendered without the $ prefix in this branch.
-        if ($node instanceof Node\Identifier)         return $node->name;
-        if ($node instanceof Node\Name)               return $node->toString();
+        if ($node instanceof Node\Identifier) {
+            return $node->name;
+        }
+        if ($node instanceof Node\Name) {
+            return $node->toString();
+        }
 
         try {
             if ($node instanceof Node\Expr) {

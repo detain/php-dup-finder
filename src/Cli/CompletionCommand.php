@@ -206,7 +206,9 @@ final class CompletionCommand extends SymfonyCommand
                 return $candidate;
             }
             $parent = dirname($cursor);
-            if ($parent === $cursor) break;
+            if ($parent === $cursor) {
+                break;
+            }
             $cursor = $parent;
         }
         // Best-effort default — tests will surface the failure clearly.

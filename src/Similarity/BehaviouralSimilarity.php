@@ -149,7 +149,11 @@ final class BehaviouralSimilarity
             );
         }
         $i = 0;
-        foreach ($a as $k => $_) if (isset($b[$k])) $i++;
+        foreach ($a as $k => $_) {
+            if (isset($b[$k])) {
+                $i++;
+            }
+        }
         $u = count($a) + count($b) - $i;
         return $u > 0 ? $i / $u : 0.0;
     }

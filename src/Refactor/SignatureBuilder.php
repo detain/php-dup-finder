@@ -395,7 +395,9 @@ final class SignatureBuilder
     /** @param list<string> $names */
     private function longestCommonPrefix(array $names): string
     {
-        if (!$names) return '';
+        if (!$names) {
+            return '';
+        }
         $prefix = $names[0];
         foreach ($names as $n) {
             $i = 0;
@@ -404,7 +406,9 @@ final class SignatureBuilder
                 $i++;
             }
             $prefix = substr($prefix, 0, $i);
-            if ($prefix === '') return '';
+            if ($prefix === '') {
+                return '';
+            }
         }
         return $prefix;
     }

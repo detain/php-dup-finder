@@ -96,7 +96,9 @@ final class PlantumlReporter
             );
             $seen = [];
             foreach ($c->members as $m) {
-                if (isset($seen[$m->file])) continue;
+                if (isset($seen[$m->file])) {
+                    continue;
+                }
                 $seen[$m->file] = true;
                 $out .= sprintf("  %s\n", $aliasFor[$m->file]);
             }

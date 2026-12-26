@@ -316,12 +316,18 @@ final class AstSerializer
     public static function scalarPart(Node $node): ?string
     {
         // Scalar literals
-        if ($node instanceof Node\Scalar\String_)        return 's:' . self::frame($node->value);
-        if ($node instanceof Node\Scalar\Int_)           return 'i:' . $node->value;
+        if ($node instanceof Node\Scalar\String_) {
+            return 's:' . self::frame($node->value);
+        }
+        if ($node instanceof Node\Scalar\Int_) {
+            return 'i:' . $node->value;
+        }
         // Floats must never ride the ini-driven decimal rendering
         // (precision / serialize_precision differ across PHP builds and
         // minor versions) — they enter the stream as IEEE-754 bytes.
-        if ($node instanceof Node\Scalar\Float_)         return 'f:' . self::floatBytes($node->value);
+        if ($node instanceof Node\Scalar\Float_) {
+            return 'f:' . self::floatBytes($node->value);
+        }
         if ($node instanceof Node\Scalar\InterpolatedString) {
             $parts = '';
             foreach ($node->parts as $p) {
@@ -357,10 +363,18 @@ final class AstSerializer
      */
     private static function stringifyScalar(mixed $v): string
     {
-        if (is_bool($v))   return $v ? 'true' : 'false';
-        if (is_null($v))   return 'null';
-        if (is_int($v))    return (string)$v;
-        if (is_float($v))  return self::floatBytes($v);
+        if (is_bool($v)) {
+            return $v ? 'true' : 'false';
+        }
+        if (is_null($v)) {
+            return 'null';
+        }
+        if (is_int($v)) {
+            return (string)$v;
+        }
+        if (is_float($v)) {
+            return self::floatBytes($v);
+        }
         // Remaining scalars are free text (e.g. InlineHTML's value) and
         // ride the same frame as scalarPart's payloads (engine-037).
         return self::frame((string)$v);

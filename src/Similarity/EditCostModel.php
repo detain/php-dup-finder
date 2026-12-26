@@ -71,9 +71,15 @@ final class EditCostModel
         // Semantic weighting.
         $bare = explode('|', $label)[0];   // strip scalar suffix if any
         $bare = self::canonicalizeLabel($bare);
-        if (self::isCallLabel($bare))      return 2.0;
-        if (self::isControlFlow($bare))    return 1.5;
-        if (self::isLiteral($bare))        return 0.5;
+        if (self::isCallLabel($bare)) {
+            return 2.0;
+        }
+        if (self::isControlFlow($bare)) {
+            return 1.5;
+        }
+        if (self::isLiteral($bare)) {
+            return 0.5;
+        }
         return 1.0;
     }
 

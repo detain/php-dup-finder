@@ -88,7 +88,9 @@ final class SarifReporter
     {
         $n = 0;
         foreach ($cluster->holes as $h) {
-            if ($h->kind === 'optional_block') $n++;
+            if ($h->kind === 'optional_block') {
+                $n++;
+            }
         }
         return $n;
     }

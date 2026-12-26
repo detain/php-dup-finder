@@ -85,11 +85,19 @@ final class Pager
      */
     public static function shouldPage(string $mode, ?int $bufferedLines = null, ?bool $stdoutIsTty = null): bool
     {
-        if ($mode === self::MODE_NEVER)  return false;
-        if ($mode === self::MODE_ALWAYS) return true;
+        if ($mode === self::MODE_NEVER) {
+            return false;
+        }
+        if ($mode === self::MODE_ALWAYS) {
+            return true;
+        }
         // 'auto': require a TTY on stdout and a buffer big enough.
-        if (!($stdoutIsTty ?? self::stdoutIsTty())) return false;
-        if ($bufferedLines === null) return true;
+        if (!($stdoutIsTty ?? self::stdoutIsTty())) {
+            return false;
+        }
+        if ($bufferedLines === null) {
+            return true;
+        }
         return $bufferedLines >= self::THRESHOLD_LINES;
     }
 

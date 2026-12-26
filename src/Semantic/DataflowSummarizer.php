@@ -135,7 +135,9 @@ final class DataflowSummarizer
             } elseif ($n instanceof Node\Expr\FuncCall && $n->name instanceof Node\Name) {
                 $name = $n->name->toString();
                 $calls[$name] = ($calls[$name] ?? 0) + 1;
-                if (in_array(strtolower($name), $sideEffectFns, true)) $sideEffects = true;
+                if (in_array(strtolower($name), $sideEffectFns, true)) {
+                    $sideEffects = true;
+                }
             }
         });
 

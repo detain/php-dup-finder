@@ -50,17 +50,31 @@ final class ControlFlowGraph
         // counters. One streaming pass tallies the same disjoint type
         // classes in the same preorder walk.
         NodeWalker::walk($block, static function (Node $n) use (&$branches, &$loops, &$returns, &$throws, &$catches): void {
-            if ($n instanceof Node\Stmt\If_ || $n instanceof Node\Stmt\ElseIf_) $branches++;
-            elseif ($n instanceof Node\Stmt\Switch_) $branches++;
-            elseif ($n instanceof Node\Expr\Match_) $branches++;
+            if ($n instanceof Node\Stmt\If_ || $n instanceof Node\Stmt\ElseIf_) {
+                $branches++;
+            }
+            elseif ($n instanceof Node\Stmt\Switch_) {
+                $branches++;
+            }
+            elseif ($n instanceof Node\Expr\Match_) {
+                $branches++;
+            }
             elseif ($n instanceof Node\Stmt\For_
                 || $n instanceof Node\Stmt\Foreach_
                 || $n instanceof Node\Stmt\While_
                 || $n instanceof Node\Stmt\Do_
-            ) $loops++;
-            elseif ($n instanceof Node\Stmt\Return_) $returns++;
-            elseif ($n instanceof Node\Expr\Throw_) $throws++;
-            elseif ($n instanceof Node\Stmt\Catch_) $catches++;
+            ) {
+                $loops++;
+            }
+            elseif ($n instanceof Node\Stmt\Return_) {
+                $returns++;
+            }
+            elseif ($n instanceof Node\Expr\Throw_) {
+                $throws++;
+            }
+            elseif ($n instanceof Node\Stmt\Catch_) {
+                $catches++;
+            }
         });
         return compact('branches', 'loops', 'returns', 'throws', 'catches');
     }

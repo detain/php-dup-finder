@@ -77,10 +77,14 @@ final class CanonicalNodePool
     {
         foreach ($node->getSubNodeNames() as $sub) {
             $val = $node->$sub;
-            if ($val instanceof Node) return true;
+            if ($val instanceof Node) {
+                return true;
+            }
             if (is_array($val)) {
                 foreach ($val as $v) {
-                    if ($v instanceof Node) return true;
+                    if ($v instanceof Node) {
+                        return true;
+                    }
                 }
             }
         }
@@ -128,11 +132,21 @@ final class CanonicalNodePool
 
     private static function scalarRepr(mixed $v): string
     {
-        if ($v === null)        return 'null';
-        if (is_bool($v))        return $v ? 'true' : 'false';
-        if (is_int($v))         return 'i' . $v;
-        if (is_float($v))       return 'f' . $v;
-        if (is_string($v))      return 's' . strlen($v) . ':' . $v;
+        if ($v === null) {
+            return 'null';
+        }
+        if (is_bool($v)) {
+            return $v ? 'true' : 'false';
+        }
+        if (is_int($v)) {
+            return 'i' . $v;
+        }
+        if (is_float($v)) {
+            return 'f' . $v;
+        }
+        if (is_string($v)) {
+            return 's' . strlen($v) . ':' . $v;
+        }
         return '?';
     }
 }

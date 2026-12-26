@@ -280,9 +280,15 @@ final class ClusterCache
         }
         [$meta, $payloadStart] = $header;
 
-        if (($meta['parser_version'] ?? '') !== self::PARSER_VERSION) return null;
-        if (($meta['config_key'] ?? '') !== $this->configKey) return null;
-        if (($meta['corpus_hash'] ?? '') !== $this->hashCorpus($blocks)) return null;
+        if (($meta['parser_version'] ?? '') !== self::PARSER_VERSION) {
+            return null;
+        }
+        if (($meta['config_key'] ?? '') !== $this->configKey) {
+            return null;
+        }
+        if (($meta['corpus_hash'] ?? '') !== $this->hashCorpus($blocks)) {
+            return null;
+        }
 
         $framed = @file_get_contents($file, false, null, $payloadStart);
         if (!is_string($framed)) {
@@ -580,7 +586,9 @@ final class ClusterCache
         // symlinked cacheDir hides behind (is_dir() follows links),
         // and dir creation now belongs to the constructor's
         // enforcement exactly as in IndexStore.
-        if (!$this->isEnabled()) return;
+        if (!$this->isEnabled()) {
+            return;
+        }
         // Strip the heavy AST nodes before serialization — they're
         // rebuilt on demand by RefactorStage when actually needed —
         // and (sh-09, shell-009) move every member out of the live
@@ -877,15 +885,21 @@ final class ClusterCache
      */
     private static function parseHeader(string $prefix): ?array
     {
-        if (!str_starts_with($prefix, self::MAGIC . "\n")) return null;
+        if (!str_starts_with($prefix, self::MAGIC . "\n")) {
+            return null;
+        }
         $bodyStart = strlen(self::MAGIC) + 1;
         $end = strpos($prefix, "\n\n", $bodyStart);
-        if ($end === false) return null;
+        if ($end === false) {
+            return null;
+        }
 
         $meta = [];
         foreach (explode("\n", substr($prefix, $bodyStart, $end - $bodyStart)) as $line) {
             $colon = strpos($line, ':');
-            if ($colon === false || $colon === 0) return null;
+            if ($colon === false || $colon === 0) {
+                return null;
+            }
             // Unknown keys are skipped so chain steps (shell-S30) can add
             // metadata without breaking this reader; duplicate keys: last wins.
             $meta[substr($line, 0, $colon)] = substr($line, $colon + 1);

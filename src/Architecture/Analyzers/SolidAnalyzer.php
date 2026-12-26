@@ -80,7 +80,9 @@ final class SolidAnalyzer implements ArchitecturalAnalyzer
     private function violatesSrp(Cluster $cluster): bool
     {
         foreach ($cluster->members as $m) {
-            if ($m->ast === null) continue;
+            if ($m->ast === null) {
+                continue;
+            }
             $facts = PatternRecognizer::collectFacts($m->ast);
             $hasPersist = false;
             $hasEffect  = false;
@@ -88,12 +90,20 @@ final class SolidAnalyzer implements ArchitecturalAnalyzer
                 // Document order, original case — dynamic (non-Identifier)
                 // call names carry no readable verb and are skipped,
                 // exactly as MemberFacts::methodNames() skips them.
-                if (!$call->name instanceof Node\Identifier) continue;
-                foreach (self::identifierWords($call->name->name) as $word) {
-                    if (!$hasPersist && in_array($word, self::PERSISTENCE_VERBS, true)) $hasPersist = true;
-                    if (!$hasEffect  && in_array($word, self::SIDE_EFFECT_VERBS, true))  $hasEffect  = true;
+                if (!$call->name instanceof Node\Identifier) {
+                    continue;
                 }
-                if ($hasPersist && $hasEffect) return true;
+                foreach (self::identifierWords($call->name->name) as $word) {
+                    if (!$hasPersist && in_array($word, self::PERSISTENCE_VERBS, true)) {
+                        $hasPersist = true;
+                    }
+                    if (!$hasEffect  && in_array($word, self::SIDE_EFFECT_VERBS, true)) {
+                        $hasEffect  = true;
+                    }
+                }
+                if ($hasPersist && $hasEffect) {
+                    return true;
+                }
             }
         }
         return false;
@@ -117,8 +127,12 @@ final class SolidAnalyzer implements ArchitecturalAnalyzer
     {
         $out = [];
         foreach ($cluster->holes as $h) {
-            if ($h->inferredType !== 'class-string') continue;
-            if (!in_array($h->kind, ['subtree', 'name'], true)) continue;
+            if ($h->inferredType !== 'class-string') {
+                continue;
+            }
+            if (!in_array($h->kind, ['subtree', 'name'], true)) {
+                continue;
+            }
             $out[] = $h->placeholder;
         }
         return $out;

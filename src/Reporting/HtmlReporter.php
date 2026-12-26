@@ -592,7 +592,9 @@ final class HtmlReporter
         $clusters = $report->clusters;
         $maxImpact = 1;
         foreach ($clusters as $c) {
-            if ($c->impact > $maxImpact) $maxImpact = $c->impact;
+            if ($c->impact > $maxImpact) {
+                $maxImpact = $c->impact;
+            }
         }
         // output-S15 (php-dup-finder-output-016): one anchor per cluster is
         // the historic small-corpus shape; above the threshold the bars
@@ -649,7 +651,9 @@ final class HtmlReporter
             $end = min($start + $chunkSize, $count);
             $bucketMax = 0;
             for ($i = $start; $i < $end; $i++) {
-                if ($clusters[$i]->impact > $bucketMax) $bucketMax = $clusters[$i]->impact;
+                if ($clusters[$i]->impact > $bucketMax) {
+                    $bucketMax = $clusters[$i]->impact;
+                }
             }
             $head = $clusters[$start];
             $h = max(2, (int)round(($bucketMax / $maxImpact) * 60));
@@ -747,7 +751,9 @@ final class HtmlReporter
       $verified = $h->kind === 'optional_block' && !$h->degraded;
       $first = true;
       foreach ($vals as $v) {
-          if (!$first) echo ', ';
+          if (!$first) {
+              echo ', ';
+          }
           $first = false;
           if ($v === '<absent>' || ($v === Hole::MISSING && $verified)) {
               echo '<span class="absent">&lt;absent&gt;</span>';
@@ -901,9 +907,15 @@ final class HtmlReporter
         $out = '';
         foreach (preg_split("/\r?\n/", $diff) ?: [] as $line) {
             $cls = '';
-            if (str_starts_with($line, '+')) $cls = 'add';
-            elseif (str_starts_with($line, '-')) $cls = 'del';
-            elseif (str_starts_with($line, '@@')) $cls = 'hunk';
+            if (str_starts_with($line, '+')) {
+                $cls = 'add';
+            }
+            elseif (str_starts_with($line, '-')) {
+                $cls = 'del';
+            }
+            elseif (str_starts_with($line, '@@')) {
+                $cls = 'hunk';
+            }
             $out .= '<span class="' . $cls . '">' . self::esc($line) . "</span>\n";
         }
         $this->diffMemo[$key] = $out;

@@ -63,7 +63,9 @@ final class DesignPatternAnalyzer implements ArchitecturalAnalyzer
 
     private function looksLikeFactory(Cluster $cluster): bool
     {
-        if ($cluster->holes === []) return false;
+        if ($cluster->holes === []) {
+            return false;
+        }
         $hasClassHole = false;
         foreach ($cluster->holes as $h) {
             if ($h->inferredType === 'class-string') { $hasClassHole = true; break; }

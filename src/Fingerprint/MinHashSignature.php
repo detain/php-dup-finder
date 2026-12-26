@@ -74,10 +74,14 @@ final class MinHashSignature
     public static function jaccard(array $a, array $b): float
     {
         $size = min(count($a), count($b));
-        if ($size === 0) return 0.0;
+        if ($size === 0) {
+            return 0.0;
+        }
         $matches = 0;
         for ($i = 0; $i < $size; $i++) {
-            if ($a[$i] === $b[$i]) $matches++;
+            if ($a[$i] === $b[$i]) {
+                $matches++;
+            }
         }
         return $matches / $size;
     }

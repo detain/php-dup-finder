@@ -763,9 +763,15 @@ final class CliReporter
         $verified = $kind === 'optional_block' && !$degraded;
         $shown    = array_values(array_unique(array_map(
             static function (string $v) use ($verified): string {
-                if ($v === Hole::MISSING)  return $verified ? '(absent)' : '(gap)';
-                if ($v === '<absent>')     return '(absent)';
-                if ($v === '<missing>')    return '(gap)';
+                if ($v === Hole::MISSING) {
+                    return $verified ? '(absent)' : '(gap)';
+                }
+                if ($v === '<absent>') {
+                    return '(absent)';
+                }
+                if ($v === '<missing>') {
+                    return '(gap)';
+                }
                 return self::scrub($v);
             },
             $values,

@@ -76,9 +76,13 @@ final class AntiPatternAnalyzer implements ArchitecturalAnalyzer
 
     private function isPrimitiveObsession(Cluster $cluster): bool
     {
-        if (count($cluster->holes) < 3) return false;
+        if (count($cluster->holes) < 3) {
+            return false;
+        }
         foreach ($cluster->holes as $h) {
-            if (!$this->isPrimitiveUnion($h->inferredType)) return false;
+            if (!$this->isPrimitiveUnion($h->inferredType)) {
+                return false;
+            }
         }
         return true;
     }
@@ -92,9 +96,13 @@ final class AntiPatternAnalyzer implements ArchitecturalAnalyzer
     private function isPrimitiveUnion(string $type): bool
     {
         $type = trim($type);
-        if ($type === '') return false;
+        if ($type === '') {
+            return false;
+        }
         foreach (explode('|', $type) as $arm) {
-            if (!in_array(trim($arm), self::PRIMITIVE_TYPES, true)) return false;
+            if (!in_array(trim($arm), self::PRIMITIVE_TYPES, true)) {
+                return false;
+            }
         }
         return true;
     }
@@ -102,10 +110,14 @@ final class AntiPatternAnalyzer implements ArchitecturalAnalyzer
     /** Every hole carries no inferred type at all ('mixed'/empty). */
     private function allHolesUntyped(Cluster $cluster): bool
     {
-        if (count($cluster->holes) < 3) return false;
+        if (count($cluster->holes) < 3) {
+            return false;
+        }
         foreach ($cluster->holes as $h) {
             $t = trim($h->inferredType);
-            if ($t !== '' && $t !== 'mixed') return false;
+            if ($t !== '' && $t !== 'mixed') {
+                return false;
+            }
         }
         return true;
     }

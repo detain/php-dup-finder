@@ -147,8 +147,12 @@ final class SafetyScorer
      */
     private function memberCountFactor(int $size): float
     {
-        if ($size <= 2) return -0.05;
-        if ($size <= 8) return 0.03;
+        if ($size <= 2) {
+            return -0.05;
+        }
+        if ($size <= 8) {
+            return 0.03;
+        }
         return 0.0;
     }
 }

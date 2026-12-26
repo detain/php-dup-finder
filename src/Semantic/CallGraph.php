@@ -39,7 +39,9 @@ final class CallGraph
     public function build(iterable $blocks): void
     {
         foreach ($blocks as $b) {
-            if ($b->ast === null) continue;
+            if ($b->ast === null) {
+                continue;
+            }
             $sig = [];
             // engine-S32: single streaming pass (no materialized node
             // list); the callee-name predicate is kept verbatim from the
@@ -55,7 +57,9 @@ final class CallGraph
                     return;
                 }
                 $name = self::nameOf($n);
-                if ($name === null) return;
+                if ($name === null) {
+                    return;
+                }
                 $sig[$name] = ($sig[$name] ?? 0) + 1;
             });
             $this->signatures[$b->id] = $sig;

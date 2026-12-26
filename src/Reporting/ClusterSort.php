@@ -201,11 +201,17 @@ final class ClusterSort
             // similarity, then alphabetical id (always ascending — keeps
             // diffs stable regardless of the user's primary direction).
             $tie = $b[1] <=> $a[1];
-            if ($tie !== 0) return $tie;
+            if ($tie !== 0) {
+                return $tie;
+            }
             $tie = $b[2] <=> $a[2];
-            if ($tie !== 0) return $tie;
+            if ($tie !== 0) {
+                return $tie;
+            }
             $tie = strcmp($a[3], $b[3]);
-            if ($tie !== 0) return $tie;
+            if ($tie !== 0) {
+                return $tie;
+            }
             return $a[4] <=> $b[4];
         });
 

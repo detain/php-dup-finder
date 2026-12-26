@@ -612,7 +612,9 @@ final class JsonReporter
                     // present (bug retired with the sentinel).
                     $present = [];
                     foreach ($h->observedValues as $i => $v) {
-                        if (!self::isAbsenceRow($v)) $present[] = $i;
+                        if (!self::isAbsenceRow($v)) {
+                            $present[] = $i;
+                        }
                     }
                     $base['present_in_members'] = $present;
                 }

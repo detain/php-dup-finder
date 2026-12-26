@@ -197,7 +197,9 @@ final class Cluster
 
     public function avgBlockSize(): float
     {
-        if (!$this->members) return 0.0;
+        if (!$this->members) {
+            return 0.0;
+        }
         $sum = 0;
         foreach ($this->members as $m) {
             $sum += $m->size;

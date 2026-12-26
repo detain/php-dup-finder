@@ -207,7 +207,9 @@ final class ParameterSynthesizer
         }
 
         $values = $hole->observedValues;
-        if (!$values) return 'mixed';
+        if (!$values) {
+            return 'mixed';
+        }
 
         [$counts, $identifierShaped] = $this->tallyCategories($values);
 
@@ -216,12 +218,24 @@ final class ParameterSynthesizer
         // string are disjoint single categories; the word-case split makes
         // float/bool/null/class memberships of overlapping spellings
         // ('INF', 'TRUE', 'NULL', …) provable from the same tally.
-        if (count($counts) === 1 && isset($counts[self::CATEGORY_INT]))  return 'int';
-        if (self::countsWithinFamily($counts, self::FLOAT_FAMILY))       return 'float';
-        if (self::countsWithinFamily($counts, self::BOOL_FAMILY))        return 'bool';
-        if (self::countsWithinFamily($counts, self::NULL_FAMILY))        return 'null';
-        if (count($counts) === 1 && isset($counts[self::CATEGORY_STRING])) return 'string';
-        if (self::countsWithinFamily($counts, self::CLASS_FAMILY))       return 'class-string';
+        if (count($counts) === 1 && isset($counts[self::CATEGORY_INT])) {
+            return 'int';
+        }
+        if (self::countsWithinFamily($counts, self::FLOAT_FAMILY)) {
+            return 'float';
+        }
+        if (self::countsWithinFamily($counts, self::BOOL_FAMILY)) {
+            return 'bool';
+        }
+        if (self::countsWithinFamily($counts, self::NULL_FAMILY)) {
+            return 'null';
+        }
+        if (count($counts) === 1 && isset($counts[self::CATEGORY_STRING])) {
+            return 'string';
+        }
+        if (self::countsWithinFamily($counts, self::CLASS_FAMILY)) {
+            return 'class-string';
+        }
 
         // 'name' positions whose every row matches the raw identifier shape
         // are function/method-name slots. The lowercase bool/null words are
@@ -544,7 +558,9 @@ final class ParameterSynthesizer
         foreach ($observed as $v) {
             // output-S27: the canonical absence row is Hole::MISSING ('');
             // '<missing>' survives only as a pre-1.5 stale-payload defense.
-            if ($v === Hole::MISSING || $v === '<missing>') continue;
+            if ($v === Hole::MISSING || $v === '<missing>') {
+                continue;
+            }
             // First identifier-like token in the segment, e.g.
             //   `some_other_logic($here);` → `some_other_logic`
             //   `$ret = otherStuff();`     → `otherStuff`
@@ -583,7 +599,9 @@ final class ParameterSynthesizer
     private function allMatch(array $values, string $regex): bool
     {
         foreach ($values as $v) {
-            if (preg_match($regex, $v) !== 1) return false;
+            if (preg_match($regex, $v) !== 1) {
+                return false;
+            }
         }
         return !!$values;
     }
@@ -591,12 +609,18 @@ final class ParameterSynthesizer
     /** @param list<string> $strings */
     private function longestCommonSubstring(array $strings): ?string
     {
-        if (!$strings) return null;
-        if (count($strings) === 1) return $strings[0];
+        if (!$strings) {
+            return null;
+        }
+        if (count($strings) === 1) {
+            return $strings[0];
+        }
         $best = $strings[0];
         for ($i = 1; $i < count($strings); $i++) {
             $best = $this->lcs($best, $strings[$i]);
-            if ($best === '') return null;
+            if ($best === '') {
+                return null;
+            }
         }
         return $best;
     }
@@ -605,7 +629,9 @@ final class ParameterSynthesizer
     {
         $m = strlen($a);
         $n = strlen($b);
-        if ($m === 0 || $n === 0) return '';
+        if ($m === 0 || $n === 0) {
+            return '';
+        }
         $dp = array_fill(0, $m + 1, array_fill(0, $n + 1, 0));
         $maxLen = 0;
         $endA = 0;

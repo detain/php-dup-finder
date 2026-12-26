@@ -864,7 +864,9 @@ final class Clusterer
                     $hi = $aId;
                 }
                 $key = $lo . '|' . $hi;
-                if (isset($seen[$key])) continue;
+                if (isset($seen[$key])) {
+                    continue;
+                }
                 $seen[$key] = true;
                 $yieldCount++;
                 if ($yieldCount > $candidateBudget) {
@@ -1024,7 +1026,9 @@ final class Clusterer
         $blocksVisited = 0;
         foreach ($index->hashBuckets() as $hash => $blocks) {
             $members = count($blocks);
-            if ($members < 2) continue;
+            if ($members < 2) {
+                continue;
+            }
             // C(n,2) computed WITHOUT minting it — halving before the
             // multiply so the product cannot overflow at any bucket size a
             // machine could physically hold.
@@ -1233,7 +1237,9 @@ final class Clusterer
         /** @var array<string, list<array<string, bool>>> $emittedExactGroups structuralHash → member-id sets of emitted exact=true groups */
         $emittedExactGroups = [];
         foreach ($byComponent as $root => $members) {
-            if (count($members) < 2) continue;
+            if (count($members) < 2) {
+                continue;
+            }
             $h = $members[0]->structuralHash;
             $allIdenticalHash = true;
             foreach ($members as $m) {
@@ -1712,7 +1718,9 @@ final class Clusterer
         foreach ($pairs as [$aId, $bId]) {
             $a = $index->get($aId);
             $b = $index->get($bId);
-            if ($a === null || $b === null) continue;
+            if ($a === null || $b === null) {
+                continue;
+            }
             if ($a->structuralHash === $b->structuralHash) {
                 // Exact hash pairs — structurally identical; tier is ExactHash.
                 // These don't go through similarity scoring.
@@ -2101,7 +2109,9 @@ final class UnionFind
     {
         $rx = $this->find($x);
         $ry = $this->find($y);
-        if ($rx === $ry) return;
+        if ($rx === $ry) {
+            return;
+        }
         if ($this->rank[$rx] < $this->rank[$ry]) {
             $this->parent[$rx] = $ry;
         } elseif ($this->rank[$rx] > $this->rank[$ry]) {

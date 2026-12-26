@@ -650,7 +650,9 @@ final class Ranker
     {
         $conf = $c->similarity;
         foreach ($c->holes as $h) {
-            if ($h->kind === 'subtree') $conf -= 0.1;
+            if ($h->kind === 'subtree') {
+                $conf -= 0.1;
+            }
         }
         $namespaces = [];
         $classes = [];
@@ -660,7 +662,9 @@ final class Ranker
         }
         if ($this->scoreMode === Config::SCORE_MODE_GLOBAL) {
             // legacy math — byte-identical to every score ever stored.
-            if (count($namespaces) > 3) $conf -= 0.05;
+            if (count($namespaces) > 3) {
+                $conf -= 0.05;
+            }
         } elseif (ClusterScope::isCrossRepo($c) && $this->scoreMode === Config::SCORE_MODE_TYPED) {
             // Item 5.1 audit posture: a cross-repo clone is stronger
             // dedup evidence (one shared helper erases N repo-local
@@ -673,7 +677,9 @@ final class Ranker
             // as N unrelated namespaces (the double-dip fix).
             $conf -= 0.05;
         }
-        if (count($classes) === 1)  $conf += 0.05;
+        if (count($classes) === 1) {
+            $conf += 0.05;
+        }
         return max(0.0, min(1.0, $conf));
     }
 }
