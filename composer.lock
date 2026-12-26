@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "c53a68546d0687dae38d0fa8c32e2a89",
+    "content-hash": "168112f5270492281e191f5043ae8b4f",
     "packages": [
         {
             "name": "evenement/evenement",
