@@ -30,8 +30,14 @@ final class UserMessageJargonBeltTest extends TestCase
     /** Venue names matched case-insensitively (method names arrive as T_STRING). */
     private const PRINT_VENUES = ['writeln', 'write', 'sprintf', 'printf', 'addoption', 'addargument', 'setdescription', 'sethelp'];
 
-    /** @var array<string,string> covered-family word id => regex */
-    private const COVERED = [
+    /**
+     * Covered-family word id => regex. Public by rider J design: the
+     * stderr-voice roster loop in CommandStderrVoiceTest screens the spoken
+     * refusals with this exact word set — one authority, no forked copy.
+     *
+     * @var array<string,string>
+     */
+    public const COVERED = [
         'door' => '/\bdoor\b/i',
         'gate-tripped' => '/\bgate tripped\b/i',
         'gate-passed' => '/\bgate passed\b/i',
@@ -51,11 +57,14 @@ final class UserMessageJargonBeltTest extends TestCase
 
     /**
      * Approved siblings — each carries one dated line of rationale and the
-     * roster pointer; rewording them awaits an owner voice ruling.
+     * roster pointer; rewording them awaits an owner voice ruling. Public by
+     * rider J design: CommandStderrVoiceTest clears spoken refusals against
+     * these same needles (the --fail-on-impact/--max-clusters gate seats ride
+     * the two gate-tripped entries).
      *
      * @var list<array{file:string, word:string, needle:string, why:string}>
      */
-    private const ALLOW_LIST = [
+    public const ALLOW_LIST = [
         [
             'file' => 'src/Cli/Command.php',
             'word' => 'door',
