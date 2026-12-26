@@ -545,7 +545,7 @@ final class ApplyEndToEndTest extends TestCase
             (new ApplyExtractor())->apply($cluster, $dir . '/out');
             $this->fail('the blocked member file must stop the write window');
         } catch (\RuntimeException $e) {
-            $this->assertStringContainsString('write window rolled back', $e->getMessage(),
+            $this->assertStringContainsString('planned writes were rolled back', $e->getMessage(),
                 'the rollback voice is named: ' . $e->getMessage());
             $this->assertStringContainsString('path(s) restored', $e->getMessage());
         } finally {
@@ -1472,7 +1472,7 @@ final class ApplyEndToEndTest extends TestCase
         $this->assertInstanceOf(\RuntimeException::class, $exception);
         $this->assertStringContainsString('failed the post-write `php -l` gate', $exception->getMessage(),
             'the lint clause reaches the user');
-        $this->assertStringContainsString('write window rolled back', $exception->getMessage());
+        $this->assertStringContainsString('planned writes were rolled back', $exception->getMessage());
         $this->assertStringContainsString($member, $exception->getMessage());
         $this->assertSame($before, (string) file_get_contents($member),
             'the rollback restores the tree byte-for-byte under the lint refusal');

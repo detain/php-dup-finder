@@ -1656,7 +1656,7 @@ final class ServeCommand extends SymfonyCommand
     {
         return 'POST /jobs will answer 503 "async unavailable" instead of running '
             . 'the analysis inline on the request loop; POST /analyze still answers '
-            . 'synchronously — see docs/SERVER.md, "Async job posture", for what it '
+            . 'synchronously — see the async-jobs section of docs/SERVER.md for what it '
             . 'takes to bring the background worker up.';
     }
 

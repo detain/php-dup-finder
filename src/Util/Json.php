@@ -72,11 +72,15 @@ final class Json
         try {
             $json = json_encode($value, $flags | self::SAFETY_FLAGS);
         } catch (\JsonException $e) {
-            // Re-surface the terse native error as a self-documenting phpdup
+            // Re-surface the terse native error as a self-documenting
             // failure: the previous exception is chained so `--debug` still
-            // reaches the original reason.
+            // reaches the original reason. The house prefix rides the
+            // surfacing venue (the audit door's `phpdup: ` line, the CLI's
+            // error box) — RIDER-B (E-52 CARRYOF): a bake here doubled the
+            // prefix on the audit route and broke the serve tier's bare
+            // JSON message field.
             throw new \JsonException(
-                'phpdup: report payload could not be encoded to JSON ('
+                'report payload could not be encoded to JSON ('
                 . $e->getMessage() . ') — it holds a value with no JSON representation.',
                 (int) $e->getCode(),
                 $e,
@@ -88,7 +92,7 @@ final class Json
         // let a hypothetical falsy slip into a `string` report writer.
         if ($json === false) {
             throw new \JsonException(
-                'phpdup: report payload could not be encoded to JSON (unknown error).',
+                'report payload could not be encoded to JSON (unknown error).',
                 JSON_ERROR_NONE,
             );
         }

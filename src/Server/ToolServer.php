@@ -491,7 +491,7 @@ final class ToolServer
                 'pairs' => array_slice($pairs, 0, $limit),
                 'truncated' => count($pairs) > $limit || ($this->index->projection($jobId)['meta']['truncated'] ?? false),
                 'missing_producers' => $missing,
-                'note' => 'rollup producers were not armed for this job (run with --rollups): file-pair co-membership reconstructed from cluster rows, not the coverage-weighted twin analysis',
+                'note' => 'rollup producers were not run for this job (enable with --rollups): file-pair co-membership reconstructed from cluster rows, not the coverage-weighted twin analysis',
             ],
             'isError' => false,
         ];
@@ -580,7 +580,7 @@ final class ToolServer
                 'rows' => array_slice($filtered, 0, $limit),
                 'truncated' => count($filtered) > $limit || ($this->index->projection($jobId)['meta']['truncated'] ?? false),
                 'missing_producers' => ['idiom_census'],
-                'note' => 'census producer was not armed for this job (run with --idiom-census): rows reconstructed from cluster pattern tags, not hash-normalized idiom sites',
+                'note' => 'census producer was not run for this job (enable with --idiom-census): rows reconstructed from cluster pattern tags, not hash-normalized idiom sites',
             ],
             'isError' => false,
         ];
@@ -722,7 +722,7 @@ final class ToolServer
             ],
             [
                 'name' => 'twins_of_directory',
-                'description' => 'List twins of this directory: coverage-weighted twin pairs and mirrored-directory rows from the rollup producer (or a file-pair reconstruction when the producer was not armed).',
+                'description' => 'List twins of this directory: coverage-weighted twin pairs and mirrored-directory rows from the rollup producer (or a file-pair reconstruction when the rollup producer is off).',
                 'inputSchema' => [
                     'type' => 'object',
                     'properties' => [
@@ -735,7 +735,7 @@ final class ToolServer
             ],
             [
                 'name' => 'census_idiom',
-                'description' => 'Census this idiom: hash-normalized structural idiom rows (abstract, root, sites, files, locations) from the census producer, or a pattern-tag reconstruction when the producer was not armed. Optional query filters by substring of the abstract/root/hash.',
+                'description' => 'Census this idiom: hash-normalized structural idiom rows (abstract, root, sites, files, locations) from the census producer, or a pattern-tag reconstruction when the census producer is off. Optional query filters by substring of the abstract/root/hash.',
                 'inputSchema' => [
                     'type' => 'object',
                     'properties' => [
@@ -748,7 +748,7 @@ final class ToolServer
             ],
             [
                 'name' => 'reimplementations_of_helper',
-                'description' => 'List re-implementations of this helper: every cluster cohort whose members re-carry the helper name, plus symbol-pair findings when the symbol producers were armed.',
+                'description' => 'List re-implementations of this helper: every cluster cohort whose members re-carry the helper name, plus symbol-pair findings when the symbol producers are on.',
                 'inputSchema' => [
                     'type' => 'object',
                     'properties' => [

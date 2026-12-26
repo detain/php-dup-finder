@@ -1139,7 +1139,7 @@ final class ApplyExtractorTest extends TestCase
             $this->assertStringContainsString('refusing cluster S44X', $e->getMessage());
             $this->assertStringContainsString('writing ' . $fileB . ' failed', $e->getMessage());
             $this->assertStringContainsString('Permission denied', $e->getMessage());
-            $this->assertStringContainsString('write window rolled back', $e->getMessage());
+            $this->assertStringContainsString('planned writes were rolled back', $e->getMessage());
         } finally {
             chmod($fileB, 0o644);
         }
@@ -1189,7 +1189,7 @@ final class ApplyExtractorTest extends TestCase
             $this->assertStringContainsString('refusing cluster S44V', $e->getMessage());
             $this->assertStringContainsString($ghost, $e->getMessage());
             $this->assertStringContainsString('did not land byte-for-byte', $e->getMessage());
-            $this->assertStringContainsString('write window rolled back', $e->getMessage());
+            $this->assertStringContainsString('planned writes were rolled back', $e->getMessage());
         }
 
         $this->assertStringContainsString('Refactored\\notifyByThreshold(', S44bLyingDisk::$recorded[$ghost] ?? '',

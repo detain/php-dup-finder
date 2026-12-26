@@ -194,7 +194,7 @@ final class ApplySignalInterruptTest extends TestCase
         $this->assertSame('RuntimeException', $seen['class'], 'the composed rollback failure');
         $this->assertStringContainsString('refusing cluster S67R', $seen['message']);
         $this->assertStringContainsString('interrupted by SIGINT before landing ' . $fileB, $seen['message']);
-        $this->assertStringContainsString('write window rolled back', $seen['message'], 'the refusal reached f56 rollbackWriteWindow');
+        $this->assertStringContainsString('planned writes were rolled back', $seen['message'], 'the refusal reached f56 rollbackWriteWindow');
 
         // The parent-side disk census — rollback COMPLETED, proved by the
         // process that shares the filesystem, not by the child's word.
@@ -275,7 +275,7 @@ final class ApplySignalInterruptTest extends TestCase
         $this->assertTrue($seen['first']['threw'], 'the first apply refuses');
         $this->assertSame('Phpdup\Refactor\InterruptedApplyRefusal', $seen['first']['class'], 'the typed family refusal');
         $this->assertStringContainsString('refusing cluster S67S1', $seen['first']['message']);
-        $this->assertStringContainsString('before the write window opened', $seen['first']['message']);
+        $this->assertStringContainsString('before writing started', $seen['first']['message']);
         $this->assertStringContainsString('no files were written', $seen['first']['message'], 'the zero-write spine clause the Skipped row must carry');
         $this->assertTrue($seen['sticky'], 'the boundary read does NOT consume: the record stays raised for every later boundary');
         $this->assertTrue($seen['second']['threw'], 'a later cluster refuses identically — the abort is not one-shot');

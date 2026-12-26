@@ -594,10 +594,11 @@ final class AuditMdReporterTest extends TestCase
         $md = (new AuditMdReporter($this->quietStore()))->build($this->report([], idiomCensus: $empty));
         $this->assertStringContainsString('- mined idioms: nothing in the maximal set (census ran; 0 sites, 0 distinct subtrees).', $md);
 
-        // One repeated subtree only: the shown-of line agrees with ONE.
-        // (The adoption join cell's 'inline copies' noun is NOT routed —
-        // CountPhrase's law is regular -s plurals only and 'copy' is not
-        // one; the E-37 report carries the expressiveness note.)
+        // One repeated subtree only: the shown-of line agrees with ONE,
+        // and the adoption join cell's irregular noun agrees too —
+        // CountPhrase::irregularClause is the routing (E-37 owner-LOW
+        // ruling, RIDER-B): a single leftover reads "1 inline copy
+        // remains"; the regular -s sweep cannot mint that ('copys').
         $adopted = new SubtreeCensus();
         $adopted->recordFile($this->tmp . '/A.php', ['sites' => [[hash('sha256', 'e-x'), hash('sha256', 'a-x'), 6, 'If_', 2, [10]]], 'edges' => []]);
         $adopted->recordFile($this->tmp . '/B.php', ['sites' => [[hash('sha256', 'e-x'), hash('sha256', 'a-x'), 6, 'If_', 1, [7]]], 'edges' => []]);
@@ -605,6 +606,8 @@ final class AuditMdReporterTest extends TestCase
             ->build($this->report([], idiomCensus: $adopted));
         $this->assertStringContainsString('- mined idioms (nested-family suppressed): 1 shown of 1 distinct repeated subtree.', $md2);
         $this->assertStringContainsString('Adoption ledger — 1 helper:', $md2);
+        $this->assertStringContainsString('Env::bool @ Env.php:12 — 1 inline copy remains', $md2);
+        $this->assertStringNotContainsString('1 inline copies remain', $md2);
         $this->assertStringNotContainsString('1 distinct repeated subtrees', $md2);
 
         $md3 = (new AuditMdReporter($this->quietStore()))->build($this->report([], baselineAppendix: [

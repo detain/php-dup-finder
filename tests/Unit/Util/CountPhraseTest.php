@@ -62,4 +62,21 @@ final class CountPhraseTest extends TestCase
             $this->assertSame(CountPhrase::phrase($n, 'file'), CountPhrase::files($n));
         }
     }
+
+    /**
+     * RIDER-B (E-37 owner-LOW): the irregular-noun clause agrees BOTH noun
+     * and verb, singular exactly at one — the shape the regular -s sweep
+     * cannot mint ('1 inline copys' / '1 inline copies remain').
+     */
+    public function testIrregularClauseAgreesNounAndVerb(): void
+    {
+        $this->assertSame('1 inline copy remains',
+            CountPhrase::irregularClause(1, 'inline copy', 'inline copies', 'remain'));
+        $this->assertStringNotContainsString('copys',
+            CountPhrase::irregularClause(1, 'inline copy', 'inline copies', 'remain'));
+        $this->assertSame('0 inline copies remain',
+            CountPhrase::irregularClause(0, 'inline copy', 'inline copies', 'remain'));
+        $this->assertSame('3 inline copies remain',
+            CountPhrase::irregularClause(3, 'inline copy', 'inline copies', 'remain'));
+    }
 }

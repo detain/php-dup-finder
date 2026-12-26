@@ -581,7 +581,7 @@ final class ViewState
             // A sanitizer that answered with the UNSCRUBBED text on a PCRE
             // internal error would launder the finding back in; fail loud
             // like the shared home's arm instead.
-            throw new \RuntimeException('phpdup: ViewState C1 sweep failed: ' . preg_last_error_msg());
+            throw new \RuntimeException('ViewState C1 sweep failed: ' . preg_last_error_msg());
         }
         return $swept;
     }

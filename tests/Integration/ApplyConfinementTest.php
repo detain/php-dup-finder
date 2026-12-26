@@ -258,7 +258,7 @@ final class ApplyConfinementTest extends TestCase
             $this->assertStringContainsString('routes through the symbolic-link directory component', $message);
             $this->assertStringContainsString($tree . '/src', $message, 'naming the swapped component');
             $this->assertStringContainsString($offside . '/src', $message, 'and its target');
-            $this->assertStringContainsString('write window rolled back', $message,
+            $this->assertStringContainsString('planned writes were rolled back', $message,
                 'the window unwinds through the S44b rollback: ' . $message);
         } finally {
             ApplyExtractor::setWindowBoundaryProbe(null);

@@ -1737,7 +1737,7 @@ final class ApplyExtractor
         }
 
         $outcome = $problems === []
-            ? sprintf('write window rolled back, %d path(s) restored to their pre-write state.', $restored)
+            ? sprintf('the planned writes were rolled back, %d path(s) restored to their pre-write state.', $restored)
             : sprintf('ROLLBACK INCOMPLETE — %s; the tree may be PARTIALLY rewritten.', implode('; ', $problems));
 
         return new \RuntimeException(sprintf(
@@ -3046,7 +3046,7 @@ final class ApplyExtractor
             // Same fail-loud law as ControlText::visibleControlBytes(): a
             // sanitizer that answered with the UNSCRUBBED text on a PCRE
             // internal error would launder the escape back in.
-            throw new \RuntimeException('phpdup: comment-boundary sweep failed: ' . preg_last_error_msg());
+            throw new \RuntimeException('comment-boundary sweep failed: ' . preg_last_error_msg());
         }
         return $split;
     }

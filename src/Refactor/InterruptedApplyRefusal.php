@@ -59,7 +59,7 @@ final class InterruptedApplyRefusal extends ApplyRefusal
         return new self(self::refusingCluster(
             'ApplyExtractor',
             $cluster->id,
-            'interrupted by SIGINT before the write window opened; no files were written.',
+            'interrupted by SIGINT before writing started; no files were written.',
         ));
     }
 

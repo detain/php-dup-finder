@@ -180,7 +180,7 @@ final class PlantumlReporter
             return;
         }
         throw new \RuntimeException(sprintf(
-            'phpdup: PlantumlReporter refused to embed pattern tag containing an angle bracket (%s): %s — '
+            'PlantumlReporter refused to embed pattern tag containing an angle bracket (%s): %s — '
             . 'the stereotype rides unquoted << … >> grammar, where this byte closes the token early and '
             . 'hands the renderer the remainder as live grammar. Tags come from the recognizer vocabulary '
             . 'and never carry it.',

@@ -229,7 +229,7 @@ final class PairScoreWorker
                 || $this->behaviouralThreshold < 0.0
                 || $this->behaviouralThreshold > 1.0)) {
             throw new \InvalidArgumentException(sprintf(
-                'behaviouralThreshold must be a finite value in [0, 1] (behavioural scores live in [0, 1]) when behaviouralScoring is armed; got %s.',
+                'behaviouralThreshold must be a finite value in [0, 1] (behavioural scores live in [0, 1]) when behavioural scoring is enabled; got %s.',
                 var_export($this->behaviouralThreshold, true),
             ));
         }

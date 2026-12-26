@@ -153,7 +153,7 @@ final class ApplyRefusalFamilyBeltTest extends TestCase
         $preWindow = InterruptedApplyRefusal::forWindowEntry($cluster);
         $this->assertInstanceOf(ApplyRefusal::class, $preWindow);
         $this->assertSame(
-            'ApplyExtractor: refusing cluster C-b1 — interrupted by SIGINT before the write window opened; no files were written.',
+            'ApplyExtractor: refusing cluster C-b1 — interrupted by SIGINT before writing started; no files were written.',
             $preWindow->getMessage(),
         );
 

@@ -35,7 +35,7 @@ final class SerialFallbackParityTest extends TestCase
      */
     private const SERVE_AUTO_NOTICE = 'auto (CPU-count) worker selection requested but '
         . 'ext-pcntl/pcntl_fork is unavailable — the synchronous analysis falls back to '
-        . 'SERIAL in-process scanning; see docs/SERVER.md, "Concurrency posture".';
+        . 'SERIAL in-process scanning; see the concurrency section of docs/SERVER.md.';
 
     private static string $microFixture;
 

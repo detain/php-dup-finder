@@ -46,4 +46,24 @@ final class CountPhrase
     {
         return self::phrase($count, 'file');
     }
+
+    /**
+     * Count-agreed "N noun verb" clause for IRREGULAR nouns (E-37
+     * owner-LOW ruling, carried by RIDER-B): the regular -s sweep above
+     * cannot route 'copy' (it would mint 'copys'), so the entry carries
+     * both noun spellings and agrees the verb with the number — the
+     * plural verb is the bare stem and the singular rides a regular
+     * 's'. Singular exactly at one: "1 inline copy remains",
+     * "3 inline copies remain".
+     *
+     * @param string $singular noun spelling at exactly one ('inline copy')
+     * @param string $plural   noun spelling elsewhere ('inline copies')
+     * @param string $verb     plural verb stem ('remain')
+     */
+    public static function irregularClause(int $count, string $singular, string $plural, string $verb): string
+    {
+        return $count === 1
+            ? '1 ' . $singular . ' ' . $verb . 's'
+            : $count . ' ' . $plural . ' ' . $verb;
+    }
 }

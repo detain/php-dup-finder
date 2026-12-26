@@ -743,7 +743,7 @@ final class Config
             throw new \InvalidArgumentException("ngram_size must be >= 2 (1-grams carry no sequence information — fingerprints would collapse to token histograms)");
         }
         if ($minClusterImpact < 0) {
-            throw new \InvalidArgumentException("min_cluster_impact must be >= 0 (0 already means 'report every cluster'; negative is a typo, never a posture)");
+            throw new \InvalidArgumentException("min_cluster_impact must be >= 0 (0 already means 'report every cluster'; a negative value is a typo)");
         }
         // E-27: the window pair is asserted on the ROOT scalars too, in the
         // same voice as the ConfigLoader same-file door ("min_block_size
@@ -863,7 +863,7 @@ final class Config
             throw new \InvalidArgumentException("scope must be a non-empty string (use 'all' to disable filtering)");
         }
         if ($maxTedSize < 1) {
-            throw new \InvalidArgumentException("max_ted_size must be >= 1 (0 or negative would gate every pair)");
+            throw new \InvalidArgumentException("max_ted_size must be >= 1 (0 or negative would refuse every pair)");
         }
         if (!is_finite($maxHoleCoverage) || $maxHoleCoverage < 0 || $maxHoleCoverage > 1) {
             throw new \InvalidArgumentException("max_hole_coverage must be a finite number within 0..1 (got " . var_export($maxHoleCoverage, true) . ')');
@@ -931,7 +931,7 @@ final class Config
             // the same quiet-zero misfeed the census gates refuse.
             throw new \InvalidArgumentException(
                 'call_sequence requires idiom_mining: ordered call-sequence mining rides the same '
-                . 'fragment-gated statement-list capture and the same armed-run store posture as the '
+                . 'fragment-gated statement-list capture and the same shared census store as the '
                 . 'idiom census (§5c one-walker law — no second miner is minted). '
                 . 'Turn idiom_mining on, or leave call_sequence off.'
             );
@@ -943,7 +943,7 @@ final class Config
             throw new \InvalidArgumentException("max_clusters must be >= 0");
         }
         if ($historyWindowMonths < 1) {
-            throw new \InvalidArgumentException("history_window_months must be >= 1 (a zero or negative window would gate every history verdict)");
+            throw new \InvalidArgumentException("history_window_months must be >= 1 (a zero or negative window would refuse every history verdict)");
         }
         if ($maxFileSize < 1) {
             // shell-S45: last-resort backstop behind ConfigLoader's
@@ -957,7 +957,7 @@ final class Config
                 // never a posture — the honest silence for the default is
                 // an ABSENT key (null), not the empty string.
                 throw new \InvalidArgumentException(
-                    "apply_dir must not be blank (a whitespace-only apply directory is a typo, never a posture — omit the key to keep ./refactored)"
+                    "apply_dir must not be blank (a whitespace-only apply directory is a typo — omit the key to keep ./refactored)"
                 );
             }
             // once-S199: the S09/S10 boundary doctrine — the same family

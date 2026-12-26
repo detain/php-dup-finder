@@ -2192,7 +2192,7 @@ final class ConfigLoader
         if (($data['helper_adoption'] ?? null) === true
             && ($data['idiom_mining'] ?? null) !== true) {
             $this->addLoadNote(
-                'helper_adoption is armed without idiom_mining: the adoption ledger re-queries '
+                'helper_adoption is on without idiom_mining: the adoption ledger re-queries '
                 . 'the mined idiom census (§5c one-miner law) — the load refuses this '
                 . 'combination (exit 2). Set "idiom_mining": true as well, or leave '
                 . 'helper_adoption off.'
@@ -2201,15 +2201,15 @@ final class ConfigLoader
         if (($data['call_sequence'] ?? null) === true
             && ($data['idiom_mining'] ?? null) !== true) {
             $this->addLoadNote(
-                'call_sequence is armed without idiom_mining: the ordered-callee flavor rides '
-                . 'the same fragment-gated capture and armed-run store posture as the idiom '
+                'call_sequence is on without idiom_mining: the ordered-callee flavor rides '
+                . 'the same fragment-gated capture and shared census store as the idiom '
                 . 'census (§5c one-walker law) — the load refuses this combination (exit 2). '
                 . 'Set "idiom_mining": true as well, or leave call_sequence off.'
             );
         }
         if (self::armsIdomWithoutFragment($data)) {
             $this->addLoadNote(
-                'idiom_mining is armed but this file\'s "kinds" roster excludes "fragment": '
+                'idiom_mining is on but this file\'s "kinds" roster excludes "fragment": '
                 . 'the miner enumerates the fragment-gated statement-list capture, so the '
                 . 'census would be a quiet zero — the load refuses this combination (exit 2). '
                 . 'Add "fragment" to kinds (a --kinds roster overriding the file rescues '
@@ -2256,7 +2256,7 @@ final class ConfigLoader
         $start = array_search($fromKey, $keys, true);
         $end   = array_search($toKey, $keys, true);
         if ($start === false || $end === false || $start > $end) {
-            throw new \LogicException("admission door range $fromKey..$toKey is not a forward slice of ADMISSION_DOORS");
+            throw new \LogicException("admission range $fromKey..$toKey is not a forward slice of ADMISSION_DOORS");
         }
         foreach (array_slice($doors, $start, $end - $start + 1, true) as $key => $door) {
             if (!array_key_exists($key, $data)) {
@@ -2292,7 +2292,7 @@ final class ConfigLoader
                     // Fail fast: a row that speaks no known door kind is a
                     // typo in the table itself, and a typo must never
                     // silently ADMIT the key it stands on.
-                    throw new \LogicException('unhandled admission door kind ' . $door[0] . " for key '$key'");
+                    throw new \LogicException('unhandled admission rule kind ' . $door[0] . " for key '$key'");
             }
         }
     }

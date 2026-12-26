@@ -24,11 +24,19 @@ use PHPUnit\Framework\TestCase;
  * Every surviving hit must be cleared by an ALLOW_LIST entry; every entry
  * must clear at least one LIVE hit (an uncleared hit reddens the walk, a
  * stale entry reddens the liveness arm — the belt cannot rot silently).
+ *
+ * RIDER-B (E-51 R-3 extension) widens the shape net threefold over every
+ * file under src/: the writeErr wire writer and addLoadNote config-note
+ * sinks join the venue roster, and literals inside the body of any
+ * `*Notice()`-named method are collected — the serve/parallel notices
+ * return their user text from exactly those legs, which the pure venue
+ * walk never saw. The exemption law is unchanged: docblocks and comments
+ * stay internal vocabulary by shape.
  */
 final class UserMessageJargonBeltTest extends TestCase
 {
     /** Venue names matched case-insensitively (method names arrive as T_STRING). */
-    private const PRINT_VENUES = ['writeln', 'write', 'sprintf', 'printf', 'addoption', 'addargument', 'setdescription', 'sethelp'];
+    private const PRINT_VENUES = ['writeln', 'write', 'sprintf', 'printf', 'addoption', 'addargument', 'setdescription', 'sethelp', 'writeerr', 'addloadnote'];
 
     /**
      * Covered-family word id => regex. Public by rider J design: the
@@ -49,11 +57,30 @@ final class UserMessageJargonBeltTest extends TestCase
     ];
 
     /**
-     * Files under the belt: the three E-51 locked user-voice surfaces.
+     * Files under the belt: every PHP file under src/ (RIDER-B widened the
+     * net from the three E-51 locked user-voice surfaces to the whole
+     * source tree — the print-venue shape test is cheap and the widened
+     * net is what keeps new jargon out, not just new jargon in Command).
      *
-     * @var list<string>
+     * @return list<string> repo-root-relative paths, sorted for determinism
      */
-    private const FILES = ['src/Cli/Command.php', 'src/Cli/ServeCommand.php', 'src/Cli/AuditCommand.php'];
+    private static function beltFiles(): array
+    {
+        $root = self::repoRoot() . '/src';
+        $files = [];
+        $walk = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::LEAVES_ONLY
+        );
+        foreach ($walk as $entry) {
+            if ($entry->isFile() && $entry->getExtension() === 'php') {
+                $files[] = 'src/' . str_replace('\\', '/', ltrim(substr($entry->getPathname(), strlen($root)), '/'));
+            }
+        }
+        sort($files);
+        self::assertNotEmpty($files, 'the belt must see the src/ tree');
+        return $files;
+    }
 
     /**
      * Approved siblings — each carries one dated line of rationale and the
@@ -100,6 +127,12 @@ final class UserMessageJargonBeltTest extends TestCase
             'word' => 'gate-passed',
             'needle' => 'baseline gate passed',
             'why' => 'baseline acceptance notice; sh-19 voice family pins sit nearby and stay untouched [E-51/SIBLINGS roster 2026-12-24]',
+        ],
+        [
+            'file' => 'src/Census/HelperAdoption.php',
+            'word' => 'armed',
+            'needle' => 'requires the armed idiom census',
+            'why' => 'dev-facing wiring-bug guard naming the armIdioms()/armHelpers() API itself — never a printed user message [RIDER-B dev-surface 2026-12-26]',
         ],
     ];
 
@@ -152,7 +185,7 @@ final class UserMessageJargonBeltTest extends TestCase
         // reports them.
         $hits = self::collectPrintedHits();
         $rawTotal = 0;
-        foreach (self::FILES as $file) {
+        foreach (self::beltFiles() as $file) {
             $source = file_get_contents(self::repoRoot() . '/' . $file);
             self::assertIsString($source, $file . ' must exist for the belt');
             foreach (self::COVERED as $rx) {
@@ -185,7 +218,7 @@ final class UserMessageJargonBeltTest extends TestCase
     private static function collectPrintedHits(): array
     {
         $hits = [];
-        foreach (self::FILES as $file) {
+        foreach (self::beltFiles() as $file) {
             $path = self::repoRoot() . '/' . $file;
             $source = file_get_contents($path);
             self::assertIsString($source, $path . ' must exist for the belt');
@@ -224,6 +257,16 @@ final class UserMessageJargonBeltTest extends TestCase
         for ($i = 0; $i < $n; $i++) {
             $t = $tokens[$i];
             if (!is_array($t)) {
+                continue;
+            }
+            if ($t[0] === T_FUNCTION) {
+                // RIDER-B (E-51 R-3): the body of any *Notice()-named method IS
+                // a user-voice venue — the serve/parallel notices compose their
+                // printed strings in return legs this argument walk never saw.
+                $body = self::noticeBodyRange($tokens, $i, $n);
+                if ($body !== null) {
+                    $ranges[] = $body;
+                }
                 continue;
             }
             $isVenue = $t[0] === T_STRING && in_array(strtolower($t[1]), self::PRINT_VENUES, true);
@@ -270,6 +313,77 @@ final class UserMessageJargonBeltTest extends TestCase
             $ranges[] = [$open, $end];
         }
         return $ranges;
+    }
+
+    /**
+     * [openBraceIdx, closeBraceIdx) for the body of a method whose name ends
+     * in 'Notice' (declaration at $tokens[$i] === T_FUNCTION), or null when
+     * this function is not such a declaration or carries no brace body
+     * (interface stubs end at ';'). Anonymous closures are never claimed.
+     *
+     * @param list<array{0:int,1:string,2:int}|string> $tokens
+     * @return array{0:int,1:int}|null
+     */
+    private static function noticeBodyRange(array $tokens, int $i, int $n): ?array
+    {
+        $skip = [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT];
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], $skip, true)) {
+            $j++;
+        }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING
+            || !str_ends_with(strtolower($tokens[$j][1]), 'notice')) {
+            return null;
+        }
+        // Skip the parameter parenthesis group, then claim the brace body.
+        $p = $j + 1;
+        while ($p < $n && is_array($tokens[$p]) && in_array($tokens[$p][0], $skip, true)) {
+            $p++;
+        }
+        if ($p >= $n || !is_string($tokens[$p]) || $tokens[$p] !== '(') {
+            return null;
+        }
+        $depth = 0;
+        $afterParams = $p;
+        for ($k = $p; $k < $n; $k++) {
+            if ($tokens[$k] === '(') {
+                $depth++;
+            } elseif ($tokens[$k] === ')') {
+                $depth--;
+                if ($depth === 0) {
+                    $afterParams = $k + 1;
+                    break;
+                }
+            }
+        }
+        $b = $afterParams;
+        // Between the closed parameter list and the body brace sits the
+        // return type (`: string`) or, for interface stubs, a `;` — walk
+        // to the first real brace and claim it; a `;` means no body.
+        while ($b < $n) {
+            if (is_string($tokens[$b]) && $tokens[$b] === '{') {
+                break;
+            }
+            if (is_string($tokens[$b]) && $tokens[$b] === ';') {
+                return null;
+            }
+            $b++;
+        }
+        if ($b >= $n) {
+            return null;
+        }
+        $depth = 0;
+        for ($k = $b; $k < $n; $k++) {
+            if ($tokens[$k] === '{') {
+                $depth++;
+            } elseif ($tokens[$k] === '}') {
+                $depth--;
+                if ($depth === 0) {
+                    return [$b, $k];
+                }
+            }
+        }
+        return null;
     }
 
     private static function repoRoot(): string

@@ -516,11 +516,11 @@ final class AuditMdReporter
                     $canon['line']
                 )
                 : sprintf(
-                    'SSOT already exists outside: %s at %s:%d (%d inline copies remain) — call it instead of extracting a new one',
+                    'SSOT already exists outside: %s at %s:%d (%s) — call it instead of extracting a new one',
                     $this->inline($canon['label']),
                     $this->inline($canon['file']),
                     $canon['line'],
-                    $canon['inline_copies']
+                    CountPhrase::irregularClause((int) $canon['inline_copies'], 'inline copy', 'inline copies', 'remain')
                 );
         } else {
             $bits[] = sprintf(
@@ -835,7 +835,7 @@ final class AuditMdReporter
                         $a === null
                             ? 'not adopted'
                             : $this->inline($a->helperLabel . ' @ ' . $this->displayBasename($a->defFile) . ':' . (string) $a->defStart
-                                . ' — ' . (string) $a->inlineSites . ' inline copies remain')
+                                . ' — ' . CountPhrase::irregularClause((int) $a->inlineSites, 'inline copy', 'inline copies', 'remain'))
                     );
                 }
                 if (count($rows) > self::IDIOM_MAX_ROWS) {

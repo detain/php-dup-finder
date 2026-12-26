@@ -303,7 +303,7 @@ final class WorkerPool
 
         return $asked . ' requested but ext-pcntl/pcntl_fork is unavailable — the '
             . 'synchronous analysis falls back to SERIAL in-process scanning; '
-            . 'see docs/SERVER.md, "Concurrency posture".';
+            . 'see the concurrency section of docs/SERVER.md.';
     }
 
     /**

@@ -630,7 +630,7 @@ final class HistoryCache
             // given. Refuse the replay BEFORE opening anything — a cloned
             // repo that shipped its sidecar cannot answer for blame it
             // never earned. Writes are not gated; re-disarming restores.
-            $this->note('replay refused by armed trust posture', basename($path));
+            $this->note('replay refused by root trust guard', basename($path));
             return null;
         }
         if ($this->disabled()) {

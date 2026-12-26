@@ -852,7 +852,7 @@ final class RefactorPatchReporterTest extends TestCase
             $this->assertStringContainsString('# cluster BROKEN: error - ApplyExtractor: refusing cluster BROKEN', $summary);
             $this->assertStringContainsString('writing ' . $x . ' failed', $summary,
                 'the refused write rides the error row');
-            $this->assertStringContainsString('write window rolled back', $summary,
+            $this->assertStringContainsString('planned writes were rolled back', $summary,
                 'and so does the rollback outcome');
             $this->assertStringNotContainsString('BROKEN.php', explode('# Skipped', $summary)[0],
                 'the Files row lists only the clean cluster');

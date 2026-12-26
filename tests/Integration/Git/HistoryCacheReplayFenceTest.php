@@ -150,7 +150,7 @@ final class HistoryCacheReplayFenceTest extends TestCase
         AstCache::refuseInRootCacheReads(true);
         self::assertNull($cache->loadBlame($blameKey, $head, 'src/M.php', self::CONTENT), 'armed posture must refuse replay even of genuine entries');
         self::assertNull($cache->loadLog($logKey, $head, self::SINCE), 'armed posture covers the log door too');
-        $this->assertNoteNames($cache->replayNotes(), 'replay refused by armed trust posture', 'refusals must be NAMED, never silent');
+        $this->assertNoteNames($cache->replayNotes(), 'replay refused by root trust guard', 'refusals must be NAMED, never silent');
 
         // Writes are NOT gated (AstCache's law): a cold run repopulates.
         $other = new HistoryCache($this->cacheBase);
