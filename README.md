@@ -68,10 +68,10 @@ self-scan of phpdup's own tree, `bin/phpdup analyze src`, ends with
 `266 files · 8710 blocks · 108 clusters · 6387 duplicated lines ·
 4320 total impact`, its largest cluster an EXACT match on 58 members
 (impact 171), and the CLI prints the top 50 by impact (`--limit`).
-Across src/ and bin/ the sources carry 25,416 brace characters — the
+Across src/ and bin/ the sources carry 25,418 brace characters — the
 brace-posture belt re-measures that count at runtime and fails if the
 stated figure drifts. These figures are not hand-transcribed: they
-were re-measured live on 2026-12-26 at tip `76c1c90d` with the
+were re-measured live on 2026-12-26 at the RIDER-B landing (base `37d506b6`) with the
 verbatim command
 `bin/phpdup analyze src --no-cache --no-incremental --json <file>`
 (single cold run, raw JSON archived outside the repo). They supersede
