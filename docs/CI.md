@@ -209,7 +209,18 @@ at AGENTS.md/CLAUDE.md:26 and thirteen SKILL.md sites, the
 `analyse-with-phpstan` skill-ID file among them — and the sixteenth
 (`phpstan-developer`) admits one further `analyse`-family form — the
 Analyzer-class token as PHPStan itself spells it in the scope
-namespaces that skill teaches. Twenty-two override entries total
+namespaces that skill teaches. A 2026-12-26 rider added the twenty-
+third: the tracked self-scan artifact `bench/results/self-scan-b6dd9010.json`
+is FROZEN EVIDENCE of a run at commit `b6dd9010` (owner ruling E-92/
+RIDER-1, funded 2026-12-26), so its embedded scanned-source quotes —
+exactly `behaviour` ×3 and `analyse` ×3 (inside `analyseSql` camelCase
+identifiers), data captured verbatim from src at that tip — ride a
+per-file admission naming those two forms instead of a regeneration
+of immutable evidence; the same per-form discipline applies (a
+planted `analysed` or `honour` inside that exact path still fails,
+and any future artifact under a different name is fully gated —
+re-proven at tip: exactly the planted findings, rc=1). Twenty-three
+override entries total
 (`json.load` census at tip), each limited to the forms its own file
 was census-proven to contain: admissions are per-form, not per-stem —
 a roster carrying `analyse` does NOT absorb a planted `analysed`

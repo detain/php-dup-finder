@@ -145,6 +145,10 @@
       "ignoreWords": ["renormalising"]
     },
     {
+      "filename": "**/bench/results/self-scan-b6dd9010.json",
+      "ignoreWords": ["behaviour", "analyse"]
+    },
+    {
       "filename": "**/docs/CI.md",
       "ignoreWords": [
         "analyse",

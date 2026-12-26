@@ -1186,8 +1186,11 @@ jobs:
   # off-register word fails the step with rc=1; the admitted-vocabulary
   # exception roster (owner ruling-14b shipped 'behavioural' tier/value
   # spellings + the per-file survivor quotes adjudicated by the S130a/b
-  # survivor tables) keeps the tip tree green. Mechanism, proofs and the
-  # held-corpus posture: docs/CI.md §Spelling register.
+  # survivor tables) keeps the tip tree green. A 2026-12-26 rider added a
+  # frozen-evidence admission: the tracked b6dd9010 self-scan artifact's
+  # embedded scanned-source BrE quotes ride a per-file two-word override
+  # rather than a regeneration of immutable bench evidence (E-92/RIDER-1).
+  # Mechanism, proofs and the held-corpus posture: docs/CI.md §Spelling register.
   spelling-register:
     name: Spelling register (cspell AmE gate)
     runs-on: ubuntu-latest
