@@ -65,17 +65,25 @@ highlight the duplication.
 The GIF is one deliberately capped demo — `--limit=2` over
 `tests/Fixtures`, so it shows two clusters. A real run is bigger: a
 self-scan of phpdup's own tree, `bin/phpdup analyze src`, ends with
-`266 files · 8709 blocks · 105 clusters · 6278 duplicated lines ·
-4226 total impact`, its largest cluster an EXACT match on 58 members
+`266 files · 8710 blocks · 108 clusters · 6387 duplicated lines ·
+4320 total impact`, its largest cluster an EXACT match on 58 members
 (impact 171), and the CLI prints the top 50 by impact (`--limit`).
-These figures are not hand-transcribed: they were re-measured by the
-2026-12-24 closeout sweep on this tree with the verbatim command
+Across src/ and bin/ the sources carry 25,416 brace characters — the
+brace-posture belt re-measures that count at runtime and fails if the
+stated figure drifts. These figures are not hand-transcribed: they
+were re-measured live on 2026-12-26 at tip `76c1c90d` with the
+verbatim command
 `bin/phpdup analyze src --no-cache --no-incremental --json <file>`
-(single cold run, raw JSON archived outside the repo); the committed
-raw artifact `bench/results/self-scan-b6dd9010.json` (recorded
-2026-12-23 at tip `b6dd9010`, byte-identical across two cold runs)
-remains the evidence chain for the figures as of that tip
-(provenance law: [`bench/results/README.md`](bench/results/README.md)).
+(single cold run, raw JSON archived outside the repo). They supersede
+the 2026-12-24 closeout figures (8709 blocks · 105 clusters · 6278
+duplicated lines · 4226 total impact): the repo-wide brace sweep is
+the only src/ change between the two measurements, and braced bodies
+move the near-duplicate families these counters report (clusters +3,
+duplicated lines +109, impact +94, blocks +1). The committed raw
+artifact `bench/results/self-scan-b6dd9010.json` (recorded 2026-12-23
+at tip `b6dd9010`, byte-identical across two cold runs) remains the
+evidence chain for the figures as of that tip (provenance law:
+[`bench/results/README.md`](bench/results/README.md)).
 
 ---
 

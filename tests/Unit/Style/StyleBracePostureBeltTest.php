@@ -21,11 +21,17 @@ use PHPUnit\Framework\TestCase;
  * the roster below is the whole exemption surface, and any new alt-syntax
  * leg (in any file) fails the second belt.
  *
- * Anti-vacuity: the third belt feeds the walker synthetic sources — a
- * braceless site MUST be reported (the belt can only go green because the
- * repo is clean, never because the detector died), name look-alikes
- * (`FindingId::for(...)`, `function for(...)`) must NOT be reported, and
- * alt-syntax must be classified as exempt, not braceless.
+ * Live pin: the README's self-scan row carries a brace-character figure
+ * for this same src/+bin surface. The third belt measures that figure at
+ * runtime (raw character count over every surface file — the same rule
+ * the documented number is produced by) and compares it to the number the
+ * README states, so the documented figure cannot rot silently.
+ *
+ * Anti-vacuity: the third belt additionally feeds the walker synthetic
+ * sources — a braceless site MUST be reported (the belt can only go green
+ * because the repo is clean, never because the detector died), name
+ * look-alikes (`FindingId::for(...)`, `function for(...)`) must NOT be
+ * reported, and alt-syntax must be classified as exempt, not braceless.
  */
 final class StyleBracePostureBeltTest extends TestCase
 {
@@ -92,8 +98,36 @@ final class StyleBracePostureBeltTest extends TestCase
         );
     }
 
-    public function testWalkerDetectsSyntheticBracelessAndRespectsGuards(): void
+    public function testSurfaceBraceFigurePinnedInTheReadmeIsLiveMeasured(): void
     {
+        // Measure the braced surface live: raw '{'/'}' character counts
+        // over exactly the files this belt walks (the same rule the
+        // documented figure is produced by — see the README self-scan
+        // row). A figure nobody can re-measure is not pinned at all.
+        $root = \dirname(__DIR__, 3);
+        $live = 0;
+        foreach ($this->surfaceFiles() as $relative) {
+            $contents = (string) file_get_contents($root . '/' . $relative);
+            $live += substr_count($contents, '{') + substr_count($contents, '}');
+        }
+
+        $readme = (string) file_get_contents($root . '/README.md');
+        $matches = [];
+        $this->assertSame(
+            1,
+            preg_match_all('/([0-9][0-9,]*) brace characters/', $readme, $matches),
+            'README must state exactly one "N brace characters" figure for the belt to pin'
+        );
+        $pinned = (int) str_replace(',', '', $matches[1][0]);
+        $this->assertSame(
+            $live,
+            $pinned,
+            "README brace-character figure drifted: live surface measures {$live}, README pins {$pinned}"
+        );
+
+        // Synthetic walker guards (anti-vacuity for belts 1-2): reported
+        // below — a braceless site MUST be reported, look-alikes MUST NOT
+        // be, alt-syntax classifies as exempt, braced bodies pass silently.
         $braceless = $this->walk("<?php\nif (\$x) foo();\nforeach (\$a as \$b) bar();\n");
         $this->assertCount(2, $braceless, 'synthetic braceless sites must be reported');
         $this->assertSame(['braceless', 'braceless'], array_column($braceless, 'kind'));
