@@ -122,7 +122,13 @@ final class JsonTest extends TestCase
                 $thrown = $e;
             }
             $this->assertInstanceOf(\JsonException::class, $thrown);
-            $this->assertStringContainsString('phpdup:', (string) $thrown?->getMessage());
+            // RIDER-B (E-52 CARRYOF): the bake is retired — the audit door
+            // and the TUI toast prepend the house lead themselves, so the
+            // message must stay bare exactly like the shared ControlText
+            // law (E-52): one 'phpdup: ' per rendered surface, never two.
+            $message = (string) $thrown?->getMessage();
+            $this->assertStringContainsString('report payload could not be encoded to JSON (', $message);
+            $this->assertStringNotContainsString('phpdup:', $message, 'E-52: the refusal grammar must not bake the house prefix');
         } finally {
             fclose($handle);
         }
