@@ -47,12 +47,16 @@ vendor/bin/psalm             # psalm.xml  — errorLevel 6, src/ only
   suppressed.
 - `declare(strict_types=1);` on line one, `final` classes by default,
   constructor promotion + `readonly` where possible.
-- PSR-12 holds exception-less: new and touched control bodies are braced
-  (one-line guards included) and `use` import blocks precede executable
-  code — the repo deliberately ships no `.php-cs-fixer`/`phpcs` config, so
-  conformance is kept by review (sh-14 swept the CLI/parallel/persistence
-  hot files; the repo-wide braceless backlog is carried as a rider — R-3
-  is an open owner decision).
+- PSR-12 holds exception-less: every control body in `src/` and `bin/` is
+  braced (one-line guards included) and `use` import blocks precede
+  executable code — the repo deliberately ships no `.php-cs-fixer`/`phpcs`
+  config; the posture is kept by the brace-posture belt
+  (`tests/Unit/Style/StyleBracePostureBeltTest.php`) plus review (sh-14
+  swept the CLI/parallel/persistence hot files; RIDER-A sh-14/R-3 swept
+  the repo-wide remainder). Alternative-syntax template legs
+  (`if():`-style, `HtmlReporter`) are an exempt class — brace-converting
+  them would move rendered report lines — and the belt pins that
+  exemption roster by count.
 - Any cluster- or `summary`-shape change in `JsonReporter::build()`
   requires a `JsonSchemaSpec::SCHEMA_VERSION` bump and a Golden
   regeneration (see "Schema bumps" in `AGENTS.md`).
