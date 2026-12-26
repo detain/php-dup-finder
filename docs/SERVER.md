@@ -636,7 +636,17 @@ never scans itself:
 A miss is cheap and a stale entry never bites: every store validates
 its header fingerprints before touching the payload, so a changed
 file, a config flip, or a build upgrade degrades to a cold re-run,
-not a wrong answer. Under a cold posture, none of the stores is even
+not a wrong answer. Armed-lane knobs are no exception: `db_aware`,
+`trinity_collapse` and the DB symbol maps ride the extraction
+fingerprint (`Config::cacheFingerprintExtraction()`, pinned by
+`tests/Unit/Cli/CacheKeyParityBeltTest.php`), which the cluster key
+nests transitively, so eng-02's token-grammar change (69d4088) needed
+no dedicated invalidation event of its own — the armed-run stale
+window it opened was closed by sh-27's `parser-v7` epoch bust (every
+pre-sh-27 snapshot misses cleanly at the header gate) plus the
+fingerprint roster above, and any future normalization-affecting
+`Config` field stays cache-safe simply by taking its row in that
+roster. Under a cold posture, none of the stores is even
 constructed (`PreprocessStage` builds `IndexStore` only under
 `useCache`; `RefactorStage` passes `''` — the disabled dir — for its
 loader) and no cache directory is minted.
