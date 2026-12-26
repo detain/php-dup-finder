@@ -1396,6 +1396,139 @@ final class AptedDistanceTest extends TestCase
     }
 
     /**
+     * eng-06 belt (engine-017; adopted per reviews/exec/eng-06-r1.md) —
+     * persisted m-wide packed seeding is measured-cheapest at ~1.0
+     * occupancy; do not re-litigate sparse rows.
+     *
+     * eng-06 tried seeding the persisted treedist rows sparse (empty
+     * array + `?? $cap` read-back on the forest-jump leg) and closed
+     * honest-zero: at the shapes production actually generates the
+     * substitution legs genuinely write 99.75–100% of every touched
+     * row's columns (fillFraction 0.9975–1.0), and hash-seeded rows
+     * cost strictly MORE peak memory (+16.4–16.8 MB at the 804-node
+     * cap-shaped pair, three independent harnesses) than the packed
+     * `array_fill(0, $m2, $cap)` seeding, verdicts byte-identical
+     * across shapes. The src/docs hunk (1783866, local-only) stayed
+     * DISCARDED: eng-05's "every substituted row materialises a whole
+     * m-wide array" clause remains TRUE of shipping code.
+     *
+     * What the halted lane contributed is the two shape-agnostic arms
+     * the r1 verdict endorsed, ported here: (a) the 80-arm
+     * ted-vs-denseTed/denseForestDp differential over recorded fixture
+     * pairs, and (b) the hand-replayed key-root census-equality arm.
+     * The shape-witness arm (a census asserting a materialised row
+     * strictly NARROWER than the m-wide seeding — only ever true under
+     * the discarded sparse src) was dropped per the verdict; the
+     * materialised-row vacuity guard stays with the census. These
+     * arms pin the read/write contract the forest-jump leg's bare
+     * `$tdRow[$abs_j]` read leans on: packed seeding answers every
+     * column before any read. Re-litigating sparse rows by gutting
+     * the seeding while the bare read stays trips these arms loudly
+     * (undefined-key warnings fail the suite under failOnWarning, and
+     * null-reads corrupt the cell arithmetic the differential compares
+     * against denseTed's verdicts). Rows, columns, budgets: all
+     * recorded fixtures, no wall-clock input.
+     */
+    public function testPackedKeyrootRowsEqualLegacyDenseRowsOnRecordedFixturePair(): void
+    {
+        $semantic = new EditCostModel(EditCostModel::MODEL_SEMANTIC);
+        $configs = [
+            'default'    => [null, false],
+            'semantic'   => [$semantic, false],
+            'unnumbered' => [null, true],
+            'sem-unnum'  => [$semantic, true],
+        ];
+        $tupleOf = new \ReflectionMethod(AptedDistance::class, 'tupleOf');
+        $tupleOf->setAccessible(true);
+        $ted = new \ReflectionMethod(AptedDistance::class, 'ted');
+        $ted->setAccessible(true);
+
+        $recorded = ['t0~t1', 't1~t2', 't2~t3', 't0~t7'];
+        $pairRoster = [];
+        foreach (self::engineS08Pairs() as [$label, $a, $b]) {
+            if (in_array($label, $recorded, true)) {
+                $pairRoster[] = [$label, $a, $b];
+            }
+        }
+        $this->assertCount(count($recorded), $pairRoster, 'recorded fixture pair roster drifted');
+
+        $arms = 0;
+        $narrowArms = 0;
+        foreach ($configs as $config => [$model, $unnumbered]) {
+            $d = new AptedDistance($model, $unnumbered);
+            foreach ($pairRoster as [$label, $a, $b]) {
+                $t1 = $tupleOf->invoke($d, $a);
+                $t2 = $tupleOf->invoke($d, $b);
+                $m = count($t2['labels']);
+                $worst = max($t1['worst'], $t2['worst']);   // eng-04 denominator
+                foreach ([0.0, 0.5, 0.85, 0.95, 0.99] as $threshold) {
+                    $budget = (int)ceil((1.0 - $threshold) * $worst);
+                    $this->assertSame(
+                        self::denseTed($t1, $t2, $budget),
+                        $ted->invoke($d, $t1, $t2, $budget),
+                        "packed key-root rows disagree with the legacy dense transcription: '$label' [$config] at threshold $threshold"
+                    );
+                    $arms++;
+                    if ($budget < $m) {
+                        $narrowArms++;
+                    }
+                }
+            }
+        }
+        $this->assertGreaterThanOrEqual(80, $arms, 'fixture roster must arm every differential above');
+        $this->assertGreaterThan(0, $narrowArms, 'no arm had a band narrower than the matrix (vacuous packed-seeding pin)');
+
+        // Hand-replayed census-equality arm, default config, narrow band
+        // (0.85): replay ted()'s key-root loop through forestDp (the very
+        // method whose seeding is under belt) so the materialised
+        // $treedist rows stay observable, then census them. The replay
+        // must agree with denseTed — same verdict through the same seams.
+        $d = new AptedDistance();
+        $t1 = $tupleOf->invoke($d, $pairRoster[0][1]);
+        $t2 = $tupleOf->invoke($d, $pairRoster[0][2]);
+        $worst = max($t1['worst'], $t2['worst']);
+        $budget = (int)ceil(0.15 * $worst);
+        $cap = $budget + 1;
+        $m2 = count($t2['labels']);
+        $forestDp = new \ReflectionMethod(AptedDistance::class, 'forestDp');
+        $forestDp->setAccessible(true);
+        $treedist = [];
+        $treedistRef = &$treedist;   // invokeArgs by-reference slot: the
+                                     // rows must mutate in MY frame — an
+                                     // invoke() would detach them and the
+                                     // final-cell read below would run on
+                                     // an always-empty matrix.
+        $replayVerdict = -1;   // -1 mirrors denseTed's OVER_BUDGET encoding
+        $done = false;
+        foreach ($t1['kr'] as $i) {
+            foreach ($t2['kr'] as $j) {
+                $rowMin = $forestDp->invokeArgs($d, [$i, $j, $t1, $t2, &$treedistRef, $budget, $cap]);
+                if ($rowMin > $budget) {
+                    $replayVerdict = -1;
+                    $done = true;
+                    break 2;
+                }
+            }
+        }
+        if (!$done) {
+            $final = $treedist[count($t1['labels']) - 1][$m2 - 1] ?? $cap;
+            $replayVerdict = $final > $budget ? -1 : $final;
+        }
+        $this->assertSame(
+            self::denseTed($t1, $t2, $budget),
+            $replayVerdict,
+            'hand-replayed key-root loop disagrees with the legacy dense transcription'
+        );
+        $materialised = 0;
+        foreach ($treedist as $row) {
+            if ($row !== null) {
+                $materialised++;
+            }
+        }
+        $this->assertGreaterThan(0, $materialised, 'no treedist row was ever materialised (vacuous census)');
+    }
+
+    /**
      * engine-S08 notes — "per-row lazy saturation must never read a
      * stale cell from a previous call". The chosen shape keeps the slice
      * grid call-local (fresh $band/$fd0 per forestDp invocation), so the
