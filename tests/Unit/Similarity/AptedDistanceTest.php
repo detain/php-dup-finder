@@ -1415,19 +1415,31 @@ final class AptedDistanceTest extends TestCase
      * What the halted lane contributed is the two shape-agnostic arms
      * the r1 verdict endorsed, ported here: (a) the 80-arm
      * ted-vs-denseTed/denseForestDp differential over recorded fixture
-     * pairs, and (b) the hand-replayed key-root census-equality arm.
-     * The shape-witness arm (a census asserting a materialised row
-     * strictly NARROWER than the m-wide seeding — only ever true under
-     * the discarded sparse src) was dropped per the verdict; the
-     * materialised-row vacuity guard stays with the census. These
-     * arms pin the read/write contract the forest-jump leg's bare
-     * `$tdRow[$abs_j]` read leans on: packed seeding answers every
-     * column before any read. Re-litigating sparse rows by gutting
-     * the seeding while the bare read stays trips these arms loudly
-     * (undefined-key warnings fail the suite under failOnWarning, and
-     * null-reads corrupt the cell arithmetic the differential compares
-     * against denseTed's verdicts). Rows, columns, budgets: all
-     * recorded fixtures, no wall-clock input.
+     * pairs, and (b) the hand-replayed key-root census-equality arm
+     * with its vacuity-guard pair fully restored (r-d-r1 M2): rows
+     * must exist AND at least one row must carry the exact m-wide
+     * packed shape AND no row may be narrower than m — the adopted
+     * posture pins that the PACKED seeding observably ran (the WIP
+     * witness asserted the opposite polarity because it rode the
+     * discarded sparse src; shipping code must show packed rows).
+     *
+     * The differential is SELF-PROVING (r-d-r1 M1): every (config,
+     * pair) arm recomputes forestDp's band-window admission from the
+     * same tuple the class consumes — row r loops columns
+     * [max(1, r−budget), min(lastCol, r+budget)], so a call clamps
+     * strictly inside its full row iff budget sits under the widest
+     * key-root span (kr − ll[kr]) on either side — pre-asserts the
+     * th=0.99 budget fits under that span ceiling (if a fixture ever
+     * drifted below the ceiling the arm would silently run
+     * dense==dense and this pre-assertion fails by name), and counts
+     * the arms that genuinely admitted clamped windows. At landing
+     * 58/80 arms drove a narrowed window against the transcription's
+     * full grid — two different code paths, not a tautology. Gutting
+     * the packed seeding trips the restored guard pair by name; the
+     * forest-jump leg's bare `$tdRow[$abs_j]` read additionally fails
+     * loud (undefined-key warnings under failOnWarning) and shifts
+     * verdicts the differential compares against denseTed. Rows,
+     * columns, budgets: all recorded fixtures, no wall-clock input.
      */
     public function testPackedKeyrootRowsEqualLegacyDenseRowsOnRecordedFixturePair(): void
     {
@@ -1454,6 +1466,7 @@ final class AptedDistanceTest extends TestCase
 
         $arms = 0;
         $narrowArms = 0;
+        $clampedArms = 0;
         foreach ($configs as $config => [$model, $unnumbered]) {
             $d = new AptedDistance($model, $unnumbered);
             foreach ($pairRoster as [$label, $a, $b]) {
@@ -1461,6 +1474,25 @@ final class AptedDistanceTest extends TestCase
                 $t2 = $tupleOf->invoke($d, $b);
                 $m = count($t2['labels']);
                 $worst = max($t1['worst'], $t2['worst']);   // eng-04 denominator
+                // forestDp's band-window admission, recomputed from the
+                // same tuple (r-d-r1 M1 self-proof): row r loops columns
+                // [max(1, r−budget), min(lastCol, r+budget)], so some
+                // call clamps strictly inside its row iff budget is
+                // under the widest key-root span (kr − ll[kr]) either
+                // side of the kr × kr loop ted() runs.
+                $span = 0;
+                foreach ($t1['kr'] as $ki) {
+                    $span = max($span, $ki - $t1['ll'][$ki]);
+                }
+                foreach ($t2['kr'] as $kj) {
+                    $span = max($span, $kj - $t2['ll'][$kj]);
+                }
+                $narrowBudget = (int)ceil(0.01 * $worst);
+                $this->assertGreaterThan(
+                    $narrowBudget,
+                    $span,
+                    "fixture '$label' [$config] sits under the band ceiling: widest key-root span $span cannot host a window narrower than the th=0.99 budget $narrowBudget — the differential would silently run dense==dense"
+                );
                 foreach ([0.0, 0.5, 0.85, 0.95, 0.99] as $threshold) {
                     $budget = (int)ceil((1.0 - $threshold) * $worst);
                     $this->assertSame(
@@ -1472,11 +1504,15 @@ final class AptedDistanceTest extends TestCase
                     if ($budget < $m) {
                         $narrowArms++;
                     }
+                    if ($budget < $span) {
+                        $clampedArms++;
+                    }
                 }
             }
         }
         $this->assertGreaterThanOrEqual(80, $arms, 'fixture roster must arm every differential above');
         $this->assertGreaterThan(0, $narrowArms, 'no arm had a band narrower than the matrix (vacuous packed-seeding pin)');
+        $this->assertGreaterThan(0, $clampedArms, 'no differential arm admitted a clamped forestDp window (vacuous band pin — every arm ran dense==dense)');
 
         // Hand-replayed census-equality arm, default config, narrow band
         // (0.85): replay ted()'s key-root loop through forestDp (the very
@@ -1519,13 +1555,28 @@ final class AptedDistanceTest extends TestCase
             $replayVerdict,
             'hand-replayed key-root loop disagrees with the legacy dense transcription'
         );
+        // Restored census vacuity guards (r-d-r1 M2): the WIP's pair was
+        // materialised>0 AND narrow>0 (its polarity only held on the
+        // discarded sparse src). Shipping posture inverts the shape
+        // half: packed rows MUST exist, narrow rows MUST NOT — gutting
+        // the m-wide seeding trips both new guards by name.
         $materialised = 0;
+        $packedRows = 0;
+        $narrowRows = 0;
         foreach ($treedist as $row) {
-            if ($row !== null) {
-                $materialised++;
+            if ($row === null) {
+                continue;
+            }
+            $materialised++;
+            if (count($row) === $m2) {
+                $packedRows++;
+            } elseif (count($row) < $m2) {
+                $narrowRows++;
             }
         }
         $this->assertGreaterThan(0, $materialised, 'no treedist row was ever materialised (vacuous census)');
+        $this->assertGreaterThan(0, $packedRows, 'no materialised row carries the exact m-wide packed shape — packed seeding never ran (vacuous packed-shape pin)');
+        $this->assertSame(0, $narrowRows, 'a materialised row is narrower than the m-wide packed seeding — the sparse shape is back; do not re-litigate it (eng-06-r1.md)');
     }
 
     /**
