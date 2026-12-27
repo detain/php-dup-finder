@@ -876,7 +876,7 @@ waiting five seconds for a socket that can never appear:
 ```text
 phpdup serve: running from the phar build — the async worker cannot be spawned (phar:// scripts are not executable); running in sync mode
 phpdup serve running in sync mode (no worker)
-phpdup serve: POST /jobs will answer 503 "async unavailable" instead of running the analysis inline on the request loop; POST /analyze still answers synchronously — see docs/SERVER.md, "Async job posture", for what it takes to bring the background worker up.
+phpdup serve: POST /jobs will answer 503 "async unavailable" instead of running the analysis inline on the request loop; POST /analyze still answers synchronously — see the async-jobs section of docs/SERVER.md for what it takes to bring the background worker up.
 ```
 
 The third line is `ServeCommand::asyncJobsRefusedNotice()` — the
@@ -1156,7 +1156,7 @@ first second:
 
 ```
 phpdup serve: ext-pcntl unavailable — no SIGINT/SIGTERM handlers are installed; a signal kills this process by default disposition (no worker reap, no results sweep). The next startup sweep reclaims what the death strands; see docs/SERVER.md, "Results on disk: /tmp hygiene".
-phpdup serve: auto (CPU-count) worker selection requested but ext-pcntl/pcntl_fork is unavailable — the synchronous analysis falls back to SERIAL in-process scanning; see docs/SERVER.md, "Concurrency posture".
+phpdup serve: auto (CPU-count) worker selection requested but ext-pcntl/pcntl_fork is unavailable — the synchronous analysis falls back to SERIAL in-process scanning; see the concurrency section of docs/SERVER.md.
 ```
 
 The first is `ServeCommand::signalHandlersAbsentNotice()` — with no

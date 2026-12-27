@@ -44,8 +44,8 @@ use Symfony\Component\Console\Output\OutputInterface;
  *                                 a deployment whose worker never came
  *                                 up — phar included — refuses 503
  *                                 'async unavailable' instead of running
- *                                 inline, once-S73; see docs/SERVER.md
- *                                 "Async job posture")
+ *                                 inline, once-S73; see the async-jobs
+ *                                 section of docs/SERVER.md)
  *   GET  /jobs/{id}             → fetch job status / result
  *   GET  /api/jobs              → list all jobs
  *   GET  /api/jobs/{id}         → fetch job status (status-only)
@@ -170,8 +170,8 @@ use Symfony\Component\Console\Output\OutputInterface;
  * - The listener's accept queue is bounded explicitly
  *   ({@see self::LISTEN_BACKLOG}, once-S43) instead of inheriting PHP's
  *   default backlog, and the server is a documented KEEP-SERIAL design
- *   (one connection at a time, no worker-per-connection): see
- *   `docs/SERVER.md` "Concurrency posture" for the decision, the
+ *   (one connection at a time, no worker-per-connection): see the
+ *   concurrency section of `docs/SERVER.md` for the decision, the
  *   known-serial limitation and the sizing guidance.
  * - The results directory (`/tmp/phpdup-results-<pid>`) is created 0700 at
  *   startup and never adopted from a foreign owner: a pre-existing
@@ -2112,7 +2112,7 @@ final class ServeCommand extends SymfonyCommand
      * A phar run is not a failure to paper over: {@see self::pharRunning()}
      * detects the artifact and the method returns null with one explicit
      * warning line (shell-S35 packaging decision — the matching limitation
-     * row lives in docs/SERVER.md "Async job posture").
+     * row lives in the async-jobs section of docs/SERVER.md).
      */
     private function spawnWorker(OutputInterface $output, string $serveRoot): ?int
     {

@@ -32,7 +32,7 @@ use Phpdup\Clustering\Cluster;
  *    no-files-written spine every pre-window refusal carries;
  *  - thrown INSIDE the window the message is the cause fragment the
  *    rollback composes into its loud failure ('refusing cluster %s —
- *    <cause>; write window rolled back...'), exactly like the
+ *    <cause>; the planned writes were rolled back...'), exactly like the
  *    ReportWriteException sentences the placement legs already ride.
  *
  * Like the optional-block precedent it surfaces on the apply-summary

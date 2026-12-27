@@ -145,7 +145,7 @@
             "type": "integer",
             "minimum": 1,
             "default": 12,
-            "description": "Item 4.2: the 'last N months' window for lone-change and activity claims (improve_logic.md 4.2: 'members changed alone in the last N months'). Snapped to a UTC day boundary per run so the git --since argument and the cache_dir/history/log key are stable for the calendar day. Must be >= 1: a zero or negative window would gate every history verdict to nothing. Deliberately NO CLI flag (numeric report-tuning knob, max_ted_size precedent — --history arms, this key tunes). Only meaningful with history: true. ROOT CONFIG ONLY: a per-directory .phpdup.json carrying this key fails the load (same posture as history)."
+            "description": "Item 4.2: the 'last N months' window for lone-change and activity claims (improve_logic.md 4.2: 'members changed alone in the last N months'). Snapped to a UTC day boundary per run so the git --since argument and the cache_dir/history/log key are stable for the calendar day. Must be >= 1: a zero or negative window would empty the look-back and silence every history verdict. Deliberately NO CLI flag (numeric report-tuning knob, max_ted_size precedent — --history arms, this key tunes). Only meaningful with history: true. ROOT CONFIG ONLY: a per-directory .phpdup.json carrying this key fails the load (same posture as history)."
         },
         "max_file_size": {
             "type": "integer",
